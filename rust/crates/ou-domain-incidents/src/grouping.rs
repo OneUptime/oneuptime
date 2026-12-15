@@ -2,8 +2,10 @@
 //! single-episode membership enforcement `RecordInAnotherEpisode`, waiting buffer,
 //! reopen window, inactivity auto-resolution, and flapping detection).
 
+use crate::escalation::TriggeredRecordKind;
 use crate::pg::PgIncidentsStore;
 use crate::record_locks::RecordLocks;
+use crate::record_on_call::schedule_on_call_policies_for_record;
 use crate::state::{
     DomainClock, DomainError, EpisodeKind, EpisodeMemberRecord, EpisodeRecord, IncidentsStore,
     NumberKind, PrivacyScope, StateTimelineRecordKind, SystemClock,
@@ -1061,7 +1063,77 @@ pub async fn group_record_in_postgres(
         Arc::clone(&clock),
     ));
     let engine = EpisodeGroupingEngine::new(store, timeline, encryption_secret.to_string(), clock);
-    engine.process_record(&rules, record).await
+    let outcome = engine.process_record(&rules, record).await?;
+    if let GroupingOutcome::CreatedEpisode {
+        ref episode_id,
+        ref rule_id,
+        ..
+    } = outcome
+    {
+        if let (Ok(ep_uuid), Ok(rule_uuid)) =
+            (Uuid::parse_str(episode_id), Uuid::parse_str(rule_id))
+        {
+            copy_grouping_rule_on_call_policies(pool, kind, rule_uuid, ep_uuid).await;
+            let triggered_kind = match kind {
+                EpisodeKind::Incident => TriggeredRecordKind::IncidentEpisode,
+                EpisodeKind::Alert => TriggeredRecordKind::AlertEpisode,
+            };
+            if let Err(err) =
+                schedule_on_call_policies_for_record(pool, triggered_kind, project_id, ep_uuid)
+                    .await
+            {
+                tracing::error!(
+                    project_id = %project_id,
+                    episode_id = %ep_uuid,
+                    error = %err,
+                    "Scheduling on-call policies failed for newly grouped episode"
+                );
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+async fn copy_grouping_rule_on_call_policies(
+    pool: &PgPool,
+    kind: EpisodeKind,
+    rule_id: Uuid,
+    episode_id: Uuid,
+) {
+    let (src_table, src_fk, dst_table, dst_fk) = match kind {
+        EpisodeKind::Incident => (
+            "IncidentGroupingRuleOnCallDutyPolicy",
+            "incidentGroupingRuleId",
+            "IncidentEpisodeOnCallDutyPolicy",
+            "incidentEpisodeId",
+        ),
+        EpisodeKind::Alert => (
+            "AlertGroupingRuleOnCallDutyPolicy",
+            "alertGroupingRuleId",
+            "AlertEpisodeOnCallDutyPolicy",
+            "alertEpisodeId",
+        ),
+    };
+    let sql = format!(
+        r#"INSERT INTO "{dst_table}" ("{dst_fk}", "onCallDutyPolicyId")
+           SELECT $1, "onCallDutyPolicyId"
+           FROM "{src_table}"
+           WHERE "{src_fk}" = $2
+           ON CONFLICT DO NOTHING"#
+    );
+    if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(episode_id)
+        .bind(rule_id)
+        .execute(pool)
+        .await
+    {
+        tracing::error!(
+            rule_id = %rule_id,
+            episode_id = %episode_id,
+            error = %err,
+            "Failed copying grouping rule on-call policies to new episode"
+        );
+    }
 }
 
 async fn load_enabled_grouping_rules_from_pg(

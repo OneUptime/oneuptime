@@ -765,7 +765,7 @@ async fn process_single_user_on_call_log(
             }
             OnCallMergedPageStanding::Answered => {
                 let ack_at = reading.acknowledged_at.unwrap_or(now);
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "UserOnCallLog"
                        SET "status" = $2,
                            "statusMessage" = 'Acknowledged via covering on-call page.',
@@ -779,8 +779,17 @@ async fn process_single_user_on_call_log(
                 .bind(UserOnCallPageStatus::Completed.as_str())
                 .bind(ack_at)
                 .execute(deps.pool)
-                .await;
-                let _ = sqlx::query(
+                .await
+                {
+                    tracing::error!(
+                        log_id = %log_id,
+                        error = %err,
+                        "Failed marking merged UserOnCallLog as acknowledged"
+                    );
+                    report.failed = report.failed.saturating_add(1);
+                    return;
+                }
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
                        SET "status" = 'Successfully Acknowledged',
                            "acknowledgedAt" = COALESCE("acknowledgedAt", $2),
@@ -792,7 +801,17 @@ async fn process_single_user_on_call_log(
                 .bind(exec_tl_id)
                 .bind(ack_at)
                 .execute(deps.pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        log_id = %log_id,
+                        timeline_id = %exec_tl_id,
+                        error = %err,
+                        "Failed marking execution log timeline as acknowledged for merged page"
+                    );
+                    report.failed = report.failed.saturating_add(1);
+                    return;
+                }
                 report.merged_settled = report.merged_settled.saturating_add(1);
                 let _ = deps.cache.delete(&fk).await;
                 return;
@@ -813,7 +832,7 @@ async fn process_single_user_on_call_log(
                 let take_over_msg = reading
                     .take_over_message
                     .unwrap_or_else(|| "Covering page ended; paging now.".to_string());
-                let _ = sqlx::query(
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "UserOnCallLog"
                        SET "status" = $2,
                            "statusMessage" = $3,
@@ -828,8 +847,17 @@ async fn process_single_user_on_call_log(
                 .bind(&take_over_msg)
                 .bind(&merged_json)
                 .execute(deps.pool)
-                .await;
-                let _ = sqlx::query(
+                .await
+                {
+                    tracing::error!(
+                        log_id = %log_id,
+                        error = %err,
+                        "Failed transitioning merged UserOnCallLog to Executing on takeover"
+                    );
+                    report.failed = report.failed.saturating_add(1);
+                    return;
+                }
+                if let Err(err) = sqlx::query(
                     r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
                        SET "status" = $2,
                            "statusMessage" = $3,
@@ -841,7 +869,17 @@ async fn process_single_user_on_call_log(
                 .bind(UserOnCallPageStatus::Executing.as_str())
                 .bind(&take_over_msg)
                 .execute(deps.pool)
-                .await;
+                .await
+                {
+                    tracing::error!(
+                        log_id = %log_id,
+                        timeline_id = %exec_tl_id,
+                        error = %err,
+                        "Failed transitioning execution log timeline to Executing on takeover"
+                    );
+                    report.failed = report.failed.saturating_add(1);
+                    return;
+                }
                 report.merged_settled = report.merged_settled.saturating_add(1);
             }
         }
@@ -946,7 +984,7 @@ async fn process_single_user_on_call_log(
         .unwrap_or(false);
 
         if opted_out {
-            let _ = sqlx::query(
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "UserOnCallLog"
                    SET "status" = $2,
                        "statusMessage" = 'User opted out of notifications for this severity.',
@@ -957,8 +995,17 @@ async fn process_single_user_on_call_log(
             .bind(log_id)
             .bind(UserOnCallPageStatus::Completed.as_str())
             .execute(deps.pool)
-            .await;
-            let _ = sqlx::query(
+            .await
+            {
+                tracing::error!(
+                    log_id = %log_id,
+                    error = %err,
+                    "Failed marking opted-out UserOnCallLog as Completed"
+                );
+                report.failed = report.failed.saturating_add(1);
+                return;
+            }
+            if let Err(err) = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
                    SET "status" = 'Skipped',
                        "statusMessage" = 'User opted out of notifications for this severity.',
@@ -968,7 +1015,17 @@ async fn process_single_user_on_call_log(
             )
             .bind(exec_tl_id)
             .execute(deps.pool)
-            .await;
+            .await
+            {
+                tracing::error!(
+                    log_id = %log_id,
+                    timeline_id = %exec_tl_id,
+                    error = %err,
+                    "Failed marking opted-out execution log timeline as Skipped"
+                );
+                report.failed = report.failed.saturating_add(1);
+                return;
+            }
             report.completed = report.completed.saturating_add(1);
             let _ = deps.cache.delete(&fk).await;
             return;

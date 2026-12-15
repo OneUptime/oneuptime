@@ -271,6 +271,21 @@ async fn fetch_running_clocks(pool: &PgPool) -> Result<Vec<ClockRunRow>, DomainE
     Ok(out)
 }
 
+async fn stop_clock_and_count(pool: &PgPool, run: &ClockRunRow, report: &mut PageAgainTickReport) {
+    match stop_ack_timeout_clock(pool, run.id, run.clock_started_at).await {
+        Ok(true) => report.stopped += 1,
+        Ok(false) => report.skipped += 1,
+        Err(err) => {
+            tracing::error!(
+                run_id = %run.id,
+                error = %err,
+                "Failed stopping acknowledgement timeout clock"
+            );
+            report.failed += 1;
+        }
+    }
+}
+
 async fn process_clock_run(
     deps: &PageAgainDeps<'_>,
     run: &ClockRunRow,
@@ -278,13 +293,11 @@ async fn process_clock_run(
     report: &mut PageAgainTickReport,
 ) {
     let Some(policy_id) = run.on_call_duty_policy_id else {
-        let _ = stop_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await;
-        report.stopped += 1;
+        stop_clock_and_count(deps.pool, run, report).await;
         return;
     };
     let Some((record_kind, record_id)) = run.record else {
-        let _ = stop_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await;
-        report.stopped += 1;
+        stop_clock_and_count(deps.pool, run, report).await;
         return;
     };
 
@@ -295,8 +308,7 @@ async fn process_clock_run(
         clamp_ack_timeout_minutes(run.policy_timeout_mins)
     };
     let Some(minutes) = timeout_mins else {
-        let _ = stop_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await;
-        report.stopped += 1;
+        stop_clock_and_count(deps.pool, run, report).await;
         return;
     };
 
@@ -308,8 +320,7 @@ async fn process_clock_run(
             | RecordLifecycleState::Resolved
             | RecordLifecycleState::Open,
         ) => {
-            let _ = stop_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await;
-            report.stopped += 1;
+            stop_clock_and_count(deps.pool, run, report).await;
             return;
         }
         Err(err) => {
@@ -338,8 +349,7 @@ async fn process_clock_run(
         }
     };
     if pages_again_so_far >= ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN {
-        let _ = stop_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await;
-        report.stopped += 1;
+        stop_clock_and_count(deps.pool, run, report).await;
         return;
     }
 
@@ -407,7 +417,15 @@ async fn process_clock_run(
     .await
     {
         // Give back the clock since no new run was written (#8514).
-        let _ = restore_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await;
+        if let Err(restore_err) =
+            restore_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await
+        {
+            tracing::error!(
+                run_id = %run.id,
+                error = %restore_err,
+                "Failed restoring acknowledgement timeout clock after page-again insert error"
+            );
+        }
         forget_page_again_claim(deps.cache, &orig_id_str).await;
         tracing::error!(run_id = %run.id, error = %err, "Failed inserting page-again execution log; clock restored");
         report.failed += 1;
