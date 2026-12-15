@@ -932,7 +932,7 @@ impl JsValue {
         let mut data = JsObjectData::with_proto(ObjectProto::Error(name));
         data.insert_non_enumerable("name".to_string(), Self::string(name));
         data.insert_non_enumerable("message".to_string(), Self::string(message));
-        data.insert_non_enumerable("stack".to_string(), Self::string(format!("{name}")));
+        data.insert_non_enumerable("stack".to_string(), Self::string(name));
         Self::Object(SharedCell::new_object(data))
     }
 

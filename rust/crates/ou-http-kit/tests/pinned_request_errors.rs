@@ -10,7 +10,7 @@ use http::{HeaderMap, Method, StatusCode};
 use ou_http_kit::{
     node_dial_order, send_pinned_request, send_pinned_request_direct, unanswered_reason,
     AllowlistEntry, CertificateCheck, CertificateProblem, HttpClientError, PinnedRequest,
-    PinnedRequestError, RetryConfig, SsrfPolicy, Unanswered,
+    PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions, Unanswered,
 };
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, Issuer, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -124,6 +124,7 @@ async fn get(
         headers: HeaderMap::new(),
         body: None,
         certificate_check: check,
+        tls_options: TlsOptions::default(),
     };
     tokio::time::timeout(
         Duration::from_secs(20),
@@ -232,14 +233,11 @@ async fn a_connection_closed_or_reset_before_the_response_is_worded_as_node_word
     let reset = failure(&format!("http://{HOST}:{resetting}/"), vec![LOCALHOST]).await?;
     assert_eq!(reset.to_string(), "read ECONNRESET");
 
-    // Node's words for what its HTTP parser refuses are llhttp's, not known
-    // here: reqwest's stand, with their causes.
+    // Node's words for a server answering bytes that are not HTTP (llhttp).
     let garbled = failure(&format!("http://{HOST}:{garbling}/"), vec![LOCALHOST]).await?;
     assert_eq!(
         garbled.to_string(),
-        format!(
-            "error sending request for url (http://{HOST}:{garbling}/): client error (SendRequest): invalid HTTP version parsed"
-        )
+        "Parse Error: Expected HTTP/, RTSP/ or ICE/"
     );
     Ok(())
 }
@@ -677,6 +675,7 @@ async fn an_unchecked_request_still_lands_only_where_the_checks_let_it() -> Test
         headers: HeaderMap::new(),
         body: None,
         certificate_check: CertificateCheck::Skipped,
+        tls_options: TlsOptions::default(),
     };
     let refused = request
         .send_direct(&SsrfPolicy::default(), &retry(1024))

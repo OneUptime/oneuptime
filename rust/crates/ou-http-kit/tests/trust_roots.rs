@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use http::{HeaderMap, Method};
 use ou_http_kit::{
     node_tls_config_with, AllowlistEntry, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy,
-    TrustRoots,
+    TlsOptions, TrustRoots,
 };
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -117,6 +117,7 @@ async fn get_pinned(roots: &TrustRoots, port: u16) -> Result<String, String> {
         headers: HeaderMap::new(),
         body: None,
         certificate_check: CertificateCheck::Required,
+        tls_options: TlsOptions::default(),
     };
     let policy = SsrfPolicy {
         allowlist: vec![AllowlistEntry::ExactHost("localhost".to_string())],

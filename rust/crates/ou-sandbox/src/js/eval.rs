@@ -115,6 +115,9 @@ impl Drop for Evaluator {
     }
 }
 
+type ChainFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<(JsValue, bool), SandboxError>> + Send + 'a>>;
+
 impl Evaluator {
     /// Creates a new evaluator bound to `host`.
     pub fn new(host: Arc<HostRuntime>) -> Self {
@@ -1312,7 +1315,7 @@ impl Evaluator {
         expr: &'a Expr,
         env: Arc<Mutex<EnvFrame>>,
         depth: usize,
-    ) -> Pin<Box<dyn Future<Output = Result<(JsValue, bool), SandboxError>> + Send + 'a>> {
+    ) -> ChainFuture<'a> {
         Box::pin(async move {
             if depth > MAX_RECURSION_DEPTH {
                 return Err(stack_exceeded());
@@ -1920,7 +1923,7 @@ impl Evaluator {
             .ensure_room(text.len().saturating_add(suffix.len()))?;
         let mut guard = cell.lock();
         if guard.frozen {
-            return Ok(self.apply_binary_op(BinOp::Add, &JsValue::String(text), added)?);
+            return self.apply_binary_op(BinOp::Add, &JsValue::String(text), added);
         }
         let next = match guard.entry_mut(key) {
             Some(JsValue::String(place)) if Shared::ptr_eq(place, &text) => {
@@ -3856,7 +3859,7 @@ impl Evaluator {
                     let mut args = args.into_iter();
                     let target = args.next().unwrap_or(JsValue::Undefined);
                     match &target {
-                        JsValue::Null | JsValue::Undefined => return Err(not_an_object()),
+                        JsValue::Null | JsValue::Undefined => Err(not_an_object()),
                         JsValue::Object(cell) => {
                             for source in args {
                                 if !matches!(source, JsValue::Null | JsValue::Undefined) {
@@ -4525,6 +4528,7 @@ impl Evaluator {
             timeout_ms: remaining_ms.max(1),
             max_response_bytes: remaining_resp.min(sanitized.max_content_length),
             reject_unauthorized: sanitized.reject_unauthorized,
+            tls_options: sanitized.tls_options.clone(),
         };
 
         let HttpBridgeResponse {
@@ -4547,7 +4551,7 @@ impl Evaluator {
             body_failure,
             sanitized.max_content_length,
         );
-        let body = refusal.map_or(body, |_| Vec::new());
+        let body = refusal.as_ref().map_or(body, |_| Vec::new());
         self.host.memory.ensure_room(body.len())?;
 
         let mut out = JsObjectData::new();
@@ -4577,7 +4581,7 @@ impl Evaluator {
         }
         let response = JsValue::object_data(out);
         if let Some(message) = refusal {
-            let error = axios::body_error(message, status, response_config, response);
+            let error = axios::body_error(&message, status, response_config, response);
             return Err(self.throw_value(error));
         }
         if sanitized.accepts_status(status) {
