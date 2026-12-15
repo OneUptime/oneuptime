@@ -13,7 +13,7 @@ use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 use ou_notifications::rules::UserOnCallPageStatus;
 use sqlx::Row;
@@ -145,35 +145,42 @@ async fn execute_pending_user_on_call_logs(
         let status: String = row.try_get("status").map_err(failed)?;
         let merged_into: Option<Uuid> = row.try_get("mergedIntoUserOnCallLogId").ok().flatten();
 
-        // If merged (`Already Paged`), check whether the covering page was passed on or completed.
+        // If merged (`Already Paged`), check whether the covering page is still open,
+        // acknowledged, or ended/passed on (#14112).
         if status == UserOnCallPageStatus::AlreadyPaged.as_str() {
             if let Some(cover_id) = merged_into {
-                let cover_status: Option<String> = sqlx::query_scalar(
-                    r#"SELECT "status" FROM "UserOnCallLog"
+                let cover_row: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+                    r#"SELECT "status", "acknowledgedAt" FROM "UserOnCallLog"
                        WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                 )
                 .bind(cover_id)
                 .fetch_optional(&deps.pool)
                 .await
                 .map_err(failed)?;
-                match cover_status.as_deref() {
-                    Some("Executing") | Some("Started") | Some("Scheduled") => {
+                match cover_row {
+                    Some((ref s, None))
+                        if s == UserOnCallPageStatus::Executing.as_str()
+                            || s == UserOnCallPageStatus::Started.as_str()
+                            || s == UserOnCallPageStatus::Scheduled.as_str() =>
+                    {
                         // Still covered; wait.
                         continue;
                     }
-                    Some(s) if s == UserOnCallPageStatus::PassedOn.as_str() => {
+                    Some((_, Some(ack_at))) => {
                         let res = sqlx::query(
                             r#"UPDATE "UserOnCallLog"
                                SET "status" = $2,
-                                   "statusMessage" = 'Covering page was passed on.',
+                                   "statusMessage" = 'Acknowledged via covering on-call page.',
+                                   "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
                                    "version" = "version" + 1,
                                    "updatedAt" = NOW()
                                WHERE "_id" = $1
-                                 AND "status" = $3
+                                 AND "status" = $4
                                  AND "deletedAt" IS NULL"#,
                         )
                         .bind(id)
-                        .bind(UserOnCallPageStatus::PassedOn.as_str())
+                        .bind(UserOnCallPageStatus::Completed.as_str())
+                        .bind(ack_at)
                         .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
                         .execute(&deps.pool)
                         .await
@@ -181,7 +188,53 @@ async fn execute_pending_user_on_call_logs(
                         processed = processed.saturating_add(res.rows_affected());
                         continue;
                     }
-                    _ => {}
+                    Some((ref s, None)) if s == UserOnCallPageStatus::PassedOn.as_str() => {
+                        // Covering page was passed on (`Passed On`): promote this merged page
+                        // to `Executing` and clear `mergedIntoUserOnCallLogId` so it takes over
+                        // (`OnCallPageMerge.readMergedPage`, #14112).
+                        let res = sqlx::query(
+                            r#"UPDATE "UserOnCallLog"
+                               SET "status" = $2,
+                                   "statusMessage" = 'Covering page was passed on; paging now.',
+                                   "mergedIntoUserOnCallLogId" = NULL,
+                                   "version" = "version" + 1,
+                                   "updatedAt" = NOW()
+                               WHERE "_id" = $1
+                                 AND "status" = $3
+                                 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(id)
+                        .bind(UserOnCallPageStatus::Executing.as_str())
+                        .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
+                        .execute(&deps.pool)
+                        .await
+                        .map_err(failed)?;
+                        processed = processed.saturating_add(res.rows_affected());
+                        continue;
+                    }
+                    _ => {
+                        // Covering page finished without acknowledgement or disappeared:
+                        // promote to `Executing` and clear `mergedIntoUserOnCallLogId`.
+                        let res = sqlx::query(
+                            r#"UPDATE "UserOnCallLog"
+                               SET "status" = $2,
+                                   "statusMessage" = 'Covering page ended; paging now.',
+                                   "mergedIntoUserOnCallLogId" = NULL,
+                                   "version" = "version" + 1,
+                                   "updatedAt" = NOW()
+                               WHERE "_id" = $1
+                                 AND "status" = $3
+                                 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(id)
+                        .bind(UserOnCallPageStatus::Executing.as_str())
+                        .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
+                        .execute(&deps.pool)
+                        .await
+                        .map_err(failed)?;
+                        processed = processed.saturating_add(res.rows_affected());
+                        continue;
+                    }
                 }
             }
         }
@@ -341,7 +394,7 @@ async fn execute_pending_policy_executions(
         } else {
             let res = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                   SET "status" = 'Executed',
+                   SET "status" = 'Execution Completed',
                        "statusMessage" = 'On-call policy execution completed.',
                        "updatedAt" = NOW()
                    WHERE "_id" = $1

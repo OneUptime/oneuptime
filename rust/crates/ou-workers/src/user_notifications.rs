@@ -24,11 +24,15 @@ use ou_notifications::messaging_push::{
     send_signed_webhook, ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome,
     PushDeliveryLevel, TelegramClient, WhatsAppClient,
 };
-use ou_notifications::router::alt_callbacks::project_call_sms_config_to_alternative_config;
+use ou_notifications::router::alt_callbacks::{
+    alt_provider_status_callback_url, project_call_sms_config_to_alternative_config,
+};
 use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::voice_sms::{AlternativeTelephonyDispatcher, TwilioClient, TwimlStep};
+use ou_notifications::voice_sms::{
+    AlternativeTelephonyDispatcher, TelephonyProviderKind, TwilioClient, TwimlStep,
+};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -1049,40 +1053,38 @@ impl ChannelDispatcher {
             .ok();
 
         // Dispatch via AlternativeTelephonyDispatcher (for non-Twilio project configs) or TwilioClient.
-        let dispatch_res: Result<String, String> =
-            if let Some((ref cfg, ref sms_from)) = project_cfg {
-                if let Some(alt_cfg) = project_call_sms_config_to_alternative_config(cfg, false) {
-                    self.alternative_dispatcher
-                        .dispatch(&alt_cfg, to_number, sms_text, false)
-                        .await
-                        .map(|r| {
-                            r.external_id
-                                .unwrap_or_else(|| format!("http-{}", r.status_code))
-                        })
-                        .map_err(|e| e.to_string())
-                } else if let (Some(sid), Some(tok), Some(from)) = (
-                    cfg.twilio_account_sid.as_ref(),
-                    cfg.twilio_auth_token.as_ref(),
-                    sms_from.as_ref(),
-                ) {
-                    let client = TwilioClient::new(
-                        sid.clone(),
-                        tok.clone(),
-                        from.clone(),
-                        self.twilio_base_url.clone(),
-                    );
-                    client
-                        .send_sms(to_number, sms_text, None)
-                        .await
-                        .map_err(|e| e.to_string())
-                } else {
-                    Err("Project SMS provider configuration is incomplete.".to_string())
+        let dispatch_res: Result<String, String> = if let Some((ref cfg, ref sms_from)) =
+            project_cfg
+        {
+            if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, false) {
+                if alt_cfg.status_callback_url.is_none() {
+                    if let Some(lid) = log_id.filter(|id| !id.is_nil()) {
+                        alt_cfg.status_callback_url = alt_provider_status_callback_url(
+                            &self.public_base_url,
+                            alt_cfg.kind,
+                            &lid.to_string(),
+                            &callback_token,
+                            false,
+                        );
+                    }
                 }
-            } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
+                self.alternative_dispatcher
+                    .dispatch(&alt_cfg, to_number, sms_text, false)
+                    .await
+                    .map(|r| {
+                        r.external_id
+                            .unwrap_or_else(|| format!("http-{}", r.status_code))
+                    })
+                    .map_err(|e| e.to_string())
+            } else if let (Some(sid), Some(tok), Some(from)) = (
+                cfg.twilio_account_sid.as_ref(),
+                cfg.twilio_auth_token.as_ref(),
+                sms_from.as_ref(),
+            ) {
                 let client = TwilioClient::new(
                     sid.clone(),
                     tok.clone(),
-                    sms_from.clone(),
+                    from.clone(),
                     self.twilio_base_url.clone(),
                 );
                 client
@@ -1090,8 +1092,22 @@ impl ChannelDispatcher {
                     .await
                     .map_err(|e| e.to_string())
             } else {
-                Err("SMS provider is not configured.".to_string())
-            };
+                Err("Project SMS provider configuration is incomplete.".to_string())
+            }
+        } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
+            let client = TwilioClient::new(
+                sid.clone(),
+                tok.clone(),
+                sms_from.clone(),
+                self.twilio_base_url.clone(),
+            );
+            client
+                .send_sms(to_number, sms_text, None)
+                .await
+                .map_err(|e| e.to_string())
+        } else {
+            Err("SMS provider is not configured.".to_string())
+        };
 
         let charged = if dispatch_res.is_ok() && should_charge {
             cost_cents
@@ -1400,8 +1416,46 @@ impl ChannelDispatcher {
                 ("Twilio".to_string(), None)
             };
 
+        // Pre-insert CallLog in 'Calling' state so alternative-provider status/answer
+        // callback URLs carry the real CallLog UUID + statusCallbackToken (#14109).
+        let call_log_id = self
+            .insert_call_log(
+                to_number,
+                from_number.as_deref(),
+                &call_data,
+                "Calling",
+                "Placing call...",
+                0,
+                Some(&callback_token),
+                Some(&provider_type_label),
+                None,
+                1,
+                about,
+            )
+            .await
+            .ok();
+
         let dispatch_res: Result<String, String> = if let Some((ref cfg, _)) = project_cfg {
-            if let Some(alt_cfg) = project_call_sms_config_to_alternative_config(cfg, true) {
+            if let Some(mut alt_cfg) = project_call_sms_config_to_alternative_config(cfg, true) {
+                if let Some(lid) = call_log_id.filter(|id| !id.is_nil()) {
+                    let lid_str = lid.to_string();
+                    if alt_cfg.status_callback_url.is_none() {
+                        alt_cfg.status_callback_url = alt_provider_status_callback_url(
+                            &self.public_base_url,
+                            alt_cfg.kind,
+                            &lid_str,
+                            &callback_token,
+                            true,
+                        );
+                    }
+                    if alt_cfg.kind == TelephonyProviderKind::Plivo && alt_cfg.answer_url.is_none()
+                    {
+                        alt_cfg.answer_url = Some(format!(
+                            "{}/notification/call/plivo-answer/{lid_str}/{callback_token}",
+                            self.public_base_url.trim_end_matches('/')
+                        ));
+                    }
+                }
                 self.alternative_dispatcher
                     .dispatch(&alt_cfg, to_number, plain_message, true)
                     .await
@@ -1453,21 +1507,10 @@ impl ChannelDispatcher {
         match dispatch_res {
             Ok(call_id) => {
                 let msg = format!("Call placed ({call_id}).");
-                let _ = self
-                    .insert_call_log(
-                        to_number,
-                        from_number.as_deref(),
-                        &call_data,
-                        "Success",
-                        &msg,
-                        charged,
-                        Some(&callback_token),
-                        Some(&provider_type_label),
-                        Some(&call_id),
-                        1,
-                        about,
-                    )
-                    .await;
+                if let Some(lid) = call_log_id {
+                    self.finalize_call_log(lid, "Success", &msg, Some(&call_id), charged, 1)
+                        .await;
+                }
                 if let Some(pid) = about.project_id {
                     if charged > 0 {
                         let _ = deduct_project_messaging_balance(&self.pool, pid, charged).await;
@@ -1486,21 +1529,9 @@ impl ChannelDispatcher {
             }
             Err(err) => {
                 let msg = clip_text(&err, MAX_STATUS_MSG_LEN);
-                let _ = self
-                    .insert_call_log(
-                        to_number,
-                        from_number.as_deref(),
-                        &call_data,
-                        "Error",
-                        &msg,
-                        0,
-                        Some(&callback_token),
-                        Some(&provider_type_label),
-                        None,
-                        1,
-                        about,
-                    )
-                    .await;
+                if let Some(lid) = call_log_id {
+                    self.finalize_call_log(lid, "Error", &msg, None, 0, 1).await;
+                }
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
                 }
@@ -1511,6 +1542,57 @@ impl ChannelDispatcher {
                     provider_id: None,
                     cost_cents: 0,
                 }
+            }
+        }
+    }
+
+    async fn finalize_call_log(
+        &self,
+        log_id: Uuid,
+        status: &str,
+        status_message: &str,
+        provider_call_id: Option<&str>,
+        cost_cents: i32,
+        attempts: i32,
+    ) {
+        if log_id.is_nil() {
+            return;
+        }
+        let clipped = clip_text(status_message, MAX_STATUS_MSG_LEN);
+        let cas = sqlx::query(
+            r#"UPDATE "CallLog"
+               SET "status" = $2,
+                   "statusMessage" = $3,
+                   "providerCallId" = COALESCE($4, "providerCallId"),
+                   "callCostInUSDCents" = $5,
+                   "attempts" = $6,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "status" = 'Calling'"#,
+        )
+        .bind(log_id)
+        .bind(status)
+        .bind(&clipped)
+        .bind(provider_call_id)
+        .bind(cost_cents)
+        .bind(attempts)
+        .execute(&self.pool)
+        .await;
+        if let Ok(res) = cas {
+            if res.rows_affected() == 0 {
+                let _ = sqlx::query(
+                    r#"UPDATE "CallLog"
+                       SET "providerCallId" = COALESCE($2, "providerCallId"),
+                           "callCostInUSDCents" = GREATEST("callCostInUSDCents", $3),
+                           "updatedAt" = NOW(),
+                           "version" = "version" + 1
+                       WHERE "_id" = $1"#,
+                )
+                .bind(log_id)
+                .bind(provider_call_id)
+                .bind(cost_cents)
+                .execute(&self.pool)
+                .await;
             }
         }
     }

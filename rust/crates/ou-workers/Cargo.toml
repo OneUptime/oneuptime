@@ -25,6 +25,7 @@ ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-i18n.workspace = true
 ou-jobs.workspace = true
+ou-log-redaction = { version = "18.7.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 ou-notifications = { version = "18.7.0", path = "../ou-notifications" }
 ou-realtime = { version = "18.7.0", path = "../ou-realtime" }
@@ -32,7 +33,6 @@ ou-schema-ir.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
 rand.workspace = true
-regex-automata.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

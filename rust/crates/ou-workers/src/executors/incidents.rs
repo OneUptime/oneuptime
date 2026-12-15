@@ -2010,12 +2010,13 @@ async fn send_sla_note_reminders(
 /// [`UserNotificationService`] so idle postmortem sessions settled by workers
 /// deliver real author-attributed mention notifications (#14085, #14118, #14089).
 #[derive(Debug, Clone)]
-struct WorkerPostmortemMentionNotifier {
+pub struct WorkerPostmortemMentionNotifier {
     deps: ExecutorDeps,
 }
 
 impl WorkerPostmortemMentionNotifier {
-    fn new(deps: ExecutorDeps) -> Self {
+    /// Creates a postmortem mention notifier backed by `deps`.
+    pub fn new(deps: ExecutorDeps) -> Self {
         Self { deps }
     }
 }

@@ -14,6 +14,7 @@ use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use ou_config::EnvSource;
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
@@ -26,7 +27,7 @@ use ou_notifications::messaging_push::{
 use ou_notifications::rules::{
     choose_fallback_methods, is_method_eligible_for_delivery, is_opted_out, FallbackChannelPolicy,
     NotificationChannel, UserNotificationMethod, UserOnCallPageStatus, UserRuleEvaluationPolicy,
-    FALLBACK_CLAIM_KEY,
+    WorkspacePlatform, FALLBACK_CLAIM_KEY,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -96,6 +97,7 @@ pub struct LiveNotificationDispatcher {
     billing_enabled: bool,
     public_base_url: String,
     signing_key: String,
+    env: Option<EnvSource>,
 }
 
 impl fmt::Debug for LiveNotificationDispatcher {
@@ -152,7 +154,15 @@ impl LiveNotificationDispatcher {
             billing_enabled: false,
             public_base_url: "http://localhost".to_string(),
             signing_key,
+            env: None,
         }
+    }
+
+    /// Configures the server environment (`config.env`) used for telephony provider settings
+    /// (`GLOBAL_TWILIO_*`, `SMS_DEFAULT_COST_IN_CENTS`, etc.).
+    pub fn with_env(mut self, env: EnvSource) -> Self {
+        self.env = Some(env);
+        self
     }
 
     /// Configures whether messaging balance billing is enforced (`BILLING_ENABLED`).
@@ -174,7 +184,10 @@ impl LiveNotificationDispatcher {
     }
 
     async fn build_channel_dispatcher(&self) -> ChannelDispatcher {
-        let mut env = ou_config::EnvSource::from_process_env().unwrap_or_default();
+        let mut env = self
+            .env
+            .clone()
+            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
         if !self.encryption_secret.is_empty() {
             env.set("ENCRYPTION_SECRET", self.encryption_secret.clone());
         }
@@ -187,6 +200,36 @@ impl LiveNotificationDispatcher {
             }
             if env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_none() {
                 env.set("GLOBAL_TWILIO_AUTH_TOKEN", account.auth_token);
+            }
+        }
+        // Populate GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER / GLOBAL_TWILIO_SMS_PHONE_NUMBERS
+        // from GlobalConfig if not set in env, so server-wide Twilio calls/SMS work (#14109).
+        if env
+            .get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
+            .is_none()
+        {
+            let gc_phones: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                r#"SELECT "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers"
+                   FROM "GlobalConfig"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(GLOBAL_CONFIG_ID)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten();
+            if let Some((primary, secondary)) = gc_phones {
+                if let Some(primary) = primary.filter(|s| !s.trim().is_empty()) {
+                    env.set("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", primary);
+                }
+                if env
+                    .get_non_empty("GLOBAL_TWILIO_SMS_PHONE_NUMBERS")
+                    .is_none()
+                {
+                    if let Some(sec) = secondary.filter(|s| !s.trim().is_empty()) {
+                        env.set("GLOBAL_TWILIO_SMS_PHONE_NUMBERS", sec);
+                    }
+                }
             }
         }
         let mut dispatcher = ChannelDispatcher::new(
@@ -1119,10 +1162,37 @@ impl LiveNotificationDispatcher {
         .await
         .map_err(db_unavailable)?;
 
+        let broken_workspace_rows: Vec<String> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "workspaceType"
+               FROM "WorkspaceProjectAuthToken"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "brokenSince" IS NOT NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let mut not_working_workspaces = HashSet::new();
+        for ws in broken_workspace_rows {
+            match ws.trim() {
+                "Slack" => {
+                    not_working_workspaces.insert(WorkspacePlatform::Slack);
+                }
+                "MicrosoftTeams" | "Microsoft Teams" => {
+                    not_working_workspaces.insert(WorkspacePlatform::MicrosoftTeams);
+                }
+                "Mattermost" => {
+                    not_working_workspaces.insert(WorkspacePlatform::Mattermost);
+                }
+                _ => {}
+            }
+        }
+
         let (sms_on, call_on, wa_on, tg_on) = proj_flags.unwrap_or((false, false, false, false));
         let fallback_policy = FallbackChannelPolicy {
             push_notifications_turned_off: push_turned_off,
-            not_working_workspaces: HashSet::new(),
+            not_working_workspaces,
             enable_sms_notifications: sms_on,
             enable_call_notifications: call_on,
             enable_whatsapp_notifications: wa_on,
@@ -1482,8 +1552,8 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             let inc_sev: Option<Uuid> = rule.try_get("incidentSeverityId").ok().flatten();
             let alert_sev: Option<Uuid> = rule.try_get("alertSeverityId").ok().flatten();
             let rule_sev = if is_incident_sev { inc_sev } else { alert_sev };
-            if let (Some(wanted), Some(actual)) = (severity_id, rule_sev) {
-                if wanted != actual {
+            if let Some(wanted) = severity_id {
+                if rule_sev != Some(wanted) {
                     continue;
                 }
             }

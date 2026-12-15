@@ -156,6 +156,8 @@ fn parse_page_status(raw: &str) -> UserOnCallPageStatus {
         "Started" => UserOnCallPageStatus::Started,
         "Executing" => UserOnCallPageStatus::Executing,
         "Completed" => UserOnCallPageStatus::Completed,
+        "Acknowledged" => UserOnCallPageStatus::Acknowledged,
+        "Escalated" => UserOnCallPageStatus::Escalated,
         "Error" => UserOnCallPageStatus::Error,
         "Passed On" => UserOnCallPageStatus::PassedOn,
         "Already Paged" => UserOnCallPageStatus::AlreadyPaged,
@@ -168,6 +170,7 @@ fn parse_policy_run_status(raw: &str) -> PolicyRunStatus {
         "Scheduled" => PolicyRunStatus::Scheduled,
         "Started" => PolicyRunStatus::Started,
         "Executing" => PolicyRunStatus::Executing,
+        "Acknowledged" => PolicyRunStatus::Acknowledged,
         "Execution Completed" | "Execution Completed - No One Notified" => {
             PolicyRunStatus::Completed
         }
@@ -815,6 +818,7 @@ async fn process_single_user_on_call_log(
                        SET "status" = $2,
                            "statusMessage" = $3,
                            "executedNotificationRules" = $4,
+                           "mergedIntoUserOnCallLogId" = NULL,
                            "version" = "version" + 1,
                            "updatedAt" = NOW()
                        WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -823,6 +827,19 @@ async fn process_single_user_on_call_log(
                 .bind(UserOnCallPageStatus::Executing.as_str())
                 .bind(&take_over_msg)
                 .bind(&merged_json)
+                .execute(deps.pool)
+                .await;
+                let _ = sqlx::query(
+                    r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline"
+                       SET "status" = $2,
+                           "statusMessage" = $3,
+                           "version" = "version" + 1,
+                           "updatedAt" = NOW()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(exec_tl_id)
+                .bind(UserOnCallPageStatus::Executing.as_str())
+                .bind(&take_over_msg)
                 .execute(deps.pool)
                 .await;
                 report.merged_settled = report.merged_settled.saturating_add(1);

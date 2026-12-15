@@ -121,7 +121,8 @@ fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
         deps.env
             .get_non_empty("TOKEN_SIGNING_KEY")
             .unwrap_or(secret),
-    );
+    )
+    .with_env((*deps.env).clone());
     if let Some(token) = deps.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,
