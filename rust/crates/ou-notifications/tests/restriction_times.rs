@@ -7,6 +7,7 @@ use ou_notifications::rules::{
     DailyRestrictionWindow, DayOfWeek, RestrictionTimes, RestrictionType, RuleError,
     WeeklyRestrictionWindow,
 };
+use ou_notifications::tzif::{is_known_iana_timezone, utc_offset_seconds};
 use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -34,47 +35,90 @@ fn daily(start: Value, end: Value) -> Value {
 }
 
 #[test]
-fn restriction_times_must_be_an_object() {
-    for written in [json!([]), json!("Daily"), json!(null)] {
-        assert_eq!(
-            refusal(&written).as_deref(),
-            Some("restrictionTimes must be a JSON object")
+fn restriction_times_must_be_wrapped_object() {
+    for written in [
+        json!([]),
+        json!("Daily"),
+        json!(null),
+        json!({ "restrictionType": "None" }),
+        json!({ "_type": "Other", "value": { "restrictionType": "None" } }),
+    ] {
+        let msg = refusal(&written);
+        assert!(
+            msg.as_deref()
+                .is_some_and(|m| m.contains(r#"restrictionTimes must be {"_type": "RestrictionTimes""#)),
+            "written={written} msg={msg:?}"
         );
     }
 }
 
 #[test]
 fn a_wrapped_restriction_needs_a_value_object() {
-    assert_eq!(
-        refusal(&json!({ "_type": "RestrictionTimes", "value": "Daily" })).as_deref(),
-        Some("restrictionTimes.value must be an object")
+    let msg = refusal(&json!({ "_type": "RestrictionTimes", "value": "Daily" }));
+    assert!(
+        msg.as_deref()
+            .is_some_and(|m| m.starts_with("restrictionTimes.value must be an object")),
+        "msg={msg:?}"
     );
 }
 
 #[test]
-fn a_restriction_must_name_its_type() {
+fn a_restriction_must_name_its_type_and_diagnoses_unread_typo_keys() {
     for written in [
         json!({ "_type": "RestrictionTimes", "value": { "dayRestrictionTimes": null } }),
-        json!({ "restrictionType": null, "restictionType": null }),
+        json!({ "_type": "RestrictionTimes", "value": { "restrictionType": null, "restictionType": null } }),
     ] {
-        assert_eq!(
-            refusal(&written).as_deref(),
-            Some("restrictionTimes.value.restrictionType is missing")
+        let msg = refusal(&written);
+        assert!(
+            msg.as_deref()
+                .is_some_and(|m| m.starts_with("restrictionTimes.value.restrictionType is missing.")),
+            "written={written} msg={msg:?}"
         );
     }
+
+    // Typo key produces Node's unread-key diagnostic naming the unread key.
+    let typo = json!({
+        "_type": "RestrictionTimes",
+        "value": { "restriction_type": "Daily" }
+    });
+    let msg = refusal(&typo);
+    assert!(
+        msg.as_deref().is_some_and(|m| {
+            m.contains(r#""restriction_type" is not a key OneUptime reads"#)
+                && m.contains("restrictionType, dayRestrictionTimes and weeklyRestrictionTimes")
+        }),
+        "typo msg={msg:?}"
+    );
+
+    // Unsupported type value names the refused value.
+    let bogus = json!({
+        "_type": "RestrictionTimes",
+        "value": { "restrictionType": "daily" }
+    });
+    let bogus_msg = refusal(&bogus);
+    assert!(
+        bogus_msg.as_deref().is_some_and(|m| {
+            m.contains(r#"restrictionTimes.value.restrictionType is "daily""#)
+                && m.contains("which is not a restriction type")
+        }),
+        "bogus msg={bogus_msg:?}"
+    );
 }
 
 #[test]
 fn of_two_spellings_the_one_still_naming_the_type_now_is_stale() -> TestResult {
     // A client read Daily under both spellings and changed only the older one.
     let written = json!({
-        "restrictionType": "Daily",
-        "restictionType": "None",
+        "_type": "RestrictionTimes",
+        "value": {
+            "restrictionType": "Daily",
+            "restictionType": "None",
+        }
     });
     let read = RestrictionTimes::from_written_json(&written, Some(RestrictionType::Daily))?;
     assert_eq!(read.restriction_type, RestrictionType::None);
     // With nothing to tell the change from the stale one, it is refused.
-    assert!(refusal(&written).is_some_and(|msg| msg.contains("conflicting types")));
+    assert!(refusal(&written).is_some_and(|msg| msg.contains("names two restriction types")));
     Ok(())
 }
 
@@ -104,12 +148,15 @@ fn a_window_closes_at_a_date_and_time() {
         Some("dayRestrictionTimes.endTime must be an ISO-8601 DateTime")
     );
     let weekly = json!({
-        "restrictionType": "Weekly",
-        "weeklyRestrictionTimes": [{
-            "startDay": "Monday",
-            "endDay": "Friday",
-            "startTime": "2026-01-05T09:00:00Z",
-        }]
+        "_type": "RestrictionTimes",
+        "value": {
+            "restrictionType": "Weekly",
+            "weeklyRestrictionTimes": [{
+                "startDay": "Monday",
+                "endDay": "Friday",
+                "startTime": "2026-01-05T09:00:00Z",
+            }]
+        }
     });
     assert_eq!(
         refusal(&weekly).as_deref(),
@@ -160,13 +207,16 @@ fn a_daily_window_holds_its_start_and_not_its_end() -> TestResult {
 fn a_weekly_window_within_one_week() -> TestResult {
     let weekdays = RestrictionTimes::from_written_json(
         &json!({
-            "restrictionType": "Weekly",
-            "weeklyRestrictionTimes": [{
-                "startDay": "Monday",
-                "endDay": "Friday",
-                "startTime": "2026-01-05T09:00:00Z",
-                "endTime": "2026-01-09T17:00:00Z"
-            }]
+            "_type": "RestrictionTimes",
+            "value": {
+                "restrictionType": "Weekly",
+                "weeklyRestrictionTimes": [{
+                    "startDay": "Monday",
+                    "endDay": "Friday",
+                    "startTime": "2026-01-05T09:00:00Z",
+                    "endTime": "2026-01-09T17:00:00Z"
+                }]
+            }
         }),
         None,
     )?;
@@ -229,8 +279,8 @@ fn answers_carry_both_spellings_and_storage_the_name_alone() -> TestResult {
         "weeklyRestrictionTimes": [{
             "startDay": "Friday",
             "endDay": "Monday",
-            "startTime": "2026-01-02T18:00:00+00:00",
-            "endTime": "2026-01-05T08:00:00+00:00"
+            "startTime": { "_type": "DateTime", "value": "2026-01-02T18:00:00.000Z" },
+            "endTime": { "_type": "DateTime", "value": "2026-01-05T08:00:00.000Z" }
         }]
     });
 
@@ -272,8 +322,8 @@ fn a_daily_restriction_is_stored_with_its_window() -> TestResult {
             "value": {
                 "restrictionType": "Daily",
                 "dayRestrictionTimes": {
-                    "startTime": "2026-01-05T22:00:00+00:00",
-                    "endTime": "2026-01-06T06:00:00+00:00"
+                    "startTime": { "_type": "DateTime", "value": "2026-01-05T22:00:00.000Z" },
+                    "endTime": { "_type": "DateTime", "value": "2026-01-06T06:00:00.000Z" }
                 },
                 "weeklyRestrictionTimes": []
             }
@@ -342,5 +392,102 @@ fn start_and_end_time_wrapper_and_legacy_stored_type_inference_match_node() -> T
     let legacy_empty = json!({ "_type": "RestrictionTimes", "value": {} });
     let inferred_none = RestrictionTimes::from_stored_json(&legacy_empty)?;
     assert_eq!(inferred_none.restriction_type, RestrictionType::None);
+    Ok(())
+}
+
+#[test]
+fn iana_timezone_and_dst_evaluation_matches_working_hours_on_zone_clock() -> TestResult {
+    // 09:00-17:00 America/New_York configured in winter EST (UTC-5): 14:00Z..22:00Z.
+    let ny_hours = RestrictionTimes::from_written_json(
+        &daily(
+            json!({ "_type": "DateTime", "value": "2026-01-05T14:00:00.000Z" }),
+            json!({ "_type": "DateTime", "value": "2026-01-05T22:00:00.000Z" }),
+        ),
+        None,
+    )?;
+
+    // Winter EST (UTC-5): 13:59Z = 08:59 EST (out), 14:00Z = 09:00 EST (in), 22:00Z = 17:00 EST (out).
+    assert!(!ny_hours.is_within_in_timezone(at("2026-01-15T13:59:59Z")?, Some("America/New_York"))?);
+    assert!(ny_hours.is_within_in_timezone(at("2026-01-15T14:00:00Z")?, Some("America/New_York"))?);
+    assert!(ny_hours.is_within_in_timezone(at("2026-01-15T21:59:59Z")?, Some("America/New_York"))?);
+    assert!(!ny_hours.is_within_in_timezone(at("2026-01-15T22:00:00Z")?, Some("America/New_York"))?);
+
+    // Summer EDT (UTC-4, after spring-forward 2026-03-08): 09:00 EDT is 13:00Z, 17:00 EDT is 21:00Z!
+    // Naive UTC evaluation would wrongly reject 13:30Z and wrongly accept 21:30Z.
+    assert!(!ny_hours.is_within_in_timezone(at("2026-07-15T12:59:59Z")?, Some("America/New_York"))?);
+    assert!(ny_hours.is_within_in_timezone(at("2026-07-15T13:00:00Z")?, Some("America/New_York"))?);
+    assert!(ny_hours.is_within_in_timezone(at("2026-07-15T20:59:59Z")?, Some("America/New_York"))?);
+    assert!(!ny_hours.is_within_in_timezone(at("2026-07-15T21:00:00Z")?, Some("America/New_York"))?);
+    assert!(!ny_hours.is_within_in_timezone(at("2026-07-15T21:30:00Z")?, Some("America/New_York"))?);
+
+    // Spring-forward day (2026-03-08 in America/New_York): 09:00 EDT is 13:00Z.
+    assert!(ny_hours.is_within_in_timezone(at("2026-03-08T13:00:00Z")?, Some("America/New_York"))?);
+    // Fall-back day (2026-11-01 in America/New_York): back on EST (UTC-5), 09:00 EST is 14:00Z.
+    assert!(!ny_hours.is_within_in_timezone(at("2026-11-01T13:30:00Z")?, Some("America/New_York"))?);
+    assert!(ny_hours.is_within_in_timezone(at("2026-11-01T14:00:00Z")?, Some("America/New_York"))?);
+
+    // Far-future year (2045) exercises the POSIX TZ footer rule (`EST5EDT,M3.2.0,M11.1.0`).
+    assert_eq!(
+        utc_offset_seconds("America/New_York", at("2045-07-15T12:00:00Z")?),
+        Some(-4 * 3600)
+    );
+    assert_eq!(
+        utc_offset_seconds("America/New_York", at("2045-01-15T12:00:00Z")?),
+        Some(-5 * 3600)
+    );
+    assert!(ny_hours.is_within_in_timezone(at("2045-07-15T13:00:00Z")?, Some("America/New_York"))?);
+    assert!(!ny_hours.is_within_in_timezone(at("2045-07-15T21:00:00Z")?, Some("America/New_York"))?);
+
+    // Europe/London (GMT vs BST) and half-hour offset Asia/Kolkata (+05:30) and Southern Hemisphere Australia/Sydney.
+    assert_eq!(
+        utc_offset_seconds("Europe/London", at("2026-01-15T12:00:00Z")?),
+        Some(0)
+    );
+    assert_eq!(
+        utc_offset_seconds("Europe/London", at("2026-07-15T12:00:00Z")?),
+        Some(3600)
+    );
+    assert_eq!(
+        utc_offset_seconds("Asia/Kolkata", at("2026-07-15T12:00:00Z")?),
+        Some(5 * 3600 + 30 * 60)
+    );
+    assert_eq!(
+        utc_offset_seconds("Australia/Sydney", at("2026-01-15T12:00:00Z")?),
+        Some(11 * 3600)
+    );
+    assert_eq!(
+        utc_offset_seconds("Australia/Sydney", at("2026-07-15T12:00:00Z")?),
+        Some(10 * 3600)
+    );
+
+    // Weekly window in America/New_York across UTC midnight boundary:
+    // Friday 18:00 EST (23:00Z) -> Monday 08:00 EST (13:00Z).
+    let ny_weekend = RestrictionTimes::from_written_json(
+        &json!({
+            "_type": "RestrictionTimes",
+            "value": {
+                "restrictionType": "Weekly",
+                "weeklyRestrictionTimes": [{
+                    "startDay": "Friday",
+                    "endDay": "Monday",
+                    "startTime": { "_type": "DateTime", "value": "2026-01-02T23:00:00.000Z" },
+                    "endTime": { "_type": "DateTime", "value": "2026-01-05T13:00:00.000Z" }
+                }]
+            }
+        }),
+        None,
+    )?;
+    // Friday 2026-07-03 18:00 EDT = 22:00Z (in summer EDT): inside!
+    assert!(ny_weekend.is_within_in_timezone(at("2026-07-03T22:00:00Z")?, Some("America/New_York"))?);
+    // Monday 2026-07-06 08:00 EDT = 12:00Z: outside!
+    assert!(!ny_weekend.is_within_in_timezone(at("2026-07-06T12:00:00Z")?, Some("America/New_York"))?);
+
+    // Unknown or path-traversal timezones are rejected cleanly.
+    for bad_tz in ["", "Mars/Olympus", "../../etc/passwd", "/UTC"] {
+        assert!(!is_known_iana_timezone(bad_tz), "bad_tz={bad_tz}");
+        assert!(ny_hours
+            .is_within_in_timezone(at("2026-01-15T15:00:00Z")?, Some(bad_tz))
+            .is_err());
+    }
     Ok(())
 }

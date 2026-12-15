@@ -8,6 +8,9 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PgServiceConfig
 use ou_notifications::email_log::{
     server_email_log_row, EmailAbout, EmailLogRow, MailStatus, ServerEmailLogFacts,
 };
+use ou_notifications::email_settings::{
+    project_smtp_config_to_email_server, MailTransportType,
+};
 use ou_notifications::email_store::{
     EmailStore, PgEmailStore, GLOBAL_CONFIG_ID, STUCK_NOTIFICATION_STATUS_MESSAGE,
 };
@@ -295,5 +298,242 @@ async fn whether_a_project_is_blocked_is_read_as_node_reads_it() -> TestResult {
         refused.to_string(),
         "Invalid id project-7: it is not an ObjectID."
     );
+    Ok(())
+}
+
+/// Live PostgreSQL test for `#14106`: encrypted `ProjectSMTPConfig` rows across
+/// Custom SMTP, SendGrid, Amazon SES, Mailgun, Postmark, and Resend are stored
+/// encrypted in Postgres, decrypted by `PgEmailStore::project_smtp_config`, and
+/// mapped cleanly by `project_smtp_config_to_email_server`.
+#[tokio::test]
+async fn project_smtp_config_reads_and_decrypts_every_provider_from_postgres() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    execute(
+        &pool,
+        &[format!(
+            "INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{PROJECT}', 1, 'Acme', 'acme')"
+        )],
+    )
+    .await?;
+
+    let svc = service(&pool);
+    let store = PgEmailStore::new(svc.clone());
+    let table = find_table("ProjectSMTPConfig").ok_or("no ProjectSMTPConfig table")?;
+
+    let smtp_pass = made_up_secret("proj-smtp-pass");
+    let sg_key = made_up_secret("proj-sendgrid-key");
+    let mg_key = made_up_secret("proj-mailgun-key");
+    let pm_tok = made_up_secret("proj-postmark-tok");
+    let rs_key = made_up_secret("proj-resend-key");
+    let ses_secret = made_up_secret("proj-ses-secret");
+
+    // 1. Custom SMTP
+    let smtp_created = svc
+        .create(
+            table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Project SMTP",
+                "transportType": "SMTP",
+                "hostname": "smtp.acme.example",
+                "port": 587,
+                "username": "mailer",
+                "password": smtp_pass,
+                "fromEmail": "alerts@acme.example",
+                "fromName": "Acme Alerts",
+                "secure": true,
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let smtp_id = smtp_created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing smtp config id")?;
+
+    // Raw DB column is encrypted (not plaintext).
+    let raw_pw = text(
+        &pool,
+        &format!("SELECT \"password\" FROM \"ProjectSMTPConfig\" WHERE _id = '{smtp_id}'"),
+    )
+    .await?
+    .ok_or("missing stored password")?;
+    assert_ne!(raw_pw, smtp_pass);
+
+    // Decrypted read maps to MailTransportType::Smtp with plaintext password.
+    let smtp_row = store
+        .project_smtp_config(smtp_id)
+        .await?
+        .ok_or("missing smtp row")?;
+    let smtp_server = project_smtp_config_to_email_server(&smtp_row)?;
+    assert_eq!(smtp_server.transport_type, MailTransportType::Smtp);
+    assert_eq!(smtp_server.host.as_deref(), Some("smtp.acme.example"));
+    assert_eq!(smtp_server.port, Some(587));
+    assert_eq!(smtp_server.password.as_deref(), Some(smtp_pass.as_str()));
+    assert_eq!(smtp_server.from_email, "alerts@acme.example");
+
+    // 2. SendGrid
+    let sg_created = svc
+        .create(
+            table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Project SendGrid",
+                "transportType": "SendGrid",
+                "sendgridApiKey": sg_key,
+                "fromEmail": "sg@acme.example",
+                "fromName": "Acme SG",
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let sg_id = sg_created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing sg id")?;
+    let sg_row = store
+        .project_smtp_config(sg_id)
+        .await?
+        .ok_or("missing sg row")?;
+    let sg_server = project_smtp_config_to_email_server(&sg_row)?;
+    assert_eq!(sg_server.transport_type, MailTransportType::SendGrid);
+    assert_eq!(sg_server.api_key.as_deref(), Some(sg_key.as_str()));
+
+    // 3. Mailgun
+    let mg_created = svc
+        .create(
+            table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Project Mailgun",
+                "transportType": "Mailgun",
+                "mailgunApiKey": mg_key,
+                "mailgunDomain": "mg.acme.example",
+                "mailgunRegion": "eu",
+                "fromEmail": "mg@acme.example",
+                "fromName": "Acme MG",
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let mg_id = mg_created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing mg id")?;
+    let mg_row = store
+        .project_smtp_config(mg_id)
+        .await?
+        .ok_or("missing mg row")?;
+    let mg_server = project_smtp_config_to_email_server(&mg_row)?;
+    assert_eq!(mg_server.transport_type, MailTransportType::Mailgun);
+    assert_eq!(mg_server.api_key.as_deref(), Some(mg_key.as_str()));
+    assert_eq!(mg_server.mailgun_domain.as_deref(), Some("mg.acme.example"));
+
+    // 4. Postmark
+    let pm_created = svc
+        .create(
+            table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Project Postmark",
+                "transportType": "Postmark",
+                "postmarkServerToken": pm_tok,
+                "fromEmail": "pm@acme.example",
+                "fromName": "Acme PM",
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let pm_id = pm_created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing pm id")?;
+    let pm_row = store
+        .project_smtp_config(pm_id)
+        .await?
+        .ok_or("missing pm row")?;
+    let pm_server = project_smtp_config_to_email_server(&pm_row)?;
+    assert_eq!(pm_server.transport_type, MailTransportType::Postmark);
+    assert_eq!(pm_server.api_key.as_deref(), Some(pm_tok.as_str()));
+
+    // 5. Resend
+    let rs_created = svc
+        .create(
+            table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Project Resend",
+                "transportType": "Resend",
+                "resendApiKey": rs_key,
+                "fromEmail": "rs@acme.example",
+                "fromName": "Acme RS",
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let rs_id = rs_created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing rs id")?;
+    let rs_row = store
+        .project_smtp_config(rs_id)
+        .await?
+        .ok_or("missing rs row")?;
+    let rs_server = project_smtp_config_to_email_server(&rs_row)?;
+    assert_eq!(rs_server.transport_type, MailTransportType::Resend);
+    assert_eq!(rs_server.api_key.as_deref(), Some(rs_key.as_str()));
+
+    // 6. Amazon SES (access keys)
+    let ses_created = svc
+        .create(
+            table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Project SES",
+                "transportType": "Amazon SES",
+                "amazonSesAccessKeyId": "AKIAEXAMPLE123",
+                "amazonSesSecretAccessKey": ses_secret,
+                "amazonSesRegion": "us-west-2",
+                "fromEmail": "ses@acme.example",
+                "fromName": "Acme SES",
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let ses_id = ses_created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing ses id")?;
+    let ses_row = store
+        .project_smtp_config(ses_id)
+        .await?
+        .ok_or("missing ses row")?;
+    let ses_server = project_smtp_config_to_email_server(&ses_row)?;
+    assert_eq!(ses_server.transport_type, MailTransportType::AmazonSes);
+    assert_eq!(ses_server.aws_region.as_deref(), Some("us-west-2"));
+    assert_eq!(
+        ses_server.aws_access_key_id.as_deref(),
+        Some("AKIAEXAMPLE123")
+    );
+    assert_eq!(
+        ses_server.aws_secret_access_key.as_deref(),
+        Some(ses_secret.as_str())
+    );
+
+    assert_eq!(store.project_smtp_config(NOWHERE).await?, None);
     Ok(())
 }

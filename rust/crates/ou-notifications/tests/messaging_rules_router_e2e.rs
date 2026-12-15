@@ -1049,11 +1049,14 @@ async fn user_and_workspace_notification_rule_engines_all_invariants() -> TestRe
 
     // Disagreement disambiguated by current_type, refused without current_type
     let disagree = json!({
-        "restrictionType": "None",
-        "restictionType": "Daily",
-        "dayRestrictionTimes": {
-            "startTime": "2026-01-05T09:00:00Z",
-            "endTime": "2026-01-05T17:00:00Z"
+        "_type": "RestrictionTimes",
+        "value": {
+            "restrictionType": "None",
+            "restictionType": "Daily",
+            "dayRestrictionTimes": {
+                "startTime": "2026-01-05T09:00:00Z",
+                "endTime": "2026-01-05T17:00:00Z"
+            }
         }
     });
     assert!(RestrictionTimes::from_written_json(&disagree, None).is_err());
@@ -1065,13 +1068,16 @@ async fn user_and_workspace_notification_rule_engines_all_invariants() -> TestRe
 
     // Weekly week-wrapping Friday 18:00 -> Monday 08:00
     let weekly_json = json!({
-        "restrictionType": "Weekly",
-        "weeklyRestrictionTimes": [{
-            "startDay": "Friday",
-            "endDay": "Monday",
-            "startTime": "2026-01-02T18:00:00Z",
-            "endTime": "2026-01-05T08:00:00Z"
-        }]
+        "_type": "RestrictionTimes",
+        "value": {
+            "restrictionType": "Weekly",
+            "weeklyRestrictionTimes": [{
+                "startDay": "Friday",
+                "endDay": "Monday",
+                "startTime": "2026-01-02T18:00:00Z",
+                "endTime": "2026-01-05T08:00:00Z"
+            }]
+        }
     });
     let rt_weekly = RestrictionTimes::from_written_json(&weekly_json, None)?;
     // Saturday noon is inside Fri 18:00 -> Mon 08:00; Wednesday noon is outside.

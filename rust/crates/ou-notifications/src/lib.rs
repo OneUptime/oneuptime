@@ -23,6 +23,7 @@ pub mod slack;
 pub mod smpp_snpp;
 pub mod smtp_egress;
 pub mod teams;
+pub mod tzif;
 pub mod voice_sms;
 pub mod whatsapp_store;
 

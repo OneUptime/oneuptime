@@ -4,10 +4,11 @@
 
 use chrono::{DateTime, Utc};
 use ou_notifications::rules::{
-    validate_membership_and_method_owner, FallbackChannelPolicy, NotificationChannel,
-    OnCallRuleClaimStore, PlannedUserDelivery, RuleError, UserNotificationEventType,
-    UserNotificationMethod, UserNotificationRule, UserNotificationRuleEngine,
-    UserNotificationTickInput, UserRuleEvaluationPolicy, WorkspacePlatform, FALLBACK_CLAIM_KEY,
+    choose_fallback_methods, validate_membership_and_method_owner, FallbackChannelPolicy,
+    NotificationChannel, OnCallRuleClaimStore, PlannedUserDelivery, RuleError,
+    UserNotificationEventType, UserNotificationMethod, UserNotificationRule,
+    UserNotificationRuleEngine, UserNotificationTickInput, UserRuleEvaluationPolicy,
+    WorkspacePlatform, FALLBACK_CLAIM_KEY,
 };
 use std::collections::HashSet;
 
@@ -497,4 +498,84 @@ fn a_fallback_push_is_critical_on_a_device_that_opted_in() -> TestResult {
         assert_eq!(planned[0].is_critical_push, opted_in);
     }
     Ok(())
+}
+
+/// Table-driven Node `UserNotificationRuleService.chooseFallbackChannels` parity tests (#14110).
+#[test]
+fn choose_fallback_methods_table_driven_node_parity_matrix() {
+    let admin_unverified_sms = UserNotificationMethod {
+        is_verified: false,
+        added_by_admin: true,
+        ..method("m-sms-admin", NotificationChannel::Sms)
+    };
+    let self_unverified_sms = UserNotificationMethod {
+        is_verified: false,
+        added_by_admin: false,
+        ..method("m-sms-unverified", NotificationChannel::Sms)
+    };
+    let custom_ch = method("m-custom", NotificationChannel::CustomChannel);
+    let slack_ch = method("m-slack", NotificationChannel::Slack);
+    let teams_ch = method("m-teams", NotificationChannel::MicrosoftTeams);
+    let push_ch = method("m-push", NotificationChannel::Push);
+    let webhook_ch = method("m-webhook", NotificationChannel::Webhook);
+
+    // 1. Push turned off + Slack broken -> Teams + CustomChannel still paged as free, paid SMS untouched.
+    let mut broken = HashSet::new();
+    broken.insert(WorkspacePlatform::Slack);
+    let chosen = choose_fallback_methods(
+        PROJECT,
+        USER,
+        &[
+            push_ch.clone(),
+            slack_ch.clone(),
+            teams_ch.clone(),
+            custom_ch.clone(),
+            admin_unverified_sms.clone(),
+        ],
+        UserRuleEvaluationPolicy::default(),
+        &FallbackChannelPolicy {
+            push_notifications_turned_off: true,
+            not_working_workspaces: broken,
+            ..FallbackChannelPolicy::default()
+        },
+    );
+    let ids: Vec<&str> = chosen.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["m-teams", "m-custom"]);
+
+    // 2. No free channels + admin-added unverified SMS allowed by policy -> pages admin-added SMS.
+    let chosen_admin_sms = choose_fallback_methods(
+        PROJECT,
+        USER,
+        &[
+            self_unverified_sms.clone(),
+            admin_unverified_sms.clone(),
+            webhook_ch.clone(),
+        ],
+        UserRuleEvaluationPolicy {
+            allow_unverified_admin_added_phone: true,
+        },
+        &FallbackChannelPolicy::default(),
+    );
+    assert_eq!(
+        chosen_admin_sms
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m-sms-admin"]
+    );
+
+    // 3. Same methods when allow_unverified_admin_added_phone = false -> skips unverified SMS, falls back to Webhook.
+    let chosen_wh = choose_fallback_methods(
+        PROJECT,
+        USER,
+        &[self_unverified_sms, admin_unverified_sms, webhook_ch],
+        UserRuleEvaluationPolicy {
+            allow_unverified_admin_added_phone: false,
+        },
+        &FallbackChannelPolicy::default(),
+    );
+    assert_eq!(
+        chosen_wh.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["m-webhook"]
+    );
 }
