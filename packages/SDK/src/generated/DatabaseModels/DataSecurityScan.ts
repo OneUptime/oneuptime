@@ -159,10 +159,10 @@ export const DataSecurityScanDescriptor: DatabaseModelDescriptor<
     warnings: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    cloudConnection: { type: "many-to-one", target: "CloudConnection", joinColumn: "cloudConnectionId", nullable: true, onDelete: "SET NULL" },
-    dataStore: { type: "many-to-one", target: "DataStore", joinColumn: "dataStoreId", nullable: true, onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    probe: { type: "many-to-one", target: "Probe", joinColumn: "probeId", nullable: true, onDelete: "SET NULL" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    cloudConnection: { type: "many-to-one", target: "CloudConnection", joinColumn: "cloudConnectionId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    dataStore: { type: "many-to-one", target: "DataStore", joinColumn: "dataStoreId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    probe: { type: "many-to-one", target: "Probe", joinColumn: "probeId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

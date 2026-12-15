@@ -114,8 +114,8 @@ export const AIConversationMessageDescriptor: DatabaseModelDescriptor<
     widgets: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
   },
   relations: {
-    conversation: { type: "many-to-one", target: "AIConversation", joinColumn: "conversationId", onDelete: "CASCADE" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
-    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL" },
+    conversation: { type: "many-to-one", target: "AIConversation", joinColumn: "conversationId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
   },
 };

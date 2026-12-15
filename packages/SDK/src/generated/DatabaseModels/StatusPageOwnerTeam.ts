@@ -115,10 +115,10 @@ export const StatusPageOwnerTeamDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
-    statusPage: { type: "many-to-one", target: "StatusPage", joinColumn: "statusPageId", nullable: true, onDelete: "CASCADE" },
-    team: { type: "many-to-one", target: "Team", joinColumn: "teamId", nullable: true, onDelete: "CASCADE" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    statusPage: { type: "many-to-one", target: "StatusPage", joinColumn: "statusPageId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    team: { type: "many-to-one", target: "Team", joinColumn: "teamId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

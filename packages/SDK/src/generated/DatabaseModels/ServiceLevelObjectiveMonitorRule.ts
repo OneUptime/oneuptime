@@ -134,10 +134,10 @@ export const ServiceLevelObjectiveMonitorRuleDescriptor: DatabaseModelDescriptor
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    monitorLabels: { type: "many-to-many", target: "Label", joinTable: "ServiceLevelObjectiveMonitorRuleMonitorLabel", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    serviceLevelObjective: { type: "many-to-one", target: "ServiceLevelObjective", joinColumn: "serviceLevelObjectiveId", onDelete: "CASCADE" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    monitorLabels: { type: "many-to-many", target: "Label", joinTable: "ServiceLevelObjectiveMonitorRuleMonitorLabel", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    serviceLevelObjective: { type: "many-to-one", target: "ServiceLevelObjective", joinColumn: "serviceLevelObjectiveId", onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

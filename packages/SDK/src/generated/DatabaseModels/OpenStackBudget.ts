@@ -142,11 +142,11 @@ export const OpenStackBudgetDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    alertSeverity: { type: "many-to-one", target: "AlertSeverity", joinColumn: "alertSeverityId", nullable: true, onDelete: "SET NULL" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    onCallDutyPolicies: { type: "many-to-many", target: "OnCallDutyPolicy", joinTable: "OpenStackBudgetOnCallDutyPolicy", nullable: true },
-    openStackCloud: { type: "many-to-one", target: "OpenStackCloud", joinColumn: "openStackCloudId", nullable: true, onDelete: "CASCADE" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    alertSeverity: { type: "many-to-one", target: "AlertSeverity", joinColumn: "alertSeverityId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    onCallDutyPolicies: { type: "many-to-many", target: "OnCallDutyPolicy", joinTable: "OpenStackBudgetOnCallDutyPolicy", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    openStackCloud: { type: "many-to-one", target: "OpenStackCloud", joinColumn: "openStackCloudId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

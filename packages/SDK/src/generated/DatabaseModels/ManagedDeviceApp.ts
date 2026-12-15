@@ -128,9 +128,9 @@ export const ManagedDeviceAppDescriptor: DatabaseModelDescriptor<
     versionName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
   },
   relations: {
-    connection: { type: "many-to-one", target: "DeviceManagementConnection", joinColumn: "connectionId", nullable: true, onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    managedDevice: { type: "many-to-one", target: "ManagedDevice", joinColumn: "managedDeviceId", nullable: true, onDelete: "CASCADE" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    connection: { type: "many-to-one", target: "DeviceManagementConnection", joinColumn: "connectionId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    managedDevice: { type: "many-to-one", target: "ManagedDevice", joinColumn: "managedDeviceId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

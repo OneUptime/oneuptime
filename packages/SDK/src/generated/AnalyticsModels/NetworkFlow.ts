@@ -6,7 +6,8 @@ import type { AnalyticsModelDescriptor, PermissionList } from "../../runtime/Des
  * Network Flow: a record of the ClickHouse table `NetworkFlowV1`, with the API at `/api/network-flow`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface NetworkFlow {
   _id?: string;
@@ -85,28 +86,28 @@ export const NetworkFlowDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    dstIp: { type: "Text", tsType: "string", required: true },
-    dstName: { type: "Text", tsType: "string", required: true },
-    dstPort: { type: "Number", tsType: "number", required: true },
-    exporterIp: { type: "Text", tsType: "string", required: true },
-    flowCount: { type: "Number", tsType: "number", required: true },
-    flowEndAt: { type: "DateTime64", tsType: "Date", required: true },
-    flowFormat: { type: "Text", tsType: "string", required: true },
-    flowStartAt: { type: "DateTime64", tsType: "Date", required: true },
-    ingestedAt: { type: "DateTime64", tsType: "Date", required: true },
-    inputInterfaceIndex: { type: "Number", tsType: "number", required: true },
-    networkDeviceId: { type: "Object ID", tsType: "string", required: true },
-    octets: { type: "UInt64", tsType: "number", required: true },
-    outputInterfaceIndex: { type: "Number", tsType: "number", required: true },
-    packets: { type: "UInt64", tsType: "number", required: true },
-    probeId: { type: "Object ID", tsType: "string", nullable: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    protocol: { type: "Number", tsType: "number", required: true },
-    samplingRate: { type: "Number", tsType: "number", required: true },
-    srcIp: { type: "Text", tsType: "string", required: true },
-    srcName: { type: "Text", tsType: "string", required: true },
-    srcPort: { type: "Number", tsType: "number", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    dstIp: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    dstName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    dstPort: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    exporterIp: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    flowCount: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    flowEndAt: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    flowFormat: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    flowStartAt: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ingestedAt: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    inputInterfaceIndex: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    networkDeviceId: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    octets: { type: "UInt64", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    outputInterfaceIndex: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    packets: { type: "UInt64", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    probeId: { type: "Object ID", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    protocol: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    samplingRate: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    srcIp: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    srcName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    srcPort: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

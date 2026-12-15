@@ -105,8 +105,8 @@ export const AIRunEventDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    aiRun: { type: "many-to-one", target: "AIRun", joinColumn: "aiRunId", onDelete: "CASCADE" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
-    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL" },
+    aiRun: { type: "many-to-one", target: "AIRun", joinColumn: "aiRunId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
   },
 };

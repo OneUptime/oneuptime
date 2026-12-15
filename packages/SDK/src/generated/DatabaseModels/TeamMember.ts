@@ -98,8 +98,8 @@ export const TeamMemberDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    team: { type: "many-to-one", target: "Team", joinColumn: "teamId", nullable: true, onDelete: "CASCADE" },
-    user: { type: "many-to-one", target: "User", joinColumn: "userId", onDelete: "CASCADE" },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    team: { type: "many-to-one", target: "Team", joinColumn: "teamId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    user: { type: "many-to-one", target: "User", joinColumn: "userId", onDelete: "CASCADE", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadProjectTeam", "ProjectMember", "Viewer", "ProjectUser", "SettingsAdmin", "SettingsMember", "SettingsViewer"] } },
   },
 };

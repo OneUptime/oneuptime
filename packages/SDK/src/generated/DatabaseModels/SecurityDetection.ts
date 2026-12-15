@@ -168,11 +168,11 @@ export const SecurityDetectionDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    detectionRule: { type: "many-to-one", target: "DetectionRule", joinColumn: "detectionRuleId", nullable: true, onDelete: "SET NULL" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    securityCase: { type: "many-to-one", target: "SecurityCase", joinColumn: "securityCaseId", nullable: true, onDelete: "CASCADE" },
-    securityEventConnection: { type: "many-to-one", target: "SecurityEventConnection", joinColumn: "securityEventConnectionId", nullable: true, onDelete: "SET NULL" },
-    threatIntelFeed: { type: "many-to-one", target: "ThreatIntelFeed", joinColumn: "threatIntelFeedId", nullable: true, onDelete: "SET NULL" },
+    detectionRule: { type: "many-to-one", target: "DetectionRule", joinColumn: "detectionRuleId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    securityCase: { type: "many-to-one", target: "SecurityCase", joinColumn: "securityCaseId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    securityEventConnection: { type: "many-to-one", target: "SecurityEventConnection", joinColumn: "securityEventConnectionId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    threatIntelFeed: { type: "many-to-one", target: "ThreatIntelFeed", joinColumn: "threatIntelFeedId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
   },
 };

@@ -52,7 +52,6 @@ export interface UserOnCallLog {
   userId?: string;
   userNotificationEventType?: string;
   version?: number | null;
-  acknowledgedByUser?: User | null;
   createdByUser?: User | null;
   lastModifiedByUser?: User | null;
   onCallDutyPolicy?: OnCallDutyPolicy | null;
@@ -105,7 +104,6 @@ export type UserOnCallLogColumn =
 
 /** The names of UserOnCallLog's relations. */
 export type UserOnCallLogRelation =
-  | "acknowledgedByUser"
   | "createdByUser"
   | "lastModifiedByUser"
   | "onCallDutyPolicy"
@@ -187,21 +185,20 @@ export const UserOnCallLogDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    acknowledgedByUser: { type: "many-to-one", target: "User", joinColumn: "acknowledgedByUserId", nullable: true },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    onCallDutyPolicy: { type: "many-to-one", target: "OnCallDutyPolicy", joinColumn: "onCallDutyPolicyId", nullable: true, onDelete: "CASCADE" },
-    onCallDutyPolicyEscalationRule: { type: "many-to-one", target: "OnCallDutyPolicyEscalationRule", joinColumn: "onCallDutyPolicyEscalationRuleId", nullable: true, onDelete: "SET NULL" },
-    onCallDutyPolicyExecutionLog: { type: "many-to-one", target: "OnCallDutyPolicyExecutionLog", joinColumn: "onCallDutyPolicyExecutionLogId", nullable: true, onDelete: "CASCADE" },
-    onCallDutyPolicyExecutionLogTimeline: { type: "many-to-one", target: "OnCallDutyPolicyExecutionLogTimeline", joinColumn: "onCallDutyPolicyExecutionLogTimelineId", nullable: true, onDelete: "CASCADE" },
-    onCallDutySchedule: { type: "many-to-one", target: "OnCallDutyPolicySchedule", joinColumn: "onCallDutyScheduleId", nullable: true, onDelete: "SET NULL" },
-    overridedByUser: { type: "many-to-one", target: "User", joinColumn: "overridedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    triggeredByAlert: { type: "many-to-one", target: "Alert", joinColumn: "triggeredByAlertId", nullable: true, onDelete: "CASCADE" },
-    triggeredByAlertEpisode: { type: "many-to-one", target: "AlertEpisode", joinColumn: "triggeredByAlertEpisodeId", nullable: true, onDelete: "CASCADE" },
-    triggeredByIncident: { type: "many-to-one", target: "Incident", joinColumn: "triggeredByIncidentId", nullable: true, onDelete: "CASCADE" },
-    triggeredByIncidentEpisode: { type: "many-to-one", target: "IncidentEpisode", joinColumn: "triggeredByIncidentEpisodeId", nullable: true, onDelete: "CASCADE" },
-    user: { type: "many-to-one", target: "User", joinColumn: "userId", onDelete: "CASCADE" },
-    userBelongsToTeam: { type: "many-to-one", target: "Team", joinColumn: "userBelongsToTeamId", nullable: true, onDelete: "SET NULL" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    onCallDutyPolicy: { type: "many-to-one", target: "OnCallDutyPolicy", joinColumn: "onCallDutyPolicyId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    onCallDutyPolicyEscalationRule: { type: "many-to-one", target: "OnCallDutyPolicyEscalationRule", joinColumn: "onCallDutyPolicyEscalationRuleId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    onCallDutyPolicyExecutionLog: { type: "many-to-one", target: "OnCallDutyPolicyExecutionLog", joinColumn: "onCallDutyPolicyExecutionLogId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    onCallDutyPolicyExecutionLogTimeline: { type: "many-to-one", target: "OnCallDutyPolicyExecutionLogTimeline", joinColumn: "onCallDutyPolicyExecutionLogTimelineId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    onCallDutySchedule: { type: "many-to-one", target: "OnCallDutyPolicySchedule", joinColumn: "onCallDutyScheduleId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    overridedByUser: { type: "many-to-one", target: "User", joinColumn: "overridedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    triggeredByAlert: { type: "many-to-one", target: "Alert", joinColumn: "triggeredByAlertId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    triggeredByAlertEpisode: { type: "many-to-one", target: "AlertEpisode", joinColumn: "triggeredByAlertEpisodeId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    triggeredByIncident: { type: "many-to-one", target: "Incident", joinColumn: "triggeredByIncidentId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    triggeredByIncidentEpisode: { type: "many-to-one", target: "IncidentEpisode", joinColumn: "triggeredByIncidentEpisodeId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    user: { type: "many-to-one", target: "User", joinColumn: "userId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    userBelongsToTeam: { type: "many-to-one", target: "Team", joinColumn: "userBelongsToTeamId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
   },
 };

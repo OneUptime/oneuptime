@@ -158,11 +158,11 @@ export const IncidentPublicNoteDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    attachments: { type: "many-to-many", target: "File", joinTable: "IncidentPublicNoteFile", nullable: true },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    incident: { type: "many-to-one", target: "Incident", joinColumn: "incidentId", nullable: true, onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    postedWithIncidentState: { type: "many-to-one", target: "IncidentState", joinColumn: "postedWithIncidentStateId", nullable: true, onDelete: "SET NULL" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    attachments: { type: "many-to-many", target: "File", joinTable: "IncidentPublicNoteFile", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    incident: { type: "many-to-one", target: "Incident", joinColumn: "incidentId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    postedWithIncidentState: { type: "many-to-one", target: "IncidentState", joinColumn: "postedWithIncidentStateId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

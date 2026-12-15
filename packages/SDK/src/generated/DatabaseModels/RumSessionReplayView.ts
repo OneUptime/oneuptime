@@ -139,10 +139,10 @@ export const RumSessionReplayViewDescriptor: DatabaseModelDescriptor<
     viewedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    linkedIncident: { type: "many-to-one", target: "Incident", joinColumn: "linkedIncidentId", nullable: true, onDelete: "SET NULL" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    rumApplication: { type: "many-to-one", target: "RumApplication", joinColumn: "rumApplicationId", nullable: true, onDelete: "CASCADE" },
-    viewedByUser: { type: "many-to-one", target: "User", joinColumn: "viewedByUserId", nullable: true },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    linkedIncident: { type: "many-to-one", target: "Incident", joinColumn: "linkedIncidentId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    rumApplication: { type: "many-to-one", target: "RumApplication", joinColumn: "rumApplicationId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    viewedByUser: { type: "many-to-one", target: "User", joinColumn: "viewedByUserId", nullable: true, access: { read: TABLE_READ } },
   },
 };

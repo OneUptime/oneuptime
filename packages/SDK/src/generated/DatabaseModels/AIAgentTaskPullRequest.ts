@@ -197,10 +197,10 @@ export const AIAgentTaskPullRequestDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    aiAgent: { type: "many-to-one", target: "AIAgent", joinColumn: "aiAgentId", nullable: true, onDelete: "CASCADE" },
-    codeRepository: { type: "many-to-one", target: "CodeRepository", joinColumn: "codeRepositoryId", nullable: true, onDelete: "SET NULL" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
+    aiAgent: { type: "many-to-one", target: "AIAgent", joinColumn: "aiAgentId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    codeRepository: { type: "many-to-one", target: "CodeRepository", joinColumn: "codeRepositoryId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

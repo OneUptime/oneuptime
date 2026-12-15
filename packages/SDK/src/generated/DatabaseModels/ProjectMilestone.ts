@@ -104,7 +104,7 @@ export const ProjectMilestoneDescriptor: DatabaseModelDescriptor<
     wasBackfilled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

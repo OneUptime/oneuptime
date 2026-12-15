@@ -202,10 +202,10 @@ export const StorageArrayDescriptor: DatabaseModelDescriptor<
     warningAlertCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
   },
   relations: {
-    archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    labels: { type: "many-to-many", target: "Label", joinTable: "StorageArrayLabel", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true, access: { read: TABLE_READ } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    labels: { type: "many-to-many", target: "Label", joinTable: "StorageArrayLabel", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

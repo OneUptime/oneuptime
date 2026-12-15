@@ -120,11 +120,11 @@ export const NetworkSiteLinkDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    fromSite: { type: "many-to-one", target: "NetworkSite", joinColumn: "fromSiteId", nullable: true, onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    monitor: { type: "many-to-one", target: "Monitor", joinColumn: "monitorId", nullable: true, onDelete: "SET NULL" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    toSite: { type: "many-to-one", target: "NetworkSite", joinColumn: "toSiteId", nullable: true, onDelete: "CASCADE" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    fromSite: { type: "many-to-one", target: "NetworkSite", joinColumn: "fromSiteId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    monitor: { type: "many-to-one", target: "Monitor", joinColumn: "monitorId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    toSite: { type: "many-to-one", target: "NetworkSite", joinColumn: "toSiteId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };

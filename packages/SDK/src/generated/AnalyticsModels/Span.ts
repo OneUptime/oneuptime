@@ -7,7 +7,8 @@ import type { JSONArray, JSONObject } from "../../runtime/Json";
  * Span: a record of the ClickHouse table `SpanItemV3`, with the API at `/api/span`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface Span {
   _id?: string;
@@ -52,7 +53,6 @@ export interface Span {
   primaryEntityId?: string;
   primaryEntityType?: string | null;
   projectId?: string;
-  retentionDate?: Date;
   serviceEntityKey?: string;
   sessionId?: string;
   spanId?: string;
@@ -108,7 +108,6 @@ export type SpanColumn =
   | "primaryEntityId"
   | "primaryEntityType"
   | "projectId"
-  | "retentionDate"
   | "serviceEntityKey"
   | "sessionId"
   | "spanId"
@@ -144,57 +143,56 @@ export const SpanDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: true,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)" },
-    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    containerEntityKey: { type: "Text", tsType: "string", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    durationUnixNano: { type: "Long Number", tsType: "number", required: true },
-    endTime: { type: "DateTime64", tsType: "Date", required: true },
-    endTimeUnixNano: { type: "UInt64", tsType: "number", required: true },
-    entityKeys: { type: "Array of Text", tsType: "Array<string>", required: true },
-    events: { type: "JSON Array", tsType: "JSONArray", required: true },
-    hasException: { type: "Boolean", tsType: "boolean", required: true },
-    hostEntityKey: { type: "Text", tsType: "string", required: true },
-    isEntrySpan: { type: "Boolean", tsType: "boolean", required: true, defaultExpression: "isRootSpan OR (ifNull(kind, '') IN ('SPAN_KIND_SERVER', 'SPAN_KIND_CONSUMER'))" },
-    isLlmSpan: { type: "Boolean", tsType: "boolean", required: true },
-    isRootSpan: { type: "Boolean", tsType: "boolean", required: true },
-    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sNodeEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sPodEntityKey: { type: "Text", tsType: "string", required: true },
-    kind: { type: "Text", tsType: "string", nullable: true },
-    links: { type: "JSON", tsType: "JSONObject", required: true },
-    llmAgentName: { type: "Text", tsType: "string", nullable: true },
-    llmCallKind: { type: "Text", tsType: "string", required: true },
-    llmConversationId: { type: "Text", tsType: "string", required: true },
-    llmCost: { type: "Decimal", tsType: "number", required: true },
-    llmInputTokens: { type: "Number", tsType: "number", required: true },
-    llmIssues: { type: "Array of Text", tsType: "Array<string>", required: true },
-    llmOperation: { type: "Text", tsType: "string", nullable: true },
-    llmOutputTokens: { type: "Number", tsType: "number", required: true },
-    llmRequestModel: { type: "Text", tsType: "string", nullable: true },
-    llmResponseModel: { type: "Text", tsType: "string", nullable: true },
-    llmSystem: { type: "Text", tsType: "string", nullable: true },
-    llmTeam: { type: "Text", tsType: "string", nullable: true },
-    llmToolName: { type: "Text", tsType: "string", nullable: true },
-    llmTotalTokens: { type: "Number", tsType: "number", required: true },
-    llmUserEmail: { type: "Text", tsType: "string", nullable: true },
-    llmUserId: { type: "Text", tsType: "string", nullable: true },
-    llmUserMessagePreview: { type: "Text", tsType: "string", required: true },
-    name: { type: "Text", tsType: "string", nullable: true },
-    parentSpanId: { type: "Text", tsType: "string", nullable: true },
-    primaryEntityId: { type: "Object ID", tsType: "string", required: true },
-    primaryEntityType: { type: "Text", tsType: "string", nullable: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    serviceEntityKey: { type: "Text", tsType: "string", required: true },
-    sessionId: { type: "Text", tsType: "string", required: true },
-    spanId: { type: "Text", tsType: "string", required: true },
-    startTime: { type: "DateTime64", tsType: "Date", required: true },
-    startTimeUnixNano: { type: "UInt64", tsType: "number", required: true },
-    statusCode: { type: "Number", tsType: "number", nullable: true },
-    statusMessage: { type: "Text", tsType: "string", nullable: true },
-    traceId: { type: "Text", tsType: "string", required: true },
-    traceState: { type: "Text", tsType: "string", nullable: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    containerEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    durationUnixNano: { type: "Long Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    endTime: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    endTimeUnixNano: { type: "UInt64", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    entityKeys: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    events: { type: "JSON Array", tsType: "JSONArray", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    hasException: { type: "Boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    hostEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    isEntrySpan: { type: "Boolean", tsType: "boolean", required: true, defaultExpression: "isRootSpan OR (ifNull(kind, '') IN ('SPAN_KIND_SERVER', 'SPAN_KIND_CONSUMER'))", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    isLlmSpan: { type: "Boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    isRootSpan: { type: "Boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sNodeEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sPodEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    kind: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    links: { type: "JSON", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmAgentName: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmCallKind: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmConversationId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmInputTokens: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmIssues: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmOperation: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmOutputTokens: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmRequestModel: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmResponseModel: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmSystem: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmTeam: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmToolName: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmTotalTokens: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmUserEmail: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmUserId: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    llmUserMessagePreview: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    name: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    parentSpanId: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityId: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityType: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    serviceEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    sessionId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    spanId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    startTime: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    startTimeUnixNano: { type: "UInt64", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    statusCode: { type: "Number", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    statusMessage: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    traceId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    traceState: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

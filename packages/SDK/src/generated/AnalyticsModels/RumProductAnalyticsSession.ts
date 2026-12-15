@@ -6,7 +6,8 @@ import type { AnalyticsModelDescriptor, PermissionList } from "../../runtime/Des
  * Product Analytics Session: a record of the ClickHouse table `RumProductAnalyticsSessionV1`, with no API of its own.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface RumProductAnalyticsSession {
   appVersion?: string;
@@ -79,25 +80,25 @@ export const RumProductAnalyticsSessionDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    appVersion: { type: "Text", tsType: "string", required: true },
-    browserName: { type: "Text", tsType: "string", required: true },
-    countryCode: { type: "Text", tsType: "string", required: true },
-    deviceType: { type: "Text", tsType: "string", required: true },
-    durationMs: { type: "Big Number", tsType: "number", required: true },
-    endTime: { type: "DateTime64", tsType: "Date", required: true },
-    entryPage: { type: "Text", tsType: "string", required: true },
-    errorCount: { type: "Number", tsType: "number", required: true },
-    frustrationCount: { type: "Number", tsType: "number", required: true },
-    identifiedUserKey: { type: "Text", tsType: "string", required: true },
-    isFinalized: { type: "Boolean", tsType: "boolean", required: true },
-    osName: { type: "Text", tsType: "string", required: true },
-    pageCount: { type: "Number", tsType: "number", required: true },
-    pages: { type: "Array of Text", tsType: "Array<string>", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    replayRetentionDate: { type: "Date", tsType: "Date", required: true },
-    rumApplicationId: { type: "Object ID", tsType: "string", required: true },
-    sessionId: { type: "Text", tsType: "string", required: true },
-    startTime: { type: "DateTime64", tsType: "Date", required: true },
-    visitorId: { type: "Text", tsType: "string", required: true },
+    appVersion: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    browserName: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    countryCode: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    deviceType: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    durationMs: { type: "Big Number", tsType: "number", required: true, access: { read: TABLE_READ } },
+    endTime: { type: "DateTime64", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    entryPage: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    errorCount: { type: "Number", tsType: "number", required: true, access: { read: TABLE_READ } },
+    frustrationCount: { type: "Number", tsType: "number", required: true, access: { read: TABLE_READ } },
+    identifiedUserKey: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    isFinalized: { type: "Boolean", tsType: "boolean", required: true, access: { read: TABLE_READ } },
+    osName: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    pageCount: { type: "Number", tsType: "number", required: true, access: { read: TABLE_READ } },
+    pages: { type: "Array of Text", tsType: "Array<string>", required: true, access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { read: TABLE_READ } },
+    replayRetentionDate: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    rumApplicationId: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    sessionId: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    startTime: { type: "DateTime64", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    visitorId: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
   },
 };

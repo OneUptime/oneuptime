@@ -695,11 +695,11 @@ export const ProjectDescriptor: DatabaseModelDescriptor<
     workflowRunsInLast30Days: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "BillingAdmin", "BillingMember", "BillingViewer", "SecurityAdmin"] } },
   },
   relations: {
-    alertInvestigationMinimumSeverity: { type: "many-to-one", target: "AlertSeverity", joinColumn: "alertInvestigationMinimumSeverityId", nullable: true, onDelete: "SET NULL" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    incidentInvestigationMinimumSeverity: { type: "many-to-one", target: "IncidentSeverity", joinColumn: "incidentInvestigationMinimumSeverityId", nullable: true, onDelete: "SET NULL" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    reseller: { type: "many-to-one", target: "Reseller", joinColumn: "resellerId", nullable: true, onDelete: "CASCADE" },
-    resellerPlan: { type: "many-to-one", target: "Reseller Plan", joinColumn: "resellerPlanId", nullable: true, onDelete: "CASCADE" },
+    alertInvestigationMinimumSeverity: { type: "many-to-one", target: "AlertSeverity", joinColumn: "alertInvestigationMinimumSeverityId", nullable: true, onDelete: "SET NULL", access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"] } },
+    incidentInvestigationMinimumSeverity: { type: "many-to-one", target: "IncidentSeverity", joinColumn: "incidentInvestigationMinimumSeverityId", nullable: true, onDelete: "SET NULL", access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"], update: ["ProjectOwner", "ProjectAdmin"] } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser"] } },
+    reseller: { type: "many-to-one", target: "Reseller", joinColumn: "resellerId", nullable: true, onDelete: "CASCADE", access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "BillingAdmin", "BillingMember", "BillingViewer"] } },
+    resellerPlan: { type: "many-to-one", target: "Reseller Plan", joinColumn: "resellerPlanId", nullable: true, onDelete: "CASCADE", access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProject", "ProjectApiKey", "ProjectUser", "BillingAdmin", "BillingMember", "BillingViewer"] } },
   },
 };

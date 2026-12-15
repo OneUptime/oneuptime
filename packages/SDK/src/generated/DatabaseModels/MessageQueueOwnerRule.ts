@@ -136,11 +136,11 @@ export const MessageQueueOwnerRuleDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    messageQueueLabels: { type: "many-to-many", target: "Label", joinTable: "MessageQueueOwnerRuleMessageQueueLabel", nullable: true },
-    ownerTeams: { type: "many-to-many", target: "Team", joinTable: "MessageQueueOwnerRuleOwnerTeam", nullable: true },
-    ownerUsers: { type: "many-to-many", target: "User", joinTable: "MessageQueueOwnerRuleOwnerUser", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    messageQueueLabels: { type: "many-to-many", target: "Label", joinTable: "MessageQueueOwnerRuleMessageQueueLabel", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    ownerTeams: { type: "many-to-many", target: "Team", joinTable: "MessageQueueOwnerRuleOwnerTeam", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    ownerUsers: { type: "many-to-many", target: "User", joinTable: "MessageQueueOwnerRuleOwnerUser", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

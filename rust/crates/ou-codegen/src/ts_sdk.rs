@@ -397,6 +397,8 @@ pub struct DatabaseColumnSpec {
     /// Who may read it through a relation to the model (`canReadOnRelationQuery` and
     /// `relationReaders`), or `None` when no relation read returns it.
     pub read_on_relation: Option<RelationReaders>,
+    /// Whether the model explicitly declared `@ColumnAccessControl` on this column.
+    pub has_declared_access_control: bool,
     /// Permissions that may set it on create, as the server enforces them.
     pub create: Vec<String>,
     /// Permissions that may read it, as the server enforces them.
@@ -475,6 +477,21 @@ pub struct RelationSpec {
     pub nullable: bool,
     /// What deleting the target does (`CASCADE`, `SET NULL`, ...).
     pub on_delete: Option<String>,
+    /// Whether the model explicitly declared `@ColumnAccessControl` on this relation.
+    pub has_declared_access_control: bool,
+    /// Permissions that may set it on create, as the server enforces them.
+    pub create: Vec<String>,
+    /// Permissions that may read it, as the server enforces them.
+    pub read: Vec<String>,
+    /// Permissions that may change it, as the server enforces them.
+    pub update: Vec<String>,
+}
+
+impl RelationSpec {
+    /// Whether some permission may set, read or change the relation.
+    pub fn has_access(&self) -> bool {
+        !(self.create.is_empty() && self.read.is_empty() && self.update.is_empty())
+    }
 }
 
 /// One Postgres model.
@@ -567,9 +584,10 @@ impl DatabaseModelSpec {
                         col.can_read_on_relation_query,
                         col.relation_readers,
                     ),
-                    create: owned_list(col.create_permissions()),
-                    read: owned_list(col.read_permissions()),
-                    update: owned_list(col.update_permissions()),
+                    has_declared_access_control: col.has_declared_access_control(),
+                    create: owned_list(col.declared_create_permissions().unwrap_or(&[])),
+                    read: owned_list(col.declared_read_permissions().unwrap_or(&[])),
+                    update: owned_list(col.declared_update_permissions().unwrap_or(&[])),
                 })
                 .collect(),
             relations: table
@@ -583,6 +601,10 @@ impl DatabaseModelSpec {
                     join_table: rel.join_table.map(str::to_string),
                     nullable: rel.nullable,
                     on_delete: rel.on_delete.map(str::to_string),
+                    has_declared_access_control: rel.has_declared_access_control(),
+                    create: owned_list(rel.declared_create_permissions().unwrap_or(&[])),
+                    read: owned_list(rel.declared_read_permissions().unwrap_or(&[])),
+                    update: owned_list(rel.declared_update_permissions().unwrap_or(&[])),
                 })
                 .collect(),
         };
@@ -616,10 +638,38 @@ impl DatabaseModelSpec {
                 column.read_on_relation = None;
             }
         }
+        let merged_relations: Vec<[Vec<String>; 3]> = self
+            .relations
+            .iter()
+            .map(|relation| self.merged_relation_access(relation))
+            .collect();
+        for (relation, [create, read, update]) in
+            self.relations.iter_mut().zip(merged_relations)
+        {
+            relation.create = create;
+            relation.read = read;
+            relation.update = update;
+        }
     }
 
     fn has_column(&self, name: &str) -> bool {
         self.columns.iter().any(|c| c.name == name)
+    }
+
+    /// `DatabaseBaseModel`'s `getRecordActorReaders`: whoever may read `createdByUserId` (when
+    /// declared on the model), otherwise the table's readers, never `Public`.
+    fn record_actor_readers(&self) -> Vec<String> {
+        let readers = self
+            .columns
+            .iter()
+            .find(|c| c.name == CREATED_BY_USER_ID_COLUMN)
+            .and_then(|c| (c.has_declared_access_control || c.has_access()).then_some(&c.read))
+            .unwrap_or(&self.access.read);
+        readers
+            .iter()
+            .filter(|p| *p != PUBLIC_PERMISSION)
+            .cloned()
+            .collect()
     }
 
     /// Who reads when a record was created, changed and deleted, and its version: the table's
@@ -672,20 +722,12 @@ impl DatabaseModelSpec {
             return read_only(self.record_readers());
         }
         if RECORD_ACTOR_COLUMNS.contains(&name) {
-            let readers = self
-                .columns
-                .iter()
-                .find(|c| c.name == CREATED_BY_USER_ID_COLUMN)
-                .map_or(&table.read, |c| &c.read);
-            return read_only(
-                readers
-                    .iter()
-                    .filter(|p| *p != PUBLIC_PERMISSION)
-                    .cloned()
-                    .collect(),
-            );
+            return read_only(self.record_actor_readers());
         }
-        if self.has_column(RULE_CRITERIA_COLUMN) && self.has_column(RULE_EMPTIED_LIMITS_COLUMN) {
+        if !column.has_declared_access_control
+            && self.has_column(RULE_CRITERIA_COLUMN)
+            && self.has_column(RULE_EMPTIED_LIMITS_COLUMN)
+        {
             if name == RULE_CRITERIA_COLUMN {
                 return table_lists();
             }
@@ -693,7 +735,8 @@ impl DatabaseModelSpec {
                 return read_only(table.read.clone());
             }
         }
-        if ON_CALL_RULE_COLUMNS.contains(&name)
+        if !column.has_declared_access_control
+            && ON_CALL_RULE_COLUMNS.contains(&name)
             && ON_CALL_RULE_COLUMNS.iter().all(|c| self.has_column(c))
         {
             return table_lists();
@@ -702,6 +745,30 @@ impl DatabaseModelSpec {
             column.create.clone(),
             column.read.clone(),
             column.update.clone(),
+        ]
+    }
+
+    /// Who may set, read and change `relation`, matching `effective_relation_permissions` in
+    /// `ou-db-pg::rbac` and Node's merged `getColumnAccessControlForAllColumns`.
+    fn merged_relation_access(&self, relation: &RelationSpec) -> [Vec<String>; 3] {
+        let table = &self.access;
+        if relation.property_name == LAST_MODIFIED_BY_USER_RELATION {
+            return [Vec::new(), self.record_actor_readers(), Vec::new()];
+        }
+        if !relation.has_declared_access_control
+            && relation.property_name == ON_CALL_RULE_RELATION
+            && ON_CALL_RULE_COLUMNS.iter().all(|c| self.has_column(c))
+        {
+            return [
+                table.create.clone(),
+                table.read.clone(),
+                table.update.clone(),
+            ];
+        }
+        [
+            relation.create.clone(),
+            relation.read.clone(),
+            relation.update.clone(),
         ]
     }
 }
@@ -762,6 +829,18 @@ const ON_CALL_RULE_COLUMNS: [&str; 6] = [
     "pageAs",
 ];
 
+/// Relation property merged with `record_actor_readers` on `DatabaseBaseModel`.
+const LAST_MODIFIED_BY_USER_RELATION: &str = "lastModifiedByUser";
+
+/// Relation property merged with the concrete model's table ACL by `OnCallRuleBaseModel`.
+const ON_CALL_RULE_RELATION: &str = "workingHoursHolidayCalendar";
+
+/// ClickHouse base columns skipped by per-column access control checks in Node's
+/// `AnalyticsDatabase/ModelPermission.getExcludedColumnNames`, so they inherit the table's lists
+/// when no column `accessControl` is declared.
+const ANALYTICS_BASE_ACCESS_COLUMNS: [&str; 5] =
+    ["_id", "createdAt", "deletedAt", "updatedAt", "version"];
+
 fn owned_list(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
@@ -783,6 +862,21 @@ pub struct AnalyticsColumnSpec {
     pub is_tenant_id: bool,
     /// The expression ClickHouse fills it with when an insert leaves it out.
     pub default_expression: Option<String>,
+    /// Whether the analytics model explicitly declared `accessControl` on this column.
+    pub has_declared_access_control: bool,
+    /// Permissions that may set it on create, as the server enforces them.
+    pub create: Vec<String>,
+    /// Permissions that may read it, as the server enforces them.
+    pub read: Vec<String>,
+    /// Permissions that may change it, as the server enforces them.
+    pub update: Vec<String>,
+}
+
+impl AnalyticsColumnSpec {
+    /// Whether some permission may set, read or change the column.
+    pub fn has_access(&self) -> bool {
+        !(self.create.is_empty() && self.read.is_empty() && self.update.is_empty())
+    }
 }
 
 /// One ClickHouse model.
@@ -817,9 +911,10 @@ pub struct AnalyticsModelSpec {
 }
 
 impl AnalyticsModelSpec {
-    /// The specification of a model from its ou-schema-ir descriptor.
+    /// The specification of a model from its ou-schema-ir descriptor, each column with the lists
+    /// the server enforces (`merge_column_access`).
     pub fn from_descriptor(table: &ChTableDescriptor) -> Self {
-        Self {
+        let mut spec = Self {
             class_name: table.class_name.to_string(),
             table_name: table.table_name.to_string(),
             singular_name: table.singular_name.to_string(),
@@ -847,8 +942,30 @@ impl AnalyticsModelSpec {
                     required: col.required,
                     is_tenant_id: col.is_tenant_id,
                     default_expression: col.default_expression.map(str::to_string),
+                    has_declared_access_control: col.has_declared_access_control(),
+                    create: owned_list(col.declared_create_permissions().unwrap_or(&[])),
+                    read: owned_list(col.declared_read_permissions().unwrap_or(&[])),
+                    update: owned_list(col.declared_update_permissions().unwrap_or(&[])),
                 })
                 .collect(),
+        };
+        spec.merge_column_access();
+        spec
+    }
+
+    /// Gives ClickHouse base columns (`_id`, `createdAt`, etc.) the table's access lists when the
+    /// model did not declare column `accessControl` on them, matching Node's
+    /// `AnalyticsDatabase/ModelPermission.getExcludedColumnNames`. Other undeclared columns (such
+    /// as `retentionDate`) stay closed (`[]`).
+    pub fn merge_column_access(&mut self) {
+        for column in &mut self.columns {
+            if !column.has_declared_access_control
+                && ANALYTICS_BASE_ACCESS_COLUMNS.contains(&column.key.as_str())
+            {
+                column.create = self.access.create.clone();
+                column.read = self.access.read.clone();
+                column.update = self.access.update.clone();
+            }
         }
     }
 }
@@ -1310,9 +1427,15 @@ fn render_database_model(
             .relations
             .iter()
             .filter(|r| {
-                r.join_column
-                    .as_deref()
-                    .is_none_or(|column| !closed.contains(column))
+                if r.has_declared_access_control || r.has_access() {
+                    r.has_access()
+                } else if r.property_name == LAST_MODIFIED_BY_USER_RELATION {
+                    false
+                } else {
+                    r.join_column
+                        .as_deref()
+                        .is_none_or(|column| !closed.contains(column))
+                }
             })
             .collect()
     };
@@ -1471,11 +1594,39 @@ fn render_database_model(
             out,
             "    {}: {},",
             property_key(&relation.property_name),
-            relation_literal(relation)
+            relation_literal(relation, &model.access)
         );
     }
     out.push_str("  },\n};\n");
     Ok(out)
+}
+
+fn access_literal(
+    create: &[String],
+    read: &[String],
+    update: &[String],
+    table: &TableAccessSpec,
+) -> Option<String> {
+    let mut access = Vec::new();
+    for (key, list, table_list, constant) in [
+        ("create", create, &table.create, "TABLE_CREATE"),
+        ("read", read, &table.read, "TABLE_READ"),
+        ("update", update, &table.update, "TABLE_UPDATE"),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        if list == table_list.as_slice() {
+            access.push(format!("{key}: {constant}"));
+        } else {
+            access.push(format!("{key}: {}", list_literal(list)));
+        }
+    }
+    if access.is_empty() {
+        None
+    } else {
+        Some(format!("access: {{ {} }}", access.join(", ")))
+    }
 }
 
 fn database_column_literal(column: &DatabaseColumnSpec, table: &TableAccessSpec) -> String {
@@ -1520,28 +1671,13 @@ fn database_column_literal(column: &DatabaseColumnSpec, table: &TableAccessSpec)
             string_literal(relation_column)
         ));
     }
-    let mut access = Vec::new();
-    for (key, list, table_list, constant) in [
-        ("create", &column.create, &table.create, "TABLE_CREATE"),
-        ("read", &column.read, &table.read, "TABLE_READ"),
-        ("update", &column.update, &table.update, "TABLE_UPDATE"),
-    ] {
-        if list.is_empty() {
-            continue;
-        }
-        if list == table_list {
-            access.push(format!("{key}: {constant}"));
-        } else {
-            access.push(format!("{key}: {}", list_literal(list)));
-        }
-    }
-    if !access.is_empty() {
-        parts.push(format!("access: {{ {} }}", access.join(", ")));
+    if let Some(access) = access_literal(&column.create, &column.read, &column.update, table) {
+        parts.push(access);
     }
     format!("{{ {} }}", parts.join(", "))
 }
 
-fn relation_literal(relation: &RelationSpec) -> String {
+fn relation_literal(relation: &RelationSpec, table: &TableAccessSpec) -> String {
     let mut parts = vec![
         format!("type: {}", string_literal(&relation.relation_type)),
         format!("target: {}", string_literal(&relation.target_table)),
@@ -1558,13 +1694,22 @@ fn relation_literal(relation: &RelationSpec) -> String {
     if let Some(on_delete) = relation.on_delete.as_deref() {
         parts.push(format!("onDelete: {}", string_literal(on_delete)));
     }
+    if let Some(access) = access_literal(&relation.create, &relation.read, &relation.update, table)
+    {
+        parts.push(access);
+    }
     format!("{{ {} }}", parts.join(", "))
 }
 
 fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> String {
+    let columns: Vec<&AnalyticsColumnSpec> = model
+        .columns
+        .iter()
+        .filter(|c| c.has_access())
+        .collect();
     let mut json_imports: BTreeSet<&str> = BTreeSet::new();
     let mut fields = String::new();
-    for column in &model.columns {
+    for column in &columns {
         let ts = ch_ts_type(&column.column_type);
         json_imports.extend(ts.json_import());
         let null = if ch_is_nullable(&column.clickhouse_type) {
@@ -1594,22 +1739,21 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
     );
     let _ = write!(
         out,
-        "\n/**\n * {}: a record of the ClickHouse table `{}`, with {}.\n *\n * Every field is optional: a read returns the fields it selected. A field that can hold\n * null says so.\n */\nexport interface {} {{\n{fields}}}\n\n",
+        "\n/**\n * {}: a record of the ClickHouse table `{}`, with {}.\n *\n * Every field is optional: a read returns the fields it selected. A field that can hold\n * null says so. A column no permission may set, read or change is not here: only OneUptime\n * uses it.\n */\nexport interface {} {{\n{fields}}}\n\n",
         comment_text(&model.singular_name),
         comment_text(&model.table_name),
         comment_text(&path),
         names.type_name,
     );
-    let columns: Vec<&str> = model.columns.iter().map(|c| c.key.as_str()).collect();
+    let column_names: Vec<&str> = columns.iter().map(|c| c.key.as_str()).collect();
     render_union(
         &mut out,
         &names.column(),
         &format!("The names of {}'s columns.", names.type_name),
-        &columns,
+        &column_names,
     );
 
-    let tenant_column = model
-        .columns
+    let tenant_column = columns
         .iter()
         .find(|c| c.is_tenant_id)
         .map(|c| c.key.as_str());
@@ -1648,19 +1792,19 @@ fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> Str
     }
     out.push_str(TABLE_ACCESS_FIELD);
     out.push_str("  columns: {\n");
-    for column in &model.columns {
+    for column in &columns {
         let _ = writeln!(
             out,
             "    {}: {},",
             property_key(&column.key),
-            analytics_column_literal(column)
+            analytics_column_literal(column, &model.access)
         );
     }
     out.push_str("  },\n};\n");
     out
 }
 
-fn analytics_column_literal(column: &AnalyticsColumnSpec) -> String {
+fn analytics_column_literal(column: &AnalyticsColumnSpec, table: &TableAccessSpec) -> String {
     let mut parts = vec![
         format!("type: {}", string_literal(&column.column_type)),
         format!(
@@ -1682,6 +1826,9 @@ fn analytics_column_literal(column: &AnalyticsColumnSpec) -> String {
             "defaultExpression: {}",
             string_literal(default_expression)
         ));
+    }
+    if let Some(access) = access_literal(&column.create, &column.read, &column.update, table) {
+        parts.push(access);
     }
     format!("{{ {} }}", parts.join(", "))
 }
@@ -2224,6 +2371,8 @@ mod tests {
                     clickhouse_type: "String".to_string(),
                     required: true,
                     is_tenant_id: true,
+                    has_declared_access_control: true,
+                    read: vec!["ProjectMember".to_string()],
                     ..AnalyticsColumnSpec::default()
                 },
                 AnalyticsColumnSpec {
@@ -2231,12 +2380,16 @@ mod tests {
                     column_type: "Text".to_string(),
                     clickhouse_type: "LowCardinality(Nullable(String))".to_string(),
                     default_expression: Some("'info'".to_string()),
+                    has_declared_access_control: true,
+                    read: vec!["ProjectMember".to_string()],
                     ..AnalyticsColumnSpec::default()
                 },
                 AnalyticsColumnSpec {
                     key: "attributes".to_string(),
                     column_type: "Map(String, String)".to_string(),
                     clickhouse_type: "String".to_string(),
+                    has_declared_access_control: true,
+                    read: vec!["ProjectMember".to_string()],
                     ..AnalyticsColumnSpec::default()
                 },
             ],
@@ -2305,9 +2458,9 @@ mod tests {
         assert!(log.contains("  defaultSortColumn: \"time\",\n"));
         assert!(log
             .contains("  primaryKeys: [\"projectId\"],\n  sortKeys: [\"projectId\", \"time\"],\n"));
-        assert!(log.contains("    \"severity text\": { type: \"Text\", tsType: \"string\", nullable: true, defaultExpression: \"'info'\" },"));
+        assert!(log.contains("    \"severity text\": { type: \"Text\", tsType: \"string\", nullable: true, defaultExpression: \"'info'\", access: { read: TABLE_READ } },"));
         assert!(
-            log.contains("    projectId: { type: \"Object ID\", tsType: \"string\", required: true, tenantId: true },")
+            log.contains("    projectId: { type: \"Object ID\", tsType: \"string\", required: true, tenantId: true, access: { read: TABLE_READ } },")
         );
         // Who may use its records, as a Postgres model's descriptor says it.
         assert!(log.contains(
@@ -2917,6 +3070,166 @@ mod tests {
             column_of(&user, "resetPasswordToken")?.read_on_relation,
             None
         );
+
+        // Relation access control (#13918): UserOnCallLog.acknowledgedByUser explicitly declares
+        // empty lists even though acknowledgedByUserId is readable, while IncidentOnCallRule's
+        // workingHoursHolidayCalendar omits @ColumnAccessControl and takes the table's lists.
+        let user_on_call_log = schema_ir_spec("UserOnCallLog")?;
+        assert!(column_of(&user_on_call_log, "acknowledgedByUserId")?.has_access());
+        let ack_rel = user_on_call_log
+            .relations
+            .iter()
+            .find(|r| r.property_name == "acknowledgedByUser")
+            .ok_or("UserOnCallLog.acknowledgedByUser")?;
+        assert!(ack_rel.has_declared_access_control);
+        assert!(!ack_rel.has_access());
+
+        let cal_rel = rule
+            .relations
+            .iter()
+            .find(|r| r.property_name == "workingHoursHolidayCalendar")
+            .ok_or("IncidentOnCallRule.workingHoursHolidayCalendar")?;
+        assert!(!cal_rel.has_declared_access_control);
+        assert_eq!(cal_rel.create, rule.access.create);
+        assert_eq!(cal_rel.read, rule.access.read);
+        assert_eq!(cal_rel.update, rule.access.update);
+
+        let incident = schema_ir_spec("Incident")?;
+        let last_mod_rel = incident
+            .relations
+            .iter()
+            .find(|r| r.property_name == "lastModifiedByUser")
+            .ok_or("Incident.lastModifiedByUser")?;
+        assert_eq!(last_mod_rel.read, column_of(&incident, "createdByActorType")?.read);
+        assert!(last_mod_rel.create.is_empty() && last_mod_rel.update.is_empty());
+
+        // ClickHouse column access control (#13918): base columns inherit table access when
+        // undeclared, undeclared internal columns (retentionDate) stay closed, and declared
+        // stricter columns (RumSession.identifiedUserLabel, RumSessionChunk.payload) keep their own.
+        let log = ou_schema_ir::find_ch_table("LogItemV3")
+            .map(AnalyticsModelSpec::from_descriptor)
+            .ok_or("LogItemV3")?;
+        let log_id = log
+            .columns
+            .iter()
+            .find(|c| c.key == "_id")
+            .ok_or("Log._id")?;
+        assert_eq!(log_id.read, log.access.read);
+        assert_eq!(log_id.create, log.access.create);
+        let log_retention = log
+            .columns
+            .iter()
+            .find(|c| c.key == "retentionDate")
+            .ok_or("Log.retentionDate")?;
+        assert!(!log_retention.has_declared_access_control);
+        assert!(!log_retention.has_access());
+
+        let rum_session = ou_schema_ir::find_ch_table("RumSessionV1")
+            .map(AnalyticsModelSpec::from_descriptor)
+            .ok_or("RumSessionV1")?;
+        let user_label = rum_session
+            .columns
+            .iter()
+            .find(|c| c.key == "identifiedUserLabel")
+            .ok_or("RumSession.identifiedUserLabel")?;
+        assert!(user_label.has_declared_access_control);
+        assert!(user_label.read.iter().any(|p| p == "ReadRumSessionReplayPayload"));
+        assert_ne!(user_label.read, rum_session.access.read);
+        Ok(())
+    }
+
+    #[test]
+    fn declared_empty_access_control_and_closed_relations_or_ch_columns_match_node() -> TestResult {
+        // Explicit empty @ColumnAccessControl overrides base-model merges for rules and CH base columns.
+        let table = TableAccessSpec {
+            create: owned_list(&["ProjectOwner"]),
+            read: owned_list(&["ProjectMember"]),
+            update: owned_list(&["ProjectOwner"]),
+            delete: Vec::new(),
+        };
+        let mut rule = DatabaseModelSpec {
+            class_name: "ClosedRule".to_string(),
+            table_name: "ClosedRule".to_string(),
+            access: table.clone(),
+            columns: vec![
+                DatabaseColumnSpec {
+                    has_declared_access_control: true,
+                    ..column("criteria", [NOBODY, NOBODY, NOBODY])
+                },
+                column("emptiedLimits", [NOBODY, NOBODY, NOBODY]),
+                column("ackUserId", [NOBODY, &["ProjectMember"], NOBODY]),
+            ],
+            relations: vec![RelationSpec {
+                property_name: "ackUser".to_string(),
+                relation_type: "many-to-one".to_string(),
+                target_table: "User".to_string(),
+                join_column: Some("ackUserId".to_string()),
+                has_declared_access_control: true,
+                ..RelationSpec::default()
+            }],
+            ..DatabaseModelSpec::default()
+        };
+        rule.merge_column_access();
+        // `criteria` declared empty ACL -> stays closed; `emptiedLimits` undeclared -> inherits table read.
+        assert!(!column_of(&rule, "criteria")?.has_access());
+        assert_eq!(column_of(&rule, "emptiedLimits")?.read, table.read);
+
+        let mut ch = AnalyticsModelSpec {
+            class_name: "Audit".to_string(),
+            table_name: "AuditV1".to_string(),
+            default_sort_column: "createdAt".to_string(),
+            primary_keys: vec!["_id".to_string()],
+            sort_keys: vec!["createdAt".to_string()],
+            access: table,
+            columns: vec![
+                AnalyticsColumnSpec {
+                    key: "_id".to_string(),
+                    column_type: "Object ID".to_string(),
+                    clickhouse_type: "String".to_string(),
+                    required: true,
+                    ..AnalyticsColumnSpec::default()
+                },
+                AnalyticsColumnSpec {
+                    key: "createdAt".to_string(),
+                    column_type: "Date".to_string(),
+                    clickhouse_type: "DateTime".to_string(),
+                    required: true,
+                    ..AnalyticsColumnSpec::default()
+                },
+                AnalyticsColumnSpec {
+                    key: "retentionDate".to_string(),
+                    column_type: "Date".to_string(),
+                    clickhouse_type: "DateTime".to_string(),
+                    required: true,
+                    ..AnalyticsColumnSpec::default()
+                },
+                AnalyticsColumnSpec {
+                    key: "payload".to_string(),
+                    column_type: "Text".to_string(),
+                    clickhouse_type: "String".to_string(),
+                    has_declared_access_control: true,
+                    read: owned_list(&["ProjectOwner"]),
+                    ..AnalyticsColumnSpec::default()
+                },
+            ],
+            ..AnalyticsModelSpec::default()
+        };
+        ch.merge_column_access();
+        let files = generate_ts_sdk(&[rule, user_model()], &[ch])?;
+        let rule_ts = files
+            .get_text("src/generated/DatabaseModels/ClosedRule.ts")
+            .ok_or("ClosedRule.ts")?;
+        assert!(rule_ts.contains("ackUserId"));
+        assert!(!rule_ts.contains("ackUser?:"));
+        assert!(!rule_ts.contains("ackUser:"));
+        assert!(!rule_ts.contains("criteria"));
+
+        let audit_ts = files
+            .get_text("src/generated/AnalyticsModels/Audit.ts")
+            .ok_or("Audit.ts")?;
+        assert!(audit_ts.contains("_id: { type: \"Object ID\", tsType: \"string\", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },"));
+        assert!(audit_ts.contains("payload: { type: \"Text\", tsType: \"string\", access: { read: [\"ProjectOwner\"] } },"));
+        assert!(!audit_ts.contains("retentionDate"));
         Ok(())
     }
 
@@ -3122,6 +3435,27 @@ mod tests {
             .ok_or("Log.ts")?;
         assert!(log.contains("  kind: \"AnalyticsDatabase\",\n"));
         assert!(log.contains("  time?: Date;\n"));
+        assert!(!log.contains("retentionDate"));
+        assert!(log.contains("_id: { type: \"Object ID\", tsType: \"string\", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },"));
+        assert!(log.contains("body: { type: \"Text\", tsType: \"string\", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },"));
+
+        let user_on_call_log = first
+            .get_text("src/generated/DatabaseModels/UserOnCallLog.ts")
+            .ok_or("UserOnCallLog.ts")?;
+        assert!(user_on_call_log.contains("acknowledgedByUserId"));
+        assert!(!user_on_call_log.contains("acknowledgedByUser?:"));
+        assert!(!user_on_call_log.contains("acknowledgedByUser:"));
+
+        let incident_on_call_rule = first
+            .get_text("src/generated/DatabaseModels/IncidentOnCallRule.ts")
+            .ok_or("IncidentOnCallRule.ts")?;
+        assert!(incident_on_call_rule.contains("workingHoursHolidayCalendar: { type: \"many-to-one\", target: \"HolidayCalendar\", joinColumn: \"workingHoursHolidayCalendarId\", nullable: true, onDelete: \"SET NULL\", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },"));
+
+        let rum_session = first
+            .get_text("src/generated/AnalyticsModels/RumSession.ts")
+            .ok_or("RumSession.ts")?;
+        assert!(rum_session.contains("identifiedUserLabel:"));
+        assert!(rum_session.contains("ReadRumSessionReplayPayload"));
 
         assert_eq!(index.matches("export * from").count(), database + analytics);
         // Every file ends with a newline and has no trailing spaces.
