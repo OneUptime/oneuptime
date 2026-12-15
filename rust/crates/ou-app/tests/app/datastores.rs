@@ -5,14 +5,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ou_app::datastores::{
-    blob_store, blob_store_with_fallbacks, clickhouse_client, connect_valkey, postgres_options,
-    Datastores,
+    blob_store, blob_store_with_fallbacks, clickhouse_client, connect_valkey,
+    describe_postgres_tls_error, describe_postgres_tls_error_text, postgres_options, Datastores,
+    PostgresTlsInfo,
 };
+use ou_app::health::check_postgres_with_tls;
 use ou_app::AppError;
 use ou_cache::ValkeyTls;
 use ou_config::{ClickHouseSettings, ClickHouseTls, EnvSource, PostgresSettings, PostgresTls};
 use ou_http_kit::testing::{run_again, TestCa};
-use sqlx::postgres::PgSslMode;
+use sqlx::postgres::{PgPoolOptions, PgSslMode};
 use sqlx::{Connection, PgConnection};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -318,5 +320,183 @@ fn blob_store_falls_back_when_default_dirs_are_not_writable_but_fails_loudly_whe
     assert!(
         matches!(explicit_err, Err(AppError::Datastore(message)) if message.starts_with("BlobStore:"))
     );
+    Ok(())
+}
+
+/// Starts a fake PostgreSQL TLS listener serving a certificate signed by `ca`
+/// for the given Subject Alternative Names (`sans`).
+async fn postgres_over_tls_for_sans(ca: &TestCa, sans: &[&str]) -> TestResult<u16> {
+    let acceptor = TlsAcceptor::from(Arc::new(ca.server_config(sans)?));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    drop(tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            drop(tokio::spawn(async move {
+                let mut ssl_request = [0u8; 8];
+                if tcp.read_exact(&mut ssl_request).await.is_err()
+                    || tcp.write_all(b"S").await.is_err()
+                {
+                    return;
+                }
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut startup = [0u8; 1024];
+                let _ = tls.read(&mut startup).await;
+                let fields = b"SFATAL\0VFATAL\0C28000\0Mrefused by the test server\0\0";
+                let mut refusal = vec![b'E'];
+                refusal.extend_from_slice(&(fields.len() as u32 + 4).to_be_bytes());
+                refusal.extend_from_slice(fields);
+                let _ = tls.write_all(&refusal).await;
+                let _ = tls.shutdown().await;
+            }));
+        }
+    }));
+    Ok(port)
+}
+
+#[tokio::test]
+async fn postgres_tls_verification_errors_are_explained_for_operators() -> TestResult {
+    let ca = TestCa::new("Internal PostgreSQL Root")?;
+    let other_ca = TestCa::new("Other PostgreSQL Root")?;
+
+    // 1. Untrusted issuer without DATABASE_SSL_CA
+    let ip_port = postgres_over_tls_for_sans(&ca, &["127.0.0.1"]).await?;
+    let mut no_ca = postgres(Some(PostgresTls {
+        ca_pem: None,
+        cert_pem: None,
+        key_pem: None,
+        verify: true,
+    }));
+    no_ca.host = "127.0.0.1".into();
+    no_ca.port = ip_port;
+    let err = PgConnection::connect_with(&postgres_options(&no_ca))
+        .await
+        .err()
+        .ok_or("expected TLS failure with untrusted CA")?;
+    let explained = describe_postgres_tls_error(&err, &no_ca)
+        .ok_or("expected structured PostgreSQL TLS explanation")?;
+    assert!(
+        explained.starts_with(
+            "TLS verification of PostgreSQL's certificate failed: certificate signed by unknown issuer (UnknownIssuer)."
+        ),
+        "{explained}"
+    );
+    assert!(
+        explained.contains("DATABASE_SSL_REJECT_UNAUTHORIZED=true"),
+        "{explained}"
+    );
+    assert!(
+        explained.contains("a public CA this server trusts, as DATABASE_SSL_CA is empty must have signed it, for 127.0.0.1."),
+        "{explained}"
+    );
+    assert!(
+        explained.contains("externalPostgres.ssl.ca, or its existingSecret"),
+        "{explained}"
+    );
+
+    // 2. Wrong CA supplied in DATABASE_SSL_CA (and verified via Health check_postgres_with_tls)
+    let mut wrong_ca = no_ca.clone();
+    wrong_ca.tls = Some(PostgresTls {
+        ca_pem: Some(other_ca.pem().to_string()),
+        cert_pem: None,
+        key_pem: None,
+        verify: true,
+    });
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect_lazy_with(postgres_options(&wrong_ca));
+    let health_err = check_postgres_with_tls(&pool, &PostgresTlsInfo::from_settings(&wrong_ca))
+        .await
+        .err()
+        .ok_or("expected health check failure with wrong CA")?;
+    assert!(
+        health_err.contains("TLS verification of PostgreSQL's certificate failed: certificate signed by unknown issuer (UnknownIssuer)."),
+        "{health_err}"
+    );
+    assert!(
+        health_err.contains("the CA in DATABASE_SSL_CA must have signed it, for 127.0.0.1."),
+        "{health_err}"
+    );
+
+    // 3. Trusted CA, wrong hostname/IP SAN -> NotValidForName
+    let wrong_san_port = postgres_over_tls_for_sans(&ca, &["db.example.com"]).await?;
+    let mut san_mismatch = postgres(Some(PostgresTls {
+        ca_pem: Some(ca.pem().to_string()),
+        cert_pem: None,
+        key_pem: None,
+        verify: true,
+    }));
+    san_mismatch.host = "127.0.0.1".into();
+    san_mismatch.port = wrong_san_port;
+    let san_err = PgConnection::connect_with(&postgres_options(&san_mismatch))
+        .await
+        .err()
+        .ok_or("expected TLS hostname/IP mismatch failure")?;
+    let san_explained = describe_postgres_tls_error(&san_err, &san_mismatch)
+        .ok_or("expected NotValidForName explanation")?;
+    assert!(
+        san_explained.starts_with("TLS verification of PostgreSQL's certificate failed: ")
+            && san_explained.contains("not valid for name")
+            && san_explained.contains("(NotValidForName)."),
+        "{san_explained}"
+    );
+    assert!(
+        san_explained.contains("the CA in DATABASE_SSL_CA must have signed it, for 127.0.0.1."),
+        "{san_explained}"
+    );
+
+    // 4. Trusted CA + matching IP SAN reaches Postgres protocol error -> NOT a TLS verification error
+    let mut trusted_ip = san_mismatch.clone();
+    trusted_ip.port = ip_port;
+    let pg_err = PgConnection::connect_with(&postgres_options(&trusted_ip))
+        .await
+        .err()
+        .ok_or("expected test server SQL refusal")?;
+    assert!(pg_err.to_string().contains("refused by the test server"));
+    assert_eq!(describe_postgres_tls_error(&pg_err, &trusted_ip), None);
+
+    // 5. Text matcher edge cases (Expired, NotValidYet, verify=false, non-TLS error)
+    let verify_info = PostgresTlsInfo {
+        host: "db.prod.internal".into(),
+        has_ca: true,
+        verify: true,
+    };
+    let expired = describe_postgres_tls_error_text(
+        "invalid peer certificate: ExpiredContext { time: 1, not_after: 0 }",
+        &verify_info,
+    )
+    .ok_or("expected Expired explanation")?;
+    assert!(expired.contains("certificate has expired (Expired)"), "{expired}");
+    assert!(expired.contains("for db.prod.internal."), "{expired}");
+
+    let not_valid_yet = describe_postgres_tls_error_text(
+        "invalid peer certificate: NotValidYet",
+        &verify_info,
+    )
+    .ok_or("expected NotValidYet explanation")?;
+    assert!(
+        not_valid_yet.contains("certificate is not yet valid (NotValidYet)"),
+        "{not_valid_yet}"
+    );
+
+    assert_eq!(
+        describe_postgres_tls_error_text("connection refused", &verify_info),
+        None
+    );
+    assert_eq!(
+        describe_postgres_tls_error_text(
+            "invalid peer certificate: UnknownIssuer",
+            &PostgresTlsInfo {
+                host: "db.prod.internal".into(),
+                has_ca: false,
+                verify: false,
+            }
+        ),
+        None
+    );
+
     Ok(())
 }

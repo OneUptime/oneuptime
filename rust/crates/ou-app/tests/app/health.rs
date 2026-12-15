@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ou_app::boot::{start, BootPolicy, BootStep};
-use ou_app::datastores::{clickhouse_client, Datastores};
+use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::health::{within, Health};
 use ou_config::ClickHouseSettings;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,6 +14,7 @@ use crate::support::{closed_port, get, unreachable_pool, Services, TestResult, L
 fn unreachable() -> TestResult<Datastores> {
     Ok(Datastores {
         postgres: unreachable_pool()?,
+        postgres_tls: PostgresTlsInfo::default(),
         clickhouse: clickhouse_client(&ClickHouseSettings {
             url: format!("http://127.0.0.1:{}", closed_port()?),
             username: "default".into(),

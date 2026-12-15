@@ -134,10 +134,20 @@ async fn run_migrate_with(
         .connect_with(postgres_options(&config.postgres))
         .await
         .map_err(|err| {
-            format!(
-                "could not connect to PostgreSQL at {}:{} (DATABASE_HOST, DATABASE_PORT): {err}",
-                config.postgres.host, config.postgres.port
-            )
+            if let Some(explained) =
+                ou_app::datastores::describe_postgres_tls_error(&err, &config.postgres)
+            {
+                tracing::error!("{explained}");
+                format!(
+                    "could not connect to PostgreSQL at {}:{} (DATABASE_HOST, DATABASE_PORT): {explained}",
+                    config.postgres.host, config.postgres.port
+                )
+            } else {
+                format!(
+                    "could not connect to PostgreSQL at {}:{} (DATABASE_HOST, DATABASE_PORT): {err}",
+                    config.postgres.host, config.postgres.port
+                )
+            }
         })?;
     let recorder = RunRecorder::begin_job(&version);
     let run = Run {

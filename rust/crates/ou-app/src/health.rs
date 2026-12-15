@@ -23,7 +23,7 @@ use sqlx::PgPool;
 use tokio::sync::watch;
 
 use crate::boot::Boot;
-use crate::datastores::Datastores;
+use crate::datastores::{describe_postgres_tls_error_with_info, Datastores, PostgresTlsInfo};
 
 /// How long one datastore check may take.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -35,6 +35,7 @@ const CACHE_CHECK_KEY: &str = "oneuptime:status:global-cache";
 #[derive(Debug, Clone)]
 pub struct Health {
     postgres: PgPool,
+    postgres_tls: PostgresTlsInfo,
     clickhouse: ClickHouseClient,
     cache: Option<Arc<ValkeyCacheBackend>>,
     board: Arc<Board>,
@@ -54,6 +55,7 @@ impl Health {
         let not_checked = || Some("not checked yet".to_string());
         Self {
             postgres: datastores.postgres.clone(),
+            postgres_tls: datastores.postgres_tls.clone(),
             clickhouse: datastores.clickhouse.clone(),
             cache: datastores.cache.clone(),
             board: Arc::new(Board {
@@ -77,7 +79,9 @@ impl Health {
 
     /// Checks PostgreSQL and Valkey once, and keeps what they answered.
     pub async fn check_now(&self) {
-        let postgres = check_postgres(&self.postgres).await.err();
+        let postgres = check_postgres_with_tls(&self.postgres, &self.postgres_tls)
+            .await
+            .err();
         let cache = check_cache(self.cache.as_deref()).await.err();
         self.board.postgres.send_replace(postgres);
         self.board.cache.send_replace(cache);
@@ -139,6 +143,23 @@ pub async fn check_postgres(pool: &PgPool) -> Result<(), String> {
         .map(|_| ())
 }
 
+/// Asks PostgreSQL for `SELECT 1`, logging and returning the structured TLS
+/// verification explanation whenever certificate verification fails (`#14274`).
+pub async fn check_postgres_with_tls(pool: &PgPool, tls: &PostgresTlsInfo) -> Result<(), String> {
+    match tokio::time::timeout(CHECK_TIMEOUT, sqlx::query("SELECT 1").execute(pool)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => {
+            if let Some(explained) = describe_postgres_tls_error_with_info(&error, tls) {
+                tracing::error!("{explained}");
+                Err(explained)
+            } else {
+                Err(error.to_string())
+            }
+        }
+        Err(_) => Err("it did not answer in time".to_string()),
+    }
+}
+
 /// Reads a key from Valkey; without a Valkey there is nothing to check.
 pub async fn check_cache(cache: Option<&ValkeyCacheBackend>) -> Result<(), String> {
     match cache {
@@ -156,7 +177,7 @@ pub async fn check_clickhouse(client: &ClickHouseClient) -> Result<(), String> {
 
 async fn database_status(axum::extract::State(health): axum::extract::State<Health>) -> Response {
     answer(
-        check_postgres(&health.postgres).await,
+        check_postgres_with_tls(&health.postgres, &health.postgres_tls).await,
         "Database is not connected",
     )
 }
