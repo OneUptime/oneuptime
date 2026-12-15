@@ -248,7 +248,7 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
            (version, "projectId", "userId", "userNotificationLogId",
             "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
             status, "statusMessage", "userNotificationEventType", "createdAt")
-           VALUES (1, $1, $2, $3, $4, $5, 'Started', 'Stuck', 'IncidentCreated', $6) RETURNING _id"#,
+           VALUES (1, $1, $2, $3, $4, $5, 'Sending', 'Stuck', 'IncidentCreated', $6) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(user_id)
@@ -546,7 +546,7 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
             .bind(sla_id)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(sla_status, "ResponseBreached");
+    assert_eq!(sla_status, "Response Breached");
 
     let pm_pending: bool = sqlx::query_scalar(
         r#"SELECT "isWriteBackPending" FROM "IncidentPostmortemDocument" WHERE _id = $1"#,

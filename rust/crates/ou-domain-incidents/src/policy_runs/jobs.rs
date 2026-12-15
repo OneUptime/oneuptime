@@ -12,6 +12,10 @@ use crate::policy_runs::page_again::{
 };
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::stuck::{settle_stuck_runs, StuckRunsDeps, TIMEOUT_STUCK_EXECUTIONS};
+use crate::policy_runs::user_on_call_pending::{
+    execute_pending_user_on_call_logs, settle_stuck_user_on_call_timelines,
+    UserOnCallPendingDeps, USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
+};
 use crate::state::{NotificationDispatcher, OnCallStore};
 use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
@@ -44,15 +48,17 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         PAGE_AGAIN_AFTER_ACK_TIMEOUT,
         Arc::new(PageAgainAfterAcknowledgementTimeout { deps: deps.clone() }),
     );
+    registry.register_job(
+        USER_ON_CALL_EXECUTE_PENDING,
+        Arc::new(UserOnCallExecutePending { deps: deps.clone() }),
+    );
+    registry.register_job(
+        USER_ON_CALL_SETTLE_STUCK_TIMELINES,
+        Arc::new(UserOnCallSettleStuckTimelines { deps: deps.clone() }),
+    );
 }
 
-fn build_worker_paging_runtime(
-    deps: &ExecutorDeps,
-) -> (
-    Arc<dyn OnCallStore>,
-    Arc<dyn NotificationDispatcher>,
-    RunMessageConfig,
-) {
+fn build_live_dispatcher(deps: &ExecutorDeps) -> LiveNotificationDispatcher {
     let secret = deps
         .env
         .get_non_empty("ENCRYPTION_SECRET")
@@ -81,10 +87,17 @@ fn build_worker_paging_runtime(
     ));
     let mut dispatcher = LiveNotificationDispatcher::new(
         deps.pool.clone(),
-        None,
+        Some(deps.effective_mail_service()),
         twilio_accounts,
         secret.clone(),
-        previous.clone(),
+        previous,
+    )
+    .with_billing_enabled(deps.billing_enabled)
+    .with_public_base_url(deps.public_base_url())
+    .with_signing_key(
+        deps.env
+            .get_non_empty("TOKEN_SIGNING_KEY")
+            .unwrap_or(secret),
     );
     if let Some(token) = deps.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
@@ -93,6 +106,22 @@ fn build_worker_paging_runtime(
             Some(token),
         ));
     }
+    dispatcher
+}
+
+fn build_worker_paging_runtime(
+    deps: &ExecutorDeps,
+) -> (
+    Arc<dyn OnCallStore>,
+    Arc<dyn NotificationDispatcher>,
+    RunMessageConfig,
+) {
+    let secret = deps
+        .env
+        .get_non_empty("ENCRYPTION_SECRET")
+        .unwrap_or_default();
+    let previous = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let dispatcher = build_live_dispatcher(deps);
     let oncall_store: Arc<dyn OnCallStore> = Arc::new(PgOnCallStore::new(
         deps.pool.clone(),
         secret.clone(),
@@ -212,6 +241,75 @@ impl DomainJobExecutor for PageAgainAfterAcknowledgementTimeout {
                 "{PAGE_AGAIN_AFTER_ACK_TIMEOUT}: {} paged again, {} stopped, {} skipped, {} recovered, {} failed",
                 report.paged_again, report.stopped, report.skipped, report.recovered_claims, report.failed
             ),
+        })
+    }
+}
+
+/// Runs `UserOnCallLog:ExecutePendingExecutions` (`#14107`).
+#[derive(Debug)]
+struct UserOnCallExecutePending {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for UserOnCallExecutePending {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let dispatcher = build_live_dispatcher(&self.deps);
+        let deps = UserOnCallPendingDeps {
+            pool: &self.deps.pool,
+            service: &self.deps.service,
+            cache: self.deps.cache.as_ref(),
+            dispatcher: &dispatcher,
+        };
+        let deadline = ctx.deadline.clone();
+        let has_passed = move || deadline.has_passed();
+        let report = execute_pending_user_on_call_logs(deps, Utc::now(), &has_passed)
+            .await
+            .map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: report.processed(),
+            summary: format!(
+                "{USER_ON_CALL_EXECUTE_PENDING}: {} dispatched, {} completed, {} merged, {} recovered, {} skipped, {} failed",
+                report.rules_dispatched,
+                report.completed,
+                report.merged_settled,
+                report.claims_recovered,
+                report.skipped,
+                report.failed
+            ),
+        })
+    }
+}
+
+/// Runs `UserOnCallLogTimeline:SettleStuckNotifications`.
+#[derive(Debug)]
+struct UserOnCallSettleStuckTimelines {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for UserOnCallSettleStuckTimelines {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: deadline passed"),
+            });
+        }
+        let settled = settle_stuck_user_on_call_timelines(&self.deps.pool, Utc::now())
+            .await
+            .map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: settled,
+            summary: format!("{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: settled {settled} timelines"),
         })
     }
 }

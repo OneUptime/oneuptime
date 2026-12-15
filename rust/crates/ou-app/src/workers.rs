@@ -339,6 +339,12 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
         None => Arc::new(OneUptimeBranding),
     };
+    let mail_service = Arc::new(crate::mail::mail_service(
+        &composition.config,
+        &composition.env,
+        &composition.database,
+        Some(Arc::clone(&cache)),
+    ));
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -347,7 +353,8 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     .with_clickhouse(composition.datastores.clickhouse.clone())
     .with_branding(branding)
     .with_env(composition.env.clone())
-    .with_billing_enabled(crate::billing_enabled(&composition.env));
+    .with_billing_enabled(crate::billing_enabled(&composition.env))
+    .with_mail_service(mail_service);
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
     }

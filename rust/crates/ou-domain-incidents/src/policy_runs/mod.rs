@@ -26,6 +26,7 @@ pub mod page_again;
 pub mod run_message;
 pub mod runs;
 pub mod stuck;
+pub mod user_on_call_pending;
 
 pub use jobs::register_executors;
 pub use run_message::OnCallWorkspaceMessaging;

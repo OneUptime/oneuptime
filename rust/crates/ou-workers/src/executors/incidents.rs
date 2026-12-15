@@ -855,7 +855,10 @@ async fn declare_incidents_when_wait_is_up(
     Ok(processed)
 }
 
-/// Checks active `IncidentSla` rows for response or resolution deadline breaches.
+/// Checks active `IncidentSla` rows for at-risk transitions and response or
+/// resolution deadline breaches, updating `"IncidentSla"."status"` to Node's
+/// exact spaced values (`'At Risk'`, `'Response Breached'`, `'Resolution Breached'`)
+/// and notifying incident/project owners via [`crate::user_notifications::UserNotificationService`].
 async fn check_sla_breaches(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -864,60 +867,274 @@ async fn check_sla_breaches(
         return Ok(0);
     }
     let now = Utc::now();
+    let notif_service = crate::user_notifications::UserNotificationService::from_executor_deps(deps);
+    let base_url = deps.public_base_url();
 
-    let response_breached = sqlx::query(
-        r#"UPDATE "IncidentSla"
-           SET "status" = 'ResponseBreached',
-               "breachNotificationSentAt" = COALESCE("breachNotificationSentAt", $1),
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "IncidentSla"
-               WHERE "deletedAt" IS NULL
-                 AND "respondedAt" IS NULL
-                 AND "responseDeadline" IS NOT NULL
-                 AND "responseDeadline" < $1
-                 AND "status" NOT IN ('Met', 'ResponseBreached', 'ResolutionBreached', 'Breached')
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
+    let mut after_id: Option<Uuid> = None;
+    let mut processed = 0u64;
 
-    if deadline.has_passed() {
-        return Ok(response_breached.rows_affected());
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let rows = sqlx::query(
+            r#"SELECT s."_id", s."projectId", s."incidentId", s."status",
+                      s."slaStartedAt", s."responseDeadline", s."resolutionDeadline",
+                      s."respondedAt", s."breachNotificationSentAt",
+                      COALESCE(NULLIF(r."atRiskThresholdInPercentage", 0), 80) AS "atRiskPct",
+                      i."title" AS "incidentTitle",
+                      i."incidentNumber",
+                      i."incidentNumberWithPrefix"
+               FROM "IncidentSla" s
+               LEFT JOIN "IncidentSlaRule" r
+                 ON r."_id" = s."incidentSlaRuleId" AND r."deletedAt" IS NULL
+               LEFT JOIN "Incident" i
+                 ON i."_id" = s."incidentId" AND i."deletedAt" IS NULL
+               WHERE s."deletedAt" IS NULL
+                 AND s."resolvedAt" IS NULL
+                 AND s."status" IN ('On Track', 'At Risk')
+                 AND ($1::uuid IS NULL OR s."_id" > $1)
+               ORDER BY s."_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(after_id)
+        .bind(BATCH_LIMIT)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if rows.is_empty() {
+            break;
+        }
+
+        for row in &rows {
+            let sla_id: Uuid = row.try_get("_id").map_err(failed)?;
+            after_id = Some(sla_id);
+            if deadline.has_passed() {
+                break;
+            }
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
+            let current_status: String = row.try_get("status").map_err(failed)?;
+            let started_at: Option<chrono::DateTime<Utc>> =
+                row.try_get("slaStartedAt").ok().flatten();
+            let response_deadline: Option<chrono::DateTime<Utc>> =
+                row.try_get("responseDeadline").ok().flatten();
+            let resolution_deadline: Option<chrono::DateTime<Utc>> =
+                row.try_get("resolutionDeadline").ok().flatten();
+            let responded_at: Option<chrono::DateTime<Utc>> =
+                row.try_get("respondedAt").ok().flatten();
+            let breach_notified_at: Option<chrono::DateTime<Utc>> =
+                row.try_get("breachNotificationSentAt").ok().flatten();
+            let at_risk_pct: i32 = row.try_get("atRiskPct").unwrap_or(80);
+            let incident_title: String = row
+                .try_get::<Option<String>, _>("incidentTitle")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "Incident".to_string());
+            let incident_number: Option<i32> = row.try_get("incidentNumber").ok().flatten();
+            let incident_number_label: String = row
+                .try_get::<Option<String>, _>("incidentNumberWithPrefix")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    incident_number.map_or_else(|| "#".to_string(), |n| format!("#{n}"))
+                });
+
+            let (next_status, breach_kind, breached_deadline) =
+                if let Some(res_dl) = resolution_deadline.filter(|dl| *dl < now) {
+                    ("Resolution Breached", Some("resolution"), Some(res_dl))
+                } else if responded_at.is_none()
+                    && response_deadline.is_some_and(|dl| dl < now)
+                {
+                    ("Response Breached", Some("response"), response_deadline)
+                } else if current_status == "On Track" {
+                    let threshold = f64::from(at_risk_pct.clamp(1, 100)) / 100.0;
+                    let target_dl = if responded_at.is_none() {
+                        response_deadline.or(resolution_deadline)
+                    } else {
+                        resolution_deadline
+                    };
+                    let is_at_risk = match (started_at, target_dl) {
+                        (Some(start), Some(dl)) => {
+                            let total_secs = (dl - start).num_seconds();
+                            let elapsed_secs = (now - start).num_seconds();
+                            total_secs > 0
+                                && (elapsed_secs as f64 / total_secs as f64) >= threshold
+                        }
+                        _ => false,
+                    };
+                    if is_at_risk {
+                        ("At Risk", None, None)
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
+                };
+
+            let is_breach = breach_kind.is_some();
+            let updated = sqlx::query(
+                r#"UPDATE "IncidentSla"
+                   SET "status" = $2,
+                       "breachNotificationSentAt" = CASE WHEN $3 THEN COALESCE("breachNotificationSentAt", $4) ELSE "breachNotificationSentAt" END,
+                       "updatedAt" = $4,
+                       "version" = "version" + 1
+                   WHERE "_id" = $1
+                     AND "status" = $5
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(sla_id)
+            .bind(next_status)
+            .bind(is_breach)
+            .bind(now)
+            .bind(&current_status)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+
+            if updated.rows_affected() == 0 {
+                continue;
+            }
+            processed = processed.saturating_add(1);
+
+            if is_breach && breach_notified_at.is_none() {
+                let kind_label = breach_kind.unwrap_or("response");
+                let owner_ids = resolve_incident_or_project_owner_ids(
+                    &deps.pool,
+                    project_id,
+                    incident_id,
+                )
+                .await;
+                let incident_url = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
+                let deadline_str = breached_deadline
+                    .map(|dt| dt.to_rfc3339())
+                    .unwrap_or_else(|| now.to_rfc3339());
+                let subject = format!(
+                    "SLA breached: Incident {incident_number_label} ({incident_title})"
+                );
+                let sms_msg = format!(
+                    "OneUptime: Incident {incident_number_label} ({incident_title}) missed its SLA {kind_label} deadline. Turn off in User Settings > Notification Settings."
+                );
+                let call_msg = format!(
+                    "This is a notification from OneUptime. Incident {incident_number_label}, {incident_title}, has missed its SLA {kind_label} deadline. You can turn off these notifications in User Settings under Notification Settings."
+                );
+                let push_title = format!("SLA breached: Incident {incident_number_label}");
+                let push_body = format!(
+                    "{incident_title} - missed its SLA {kind_label} deadline."
+                );
+
+                for uid in owner_ids {
+                    let _ = crate::user_notifications::UserNotificationService::ensure_incident_sla_breached_setting(
+                        &deps.pool,
+                        project_id,
+                        uid,
+                    )
+                    .await;
+                    let mut vars = serde_json::Map::new();
+                    vars.insert("incidentTitle".to_string(), serde_json::Value::String(incident_title.clone()));
+                    vars.insert("incidentNumber".to_string(), serde_json::Value::String(incident_number_label.clone()));
+                    vars.insert("breachType".to_string(), serde_json::Value::String(kind_label.to_string()));
+                    vars.insert("slaStatus".to_string(), serde_json::Value::String(next_status.to_string()));
+                    vars.insert("deadline".to_string(), serde_json::Value::String(deadline_str.clone()));
+                    vars.insert("incidentViewLink".to_string(), serde_json::Value::String(incident_url.clone()));
+
+                    let req = crate::user_notifications::SendUserNotificationRequest {
+                        project_id,
+                        user_id: uid,
+                        event_type: crate::user_notifications::EVENT_INCIDENT_SLA_BREACHED.to_string(),
+                        channels: crate::user_notifications::NotificationChannelsScope::All,
+                        email_envelope: ou_notifications::email_templates::EmailEnvelope {
+                            subject: subject.clone(),
+                            is_subject_literal: true,
+                            template_type: Some("IncidentOwnerSlaBreached.hbs".to_string()),
+                            vars,
+                            body: None,
+                            language: None,
+                        },
+                        sms_message: sms_msg.clone(),
+                        call_message: call_msg.clone(),
+                        push_title: push_title.clone(),
+                        push_body: push_body.clone(),
+                        push_url: Some(incident_url.clone()),
+                        whatsapp: None,
+                        telegram_html: None,
+                        workspace_markdown: None,
+                        about: crate::user_notifications::NotificationAbout {
+                            project_id: Some(project_id),
+                            user_id: Some(uid),
+                            incident_id: Some(incident_id),
+                            ..crate::user_notifications::NotificationAbout::default()
+                        },
+                    };
+                    if let Err(err) = notif_service.send_user_notification(&req).await {
+                        tracing::warn!(
+                            incident_id = %incident_id,
+                            user_id = %uid,
+                            "Failed to send SLA breach notification: {err}"
+                        );
+                    }
+                }
+            }
+        }
+
+        if i64::try_from(rows.len()).unwrap_or(0) < BATCH_LIMIT {
+            break;
+        }
     }
 
-    let resolution_breached = sqlx::query(
-        r#"UPDATE "IncidentSla"
-           SET "status" = 'ResolutionBreached',
-               "breachNotificationSentAt" = COALESCE("breachNotificationSentAt", $1),
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "IncidentSla"
-               WHERE "deletedAt" IS NULL
-                 AND "resolvedAt" IS NULL
-                 AND "resolutionDeadline" IS NOT NULL
-                 AND "resolutionDeadline" < $1
-                 AND "status" NOT IN ('Met', 'ResolutionBreached', 'Breached')
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
+    Ok(processed)
+}
 
-    Ok(response_breached
-        .rows_affected()
-        .saturating_add(resolution_breached.rows_affected()))
+async fn resolve_incident_or_project_owner_ids(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+) -> Vec<Uuid> {
+    let explicit: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT uid FROM (
+               SELECT "userId" AS uid
+               FROM "IncidentOwnerUser"
+               WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
+               UNION
+               SELECT tm."userId" AS uid
+               FROM "IncidentOwnerTeam" iot
+               JOIN "TeamMember" tm
+                 ON tm."teamId" = iot."teamId"
+                AND tm."projectId" = $1
+                AND tm."hasAcceptedInvitation" = TRUE
+                AND tm."deletedAt" IS NULL
+               WHERE iot."projectId" = $1 AND iot."incidentId" = $2 AND iot."deletedAt" IS NULL
+           ) AS owners
+           WHERE uid IS NOT NULL"#,
+    )
+    .bind(project_id)
+    .bind(incident_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    if !explicit.is_empty() {
+        return explicit;
+    }
+
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT tm."userId"
+           FROM "TeamMember" tm
+           JOIN "TeamPermission" tp
+             ON tp."teamId" = tm."teamId"
+            AND tp."projectId" = $1
+            AND tp."deletedAt" IS NULL
+           WHERE tm."projectId" = $1
+             AND tm."hasAcceptedInvitation" = TRUE
+             AND tm."deletedAt" IS NULL
+             AND tp."permission" = 'ProjectOwner'"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
 }
 
 /// Advances internal and public note reminder timestamps on active `IncidentSla` records.

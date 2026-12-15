@@ -2001,3 +2001,180 @@ async fn pg_transcript_provider_fetches_zoom_and_handles_missing_credentials() -
 
     Ok(())
 }
+
+#[tokio::test]
+async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
+    seed_base_project(&pool).await?;
+
+    // Ensure ADA is a confirmed TeamMember in PROJ (required by pager's membership gate).
+    let team_id = Uuid::new_v4();
+    sqlx::raw_sql(&format!(
+        r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{team_id}', '{PROJ}', 'Responders', 'responders-test', 1, now(), now());
+           INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version", "createdAt", "updatedAt")
+           VALUES ('{}', '{PROJ}', '{team_id}', '{ADA}', true, 1, now(), now());"#,
+        Uuid::new_v4()
+    ))
+    .execute(&pool)
+    .await?;
+
+    let (mail_service, transports) = build_test_mail_service(&pool);
+    let dispatcher = LiveNotificationDispatcher::new(
+        pool.clone(),
+        Some(Arc::clone(&mail_service)),
+        Arc::new(InMemoryTwilioAccounts::new()),
+        "pager-test-secret",
+        None,
+    );
+
+    let user_email_id = Uuid::new_v4();
+    let delayed_rule_id = Uuid::new_v4();
+    let exec_id = Uuid::new_v4();
+    let exec_tl_id = Uuid::new_v4();
+    let uocl_id = Uuid::new_v4();
+    let created_at = Utc::now();
+
+    sqlx::raw_sql(&format!(
+        r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
+           VALUES ('{user_email_id}', '{PROJ}', '{ADA}', 'ada-delayed@example.com', '654321', true, 1, now(), now());
+           INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "incidentSeverityId", "userEmailId", "notifyAfterMinutes", "repeatEveryMinutes", "isOptOut", "version", "createdAt", "updatedAt")
+           VALUES ('{delayed_rule_id}', '{PROJ}', '{ADA}', 'When incident on-call policy is executed', '{INC_SEV}', '{user_email_id}', 5, 0, false, 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
+           VALUES ('{exec_id}', '{PROJ}', '{INC_1}', 'Executing', 'Started', 'Incident Created', 1, now(), now());
+           INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "status", "statusMessage", "version", "createdAt", "updatedAt")
+           VALUES ('{exec_tl_id}', '{PROJ}', '{exec_id}', 'Incident Created', 'Executing', 'Paging', 1, now(), now());
+           INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "triggeredByIncidentId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
+           VALUES ('{uocl_id}', '{PROJ}', '{ADA}', '{INC_1}', '{exec_id}', '{exec_tl_id}', 'Executing', 'Waiting', 'Incident Created', 1, '{ts}', '{ts}');"#,
+        ts = created_at.to_rfc3339()
+    ))
+    .execute(&pool)
+    .await?;
+
+    let cache = ou_cache::LocalCacheBackend::new(128);
+    let svc = pg_service(&pool);
+    let never_passed = || false;
+
+    // 1. At t+2m (before notifyAfterMinutes = 5): rule does NOT fire yet.
+    let rep_early = ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
+        ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
+            pool: &pool,
+            service: &svc,
+            cache: &cache,
+            dispatcher: &dispatcher,
+        },
+        created_at + chrono::Duration::minutes(2),
+        &never_passed,
+    )
+    .await?;
+    assert_eq!(rep_early.rules_dispatched, 0);
+    assert_eq!(rep_early.completed, 0);
+    assert_eq!(transports.sent.lock().len(), 0);
+
+    // 2. At t+6m (past notifyAfterMinutes = 5): rule claims in executedNotificationRules,
+    //    writes UserOnCallLogTimeline ('Sent') + EmailLog, sends AcknowledgeIncident.hbs email,
+    //    and completes UserOnCallLog to 'Completed'.
+    let rep_due = ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
+        ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
+            pool: &pool,
+            service: &svc,
+            cache: &cache,
+            dispatcher: &dispatcher,
+        },
+        created_at + chrono::Duration::minutes(6),
+        &never_passed,
+    )
+    .await?;
+    assert_eq!(rep_due.rules_dispatched, 1);
+    assert_eq!(rep_due.completed, 1);
+    assert_eq!(transports.sent.lock().len(), 1);
+    assert_eq!(transports.sent.lock()[0].to, "ada-delayed@example.com");
+
+    let (uocl_status, claimed_json): (String, Option<Value>) = sqlx::query_as(
+        r#"SELECT "status", "executedNotificationRules" FROM "UserOnCallLog" WHERE "_id" = $1"#,
+    )
+    .bind(uocl_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(uocl_status, "Completed");
+    assert!(
+        claimed_json
+            .as_ref()
+            .and_then(|v| v.get(delayed_rule_id.to_string()))
+            .is_some(),
+        "expected rule claim recorded in executedNotificationRules: {claimed_json:?}"
+    );
+
+    let tl_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserOnCallLogTimeline"
+           WHERE "userNotificationLogId" = $1 AND "status" = 'Sent'"#,
+    )
+    .bind(uocl_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(tl_count, 1);
+
+    let email_log_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "EmailLog"
+           WHERE "projectId" = $1 AND "userOnCallLogTimelineId" IS NOT NULL"#,
+    )
+    .bind(Uuid::parse_str(PROJ)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(email_log_count, 1);
+
+    // 3. Running again does NOT double-send.
+    let rep_again = ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
+        ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
+            pool: &pool,
+            service: &svc,
+            cache: &cache,
+            dispatcher: &dispatcher,
+        },
+        created_at + chrono::Duration::minutes(7),
+        &never_passed,
+    )
+    .await?;
+    assert_eq!(rep_again.rules_dispatched, 0);
+    assert_eq!(transports.sent.lock().len(), 1);
+
+    // 4. Stuck 'Sending' timeline >15m settles with STUCK_NOTIFICATION_STATUS_MESSAGE and version 2.
+    let stuck_tl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallLogTimeline" (
+               "_id", "projectId", "userId", "userNotificationLogId",
+               "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
+               "userNotificationEventType", "status", "statusMessage", "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, $4, $5, $6, 'Incident Created', 'Sending', 'Sending email...', 1, $7, $7)"#,
+    )
+    .bind(stuck_tl_id)
+    .bind(Uuid::parse_str(PROJ)?)
+    .bind(Uuid::parse_str(ADA)?)
+    .bind(uocl_id)
+    .bind(exec_id)
+    .bind(exec_tl_id)
+    .bind(Utc::now() - chrono::Duration::minutes(20))
+    .execute(&pool)
+    .await?;
+
+    let settled = ou_domain_incidents::policy_runs::user_on_call_pending::settle_stuck_user_on_call_timelines(
+        &pool,
+        Utc::now(),
+    )
+    .await?;
+    assert_eq!(settled, 1);
+    let (st, msg, ver): (String, String, i32) = sqlx::query_as(
+        r#"SELECT "status", "statusMessage", "version" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#,
+    )
+    .bind(stuck_tl_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(st, "Error");
+    assert_eq!(
+        msg,
+        ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE
+    );
+    assert_eq!(ver, 2);
+
+    Ok(())
+}
