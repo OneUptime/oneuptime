@@ -26,6 +26,11 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub mod redis_semaphore;
+pub mod renewable_lock;
+
+pub use renewable_lock::{
+    default_lock_refresh_interval, LockLostHandler, RenewableLockGuard, RenewableLockOptions,
+};
 
 /// Cache, lock, and pub/sub errors.
 #[derive(Debug, Error)]
@@ -381,6 +386,19 @@ pub trait DistributedLock: Send + Sync {
     async fn acquire(&self, key: &str, ttl: Duration) -> Result<Option<LockLease>, CacheError>;
     /// Releases `lease` only if the stored token still matches.
     async fn release(&self, lease: &LockLease) -> Result<bool, CacheError>;
+    /// Atomically extends `lease` to last another `ttl` from now only if the
+    /// stored owner token still matches (compare-and-set `GET == token -> PEXPIRE`).
+    ///
+    /// Returns `Ok(true)` if extended, `Ok(false)` if the lease expired, was
+    /// released, or is now owned by another holder.
+    async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
+        let _ = (lease, ttl);
+        Ok(false)
+    }
+    /// Whether this backend implements [`Self::extend`].
+    fn supports_extend(&self) -> bool {
+        false
+    }
 }
 
 /// Changes to one key that each happen in one step on the backend, so that no
@@ -661,13 +679,38 @@ impl DistributedLock for LocalCacheBackend {
 
     async fn release(&self, lease: &LockLease) -> Result<bool, CacheError> {
         let mut guard = self.locks.lock();
+        let now = Instant::now();
         if let Some(existing) = guard.get(&lease.key) {
+            if now >= existing.expires_at {
+                guard.remove(&lease.key);
+                return Ok(false);
+            }
             if existing.token == lease.token {
                 guard.remove(&lease.key);
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
+        let mut guard = self.locks.lock();
+        let now = Instant::now();
+        if let Some(existing) = guard.get_mut(&lease.key) {
+            if now >= existing.expires_at {
+                guard.remove(&lease.key);
+                return Ok(false);
+            }
+            if existing.token == lease.token {
+                existing.expires_at = now + ttl;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn supports_extend(&self) -> bool {
+        true
     }
 }
 
@@ -714,6 +757,12 @@ impl PubSubBackend for LocalCacheBackend {
 
 const RELEASE_LOCK_LUA: &str =
     "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+/// Compare-and-set lease extension on Valkey (`GET == token -> PEXPIRE`):
+/// extends `KEYS[1]` by `ARGV[2]` milliseconds only if it still holds owner
+/// token `ARGV[1]`, returning `1` when extended and `0` when lost or expired.
+pub const EXTEND_LOCK_LUA: &str =
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
 
 /// Node's take of a single-use value (`GlobalCache.getAndDeleteString`): `GET`
 /// then `DEL` in one script, which works on servers older than `GETDEL` too.
@@ -1088,6 +1137,25 @@ impl DistributedLock for ValkeyCacheBackend {
             )
             .await?;
         Ok(deleted == 1)
+    }
+
+    async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
+        let px = i64::try_from(ttl.as_millis().max(1))
+            .unwrap_or(i64::MAX)
+            .to_string();
+        let extended: i64 = self
+            .client
+            .eval(
+                EXTEND_LOCK_LUA,
+                vec![lease.key.as_str()],
+                vec![lease.token.as_str(), px.as_str()],
+            )
+            .await?;
+        Ok(extended == 1)
+    }
+
+    fn supports_extend(&self) -> bool {
+        true
     }
 }
 

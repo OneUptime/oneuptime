@@ -301,6 +301,47 @@ async fn expired_lock_can_be_taken_and_the_old_lease_no_longer_releases_it() -> 
 }
 
 #[tokio::test]
+async fn lock_extend_renews_for_owner_only() -> TestResult {
+    let Some(scratch) = Scratch::connect("lock_extend_renews_for_owner_only").await? else {
+        return Ok(());
+    };
+    let key = scratch.name("extend-lock");
+    let lease = scratch
+        .valkey
+        .acquire(&key, Duration::from_millis(120))
+        .await?
+        .ok_or("first acquire gets the lock")?;
+    let impostor = LockLease {
+        key: key.clone(),
+        token: "wrong-token".to_string(),
+    };
+    assert!(
+        !scratch
+            .valkey
+            .extend(&impostor, Duration::from_secs(30))
+            .await?
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        scratch
+            .valkey
+            .extend(&lease, Duration::from_millis(250))
+            .await?
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Past original 120ms TTL, still held because extend renewed it.
+    assert!(scratch.valkey.acquire(&key, KEY_TTL).await?.is_none());
+    assert!(scratch.valkey.release(&lease).await?);
+    assert!(
+        !scratch
+            .valkey
+            .extend(&lease, Duration::from_secs(30))
+            .await?
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn subscriber_receives_its_channel_only() -> TestResult {
     let Some(scratch) = Scratch::connect("subscriber_receives_its_channel_only").await? else {
         return Ok(());
