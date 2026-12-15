@@ -14,13 +14,31 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         if req.contains("MISSING_PROFILE") {
             return (200, String::new());
         }
-        if req.contains("profileData") {
+        if req.contains("ProfileItemV3") {
             return (
                 200,
                 ndjson(&[json!({
                     "profileId": "prof-1",
                     "profileType": "cpu",
-                    "profileData": "H4sIAAAAAAAAA+NIzcnJVyjPL8pJ4QIA4+W2GQsAAAA="
+                    "unit": "nanoseconds",
+                    "periodType": "cpu",
+                    "period": 10000000,
+                    "startTime": "2026-05-01 10:00:00.000000000",
+                    "durationNano": 1000000000,
+                    "primaryEntityId": "svc-1"
+                })]),
+            );
+        }
+        if req.contains("ProfileSampleItemV3") && req.contains("stacktraceHash") {
+            return (
+                200,
+                ndjson(&[json!({
+                    "stacktrace": ["main@main.rs:10", "handleRequest@handler.rs:42"],
+                    "stacktraceHash": "",
+                    "value": 500,
+                    "frameTypes": ["native", "native"],
+                    "labels": {"env": "prod"},
+                    "projectId": TEST_TENANT_ID
                 })]),
             );
         }
@@ -253,7 +271,11 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         ("/telemetry/exceptions/session-count", window.clone()),
         (
             "/telemetry/exceptions/resolve-stack-trace",
-            json!({"stacktrace": "at fn (app.js:10:5)", "exceptionId": "ex-1"}),
+            json!({
+                "serviceId": "00000000-0000-0000-0000-000000000001",
+                "serviceVersion": "1.0.0",
+                "frames": [{"functionName": "fn", "fileName": "app.js", "lineNumber": 10, "columnNumber": 5}]
+            }),
         ),
         ("/telemetry/exceptions/monitor-preview", window.clone()),
         ("/telemetry/exceptions/monitor-preview/list", window.clone()),
@@ -296,7 +318,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
         assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
     }
-    let (st_pprof, _) = send_json(
+    let (st_pprof, pprof_hdrs, pprof_body) = send_json_with_headers(
         &router,
         Method::GET,
         "/telemetry/profiles/prof-1/pprof",
@@ -305,7 +327,21 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
     )
     .await?;
     assert_eq!(st_pprof, StatusCode::OK);
-    let (st_pprof_404, _) = send_json(
+    assert_eq!(
+        pprof_hdrs
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/x-protobuf")
+    );
+    assert_eq!(
+        pprof_hdrs
+            .get(axum::http::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=profile-prof-1.pb.gz")
+    );
+    assert!(!pprof_body.is_empty());
+
+    let (st_pprof_400, pprof_missing_body) = send_json(
         &router,
         Method::GET,
         "/telemetry/profiles/MISSING_PROFILE/pprof",
@@ -313,7 +349,11 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         None,
     )
     .await?;
-    assert_eq!(st_pprof_404, StatusCode::NOT_FOUND);
+    assert_eq!(st_pprof_400, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        serde_json::from_str::<Value>(&pprof_missing_body)?["message"],
+        "Profile not found"
+    );
 
     // 8. RUM Session Replay (9 routes)
     for (path, payload) in [
@@ -788,15 +828,27 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         read(
             &router,
             "/telemetry/exceptions/resolve-stack-trace",
-            json!({"stackTrace": "at a (x.js:1)\n\n   at b (y.js:2)  "}),
+            json!({
+                "serviceId": "00000000-0000-0000-0000-000000000001",
+                "serviceVersion": "1.0.0",
+                "frames": [
+                    {"functionName": "a", "fileName": "x.js", "lineNumber": 1, "columnNumber": 2},
+                    {"functionName": "b", "fileName": "y.js", "lineNumber": 2}
+                ]
+            }),
         )
         .await?,
         (
             StatusCode::OK,
-            json!({"frames": [
-                {"raw": "at a (x.js:1)", "resolved": false},
-                {"raw": "at b (y.js:2)", "resolved": false}
-            ], "resolved": false})
+            json!({
+                "frames": [
+                    {"functionName": "a", "fileName": "x.js", "lineNumber": 1, "columnNumber": 2, "inApp": false, "resolved": false},
+                    {"functionName": "b", "fileName": "y.js", "lineNumber": 2, "inApp": false, "resolved": false}
+                ],
+                "resolvedCount": 0,
+                "sourceMapCount": 0,
+                "sourceMapsSkippedForSize": 0
+            })
         )
     );
     assert_eq!(mock.request_count(), asked);
@@ -892,14 +944,13 @@ async fn exception_reads_count_one_crash_once_as_node_does(
     Ok(())
 }
 
-/// Node answers these from data this server does not read yet: who watched
-/// a session's replay, the sessions an exception's application reaches, a
-/// replay's targeting, and the project's address hashing. They are not
-/// served, so nothing else is answered in their place.
+/// The PostgreSQL/Valkey-backed session replay and hashed-address search routes
+/// (`#14250`) are mounted and enforce authentication, project scoping, and input
+/// validation before touching downstream stores.
 #[tokio::test]
-async fn session_replay_views_targets_and_hashed_address_searches_are_not_served_yet(
+async fn session_replay_views_targets_and_hashed_address_searches_enforce_guards_and_validation(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mock = MockClickHouse::start(|_| (200, ndjson(&[json!({"count": "1"})]))).await?;
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
     let router = mock.router()?;
 
     for path in [
@@ -910,9 +961,58 @@ async fn session_replay_views_targets_and_hashed_address_searches_are_not_served
         "/telemetry/traces/hashed-address-search",
         "/telemetry/exceptions/hashed-address-search",
     ] {
-        let (status, answer) = read(&router, path, json!({"sessionId": "s-1"})).await?;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {answer}");
+        // Anonymous caller -> 401
+        let (st_anon, body_anon) =
+            send_json(&router, Method::POST, path, &[], Some(json!({}))).await?;
+        assert_eq!(
+            st_anon,
+            StatusCode::UNAUTHORIZED,
+            "{path} anonymous: {body_anon}"
+        );
+
+        // Missing project -> 422
+        let (st_noproj, body_noproj) = send_json(
+            &router,
+            Method::POST,
+            path,
+            &[
+                ("x-ou-user-id", "u-1"),
+                ("x-ou-permissions", "ProjectOwner"),
+            ],
+            Some(json!({})),
+        )
+        .await?;
+        assert_eq!(
+            st_noproj,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path} missing project: {body_noproj}"
+        );
     }
+
+    // Validated request errors on mounted routes (no 404s)
+    let (st_for_exc, body_for_exc) = read(
+        &router,
+        "/telemetry/rum/session-replay/for-exception",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(st_for_exc, StatusCode::BAD_REQUEST, "{body_for_exc}");
+    assert_eq!(body_for_exc["message"], "fingerprint is required");
+
+    let (st_target, body_target) =
+        read(&router, "/telemetry/rum/session-replay/target", json!({})).await?;
+    assert_eq!(st_target, StatusCode::BAD_REQUEST, "{body_target}");
+    assert_eq!(body_target["message"], "rumApplicationId is required");
+
+    let (st_hash, body_hash) = read(
+        &router,
+        "/telemetry/logs/hashed-address-search",
+        json!({ "texts": ["no ip here"] }),
+    )
+    .await?;
+    assert_eq!(st_hash, StatusCode::OK, "{body_hash}");
+    assert_eq!(body_hash, json!({ "addresses": [] }));
+
     assert_eq!(mock.request_count(), 0);
     Ok(())
 }

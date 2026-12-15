@@ -11,7 +11,7 @@
 //! one looks nothing up; only a caller narrowed to labels or to what it owns,
 //! or blocked from some labels, does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,9 +25,9 @@ use ou_schema_ir::ChTableDescriptor;
 use sqlx::PgPool;
 
 use crate::scope::{
-    granting_table_permissions, may_operate_on_table, owned_through_for_table,
-    required_table_permissions, table_wildcard, CallerContext, OperationKind, OwnedThroughSpec,
-    TelemetryReadScope,
+    check_table_level_permissions, denied_columns_for_table, granting_table_permissions,
+    may_operate_on_table, owned_through_for_table, required_table_permissions, table_wildcard,
+    CallerContext, OperationKind, OwnedThroughSpec, ProjectReadScope, TelemetryReadScope,
 };
 use crate::AnalyticsApiError;
 
@@ -83,6 +83,12 @@ pub trait ResourceScopeStore: Send + Sync {
 
     /// The project's `LlmObservabilityConnection` rows that name a service.
     async fn ai_connections(&self, project_id: &str) -> Result<Vec<AiConnection>, String>;
+
+    /// Underlying PostgreSQL pool when backed by Postgres (used by audit log
+    /// per-record PostgreSQL authorization and related-record name lookups).
+    fn pg_pool(&self) -> Option<&PgPool> {
+        None
+    }
 }
 
 /// [`ResourceScopeStore`] over the Postgres database Node's services read.
@@ -170,6 +176,10 @@ impl ResourceScopeStore for PgResourceScopeStore {
                 },
             )
             .collect())
+    }
+
+    fn pg_pool(&self) -> Option<&PgPool> {
+        Some(&self.pool)
     }
 }
 
@@ -318,9 +328,15 @@ impl ReadScopes {
         }
     }
 
+    /// Underlying PostgreSQL pool exposed by the backing store, if any.
+    pub fn pg_pool(&self) -> Option<&PgPool> {
+        self.store.pg_pool()
+    }
+
     /// `caller`, with what it may reach of `table` for `op` filled in: the
-    /// projects of a request across projects that let it, and the resources
-    /// of each it may read (and change, for a write).
+    /// projects of a request across projects that let it, the per-column
+    /// denials from `ou-schema-ir`, and the resources of each project it may
+    /// read (and change, for a write).
     ///
     /// A caller the table's own check refuses is left as it is, for that
     /// check to refuse ([`crate::scope::authorize_and_scope_query`]): nothing
@@ -361,6 +377,9 @@ impl ReadScopes {
         {
             return Ok(caller);
         }
+        caller
+            .denied_columns
+            .extend(denied_columns_for_table(&held, table, op));
         let Some(owned) = owned_through_for_table(table.table_name) else {
             return Ok(caller);
         };
@@ -390,13 +409,10 @@ impl ReadScopes {
 
     /// A read across projects: each project read on its own, as Node reads it
     /// (`ModelPermission.addTenantScopeToQuery`). A project whose rows may not
-    /// read the table is left out; the rest are read within their own scopes.
-    ///
-    /// Node joins the projects' queries with OR. The analytics queries here
-    /// join nothing with OR, so the projects' resources are read as one list:
-    /// a resource ID belongs to one project, so that list reads what the OR
-    /// would - unless some projects are read whole and others are narrowed,
-    /// when the narrowed list leaves the projects read whole out.
+    /// read the table is left out (recording its refusal so a read refused in
+    /// every project reports the last project's refusal); the rest keep their
+    /// own scopes and column denials in `caller.project_scopes`, which
+    /// `authorize_and_scope_query` compiles into per-project `OR` branches.
     async fn scope_across_projects(
         &self,
         mut caller: CallerContext,
@@ -406,8 +422,13 @@ impl ReadScopes {
         let user = caller.user_id.clone();
         let mut kept: Vec<String> = Vec::new();
         let mut permissions: BTreeSet<String> = BTreeSet::new();
-        let mut readable: Option<BTreeSet<String>> = None;
+        let mut project_scopes: BTreeMap<String, ProjectReadScope> = BTreeMap::new();
+        let mut last_refusal: Option<String> = None;
+        let mut common_denied: Option<BTreeSet<String>> = None;
+        let mut any_project_wide = false;
+        let mut union_readable: BTreeSet<String> = BTreeSet::new();
         let mut blocked_ids: BTreeSet<String> = BTreeSet::new();
+
         for project in &caller.allowed_project_ids {
             let held = held_of(
                 caller
@@ -415,17 +436,19 @@ impl ReadScopes {
                     .get(project)
                     .map_or(&[][..], Vec::as_slice),
             );
-            let (allowed, blocked) = permissions_of(&held);
-            if !may_operate_on_table(&allowed, &blocked, table, OperationKind::Read) {
+            if let Err(err) = check_table_level_permissions(&held, table, OperationKind::Read) {
+                last_refusal = Some(err.to_string());
                 continue;
             }
-            kept.push(project.clone());
-            permissions.extend(allowed);
-            let Some(owned) = owned else {
-                continue;
-            };
-            let scope = self
-                .scope_in(
+            let (allowed, _blocked) = permissions_of(&held);
+            let denied = denied_columns_for_table(&held, table, OperationKind::Read);
+            common_denied = Some(match common_denied {
+                None => denied.clone(),
+                Some(prev) => prev.intersection(&denied).cloned().collect(),
+            });
+
+            let scope = if let Some(owned) = owned {
+                self.scope_in(
                     project,
                     user.as_deref(),
                     &held,
@@ -433,17 +456,44 @@ impl ReadScopes {
                     owned,
                     OperationKind::Read,
                 )
-                .await?;
-            blocked_ids.extend(scope.blocked_ids);
-            if let Some(ids) = scope.readable_ids {
-                readable.get_or_insert_with(BTreeSet::new).extend(ids);
+                .await?
+            } else {
+                TelemetryReadScope::unrestricted()
+            };
+
+            blocked_ids.extend(scope.blocked_ids.iter().cloned());
+            match &scope.readable_ids {
+                None => any_project_wide = true,
+                Some(ids) => union_readable.extend(ids.iter().cloned()),
             }
+
+            kept.push(project.clone());
+            permissions.extend(allowed);
+            project_scopes.insert(
+                project.clone(),
+                ProjectReadScope {
+                    readable_resource_ids: scope.readable_ids,
+                    blocked_resource_ids: scope.blocked_ids,
+                    denied_columns: denied,
+                },
+            );
         }
+
         caller.allowed_project_ids = kept;
         caller.permissions = permissions;
         // Each project kept was weighed against its own blocks.
         caller.blocked_permissions = BTreeSet::new();
-        caller.readable_resource_ids = readable.map(|ids| ids.into_iter().collect());
+        caller.project_scopes = project_scopes;
+        caller.multi_tenant_refusal = last_refusal;
+        if let Some(denied) = common_denied {
+            caller.denied_columns.extend(denied);
+        }
+        caller.readable_resource_ids = if any_project_wide || caller.allowed_project_ids.is_empty()
+        {
+            None
+        } else {
+            Some(union_readable.into_iter().collect())
+        };
         caller.blocked_resource_ids = blocked_ids.into_iter().collect();
         Ok(caller)
     }
