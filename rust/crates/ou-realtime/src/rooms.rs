@@ -371,6 +371,14 @@ pub enum PostmortemDocumentRefusal {
     Failed,
 }
 
+impl std::fmt::Display for PostmortemDocumentRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for PostmortemDocumentRefusal {}
+
 /// Client payload for `JoinPostmortemDocument`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -11,7 +11,12 @@ use crate::bus::{
     tag_of, ActiveRoomRegistry, BatchKey, ClusterMessage, EngineAnswer, ModelEventBatcher,
     RealtimeBus,
 };
-use crate::postmortem::{InMemoryPostmortemDocumentStore, PostmortemDocumentStore};
+use crate::postmortem::{
+    InMemoryPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentStore,
+    PostmortemSettleResult, PostmortemWriteBack, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+    POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_SESSION_CLOSE_GRACE_MS,
+    POSTMORTEM_WRITE_BACK_MAX_WAIT_MS, POSTMORTEM_WRITE_BACK_QUIET_MS,
+};
 use crate::protocol::{
     EngineOpenPayload, EnginePacket, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
     DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, ENGINE_IO_POLLING_SEPARATOR,
@@ -19,8 +24,8 @@ use crate::protocol::{
 };
 use crate::rooms::{
     client_events, model_room_id, postmortem_document_room_id, project_usage_room_id,
-    record_room_id, server_events, JoinAnswer, JoinOutcome, ListenToModelEventPayload,
-    ListenToProjectUsagePayload, ModelEventType, ModelEventWirePayload,
+    record_room_id, room_tenant_id, server_events, JoinAnswer, JoinOutcome,
+    ListenToModelEventPayload, ListenToProjectUsagePayload, ModelEventType, ModelEventWirePayload,
     PostmortemDocumentAwarenessRequest, PostmortemDocumentEvent, PostmortemDocumentEventKind,
     PostmortemDocumentJoinAnswer, PostmortemDocumentJoinRequest, PostmortemDocumentLeaveRequest,
     PostmortemDocumentRefusal, PostmortemDocumentUpdateAnswer, PostmortemDocumentUpdateRequest,
@@ -34,13 +39,14 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use chrono::{Duration as ChronoDuration, Utc};
 use futures::StreamExt as _;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Notify};
 use uuid::Uuid;
@@ -72,6 +78,48 @@ impl Default for EngineTimings {
             relay_timeout: Duration::from_secs(10),
         }
     }
+}
+
+/// Timing configuration for collaborative postmortem write-back and editing session closing
+/// (Node's `PostmortemCollaboration` and `PostmortemDocument:Settle` timings, #14118).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostmortemWriteBackTimings {
+    /// Quiet debounce before writing settled edits back to `Incident.postmortemNote` (3s).
+    pub quiet_delay: Duration,
+    /// Maximum wait while typing continuously before writing back anyway (20s).
+    pub max_wait: Duration,
+    /// Idle duration before an editing session closes (2 minutes).
+    pub session_idle: Duration,
+    /// Extra grace added to the local session-close timer (1s).
+    pub session_grace: Duration,
+    /// Periodic sweep interval for orphaned unsettled documents when started via
+    /// [`RealtimeServerBuilder::start`] (60s by default; `None` disables the sweep).
+    pub settle_sweep_interval: Option<Duration>,
+}
+
+impl Default for PostmortemWriteBackTimings {
+    fn default() -> Self {
+        Self {
+            quiet_delay: Duration::from_millis(POSTMORTEM_WRITE_BACK_QUIET_MS),
+            max_wait: Duration::from_millis(POSTMORTEM_WRITE_BACK_MAX_WAIT_MS),
+            session_idle: Duration::from_millis(POSTMORTEM_EDITING_SESSION_IDLE_MS),
+            session_grace: Duration::from_millis(POSTMORTEM_SESSION_CLOSE_GRACE_MS),
+            settle_sweep_interval: Some(Duration::from_secs(60)),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ScheduledWriteBack {
+    generation: u64,
+    first_scheduled_at: tokio::time::Instant,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Debug)]
+struct ScheduledSessionClose {
+    generation: u64,
+    handle: tokio::task::JoinHandle<()>,
 }
 
 /// Where a connected client's packets go: its WebSocket, or the queue its next poll takes.
@@ -240,8 +288,27 @@ pub struct RealtimeServer {
     bus: RealtimeBus,
     sockets: Mutex<HashMap<String, Arc<ConnectedSocket>>>,
     timings: EngineTimings,
+    postmortem_timings: PostmortemWriteBackTimings,
     relays: Mutex<HashMap<String, oneshot::Sender<EngineAnswer>>>,
+    /// Per-(socket_id, room_id) known server state from join time, cleared after first edit (#14117).
+    postmortem_known: Mutex<HashMap<(String, String), PostmortemDocumentKnownState>>,
+    /// Debounced write-back timers keyed by lowercased `incident_id` (#14118).
+    write_back_timers: Mutex<HashMap<String, ScheduledWriteBack>>,
+    /// Idle editing-session settle timers keyed by lowercased `incident_id` (#14118).
+    session_timers: Mutex<HashMap<String, ScheduledSessionClose>>,
+    timer_generation: AtomicU64,
     master_api_key_invalidations: AtomicU64,
+}
+
+impl Drop for RealtimeServer {
+    fn drop(&mut self) {
+        for (_, timer) in self.write_back_timers.get_mut().drain() {
+            timer.handle.abort();
+        }
+        for (_, timer) in self.session_timers.get_mut().drain() {
+            timer.handle.abort();
+        }
+    }
 }
 
 /// Builds the [`RealtimeServer`] a deployment runs from its three parts: the auth provider
@@ -253,6 +320,7 @@ pub struct RealtimeServerBuilder {
     postmortem_store: Arc<dyn PostmortemDocumentStore>,
     bus: RealtimeBus,
     timings: EngineTimings,
+    postmortem_timings: PostmortemWriteBackTimings,
     session_tick: Duration,
 }
 
@@ -269,6 +337,7 @@ impl RealtimeServerBuilder {
             postmortem_store,
             bus,
             timings: EngineTimings::default(),
+            postmortem_timings: PostmortemWriteBackTimings::default(),
             session_tick: Duration::from_secs(1),
         }
     }
@@ -277,6 +346,13 @@ impl RealtimeServerBuilder {
     #[must_use]
     pub fn timings(mut self, timings: EngineTimings) -> Self {
         self.timings = timings;
+        self
+    }
+
+    /// Configures collaborative postmortem write-back and session-close timings.
+    #[must_use]
+    pub fn postmortem_timings(mut self, timings: PostmortemWriteBackTimings) -> Self {
+        self.postmortem_timings = timings;
         self
     }
 
@@ -298,6 +374,7 @@ impl RealtimeServerBuilder {
             ),
             self.postmortem_store,
             self.timings,
+            self.postmortem_timings,
         )
     }
 
@@ -310,9 +387,13 @@ impl RealtimeServerBuilder {
     /// When the bus cannot be subscribed to.
     pub async fn start(self) -> Result<Arc<RealtimeServer>, ou_cache::CacheError> {
         let session_tick = self.session_tick;
+        let settle_sweep = self.postmortem_timings.settle_sweep_interval;
         let server = self.build();
         server.start_cluster_listeners().await?;
         server.spawn_session_watcher(session_tick);
+        if let Some(interval) = settle_sweep {
+            server.spawn_postmortem_settle_watcher(interval);
+        }
         Ok(server)
     }
 }
@@ -344,6 +425,7 @@ impl RealtimeServer {
             (readers, sessions),
             postmortem_store,
             EngineTimings::default(),
+            PostmortemWriteBackTimings::default(),
         )
     }
 
@@ -353,6 +435,7 @@ impl RealtimeServer {
         (readers, sessions): (Arc<RealtimeReaders>, Arc<RealtimeSessions>),
         postmortem_store: Arc<dyn PostmortemDocumentStore>,
         timings: EngineTimings,
+        postmortem_timings: PostmortemWriteBackTimings,
     ) -> Arc<Self> {
         let join_access = Arc::new(RealtimeJoinAccess::new(provider.clone(), sessions.clone()));
         Arc::new(Self {
@@ -367,7 +450,12 @@ impl RealtimeServer {
             bus,
             sockets: Mutex::new(HashMap::new()),
             timings,
+            postmortem_timings,
             relays: Mutex::new(HashMap::new()),
+            postmortem_known: Mutex::new(HashMap::new()),
+            write_back_timers: Mutex::new(HashMap::new()),
+            session_timers: Mutex::new(HashMap::new()),
+            timer_generation: AtomicU64::new(0),
             master_api_key_invalidations: AtomicU64::new(0),
         })
     }
@@ -420,6 +508,256 @@ impl RealtimeServer {
                 srv.tick_sessions();
             }
         })
+    }
+
+    /// Spawns a periodic sweep settling collaborative postmortem documents left pending by
+    /// crashed or restarted replicas (`PostmortemDocument:Settle`).
+    pub fn spawn_postmortem_settle_watcher(
+        self: &Arc<Self>,
+        tick_interval: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        let weak: Weak<Self> = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(tick_interval);
+            // Skip immediate startup tick; wait one full interval before sweeping.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                let Some(srv) = weak.upgrade() else {
+                    return;
+                };
+                let _ = srv.settle_due_postmortems().await;
+            }
+        })
+    }
+
+    /// Writes `incident_id`'s postmortem document back to `Incident.postmortemNote` now,
+    /// broadcasting any external-note merge diff and emitting an `Incident` `Update` event when
+    /// the note changed (#14118).
+    pub async fn write_back_postmortem(
+        &self,
+        incident_id: &str,
+    ) -> Result<PostmortemWriteBack, PostmortemDocumentRefusal> {
+        let result = self.postmortem_store.write_back(incident_id).await?;
+        self.broadcast_write_back_effects(incident_id, &result)
+            .await;
+        Ok(result)
+    }
+
+    /// Writes `incident_id` back and closes its editing session if idle past
+    /// `postmortem_timings.session_idle`, broadcasting merge diffs and model events (#14118).
+    pub async fn settle_postmortem(
+        &self,
+        incident_id: &str,
+    ) -> Result<PostmortemSettleResult, PostmortemDocumentRefusal> {
+        let idle_delta = ChronoDuration::from_std(self.postmortem_timings.session_idle)
+            .unwrap_or_else(|_| {
+                ChronoDuration::milliseconds(
+                    i64::try_from(POSTMORTEM_EDITING_SESSION_IDLE_MS).unwrap_or(120_000),
+                )
+            });
+        let idle_before = Utc::now() - idle_delta;
+        let result = self
+            .postmortem_store
+            .settle(incident_id, idle_before)
+            .await?;
+        self.broadcast_settle_effects(incident_id, &result).await;
+        Ok(result)
+    }
+
+    /// Runs one sweep settling due postmortem documents across PostgreSQL/in-memory storage.
+    pub async fn settle_due_postmortems(&self) -> usize {
+        let now = Utc::now();
+        let wb_delta =
+            ChronoDuration::from_std(self.postmortem_timings.max_wait).unwrap_or_else(|_| {
+                ChronoDuration::milliseconds(
+                    i64::try_from(POSTMORTEM_WRITE_BACK_MAX_WAIT_MS).unwrap_or(20_000),
+                )
+            });
+        let idle_delta = ChronoDuration::from_std(self.postmortem_timings.session_idle)
+            .unwrap_or_else(|_| {
+                ChronoDuration::milliseconds(
+                    i64::try_from(POSTMORTEM_EDITING_SESSION_IDLE_MS).unwrap_or(120_000),
+                )
+            });
+        let Ok(settled) = self
+            .postmortem_store
+            .settle_due_documents(
+                now - wb_delta,
+                now - idle_delta,
+                MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+            )
+            .await
+        else {
+            return 0;
+        };
+        let count = settled.len();
+        for (incident_id, result) in &settled {
+            self.broadcast_settle_effects(incident_id, result).await;
+        }
+        count
+    }
+
+    /// Merges a `note` written outside the collaborative editor (API, template, AI) into an
+    /// open postmortem document and broadcasts the incremental Yjs update to every page in the
+    /// room (`PostmortemCollaboration.onNoteWrittenElsewhere`, #14115).
+    pub async fn on_postmortem_note_written_elsewhere(
+        &self,
+        tenant_id: &str,
+        incident_id: &str,
+        note: &str,
+    ) -> Result<bool, PostmortemDocumentRefusal> {
+        let Some(update) = self
+            .postmortem_store
+            .merge_note_written_elsewhere(incident_id, note)
+            .await?
+        else {
+            return Ok(false);
+        };
+        self.broadcast_postmortem_update(tenant_id, incident_id, update, None)
+            .await;
+        Ok(true)
+    }
+
+    async fn broadcast_postmortem_update(
+        &self,
+        tenant_id: &str,
+        incident_id: &str,
+        update: String,
+        exclude_socket_id: Option<&str>,
+    ) {
+        let evt = PostmortemDocumentEvent {
+            kind: PostmortemDocumentEventKind::Update,
+            update,
+        };
+        self.deliver_postmortem_event_locally(tenant_id, incident_id, &evt, exclude_socket_id)
+            .await;
+        let _ = self
+            .bus
+            .publish_cluster(&ClusterMessage::PostmortemEvent {
+                origin: self.bus.node_id().to_string(),
+                tenant_id: tenant_id.to_string(),
+                incident_id: incident_id.to_string(),
+                event: evt,
+                exclude_socket_id: exclude_socket_id.map(str::to_string),
+            })
+            .await;
+    }
+
+    async fn broadcast_write_back_effects(&self, incident_id: &str, result: &PostmortemWriteBack) {
+        let Some(ref tenant_id) = result.project_id else {
+            return;
+        };
+        if let Some(ref merged) = result.merged_update {
+            self.broadcast_postmortem_update(tenant_id, incident_id, merged.clone(), None)
+                .await;
+        }
+        if result.is_note_written {
+            self.emit_model_event(tenant_id, "Incident", ModelEventType::Update, incident_id)
+                .await;
+        }
+    }
+
+    async fn broadcast_settle_effects(&self, incident_id: &str, result: &PostmortemSettleResult) {
+        self.broadcast_write_back_effects(incident_id, &result.write_back)
+            .await;
+        if let (Some(ref version_id), Some(ref closed)) =
+            (&result.version_id, &result.closed_session)
+        {
+            self.emit_model_event(
+                &closed.project_id,
+                "IncidentPostmortemVersion",
+                ModelEventType::Create,
+                version_id,
+            )
+            .await;
+        }
+    }
+
+    /// Schedules debounced write-back (Node's 3s quiet / 20s max wait) and idle session closing
+    /// (Node's 2m + 1s) for `incident_id` (#14118).
+    fn schedule_postmortem_write_back(self: &Arc<Self>, incident_id: &str) {
+        let key = incident_id.trim().to_ascii_lowercase();
+        let now = tokio::time::Instant::now();
+        let quiet = self.postmortem_timings.quiet_delay;
+        let max_wait = self.postmortem_timings.max_wait;
+
+        let wb_gen = self.timer_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let first_scheduled_at = {
+            let mut timers = self.write_back_timers.lock();
+            if let Some(prev) = timers.remove(&key) {
+                prev.handle.abort();
+                prev.first_scheduled_at
+            } else {
+                now
+            }
+        };
+        let remaining_max = (first_scheduled_at + max_wait).saturating_duration_since(now);
+        let delay = quiet.min(remaining_max);
+
+        let weak_wb = Arc::downgrade(self);
+        let wb_key = key.clone();
+        let wb_handle = tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let Some(server) = weak_wb.upgrade() else {
+                return;
+            };
+            {
+                let mut timers = server.write_back_timers.lock();
+                if timers
+                    .get(&wb_key)
+                    .is_some_and(|entry| entry.generation == wb_gen)
+                {
+                    timers.remove(&wb_key);
+                }
+            }
+            let _ = server.write_back_postmortem(&wb_key).await;
+        });
+        self.write_back_timers.lock().insert(
+            key.clone(),
+            ScheduledWriteBack {
+                generation: wb_gen,
+                first_scheduled_at,
+                handle: wb_handle,
+            },
+        );
+
+        let sess_gen = self.timer_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let sess_delay = self
+            .postmortem_timings
+            .session_idle
+            .saturating_add(self.postmortem_timings.session_grace);
+        {
+            let mut timers = self.session_timers.lock();
+            if let Some(prev) = timers.remove(&key) {
+                prev.handle.abort();
+            }
+        }
+        let weak_sess = Arc::downgrade(self);
+        let sess_key = key.clone();
+        let sess_handle = tokio::spawn(async move {
+            tokio::time::sleep(sess_delay).await;
+            let Some(server) = weak_sess.upgrade() else {
+                return;
+            };
+            {
+                let mut timers = server.session_timers.lock();
+                if timers
+                    .get(&sess_key)
+                    .is_some_and(|entry| entry.generation == sess_gen)
+                {
+                    timers.remove(&sess_key);
+                }
+            }
+            let _ = server.settle_postmortem(&sess_key).await;
+        });
+        self.session_timers.lock().insert(
+            key,
+            ScheduledSessionClose {
+                generation: sess_gen,
+                handle: sess_handle,
+            },
+        );
     }
 
     /// Polls due `SessionExpiring` notices and hard session expirations immediately.
@@ -775,6 +1113,7 @@ impl RealtimeServer {
                     // still held of them (#12589): it asks for a room only once.
                     Ok(HandshakeAuthResult::SsoRequired) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
+                        self.forget_postmortem_known_for_project(&sid, &pid);
                         sock.emit_event(
                             server_events::PROJECT_ROOMS_LEFT,
                             json!(ProjectTenantPayload {
@@ -792,6 +1131,7 @@ impl RealtimeServer {
                     }
                     Ok(HandshakeAuthResult::NotAuthorized) => {
                         self.rooms.leave_project_rooms(&sid, &pid);
+                        self.forget_postmortem_known_for_project(&sid, &pid);
                         sock.emit_event(
                             server_events::PROJECT_ROOMS_LEFT,
                             json!(ProjectTenantPayload { tenant_id: pid }),
@@ -877,10 +1217,24 @@ impl RealtimeServer {
         }
     }
 
+    fn forget_postmortem_known_for_socket(&self, socket_id: &str) {
+        self.postmortem_known
+            .lock()
+            .retain(|(sid, _), _| sid != socket_id);
+    }
+
+    fn forget_postmortem_known_for_project(&self, socket_id: &str, project_id: &str) {
+        let project_lower = project_id.trim().to_ascii_lowercase();
+        self.postmortem_known.lock().retain(|(sid, room), _| {
+            sid != socket_id || room_tenant_id(room).as_deref() != Some(project_lower.as_str())
+        });
+    }
+
     /// Takes a socket whose session ended out of every room it joined (`RealtimeSessions.end`),
     /// telling it why if its session has `newly_ended`: one that had ended already was told then.
     fn evict_socket_session(&self, socket_id: &str, newly_ended: bool) {
         self.rooms.leave_all(socket_id);
+        self.forget_postmortem_known_for_socket(socket_id);
         if let (true, Some(sock)) = (newly_ended, self.get_socket(socket_id)) {
             sock.emit_event(server_events::AUTHENTICATION_REQUIRED, json!({}));
         }
@@ -944,6 +1298,7 @@ impl RealtimeServer {
             sock.close();
         }
         self.rooms.leave_all(socket_id);
+        self.forget_postmortem_known_for_socket(socket_id);
         self.sessions.forget_socket(socket_id);
     }
 
@@ -954,7 +1309,7 @@ impl RealtimeServer {
     /// Takes one packet a client sent (one `read_client_packet` let through); `false` once
     /// the socket is closed.
     async fn handle_engine_packet(
-        &self,
+        self: &Arc<Self>,
         sock: &Arc<ConnectedSocket>,
         packet: EnginePacket,
     ) -> bool {
@@ -975,7 +1330,7 @@ impl RealtimeServer {
     }
 
     async fn handle_socket_packet(
-        &self,
+        self: &Arc<Self>,
         sock: &Arc<ConnectedSocket>,
         packet: SocketPacket,
     ) -> bool {
@@ -1030,7 +1385,7 @@ impl RealtimeServer {
     }
 
     async fn handle_client_event(
-        &self,
+        self: &Arc<Self>,
         sock: &Arc<ConnectedSocket>,
         event: &str,
         payload: Value,
@@ -1165,6 +1520,9 @@ impl RealtimeServer {
                 if let Ok(req) = serde_json::from_value::<PostmortemDocumentLeaveRequest>(payload) {
                     if let Some(room) = req.target_room_id() {
                         self.rooms.leave(&sock.socket_id, &room);
+                        self.postmortem_known
+                            .lock()
+                            .remove(&(sock.socket_id.clone(), room));
                     }
                 }
             }
@@ -1214,21 +1572,40 @@ impl RealtimeServer {
 
         match self
             .postmortem_store
-            .open_document(&tenant_id, &incident_id, &state_vec)
+            .open_document_for_page(&tenant_id, &incident_id, &state_vec)
             .await
         {
             // Ended while the document was read: never kept, and not handed the document.
             Ok(_) if self.sessions.has_ended(&sock.socket_id) => {
                 join_refused(PostmortemDocumentRefusal::AuthenticationRequired)
             }
-            Ok((update, state_vector)) => {
+            Ok(opening) => {
                 let room = postmortem_document_room_id(&tenant_id, &incident_id);
                 self.rooms.join(&sock.socket_id, &room);
+                if let Some(known) = opening.known {
+                    self.postmortem_known
+                        .lock()
+                        .insert((sock.socket_id.clone(), room), known);
+                } else {
+                    self.postmortem_known
+                        .lock()
+                        .remove(&(sock.socket_id.clone(), room));
+                }
+                // Broadcast any external note merged during open to the other pages in the room.
+                if let Some(merged_update) = opening.merged_update {
+                    self.broadcast_postmortem_update(
+                        &tenant_id,
+                        &incident_id,
+                        merged_update,
+                        Some(&sock.socket_id),
+                    )
+                    .await;
+                }
                 PostmortemDocumentJoinAnswer::Joined {
                     is_joined: true,
                     can_edit: access == PostmortemAccess::ReadWrite,
-                    update,
-                    state_vector,
+                    update: opening.update,
+                    state_vector: opening.state_vector,
                 }
             }
             Err(refusal) => join_refused(refusal),
@@ -1236,7 +1613,7 @@ impl RealtimeServer {
     }
 
     async fn handle_postmortem_update(
-        &self,
+        self: &Arc<Self>,
         sock: &Arc<ConnectedSocket>,
         payload: Value,
     ) -> PostmortemDocumentUpdateAnswer {
@@ -1278,38 +1655,38 @@ impl RealtimeServer {
             Err(_) => return update_refused(PostmortemDocumentRefusal::Failed),
         }
 
+        let known_key = (sock.socket_id.clone(), room);
+        let known = self.postmortem_known.lock().get(&known_key).cloned();
         let kept = self
             .postmortem_store
-            .apply_update(&tenant_id, &incident_id, &update, Some(&session.user_id))
+            .apply_update_with_known(
+                &tenant_id,
+                &incident_id,
+                &update,
+                Some(&session.user_id),
+                known.as_ref(),
+            )
             .await;
         match kept {
-            // Nothing new: nothing to hand the others.
-            Ok(false) => return PostmortemDocumentUpdateAnswer::Saved { is_saved: true },
-            Ok(true) => {}
+            Ok(changed) => {
+                // The page's first edit since joining is done: subsequent edits are its own.
+                self.postmortem_known.lock().remove(&known_key);
+                if !changed {
+                    // Nothing new: nothing to hand the others, nothing to write back.
+                    return PostmortemDocumentUpdateAnswer::Saved { is_saved: true };
+                }
+            }
             Err(refusal) => return update_refused(refusal),
         }
 
-        let evt = PostmortemDocumentEvent {
-            kind: PostmortemDocumentEventKind::Update,
-            update: req.update,
-        };
-        self.deliver_postmortem_event_locally(
+        self.broadcast_postmortem_update(
             &tenant_id,
             &incident_id,
-            &evt,
+            req.update,
             Some(&sock.socket_id),
         )
         .await;
-        let _ = self
-            .bus
-            .publish_cluster(&ClusterMessage::PostmortemEvent {
-                origin: self.bus.node_id().to_string(),
-                tenant_id,
-                incident_id,
-                event: evt,
-                exclude_socket_id: Some(sock.socket_id.clone()),
-            })
-            .await;
+        self.schedule_postmortem_write_back(&incident_id);
 
         PostmortemDocumentUpdateAnswer::Saved { is_saved: true }
     }
@@ -1457,7 +1834,7 @@ impl RealtimeServer {
     }
 
     async fn answer_locally(
-        &self,
+        self: &Arc<Self>,
         sock: &Arc<ConnectedSocket>,
         body: Option<String>,
     ) -> EngineAnswer {
@@ -1469,7 +1846,7 @@ impl RealtimeServer {
 
     /// Takes the packets a page posted. A packet that ends the connection ends it before any
     /// message of the body is dispatched, as socket.io dispatches them a tick later.
-    async fn take_posted(&self, sock: &Arc<ConnectedSocket>, raw: &str) -> EngineAnswer {
+    async fn take_posted(self: &Arc<Self>, sock: &Arc<ConnectedSocket>, raw: &str) -> EngineAnswer {
         let packets: Option<Vec<EnginePacket>> = raw
             .split(ENGINE_IO_POLLING_SEPARATOR)
             .map(read_client_packet)

@@ -2848,6 +2848,7 @@ dependencies = [
  "ou-db-pg",
  "ou-schema-ir",
  "parking_lot",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "sqlx",
