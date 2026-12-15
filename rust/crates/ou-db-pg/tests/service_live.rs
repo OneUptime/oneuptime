@@ -580,15 +580,19 @@ impl DbPrivacyCheckedWorkflowEmitter {
 impl WorkflowTriggerEmitter for DbPrivacyCheckedWorkflowEmitter {
     async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
         self.received.lock().push(event.clone());
-        let sql = format!(
-            "SELECT \"isPrivate\" FROM \"{}\" WHERE \"_id\" = $1::uuid",
-            event.table_name
-        );
-        let is_private: Result<Option<bool>, _> =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(&event.record_id)
-                .fetch_optional(&self.pool)
-                .await;
+        let is_private = match event.data.get("isPrivate").and_then(Value::as_bool) {
+            Some(v) => Ok(Some(v)),
+            None => {
+                let sql = format!(
+                    "SELECT \"isPrivate\" FROM \"{}\" WHERE \"_id\" = $1::uuid",
+                    event.table_name
+                );
+                sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(&event.record_id)
+                    .fetch_optional(&self.pool)
+                    .await
+            }
+        };
         // Fail closed: only explicitly false starts workflows.
         if matches!(is_private, Ok(Some(false))) {
             self.started

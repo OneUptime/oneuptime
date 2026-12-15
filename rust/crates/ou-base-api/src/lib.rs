@@ -4,6 +4,7 @@
 //! `markdown-files`, `record-ownership`, and `move` (`MoveInList`) endpoints for all
 //! 659 CRUD-enabled PostgreSQL models generated in `ou-schema-ir`.
 
+pub mod archivable_usage;
 pub mod auth;
 mod js;
 pub mod markdown_files;

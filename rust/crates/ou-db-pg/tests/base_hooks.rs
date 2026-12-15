@@ -476,7 +476,9 @@ async fn a_base_class_runs_first_and_each_layer_keeps_what_it_carries() -> TestR
         let log = layers.take();
         assert_eq!(log[..2], both("before_delete", false)[..]);
         assert!(log.ends_with(&both("hard_delete_success", true)));
-        assert_eq!(layers.exec.all_rows(GROUPS).len(), 2);
+        // Both delete_by and hard_delete_by remove rows outright (matching Node's DatabaseService),
+        // leaving only the third row untouched.
+        assert_eq!(layers.exec.all_rows(GROUPS).len(), 1);
     }
     Ok(())
 }
