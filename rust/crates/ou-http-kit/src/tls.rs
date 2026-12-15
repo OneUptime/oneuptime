@@ -170,6 +170,13 @@ impl TrustRoots {
     pub fn store(&self) -> Arc<RootCertStore> {
         Arc::clone(&self.0)
     }
+
+    /// Returns a new [`TrustRoots`] trusting all roots in `self` plus `extra`.
+    pub fn with_extra(&self, extra: impl IntoIterator<Item = CertificateDer<'static>>) -> Self {
+        let mut roots = (*self.0).clone();
+        roots.add_parsable_certificates(extra);
+        Self(Arc::new(roots))
+    }
 }
 
 /// `builder`, trusting this process's roots (see [`TrustRoots::of_process`]),
