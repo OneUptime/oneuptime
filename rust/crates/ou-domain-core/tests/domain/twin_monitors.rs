@@ -663,6 +663,16 @@ impl MonitorStore for TwinStore {
         Ok(probes.into_iter().map(|p| self.overlay_probe(p)).collect())
     }
 
+    async fn get_probe_device_poll_demand(
+        &self,
+        probe_id: &str,
+    ) -> Result<(u64, f64), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.get_probe_device_poll_demand(probe_id).await;
+        };
+        pg.get_probe_device_poll_demand(probe_id).await
+    }
+
     async fn get_packet_capture(
         &self,
         project_id: &str,

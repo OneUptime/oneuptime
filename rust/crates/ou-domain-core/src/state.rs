@@ -15,7 +15,9 @@ use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeSt
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
-use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
 use ou_db_pg::{InteractionProps, PlanType};
 use ou_security::{
@@ -1532,7 +1534,7 @@ pub struct MonitorGroupRecord {
 }
 
 /// Probe entity.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeRecord {
     /// Probe UUID.
@@ -1541,10 +1543,42 @@ pub struct ProbeRecord {
     pub project_id: Option<String>,
     /// Probe display name.
     pub name: String,
+    /// Optional probe description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Last heartbeat timestamp (epoch ms).
+    #[serde(default)]
+    pub last_alive_ms: Option<i64>,
+    /// Optional icon file UUID.
+    #[serde(default)]
+    pub icon_file_id: Option<String>,
     /// Whether this is a global probe.
     pub is_global_probe: bool,
     /// Connection status (`Connected`, `Disconnected`).
     pub connection_status: String,
+    /// Whether global probe is auto-enabled on new monitors.
+    #[serde(default)]
+    pub should_auto_enable_probe_on_new_monitors: bool,
+    /// Checks late timestamps (epoch ms).
+    #[serde(default)]
+    pub checks_late_since_ms: Option<i64>,
+    #[serde(default)]
+    pub checks_last_late_at_ms: Option<i64>,
+    #[serde(default)]
+    pub checks_last_late_due_at_ms: Option<i64>,
+    /// Device polls late timestamps (epoch ms).
+    #[serde(default)]
+    pub device_polls_late_since_ms: Option<i64>,
+    #[serde(default)]
+    pub device_polls_last_late_at_ms: Option<i64>,
+    #[serde(default)]
+    pub device_polls_last_late_due_at_ms: Option<i64>,
+    /// SNMP trap receiver status JSON.
+    #[serde(default)]
+    pub snmp_trap_receiver: Option<Value>,
+    /// Probe reported version string.
+    #[serde(default)]
+    pub reported_version: Option<String>,
     /// Device poll capacity ceiling.
     pub device_poll_capacity: u32,
     /// Active polled device count.
@@ -2995,6 +3029,13 @@ pub trait MonitorStore: Send + Sync {
     async fn get_probe(&self, id: &str) -> Result<Option<ProbeRecord>, DomainError>;
     /// Lists all probes.
     async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError>;
+    /// Computes `(device_count, polls_due_per_minute)` for pollable network devices assigned to `probe_id`.
+    async fn get_probe_device_poll_demand(
+        &self,
+        _probe_id: &str,
+    ) -> Result<(u64, f64), DomainError> {
+        Ok((0, 0.0))
+    }
     /// Fetches a packet capture scoped strictly to `project_id`.
     async fn get_packet_capture(
         &self,
@@ -5516,6 +5557,8 @@ pub struct CoreDomainState {
     pub cache: Option<Arc<dyn CacheBackend>>,
     /// Atomic cache handle paired with [`Self::cache`].
     pub atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Optional raw Valkey backend for Redis HASH telemetry reads (`#14074`).
+    pub valkey: Option<Arc<ValkeyCacheBackend>>,
     /// GitHub App OAuth & API credentials (`GITHUB_APP_*`).
     pub github_app: GitHubAppConfig,
     /// Starting value of `SERVER_PRODUCTS` environment variable.
@@ -5672,6 +5715,7 @@ impl CoreDomainState {
             subscription_plans: default_plans,
             cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>),
+            valkey: None,
             github_app: GitHubAppConfig {
                 app_id: Some("10001".to_string()),
                 app_name: Some("OneUptime".to_string()),
@@ -5756,6 +5800,7 @@ impl CoreDomainState {
             subscription_plans,
             cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            valkey: None,
             github_app,
             server_products_env,
             disable_telemetry_ingestion,
@@ -5769,6 +5814,15 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
         }
+    }
+
+    /// Attaches a raw `ValkeyCacheBackend` for Redis HASH telemetry reads (`#14074`).
+    #[must_use]
+    pub fn with_valkey(mut self, valkey: Arc<ValkeyCacheBackend>) -> Self {
+        self.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
+        self.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
+        self.valkey = Some(valkey);
+        self
     }
 
     /// Builds the `ou_billing::BillingService` facade from this state's settings and provider.

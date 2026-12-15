@@ -13,6 +13,7 @@ pub mod monitors_probes;
 pub mod network_inventory;
 pub mod not_served;
 pub mod pg_store;
+pub mod probe_valkey;
 pub mod projects;
 pub mod reauthentication;
 pub mod server_config;

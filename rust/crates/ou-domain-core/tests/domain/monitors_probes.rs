@@ -420,6 +420,7 @@ fn probe(id: &str, project: Option<&str>, name: &str, is_global: bool) -> ProbeR
         self_checks: vec![json!({ "check": "icmp", "ok": true })],
         key_refusal: None,
         recent_problems: vec![json!({ "level": "warn", "message": "slow DNS" })],
+        ..ProbeRecord::default()
     }
 }
 
@@ -885,6 +886,45 @@ async fn deleting_status_events_keeps_the_current_one() -> TestResult {
         }
     );
     assert_eq!(ids(timeline(&fx, MONITOR).await?), [event_id("c")]);
+
+    // Deleting a middle event re-chains its predecessor's endsAt to the next event's startsAt (#14073).
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("a", OPERATIONAL, true, t0, Some(t0 + MINUTE)),
+                event("b", OFFLINE, false, t0 + MINUTE, Some(t0 + 2 * MINUTE)),
+                event("c", OPERATIONAL, true, t0 + 2 * MINUTE, None),
+            ],
+        )
+        .await?;
+    MonitorStatusTimelineEngine::delete_timeline_rows(&fx.state, MONITOR, &[event_id("b")]).await?;
+    let after_mid = timeline(&fx, MONITOR).await?;
+    assert_eq!(ids(after_mid.clone()), [event_id("a"), event_id("c")]);
+    assert_eq!(after_mid[0].ends_at_ms, Some(t0 + 2 * MINUTE));
+    assert_eq!(after_mid[1].ends_at_ms, None);
+
+    // Single-event delete of the newest event reopens predecessor and moves currentMonitorStatusId (#14073).
+    fx.store
+        .save_monitor_timeline(
+            MONITOR,
+            vec![
+                event("a", OFFLINE, false, t0, Some(t0 + MINUTE)),
+                event("c", OPERATIONAL, true, t0 + MINUTE, None),
+            ],
+        )
+        .await?;
+    MonitorStatusTimelineEngine::delete_single_timeline_event(&fx.state, MONITOR, &event_id("c"))
+        .await?;
+    let after_newest = timeline(&fx, MONITOR).await?;
+    assert_eq!(ids(after_newest.clone()), [event_id("a")]);
+    assert_eq!(after_newest[0].ends_at_ms, None);
+    assert_eq!(
+        stored_monitor(&fx, MONITOR)
+            .await?
+            .current_monitor_status_id,
+        OFFLINE
+    );
     Ok(())
 }
 
@@ -2267,8 +2307,8 @@ async fn a_monitor_status_is_looked_up_in_its_project() -> TestResult {
 // ============================================================================
 
 /// Not ported from Node yet: the global probes, with their name and
-/// connection, for anyone signed in (Node pages them and answers the
-/// fields the caller selects).
+/// Global probes are listed in Node's shape (`_id`, pagination, allowlists) for
+/// anyone signed in (#14074).
 #[tokio::test]
 async fn anyone_signed_in_lists_the_global_probes() -> TestResult {
     let fx = Fixture::new()?;
@@ -2281,20 +2321,27 @@ async fn anyone_signed_in_lists_the_global_probes() -> TestResult {
         let reply = caller.send().await?;
         reply.assert_ok();
         assert_eq!(reply.json["count"], 2);
+        assert_eq!(reply.json["skip"], 0);
+        assert_eq!(reply.json["limit"], 10);
         let mut data = reply.json["data"].as_array().ok_or("no data")?.clone();
-        data.sort_by_key(|p| p["id"].to_string());
-        assert_eq!(
-            data,
-            [
-                json!({ "id": GLOBAL_PROBE, "name": "US East", "connectionStatus": "Connected" }),
-                json!({
-                    "id": OTHER_GLOBAL_PROBE,
-                    "name": "EU West",
-                    "connectionStatus": "Disconnected",
-                }),
-            ]
-        );
+        data.sort_by_key(|p| p["_id"].to_string());
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0]["_id"], GLOBAL_PROBE);
+        assert_eq!(data[0]["name"], "US East");
+        assert_eq!(data[0]["connectionStatus"], "Connected");
+        assert_eq!(data[1]["_id"], OTHER_GLOBAL_PROBE);
+        assert_eq!(data[1]["name"], "EU West");
+        assert_eq!(data[1]["connectionStatus"], "Disconnected");
     }
+    fx.post(uri)
+        .bearer(&fx.outsider)
+        .json(json!({ "query": { "key": "secret" } }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Global probes cannot be filtered on key.",
+        );
     fx.post(uri).send().await?.assert_error(
         StatusCode::UNAUTHORIZED,
         "Authentication required. Please sign in to access this resource.",
@@ -2302,40 +2349,28 @@ async fn anyone_signed_in_lists_the_global_probes() -> TestResult {
     Ok(())
 }
 
-/// Not ported from Node yet: a stand-in that lists the global probes and
-/// the project's own, with their device polls (Node answers whether
-/// OneUptime hands the probes their work).
+/// `/probe/work-status` reads `"probe-scheduling-metrics"` from Valkey/cache
+/// for any signed-in caller (no project required) and answers `{ isKnown, refusedSince }` (#14074).
 #[tokio::test]
-async fn work_status_lists_the_probes_the_project_can_use() -> TestResult {
+async fn work_status_reports_scheduling_metrics_from_cache() -> TestResult {
     let fx = Fixture::new()?;
     seed_probes(&fx);
     let uri = "/api/probe/work-status";
-    let reply = fx.get(uri).by_member().send().await?;
+    let reply = fx.get(uri).bearer(&fx.outsider).send().await?;
     reply.assert_ok();
-    let mut probes = reply.json["probes"].as_array().ok_or("no probes")?.clone();
-    probes.sort_by_key(|p| p["probeId"].to_string());
     assert_eq!(
-        probes,
-        [
-            json!({
-                "probeId": PROJECT_PROBE, "name": "Office",
-                "connectionStatus": "Connected", "activeDevicePolls": 12,
-            }),
-            json!({
-                "probeId": GLOBAL_PROBE, "name": "US East",
-                "connectionStatus": "Connected", "activeDevicePolls": 12,
-            }),
-            json!({
-                "probeId": OTHER_GLOBAL_PROBE, "name": "EU West",
-                "connectionStatus": "Disconnected", "activeDevicePolls": 0,
-            }),
-        ]
+        reply.json,
+        json!({ "isKnown": false, "refusedSince": null })
     );
-    assert_needs_a_project_principal(&fx, Verb::Get, uri).await
+    fx.get(uri).send().await?.assert_error(
+        StatusCode::UNAUTHORIZED,
+        "Authentication required. Please sign in to access this resource.",
+    );
+    Ok(())
 }
 
 /// A global probe's recent problems are a master administrator's to read,
-/// with a session: its log lines can name any project's monitors.
+/// with a session: its log lines can name any project's monitors (#14074).
 #[tokio::test]
 async fn a_master_administrator_reads_a_global_probes_recent_problems() -> TestResult {
     let fx = Fixture::new()?;
@@ -2346,8 +2381,7 @@ async fn a_master_administrator_reads_a_global_probes_recent_problems() -> TestR
     assert_eq!(
         reply.json,
         json!({
-            "probeId": GLOBAL_PROBE,
-            "recentProblems": [{ "level": "warn", "message": "slow DNS" }],
+            "replicas": [{ "level": "warn", "message": "slow DNS" }],
         })
     );
     for id in [PROJECT_PROBE, MISSING] {
@@ -2355,13 +2389,13 @@ async fn a_master_administrator_reads_a_global_probes_recent_problems() -> TestR
             .by_master()
             .send()
             .await?
-            .assert_error(StatusCode::NOT_FOUND, "Global probe not found.");
+            .assert_error(StatusCode::BAD_REQUEST, "This is not a global probe.");
     }
     fx.get("/api/probe/nope/global-recent-problems")
         .by_master()
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+        .assert_error(StatusCode::BAD_REQUEST, "Probe ID is not valid.");
     assert_needs_a_master_administrators_session(&fx, Verb::Get, &uri).await
 }
 
@@ -2400,7 +2434,7 @@ async fn assert_a_project_probes_page(fx: &Fixture, route: &str) -> TestResult {
         .by_owner()
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid probe ID.");
+        .assert_error(StatusCode::BAD_REQUEST, "Probe ID is not valid.");
     for id in [FOREIGN_PROBE, GLOBAL_PROBE, MISSING] {
         for caller in [
             fx.get(&format!("/api/probe/{id}/{route}")).by_owner(),
@@ -2416,7 +2450,7 @@ async fn assert_a_project_probes_page(fx: &Fixture, route: &str) -> TestResult {
 }
 
 /// What a probe needs to keep up with its network devices is for the
-/// members of its project who may read both probes and network devices.
+/// members of its project who may read both probes and network devices (#14074).
 #[tokio::test]
 async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResult {
     let fx = Fixture::new()?;
@@ -2426,7 +2460,14 @@ async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResu
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "probeId": PROJECT_PROBE, "capacity": 100, "activePolls": 12, "remaining": 88 })
+        json!({
+            "verdict": "Unknown",
+            "deviceCount": 0,
+            "pollsDuePerMinute": 0.0,
+            "pollsPerMinute": 0.0,
+            "suggestedCopies": null,
+            "suggestedPollsAtOnceEach": null,
+        })
     );
     // A probe's page is for its project's members: being a master admin makes nobody one.
     fx.get(&uri).by_master().send().await?.assert_error(
@@ -2457,7 +2498,7 @@ async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResu
 }
 
 /// A probe's self-checks, and why its key was last refused, are for the
-/// members of its project who may read probes.
+/// members of its project who may read probes (#14074).
 #[tokio::test]
 async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> TestResult {
     let fx = Fixture::new()?;
@@ -2468,15 +2509,14 @@ async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> 
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "probeId": PROJECT_PROBE, "selfChecks": [{ "check": "icmp", "ok": true }] })
+        json!({ "replicas": [{ "check": "icmp", "ok": true }] })
     );
     let reply = fx.get(&key_refusal).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
         json!({
-            "probeId": PROJECT_PROBE,
-            "keyRefusal": { "at": "2026-01-01T00:00:00Z", "fromAddress": "10.0.0.9" },
+            "refusal": { "at": "2026-01-01T00:00:00Z", "fromAddress": "10.0.0.9" },
         })
     );
 
@@ -2499,7 +2539,7 @@ async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> 
 }
 
 /// A probe's recent problems - its log lines can name what its monitors
-/// check - are for its project's owners and admins.
+/// check - are for its project's owners and admins (#14074).
 #[tokio::test]
 async fn a_probes_recent_problems_take_a_project_owner_or_admin() -> TestResult {
     let fx = Fixture::new()?;
@@ -2510,8 +2550,7 @@ async fn a_probes_recent_problems_take_a_project_owner_or_admin() -> TestResult 
     assert_eq!(
         reply.json,
         json!({
-            "probeId": PROJECT_PROBE,
-            "recentProblems": [{ "level": "warn", "message": "slow DNS" }],
+            "replicas": [{ "level": "warn", "message": "slow DNS" }],
         })
     );
     for permissions in [

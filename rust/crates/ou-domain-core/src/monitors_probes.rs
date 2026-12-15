@@ -1,6 +1,7 @@
 //! Wave 2 (`#13740`) — `MonitorAPI`, `MonitorTemplateAPI`, `MonitorTemplateChangeAPI`,
 //! `MonitorStatusTimelineEngine`, `MonitorGroupAPI`, `ProbeAPI`, and `PacketCaptureAPI`.
 
+use crate::probe_valkey;
 use crate::state::{
     AuditLogEntry, CoreDomainState, MonitorRecord, MonitorStatusTimelineRow,
     MonitorTemplateChangeRecord, MonitorTemplateRecord, ProbeRecord,
@@ -19,14 +20,14 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ou_cache::LockLease;
+use chrono::{DateTime, Utc};
+use ou_cache::{RenewableLockGuard, RenewableLockOptions};
 use ou_db_pg::table_permission::{
     assert_can_operate_on_table, check_model_permissions, check_table_level_permissions,
     may_reach_record, ModelPermissions, ALERT, CLOUD_RESOURCE, INCIDENT, MONITOR, MONITOR_GROUP,
     MONITOR_PROBE, MONITOR_STATUS_TIMELINE, MONITOR_TEMPLATE,
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps, PlanType};
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +38,15 @@ use uuid::Uuid;
 /// Exact duplicate-status refusal matched by Probe ingest as an idempotent no-op.
 pub const MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE: &str =
     "Monitor Status cannot be same as previous status.";
+
+/// Node's refusal when deleting the monitor's sole status event (`MonitorStatusEventDelete`).
+pub const MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE: &str = "The monitor's only status event can't be deleted: the monitor would have no status, and status pages would show it gray. To change its status, add a new status event.";
+
+/// Node's refusal when deleting the oldest status event covering the last 90 days (`MonitorStatusEventDelete`).
+pub const MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE: &str = "The monitor's oldest status event can't be deleted while it covers part of the last 90 days: status pages would show that time gray. To replace it, add a status event that starts before it, then delete this one.";
+
+/// Days of monitor status history kept on delete (`KEPT_STATUS_HISTORY_DAYS`).
+pub const KEPT_STATUS_HISTORY_DAYS: i64 = 90;
 
 /// What a project with no plan is refused when its plan is asked
 /// (`ProjectBillingRefusals.noPlanYet`).
@@ -270,41 +280,39 @@ pub fn monitor_status_lock_key(monitor_id: &str) -> String {
     )
 }
 
-/// Takes `monitor_id`'s status lock, trying again every 50 to 100 ms (drawn
-/// for each try, as Node's `Semaphore` waits) for up to
-/// [`MONITOR_STATUS_LOCK_WAIT`].
-async fn lock_monitor(state: &CoreDomainState, monitor_id: &str) -> Result<LockLease, DomainError> {
+/// Takes `monitor_id`'s status lock via [`RenewableLockGuard::acquire_with_retry`]
+/// (50–100ms jittered retries up to [`MONITOR_STATUS_LOCK_WAIT`]), automatically
+/// renewing the lease every 80% of [`MONITOR_STATUS_LOCK_TTL`] while held (#14076).
+async fn lock_monitor(
+    state: &CoreDomainState,
+    monitor_id: &str,
+) -> Result<RenewableLockGuard, DomainError> {
     let key = monitor_status_lock_key(monitor_id);
-    let started = tokio::time::Instant::now();
-    loop {
-        match state
-            .monitor_locks
-            .acquire(&key, MONITOR_STATUS_LOCK_TTL)
-            .await
-        {
-            Ok(Some(lease)) => return Ok(lease),
-            Ok(None) if started.elapsed() < MONITOR_STATUS_LOCK_WAIT => {
-                let wait = rand::thread_rng().gen_range(50..=100);
-                tokio::time::sleep(Duration::from_millis(wait)).await;
-            }
-            Ok(None) => {
-                return Err(DomainError::Internal(
-                    MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
-                ))
-            }
-            Err(err) => {
-                tracing::error!(error = %err, "A monitor's status lock could not be taken.");
-                return Err(DomainError::Internal(
-                    MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
-                ));
-            }
+    match RenewableLockGuard::acquire_with_retry(
+        Arc::clone(&state.monitor_locks),
+        &key,
+        MONITOR_STATUS_LOCK_TTL,
+        MONITOR_STATUS_LOCK_WAIT,
+        RenewableLockOptions::default(),
+    )
+    .await
+    {
+        Ok(Some(guard)) => Ok(guard),
+        Ok(None) => Err(DomainError::Internal(
+            MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
+        )),
+        Err(err) => {
+            tracing::error!(error = %err, "A monitor's status lock could not be taken.");
+            Err(DomainError::Internal(
+                MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE.to_string(),
+            ))
         }
     }
 }
 
-/// Gives `lease` back; a lock that cannot be given back runs out on its own.
-async fn unlock_monitor(state: &CoreDomainState, lease: &LockLease) {
-    if let Err(err) = state.monitor_locks.release(lease).await {
+/// Stops renewal and releases `guard`; a lock that cannot be given back runs out on its own.
+async fn unlock_monitor(guard: RenewableLockGuard) {
+    if let Err(err) = guard.release().await {
         tracing::warn!(error = %err, "A monitor's status lock was not given back.");
     }
 }
@@ -525,9 +533,9 @@ impl MonitorStatusTimelineEngine {
         state: &CoreDomainState,
         input: RecordMonitorStatusInput,
     ) -> Result<MonitorStatusTimelineRow, DomainError> {
-        let lease = lock_monitor(state, &input.monitor_id).await?;
+        let guard = lock_monitor(state, &input.monitor_id).await?;
         let recorded = Self::record_status_change_locked(state, input).await;
-        unlock_monitor(state, &lease).await;
+        unlock_monitor(guard).await;
         recorded
     }
 
@@ -625,18 +633,96 @@ impl MonitorStatusTimelineEngine {
         }
     }
 
-    /// Deletes requested timeline rows while strictly protecting the current status row
-    /// (`keepRowsOnDeleteByQuery`). Attempting to delete ONLY the current status row returns
-    /// `400 BadData` (`MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE`).
+    /// Deletes requested timeline rows while protecting the current status row
+    /// (`keepRowsOnDeleteByQuery`) and re-chaining surviving neighbours' `endsAt`
+    /// timestamps so no gap is left in the timeline (#14073).
     pub async fn delete_timeline_rows(
         state: &CoreDomainState,
         monitor_id: &str,
         row_ids: &[String],
     ) -> Result<TimelineDeleteResult, DomainError> {
-        let lease = lock_monitor(state, monitor_id).await?;
+        let guard = lock_monitor(state, monitor_id).await?;
         let deleted = Self::delete_timeline_rows_locked(state, monitor_id, row_ids).await;
-        unlock_monitor(state, &lease).await;
+        unlock_monitor(guard).await;
         deleted
+    }
+
+    /// Deletes one timeline event by `_id` following Node's `MonitorStatusEventDelete.decide`
+    /// rules (#14073): refuses deleting the only event or deleting the oldest event while it
+    /// covers part of the last 90 days; otherwise re-chains predecessor `endsAt` to the
+    /// following event's `startsAt` (or `None` when deleting the newest event) and updates
+    /// `Monitor.currentMonitorStatusId`.
+    pub async fn delete_single_timeline_event(
+        state: &CoreDomainState,
+        monitor_id: &str,
+        event_id: &str,
+    ) -> Result<TimelineDeleteResult, DomainError> {
+        let guard = lock_monitor(state, monitor_id).await?;
+        let deleted = Self::delete_single_timeline_event_locked(state, monitor_id, event_id).await;
+        unlock_monitor(guard).await;
+        deleted
+    }
+
+    async fn delete_single_timeline_event_locked(
+        state: &CoreDomainState,
+        monitor_id: &str,
+        event_id: &str,
+    ) -> Result<TimelineDeleteResult, DomainError> {
+        let mut rows = state.store.list_monitor_timeline(monitor_id).await?;
+        rows.sort_by(|a, b| {
+            a.starts_at_ms
+                .cmp(&b.starts_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let Some(idx) = rows
+            .iter()
+            .position(|r| r.id.eq_ignore_ascii_case(event_id))
+        else {
+            return Ok(TimelineDeleteResult {
+                deleted_count: 0,
+                kept_current_row_ids: Vec::new(),
+            });
+        };
+
+        if rows.len() <= 1 {
+            return Err(DomainError::BadData(
+                MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE.to_string(),
+            ));
+        }
+
+        let target = rows[idx].clone();
+        if idx == 0 {
+            let after_starts = rows.get(1).map(|r| r.starts_at_ms);
+            let in_effect_until = target.ends_at_ms.or(after_starts);
+            let kept_from = state.now_ms() - KEPT_STATUS_HISTORY_DAYS * 86_400_000;
+            if in_effect_until.is_none_or(|until| until > kept_from) {
+                return Err(DomainError::BadData(
+                    MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE.to_string(),
+                ));
+            }
+            rows.remove(0);
+        } else {
+            let new_prev_ends = if let Some(after) = rows.get(idx + 1) {
+                Some(after.starts_at_ms)
+            } else {
+                target.ends_at_ms
+            };
+            rows[idx - 1].ends_at_ms = new_prev_ends;
+            rows.remove(idx);
+        }
+
+        let latest_status_id = rows.last().map(|r| r.monitor_status_id.clone());
+        state.store.save_monitor_timeline(monitor_id, rows).await?;
+        if let Some(status_id) = latest_status_id {
+            state
+                .store
+                .set_current_monitor_status(monitor_id, &status_id)
+                .await?;
+        }
+        Ok(TimelineDeleteResult {
+            deleted_count: 1,
+            kept_current_row_ids: Vec::new(),
+        })
     }
 
     async fn delete_timeline_rows_locked(
@@ -644,7 +730,12 @@ impl MonitorStatusTimelineEngine {
         monitor_id: &str,
         row_ids: &[String],
     ) -> Result<TimelineDeleteResult, DomainError> {
-        let rows = state.store.list_monitor_timeline(monitor_id).await?;
+        let mut rows = state.store.list_monitor_timeline(monitor_id).await?;
+        rows.sort_by(|a, b| {
+            a.starts_at_ms
+                .cmp(&b.starts_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         let current_row_id = rows
             .iter()
             .rev()
@@ -654,20 +745,20 @@ impl MonitorStatusTimelineEngine {
 
         let wanted: HashSet<String> = row_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
         let mut kept_current = Vec::new();
-        let mut remaining = Vec::with_capacity(rows.len());
+        let mut remaining: Vec<(usize, MonitorStatusTimelineRow)> = Vec::with_capacity(rows.len());
         let mut deleted_count = 0usize;
 
-        for row in rows {
+        for (orig_idx, row) in rows.into_iter().enumerate() {
             let rid = row.id.to_ascii_lowercase();
             if wanted.contains(&rid) {
                 if current_row_id.as_deref() == Some(rid.as_str()) {
                     kept_current.push(row.id.clone());
-                    remaining.push(row);
+                    remaining.push((orig_idx, row));
                 } else {
                     deleted_count += 1;
                 }
             } else {
-                remaining.push(row);
+                remaining.push((orig_idx, row));
             }
         }
 
@@ -678,10 +769,26 @@ impl MonitorStatusTimelineEngine {
         }
 
         if deleted_count > 0 {
+            // Re-chain adjacent surviving events whenever one or more deleted rows sat between them (#14073).
+            for i in 0..remaining.len().saturating_sub(1) {
+                if remaining[i + 1].0 > remaining[i].0 + 1 {
+                    let next_start = remaining[i + 1].1.starts_at_ms;
+                    remaining[i].1.ends_at_ms = Some(next_start);
+                }
+            }
+            let cleaned: Vec<MonitorStatusTimelineRow> =
+                remaining.into_iter().map(|(_, r)| r).collect();
+            let latest_status_id = cleaned.last().map(|r| r.monitor_status_id.clone());
             state
                 .store
-                .save_monitor_timeline(monitor_id, remaining)
+                .save_monitor_timeline(monitor_id, cleaned)
                 .await?;
+            if let Some(status_id) = latest_status_id {
+                state
+                    .store
+                    .set_current_monitor_status(monitor_id, &status_id)
+                    .await?;
+            }
         }
 
         Ok(TimelineDeleteResult {
@@ -1717,28 +1824,252 @@ async fn monitor_group_uptime_summary(
 // ProbeAPI Handlers
 // ============================================================================
 
+const GLOBAL_PROBE_FIELDS: &[&str] = &[
+    "_id",
+    "name",
+    "description",
+    "lastAlive",
+    "iconFileId",
+    "connectionStatus",
+    "shouldAutoEnableProbeOnNewMonitors",
+    "isGlobalProbe",
+    "checksLateSince",
+    "checksLastLateAt",
+    "checksLastLateDueAt",
+    "devicePollsLateSince",
+    "devicePollsLastLateAt",
+    "devicePollsLastLateDueAt",
+];
+
+const GLOBAL_PROBE_SELECT_ONLY_FIELDS: &[&str] = &["snmpTrapReceiver", "reportedVersion"];
+
+const DEFAULT_GLOBAL_PROBE_SELECT: &[&str] = &[
+    "name",
+    "description",
+    "lastAlive",
+    "iconFileId",
+    "connectionStatus",
+    "shouldAutoEnableProbeOnNewMonitors",
+];
+
+const GLOBAL_PROBES_MAX_LIMIT: i64 = 10_000;
+
+fn opt_iso(ms: Option<i64>) -> Value {
+    match ms.and_then(DateTime::<Utc>::from_timestamp_millis) {
+        Some(dt) => Value::String(dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        None => Value::Null,
+    }
+}
+
+fn serialize_global_probe(probe: &ProbeRecord, selected: Option<&HashSet<String>>) -> Value {
+    let mut obj = Map::new();
+    obj.insert("_id".to_string(), Value::String(probe.id.clone()));
+    let want = |field: &str| match selected {
+        Some(set) => set.contains(field),
+        None => DEFAULT_GLOBAL_PROBE_SELECT.contains(&field),
+    };
+    if want("name") {
+        obj.insert("name".to_string(), Value::String(probe.name.clone()));
+    }
+    if want("description") {
+        obj.insert(
+            "description".to_string(),
+            probe.description.clone().map_or(Value::Null, Value::String),
+        );
+    }
+    if want("lastAlive") {
+        obj.insert("lastAlive".to_string(), opt_iso(probe.last_alive_ms));
+    }
+    if want("iconFileId") {
+        obj.insert(
+            "iconFileId".to_string(),
+            probe
+                .icon_file_id
+                .clone()
+                .map_or(Value::Null, Value::String),
+        );
+    }
+    if want("connectionStatus") {
+        obj.insert(
+            "connectionStatus".to_string(),
+            Value::String(probe.connection_status.clone()),
+        );
+    }
+    if want("shouldAutoEnableProbeOnNewMonitors") {
+        obj.insert(
+            "shouldAutoEnableProbeOnNewMonitors".to_string(),
+            Value::Bool(probe.should_auto_enable_probe_on_new_monitors),
+        );
+    }
+    if want("isGlobalProbe") {
+        obj.insert(
+            "isGlobalProbe".to_string(),
+            Value::Bool(probe.is_global_probe),
+        );
+    }
+    if want("checksLateSince") {
+        obj.insert(
+            "checksLateSince".to_string(),
+            opt_iso(probe.checks_late_since_ms),
+        );
+    }
+    if want("checksLastLateAt") {
+        obj.insert(
+            "checksLastLateAt".to_string(),
+            opt_iso(probe.checks_last_late_at_ms),
+        );
+    }
+    if want("checksLastLateDueAt") {
+        obj.insert(
+            "checksLastLateDueAt".to_string(),
+            opt_iso(probe.checks_last_late_due_at_ms),
+        );
+    }
+    if want("devicePollsLateSince") {
+        obj.insert(
+            "devicePollsLateSince".to_string(),
+            opt_iso(probe.device_polls_late_since_ms),
+        );
+    }
+    if want("devicePollsLastLateAt") {
+        obj.insert(
+            "devicePollsLastLateAt".to_string(),
+            opt_iso(probe.device_polls_last_late_at_ms),
+        );
+    }
+    if want("devicePollsLastLateDueAt") {
+        obj.insert(
+            "devicePollsLastLateDueAt".to_string(),
+            opt_iso(probe.device_polls_last_late_due_at_ms),
+        );
+    }
+    if want("snmpTrapReceiver") {
+        obj.insert(
+            "snmpTrapReceiver".to_string(),
+            probe_valkey::sanitize_snmp_trap_receiver(probe.snmp_trap_receiver.as_ref()),
+        );
+    }
+    if want("reportedVersion") {
+        obj.insert(
+            "reportedVersion".to_string(),
+            probe
+                .reported_version
+                .clone()
+                .map_or(Value::Null, Value::String),
+        );
+    }
+    Value::Object(obj)
+}
+
 async fn list_global_probes(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     assert_credentials_present(&props)?;
+
+    let skip = qp
+        .get("skip")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or_else(|| payload.get("skip").and_then(Value::as_i64))
+        .unwrap_or(0);
+    if skip < 0 {
+        return Err(DomainError::BadData(
+            "Skip should be greater than or equal to 0".to_string(),
+        ));
+    }
+    let limit = qp
+        .get("limit")
+        .and_then(|s| s.parse::<i64>().ok())
+        .or_else(|| payload.get("limit").and_then(Value::as_i64))
+        .unwrap_or(10);
+    if limit <= 0 {
+        return Err(DomainError::BadData(
+            "Limit should be greater than 0".to_string(),
+        ));
+    }
+    if limit > GLOBAL_PROBES_MAX_LIMIT {
+        return Err(DomainError::BadData(format!(
+            "Limit should be less than {GLOBAL_PROBES_MAX_LIMIT}"
+        )));
+    }
+
+    if let Some(qobj) = payload.get("query").and_then(Value::as_object) {
+        for key in qobj.keys() {
+            if !GLOBAL_PROBE_FIELDS.contains(&key.as_str()) {
+                return Err(DomainError::BadData(format!(
+                    "Global probes cannot be filtered on {key}."
+                )));
+            }
+        }
+    }
+    if let Some(sobj) = payload.get("sort").and_then(Value::as_object) {
+        for key in sobj.keys() {
+            if !GLOBAL_PROBE_FIELDS.contains(&key.as_str()) {
+                return Err(DomainError::BadData(format!(
+                    "Global probes cannot be sorted on {key}."
+                )));
+            }
+        }
+    }
+    if let Some(search) = payload.get("search").and_then(Value::as_object) {
+        if let Some(field) = search.get("field").and_then(Value::as_str) {
+            if !GLOBAL_PROBE_FIELDS.contains(&field) {
+                return Err(DomainError::BadData(format!(
+                    "Global probes cannot be searched on {field}."
+                )));
+            }
+        }
+    }
+
+    let selected: Option<HashSet<String>> =
+        payload.get("select").and_then(Value::as_object).map(|sel| {
+            sel.iter()
+                .filter(|(_, v)| v.as_bool().unwrap_or(false))
+                .map(|(k, _)| k.clone())
+                .filter(|k| {
+                    GLOBAL_PROBE_FIELDS.contains(&k.as_str())
+                        || GLOBAL_PROBE_SELECT_ONLY_FIELDS.contains(&k.as_str())
+                })
+                .collect()
+        });
+
     let probes = state.store.list_probes().await?;
-    let global: Vec<Value> = probes
+    let mut global: Vec<ProbeRecord> = probes
         .into_iter()
-        .filter(|p| p.is_global_probe)
-        .map(|p| {
-            json!({
-                "id": p.id,
-                "name": p.name,
-                "connectionStatus": p.connection_status,
-            })
-        })
+        .filter(|p| p.is_global_probe && p.project_id.is_none())
         .collect();
+
+    if let Some(qobj) = payload.get("query").and_then(Value::as_object) {
+        if let Some(id_filter) = qobj.get("_id").and_then(Value::as_str) {
+            global.retain(|p| p.id.eq_ignore_ascii_case(id_filter));
+        }
+        if let Some(name_filter) = qobj.get("name").and_then(Value::as_str) {
+            global.retain(|p| p.name == name_filter);
+        }
+        if let Some(status_filter) = qobj.get("connectionStatus").and_then(Value::as_str) {
+            global.retain(|p| p.connection_status.eq_ignore_ascii_case(status_filter));
+        }
+    }
+
+    let total_count = global.len();
+    let skip_usize = usize::try_from(skip).unwrap_or(0);
+    let limit_usize = usize::try_from(limit).unwrap_or(10);
+    let page: Vec<Value> = global
+        .iter()
+        .skip(skip_usize)
+        .take(limit_usize)
+        .map(|p| serialize_global_probe(p, selected.as_ref()))
+        .collect();
+
     Ok(Json(json!({
-        "data": global,
-        "count": global.len(),
+        "data": page,
+        "count": total_count,
+        "skip": skip,
+        "limit": limit,
     })))
 }
 
@@ -1748,27 +2079,17 @@ async fn probe_work_status(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let probes = state.store.list_probes().await?;
-    let items: Vec<Value> = probes
-        .into_iter()
-        .filter(|p| {
-            p.is_global_probe
-                || p.project_id
-                    .as_deref()
-                    .is_some_and(|pid| pid.eq_ignore_ascii_case(&project_id))
-        })
-        .map(|p| {
-            json!({
-                "probeId": p.id,
-                "name": p.name,
-                "connectionStatus": p.connection_status,
-                "activeDevicePolls": p.active_device_polls,
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "probes": items })))
+    assert_credentials_present(&props)?;
+    let (is_known, refused_since) = probe_valkey::read_probe_work_status(
+        state.valkey.as_ref(),
+        state.cache.as_ref(),
+        state.now_ms(),
+    )
+    .await;
+    Ok(Json(json!({
+        "isKnown": is_known,
+        "refusedSince": refused_since,
+    })))
 }
 
 /// What a project probe's own page reads it with (Node's ProbeAPI
@@ -1786,7 +2107,7 @@ async fn require_project_probe(
     qp: HashMap<String, String>,
     required: &[(&[&str], &str)],
 ) -> Result<ProbeRecord, DomainError> {
-    let pid = parse_uuid(probe_id, "Invalid probe ID.")?;
+    let pid = parse_uuid(probe_id, "Probe ID is not valid.")?;
     let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_member(&props, &project_id)?;
@@ -1829,12 +2150,18 @@ async fn probe_device_poll_capacity(
         ],
     )
     .await?;
-    Ok(Json(json!({
-        "probeId": probe.id,
-        "capacity": probe.device_poll_capacity,
-        "activePolls": probe.active_device_polls,
-        "remaining": probe.device_poll_capacity.saturating_sub(probe.active_device_polls),
-    })))
+    let (device_count, polls_due_per_minute) =
+        state.store.get_probe_device_poll_demand(&probe.id).await?;
+    let body = probe_valkey::compute_probe_device_poll_capacity(
+        state.valkey.as_ref(),
+        state.cache.as_ref(),
+        &probe,
+        device_count,
+        polls_due_per_minute,
+        state.now_ms(),
+    )
+    .await;
+    Ok(Json(body))
 }
 
 async fn probe_self_checks(
@@ -1854,10 +2181,24 @@ async fn probe_self_checks(
         )],
     )
     .await?;
-    Ok(Json(json!({
-        "probeId": probe.id,
-        "selfChecks": probe.self_checks,
-    })))
+    let mut body = probe_valkey::read_probe_self_checks(
+        state.valkey.as_ref(),
+        state.cache.as_ref(),
+        &probe.id,
+        state.now_ms(),
+    )
+    .await;
+    if body
+        .get("replicas")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+        && !probe.self_checks.is_empty()
+    {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("replicas".to_string(), Value::Array(probe.self_checks));
+        }
+    }
+    Ok(Json(body))
 }
 
 async fn probe_key_refusal(
@@ -1877,10 +2218,14 @@ async fn probe_key_refusal(
         )],
     )
     .await?;
-    Ok(Json(json!({
-        "probeId": probe.id,
-        "keyRefusal": probe.key_refusal,
-    })))
+    let refusal = probe_valkey::read_probe_key_refusal(
+        state.valkey.as_ref(),
+        state.cache.as_ref(),
+        &probe.id,
+    )
+    .await
+    .or(probe.key_refusal);
+    Ok(Json(json!({ "refusal": refusal })))
 }
 
 async fn probe_recent_problems(
@@ -1901,10 +2246,17 @@ async fn probe_recent_problems(
         )],
     )
     .await?;
-    Ok(Json(json!({
-        "probeId": probe.id,
-        "recentProblems": probe.recent_problems,
-    })))
+    let mut replicas = probe_valkey::read_probe_recent_problems(
+        state.valkey.as_ref(),
+        state.cache.as_ref(),
+        &probe.id,
+        state.now_ms(),
+    )
+    .await;
+    if replicas.is_empty() && !probe.recent_problems.is_empty() {
+        replicas = probe.recent_problems;
+    }
+    Ok(Json(json!({ "replicas": replicas })))
 }
 
 async fn probe_global_recent_problems(
@@ -1913,19 +2265,21 @@ async fn probe_global_recent_problems(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let pid = parse_uuid(&id, "Invalid probe ID.")?;
+    let pid = parse_uuid(&id, "Probe ID is not valid.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
-    let probe = state
-        .store
-        .get_probe(&pid)
-        .await?
-        .filter(|p| p.is_global_probe)
-        .ok_or_else(|| DomainError::NotFound("Global probe not found.".to_string()))?;
-    Ok(Json(json!({
-        "probeId": probe.id,
-        "recentProblems": probe.recent_problems,
-    })))
+    let probe = require_global_probe(&state, &pid, "This is not a global probe.").await?;
+    let mut replicas = probe_valkey::read_probe_recent_problems(
+        state.valkey.as_ref(),
+        state.cache.as_ref(),
+        &probe.id,
+        state.now_ms(),
+    )
+    .await;
+    if replicas.is_empty() && !probe.recent_problems.is_empty() {
+        replicas = probe.recent_problems;
+    }
+    Ok(Json(json!({ "replicas": replicas })))
 }
 
 /// The global probe `probe_id` names, refused with `refusal` unless it is

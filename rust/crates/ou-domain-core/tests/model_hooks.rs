@@ -21,6 +21,9 @@ use ou_domain_core::hooks::{
     register_model_hooks, ProjectHooks, FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE,
     VIEW_DELETE_REFUSED_MESSAGE, VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
 };
+use ou_domain_core::monitors_probes::{
+    MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
+};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -273,7 +276,10 @@ async fn stored_views(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
 fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegistryError> {
     let mut registry = PgHookRegistry::new();
     register_model_hooks(&mut registry)?;
-    assert_eq!(registry.table_names(), ["File", "Project", "TableView"]);
+    assert_eq!(
+        registry.table_names(),
+        ["File", "MonitorStatusTimeline", "Project", "TableView"]
+    );
     assert_eq!(
         register_model_hooks(&mut registry),
         Err(HookRegistryError::AlreadyRegistered("File"))
@@ -833,5 +839,170 @@ async fn project_hooks_block_direct_plan_edits_and_auto_recharge_low_balances() 
     .await?;
     assert_eq!(sms_bal, 3_000);
     assert_eq!(ai_bal, 3_200);
+    Ok(())
+}
+
+/// Deleting a `MonitorStatusTimeline` row through `PgService` (BaseAPI CRUD)
+/// enforces Node's `MonitorStatusTimelineService` rules (#14073):
+/// - deleting a middle row re-chains predecessor's `endsAt` to the next event's `startsAt`;
+/// - deleting the newest row reopens its predecessor (`endsAt = NULL`) and updates `Monitor.currentMonitorStatusId`;
+/// - deleting the monitor's only row is refused with 400;
+/// - deleting the oldest row while it covers part of the last 90 days is refused with 400;
+/// - delete-by-query protects each monitor's current row and last 90 days of history.
+#[tokio::test]
+async fn monitor_status_timeline_delete_hook_rechains_neighbours_and_protects_history() -> TestResult
+{
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let svc = service(&pool)?;
+    let status_up = Uuid::new_v4();
+    let status_down = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+
+    for (sid, name, is_op, prio) in [
+        (status_up, "Operational", true, 1),
+        (status_down, "Offline", false, 3),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "priority", "version")
+               VALUES ($1, $2::uuid, $3, $4, '#00ff00', $5, $6, 1)"#,
+        )
+        .bind(sid)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(format!("ms-{sid}"))
+        .bind(is_op)
+        .bind(prio)
+        .execute(&pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version")
+           VALUES ($1, $2::uuid, 'API Monitor', $3, 'API', $4, 1)"#,
+    )
+    .bind(monitor_id)
+    .bind(PROJECT)
+    .bind(format!("mon-{monitor_id}"))
+    .bind(status_up)
+    .execute(&pool)
+    .await?;
+
+    let now = chrono::Utc::now();
+    let t_old = now - chrono::Duration::days(120);
+    let t_1 = now - chrono::Duration::days(10);
+    let t_2 = now - chrono::Duration::days(5);
+    let t_3 = now - chrono::Duration::days(1);
+
+    let ev_old = Uuid::new_v4();
+    let ev_1 = Uuid::new_v4();
+    let ev_2 = Uuid::new_v4();
+    let ev_3 = Uuid::new_v4();
+
+    for (eid, sid, starts, ends) in [
+        (ev_old, status_up, t_old, Some(t_1)),
+        (ev_1, status_down, t_1, Some(t_2)),
+        (ev_2, status_up, t_2, Some(t_3)),
+        (ev_3, status_down, t_3, None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+               ("_id", "projectId", "monitorId", "monitorStatusId", "startsAt", "endsAt", "version")
+               VALUES ($1, $2::uuid, $3, $4, $5, $6, 1)"#,
+        )
+        .bind(eid)
+        .bind(PROJECT)
+        .bind(monitor_id)
+        .bind(sid)
+        .bind(starts)
+        .bind(ends)
+        .execute(&pool)
+        .await?;
+    }
+
+    let table = ou_db_pg::metadata::find_table("MonitorStatusTimeline")
+        .ok_or("MonitorStatusTimeline table missing")?;
+
+    // 1. Delete middle event `ev_2` -> `ev_1.endsAt` re-chains to `t_3` (ev_3.startsAt).
+    let del_mid = svc
+        .delete_by(table, ou_db_pg::DeleteBy::by_id(ev_2, owner(ADA)))
+        .await?;
+    assert_eq!(del_mid, 1);
+
+    let ev1_ends: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar(r#"SELECT "endsAt" FROM "MonitorStatusTimeline" WHERE "_id" = $1"#)
+            .bind(ev_1)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        ev1_ends.map(|dt| dt.timestamp()),
+        Some(t_3.timestamp()),
+        "predecessor endsAt must re-chain to next event's startsAt"
+    );
+
+    // 2. Delete newest event `ev_3` -> `ev_1.endsAt` becomes NULL and Monitor.currentMonitorStatusId becomes status_down!
+    let del_newest = svc
+        .delete_by(table, ou_db_pg::DeleteBy::by_id(ev_3, owner(ADA)))
+        .await?;
+    assert_eq!(del_newest, 1);
+
+    let ev1_ends_after: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar(r#"SELECT "endsAt" FROM "MonitorStatusTimeline" WHERE "_id" = $1"#)
+            .bind(ev_1)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(ev1_ends_after, None, "predecessor must reopen as current");
+
+    let cur_status: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(monitor_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(cur_status, status_down);
+
+    // 3. Oldest event `ev_old` ends at `t_1` (10 days ago -> within 90 days): single-row delete MUST be refused!
+    let err_oldest = svc
+        .delete_by(table, ou_db_pg::DeleteBy::by_id(ev_old, owner(ADA)))
+        .await;
+    assert_eq!(
+        err_oldest,
+        Err(DbError::BadData(
+            MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE.to_string()
+        ))
+    );
+
+    // 4. Delete-by-query across the monitor protects both ev_old (covers last 90 days) and ev_1 (current).
+    let mut bulk_q = Map::new();
+    bulk_q.insert(
+        "monitorId".to_string(),
+        Value::String(monitor_id.to_string()),
+    );
+    let bulk_deleted = svc
+        .delete_by(table, ou_db_pg::DeleteBy::new(bulk_q, owner(ADA)))
+        .await?;
+    assert_eq!(bulk_deleted, 0);
+
+    // 5. Move `ev_old.endsAt` to 100 days ago -> now `ev_old` can be deleted, leaving ONLY `ev_1`,
+    //    and attempting to delete the sole remaining event `ev_1` is refused!
+    sqlx::query(r#"UPDATE "MonitorStatusTimeline" SET "endsAt" = $2 WHERE "_id" = $1"#)
+        .bind(ev_old)
+        .bind(now - chrono::Duration::days(100))
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        svc.delete_by(table, ou_db_pg::DeleteBy::by_id(ev_old, owner(ADA)))
+            .await?,
+        1
+    );
+    let err_only = svc
+        .delete_by(table, ou_db_pg::DeleteBy::by_id(ev_1, owner(ADA)))
+        .await;
+    assert_eq!(
+        err_only,
+        Err(DbError::BadData(
+            MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE.to_string()
+        ))
+    );
     Ok(())
 }

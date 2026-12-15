@@ -23,6 +23,7 @@ use super::{
     at, failed, flag, id_of, ms_of, optional_id, required_id, required_ids, text, unsigned,
     uuid_text, PgCoreStore, SYSTEM_ACTOR,
 };
+use crate::probe_valkey;
 use crate::state::{
     AuditLogEntry, GlobalProbeMove, MonitorGroupRecord, MonitorRecord, MonitorStatusRecord,
     MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord, MonitorTemplateRecord,
@@ -341,19 +342,68 @@ fn change_from(row: &PgRow) -> Result<MonitorTemplateChangeRecord, sqlx::Error> 
     })
 }
 
+const SELECT_PROBE_COLS: &str = r#"SELECT "_id", "projectId", "name", "description", "lastAlive",
+    "iconFileId", "isGlobalProbe", "connectionStatus", "shouldAutoEnableProbeOnNewMonitors",
+    "checksLateSince", "checksLastLateAt", "checksLastLateDueAt",
+    "devicePollsLateSince", "devicePollsLastLateAt", "devicePollsLastLateDueAt",
+    "snmpTrapReceiver", "reportedVersion"
+    FROM "Probe""#;
+
 fn probe_from(row: &PgRow) -> Result<ProbeRecord, sqlx::Error> {
     Ok(ProbeRecord {
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         project_id: uuid_text(row, "projectId")?,
         name: text(row, "name")?,
+        description: row.try_get("description")?,
+        last_alive_ms: ms_of(row, "lastAlive")?,
+        icon_file_id: uuid_text(row, "iconFileId")?,
         is_global_probe: flag(row, "isGlobalProbe")?,
         connection_status: text(row, "connectionStatus")?,
+        should_auto_enable_probe_on_new_monitors: flag(row, "shouldAutoEnableProbeOnNewMonitors")?,
+        checks_late_since_ms: ms_of(row, "checksLateSince")?,
+        checks_last_late_at_ms: ms_of(row, "checksLastLateAt")?,
+        checks_last_late_due_at_ms: ms_of(row, "checksLastLateDueAt")?,
+        device_polls_late_since_ms: ms_of(row, "devicePollsLateSince")?,
+        device_polls_last_late_at_ms: ms_of(row, "devicePollsLastLateAt")?,
+        device_polls_last_late_due_at_ms: ms_of(row, "devicePollsLastLateDueAt")?,
+        snmp_trap_receiver: row.try_get("snmpTrapReceiver")?,
+        reported_version: row.try_get("reportedVersion")?,
         device_poll_capacity: 0,
         active_device_polls: 0,
         self_checks: Vec::new(),
         key_refusal: None,
         recent_problems: Vec::new(),
     })
+}
+
+async fn enrich_probe_from_valkey(store: &PgCoreStore, probe: &mut ProbeRecord) {
+    if store.valkey.is_none() && store.cache.is_none() {
+        return;
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    probe.key_refusal = probe_valkey::read_probe_key_refusal(
+        store.valkey.as_ref(),
+        store.cache.as_ref(),
+        &probe.id,
+    )
+    .await;
+    probe.recent_problems = probe_valkey::read_probe_recent_problems(
+        store.valkey.as_ref(),
+        store.cache.as_ref(),
+        &probe.id,
+        now_ms,
+    )
+    .await;
+    let sc = probe_valkey::read_probe_self_checks(
+        store.valkey.as_ref(),
+        store.cache.as_ref(),
+        &probe.id,
+        now_ms,
+    )
+    .await;
+    if let Some(arr) = sc.get("replicas").and_then(Value::as_array) {
+        probe.self_checks = arr.clone();
+    }
 }
 
 fn capture_from(row: &PgRow) -> Result<PacketCaptureRecord, sqlx::Error> {
@@ -880,29 +930,60 @@ impl MonitorStore for PgCoreStore {
     }
 
     async fn get_probe(&self, id: &str) -> Result<Option<ProbeRecord>, DomainError> {
-        let row = sqlx::query(
-            r#"SELECT "_id", "projectId", "name", "isGlobalProbe", "connectionStatus"
-               FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id_of(id))
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        row.as_ref().map(probe_from).transpose().map_err(failed)
+        let query = format!(r#"{SELECT_PROBE_COLS} WHERE "_id" = $1 AND "deletedAt" IS NULL"#);
+        let row = sqlx::query(&query)
+            .bind(id_of(id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        let Some(mut probe) = row.as_ref().map(probe_from).transpose().map_err(failed)? else {
+            return Ok(None);
+        };
+        enrich_probe_from_valkey(self, &mut probe).await;
+        Ok(Some(probe))
     }
 
     async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError> {
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "name", "isGlobalProbe", "connectionStatus"
-               FROM "Probe" WHERE "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        rows.iter()
+        let query =
+            format!(r#"{SELECT_PROBE_COLS} WHERE "deletedAt" IS NULL ORDER BY "createdAt", "_id""#);
+        let rows = sqlx::query(&query)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        let mut probes: Vec<ProbeRecord> = rows
+            .iter()
             .map(probe_from)
             .collect::<Result<_, _>>()
-            .map_err(failed)
+            .map_err(failed)?;
+        for probe in &mut probes {
+            enrich_probe_from_valkey(self, probe).await;
+        }
+        Ok(probes)
+    }
+
+    async fn get_probe_device_poll_demand(
+        &self,
+        probe_id: &str,
+    ) -> Result<(u64, f64), DomainError> {
+        let Some(pid) = id_of(probe_id) else {
+            return Ok((0, 0.0));
+        };
+        let row = sqlx::query(
+            r#"SELECT COUNT(*)::bigint AS "cnt",
+                      COALESCE(SUM(1.0 / GREATEST(COALESCE(NULLIF("pollingIntervalInMinutes", 0), 5), 1)), 0.0)::double precision AS "due"
+               FROM "NetworkDevice"
+               WHERE "probeId" = $1
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("isArchived", false) = false
+                 AND COALESCE("isPollingEnabled", true) = true"#,
+        )
+        .bind(pid)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
+        let cnt: i64 = row.try_get("cnt").map_err(failed)?;
+        let due: f64 = row.try_get("due").map_err(failed)?;
+        Ok((u64::try_from(cnt.max(0)).unwrap_or(0), due.max(0.0)))
     }
 
     async fn get_packet_capture(

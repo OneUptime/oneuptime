@@ -29,6 +29,7 @@ const MON_1: &str = "21111111-1111-4111-8111-111111111111";
 const MGRP_1: &str = "22222222-2222-4222-8222-222222222222";
 const MTPL_1: &str = "23333333-3333-4333-8333-333333333333";
 const PROBE_1: &str = "31111111-1111-4111-8111-111111111111";
+const GLOBAL_PROBE_ONLY: &str = "31111111-1111-4111-8111-111111111112";
 const PCAP_1: &str = "32222222-2222-4222-8222-222222222222";
 const PCAP_FILE: &str = "33333333-3333-4333-8333-333333333333";
 const DEV_1: &str = "41111111-1111-4111-8111-111111111111";
@@ -120,6 +121,15 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         self_checks: vec![json!({ "name": "dns", "ok": true })],
         key_refusal: None,
         recent_problems: Vec::new(),
+        ..ProbeRecord::default()
+    });
+    store.insert_probe(ProbeRecord {
+        id: GLOBAL_PROBE_ONLY.to_string(),
+        project_id: None,
+        name: "Global US-West Probe".to_string(),
+        is_global_probe: true,
+        connection_status: "Connected".to_string(),
+        ..ProbeRecord::default()
     });
     store.insert_file(StoredFileRecord {
         id: PCAP_FILE.to_string(),
@@ -448,7 +458,7 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         ),
         (
             Method::GET,
-            format!("/api/probe/{PROBE_1}/global-recent-problems").as_str(),
+            format!("/api/probe/{GLOBAL_PROBE_ONLY}/global-recent-problems").as_str(),
             None,
         ),
         (
