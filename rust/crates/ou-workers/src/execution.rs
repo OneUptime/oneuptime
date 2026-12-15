@@ -1249,6 +1249,28 @@ pub trait ProcessRegistry: Send + Sync + fmt::Debug {
 
     /// Returns active release versions currently running in the cluster.
     async fn active_releases(&self) -> Result<Vec<String>, String>;
+
+    /// Records or refreshes per-queue worker heartbeats (`queue-worker:<queue>:<worker_id>`)
+    /// so queue liveness knows which queues have live workers and which releases run them.
+    async fn heartbeat_queue_workers(
+        &self,
+        _queues: &[QueueName],
+        _worker_id: &str,
+        _app_version: &str,
+        _ttl: Duration,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Removes per-queue worker heartbeats on clean shutdown so liveness immediately
+    /// stops counting this worker.
+    async fn remove_queue_worker(
+        &self,
+        _queues: &[QueueName],
+        _worker_id: &str,
+    ) -> Result<u64, String> {
+        Ok(0)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1261,6 +1283,7 @@ struct ScheduleClaimEntry {
 #[derive(Debug, Default)]
 pub struct InMemoryProcessRegistry {
     claims: Mutex<HashMap<(QueueName, String), ScheduleClaimEntry>>,
+    worker_heartbeats: Mutex<HashMap<(QueueName, String), ScheduleClaimEntry>>,
     retired: Mutex<HashMap<(QueueName, String), String>>,
     scheduled_counts: Mutex<HashMap<(QueueName, String), u64>>,
     releases: Mutex<Vec<String>>,
@@ -1304,6 +1327,17 @@ impl InMemoryProcessRegistry {
         self.retired
             .lock()
             .contains_key(&(queue, job_name.to_string()))
+    }
+
+    /// Returns the number of currently active (non-expired) worker heartbeats for `queue`.
+    pub fn active_queue_workers(&self, queue: QueueName) -> u64 {
+        let now = Instant::now();
+        let guard = self.worker_heartbeats.lock();
+        let count = guard
+            .iter()
+            .filter(|((q, _), entry)| *q == queue && now < entry.expires_at)
+            .count();
+        u64::try_from(count).unwrap_or(0)
     }
 }
 
@@ -1366,6 +1400,42 @@ impl ProcessRegistry for InMemoryProcessRegistry {
             return Err("process registry unavailable".to_string());
         }
         Ok(self.releases.lock().clone())
+    }
+
+    async fn heartbeat_queue_workers(
+        &self,
+        queues: &[QueueName],
+        worker_id: &str,
+        app_version: &str,
+        ttl: Duration,
+    ) -> Result<(), String> {
+        let expires_at = Instant::now() + ttl;
+        let mut guard = self.worker_heartbeats.lock();
+        for queue in queues {
+            guard.insert(
+                (*queue, worker_id.to_string()),
+                ScheduleClaimEntry {
+                    release: app_version.to_string(),
+                    expires_at,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    async fn remove_queue_worker(
+        &self,
+        queues: &[QueueName],
+        worker_id: &str,
+    ) -> Result<u64, String> {
+        let mut guard = self.worker_heartbeats.lock();
+        let mut removed = 0u64;
+        for queue in queues {
+            if guard.remove(&(*queue, worker_id.to_string())).is_some() {
+                removed = removed.saturating_add(1);
+            }
+        }
+        Ok(removed)
     }
 }
 

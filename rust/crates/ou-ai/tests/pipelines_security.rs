@@ -222,6 +222,7 @@ fn build_fixture() -> SecurityFixture {
         id: agent_a_id.clone(),
         project_id: Some(project_a.clone()),
         is_global_ai_agent: false,
+        source: CodeFixAgentSource::AIAgent,
         key: agent_a_key.clone(),
     });
     let agent_hashed_id = Uuid::new_v4().to_string();
@@ -230,6 +231,7 @@ fn build_fixture() -> SecurityFixture {
         id: agent_hashed_id.clone(),
         project_id: Some(project_a.clone()),
         is_global_ai_agent: false,
+        source: CodeFixAgentSource::AIAgent,
         key: sha256_hex(&agent_hashed_key),
     });
 

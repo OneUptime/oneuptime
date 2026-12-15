@@ -24,9 +24,11 @@ use ou_realtime::{
     AuthProviderError, PgPostmortemDocumentStore, PgRealtimeAuthProvider, RealtimeAuthSources,
     RealtimeBus, RealtimeServerBuilder, SessionLengthRule, SessionLengths, SessionLengthsSource,
 };
+use ou_workers::executors::incidents::WorkerPostmortemMentionNotifier;
 
 use crate::features::Composition;
 use crate::identity;
+use crate::workers;
 
 /// Adapts `ou-auth`'s [`AuthSessionLengthSource`] (in minutes, from the
 /// Enterprise module) into `ou-realtime`'s [`SessionLengthsSource`] (in
@@ -109,14 +111,16 @@ pub async fn router_with_session_lengths(
     if let Some(lengths) = session_lengths {
         provider = provider.with_session_lengths(Arc::new(AuthSessionLengthsAdapter(lengths)));
     }
-    let server = RealtimeServerBuilder::new(
-        Arc::new(provider),
-        Arc::new(PgPostmortemDocumentStore::new(pool)),
-        bus,
-    )
-    .start()
-    .await
-    .map_err(unheard)?;
+    let postmortem_deps = workers::executor_deps(composition, false);
+    let postmortem_store = PgPostmortemDocumentStore::new(pool)
+        .with_dashboard_url(format!("{}/dashboard", postmortem_deps.public_base_url()))
+        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(
+            postmortem_deps,
+        )));
+    let server = RealtimeServerBuilder::new(Arc::new(provider), Arc::new(postmortem_store), bus)
+        .start()
+        .await
+        .map_err(unheard)?;
     Ok(server.router())
 }
 

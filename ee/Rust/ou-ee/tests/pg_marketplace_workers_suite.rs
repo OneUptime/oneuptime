@@ -43,12 +43,10 @@ use ou_ee::marketplace::{
 use ou_ee::server::OneUptimeEnterprise;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{
-    register_enterprise_worker_jobs, EnterpriseJobContext, EnterpriseJobExecutor,
-    UnconfiguredSelfHostedTransport,
+    enterprise_job_catalog, register_enterprise_worker_jobs, EnterpriseJobContext,
+    EnterpriseJobExecutor, UnconfiguredSelfHostedTransport,
 };
-use ou_workers::catalog::{
-    enterprise_job_catalog, DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobKind, JobSpec,
-};
+use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;

@@ -332,12 +332,6 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             not_authorized("Only people who can read the project's settings can see which video call connections to reconnect."),
             not_a_member(),
         ),
-        Route::post("/api/telemetry/message-queues/topology").answers(
-            not_served("The message queue topology is not served by this OneUptime server yet."),
-            credentials_required(),
-            traces_refused(),
-            not_served("The message queue topology is not served by this OneUptime server yet."),
-        ),
         Route::post("/api/telemetry/service-dependency-timeseries").answers(
             not_served("Service dependency charts are not served by this OneUptime server yet."),
             credentials_required(),
@@ -450,17 +444,24 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
         project,
         "ReadAllOperationalResources",
     );
-    assert_eq!(
-        ask(
-            &router,
-            Method::POST,
-            "/api/telemetry/message-queues/topology",
-            &wildcard_reader,
-            None
-        )
-        .await?,
-        not_served("The message queue topology is not served by this OneUptime server yet.")
-    );
+    let mq_resp = ask(
+        &router,
+        Method::POST,
+        "/api/telemetry/message-queues/topology",
+        &wildcard_reader,
+        None,
+    )
+    .await?;
+    match mq_resp {
+        Answer::Json(status, body) => {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["queues"], json!([]));
+            assert_eq!(body["flows"], json!([]));
+            assert_eq!(body["truncation"]["queues"], json!(false));
+            assert_eq!(body["truncation"]["flows"], json!(false));
+        }
+        other => return Err(format!("expected JSON response, got {other:?}").into()),
+    }
     let wildcard_creator = member_headers(
         leak(Uuid::new_v4().to_string()),
         project,

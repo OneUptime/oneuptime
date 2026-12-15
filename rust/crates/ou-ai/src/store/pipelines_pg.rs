@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::{DbError, PgService, PostgresErrorTranslator};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -26,7 +27,8 @@ use crate::store::pipelines::{
     truncate_chars, AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore,
     AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
     ApprovalDecisionRecord, AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
-    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CompleteInvestigationInput,
+    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
+    CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
     OpenPullRequestInput, PullRequestRecord, SecurityCaseAiActionRecord,
     SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
@@ -34,10 +36,25 @@ use crate::store::pipelines::{
 use crate::store::pipelines_memory::apply_tool_action_decision;
 
 /// PostgreSQL persistence store for all `ou_ai::pipelines` operations.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgAiPipelinesStore {
     pool: PgPool,
     service: Option<Arc<PgService>>,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
+}
+
+impl std::fmt::Debug for PgAiPipelinesStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgAiPipelinesStore")
+            .field("has_service", &self.service.is_some())
+            .field("encryption_secret", &"[REDACTED]")
+            .field(
+                "has_previous_encryption_secret",
+                &self.previous_encryption_secret.is_some(),
+            )
+            .finish()
+    }
 }
 
 impl PgAiPipelinesStore {
@@ -46,6 +63,8 @@ impl PgAiPipelinesStore {
         Self {
             pool,
             service: None,
+            encryption_secret: "secret".to_string(),
+            previous_encryption_secret: None,
         }
     }
 
@@ -54,6 +73,35 @@ impl PgAiPipelinesStore {
         Self {
             pool,
             service: Some(service),
+            encryption_secret: "secret".to_string(),
+            previous_encryption_secret: None,
+        }
+    }
+
+    /// Configures `ENCRYPTION_SECRET` (and optional `ENCRYPTION_SECRET_PREVIOUS`)
+    /// so encrypted `"AIAgent"."key"`, `"Runner"."key"`, and `"CodeRepository"`
+    /// secret columns decrypt cleanly with key rotation.
+    pub fn with_encryption_keys(
+        mut self,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        self.encryption_secret = encryption_secret.into();
+        self.previous_encryption_secret = previous_encryption_secret;
+        self
+    }
+
+    fn decrypt_if_encrypted(&self, raw: String) -> String {
+        let trimmed = raw.trim();
+        if trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
+            decrypt_with_rotation(
+                trimmed,
+                &self.encryption_secret,
+                self.previous_encryption_secret.as_deref(),
+            )
+            .unwrap_or(raw)
+        } else {
+            raw
         }
     }
 
@@ -66,6 +114,92 @@ impl PgAiPipelinesStore {
     pub fn service(&self) -> Option<&Arc<PgService>> {
         self.service.as_ref()
     }
+
+    fn map_code_repository_row(
+        &self,
+        row: &sqlx::postgres::PgRow,
+    ) -> Result<CodeFixRepositoryRecord, DbError> {
+        let id: Uuid = row.try_get("_id").map_err(failed("CodeRepository"))?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed("CodeRepository"))?;
+        let secret_token: Option<String> = row
+            .try_get("secretToken")
+            .map_err(failed("CodeRepository"))?;
+        let conn_credentials: Option<String> = row
+            .try_get("connCredentials")
+            .map_err(failed("CodeRepositoryConnection"))?;
+        Ok(CodeFixRepositoryRecord {
+            id: id.to_string(),
+            project_id: project_id.to_string(),
+            name: row.try_get("name").map_err(failed("CodeRepository"))?,
+            repository_hosted_at: row
+                .try_get("repositoryHostedAt")
+                .map_err(failed("CodeRepository"))?,
+            organization_name: row
+                .try_get("organizationName")
+                .map_err(failed("CodeRepository"))?,
+            repository_name: row
+                .try_get("repositoryName")
+                .map_err(failed("CodeRepository"))?,
+            repository_url: row
+                .try_get("repositoryUrl")
+                .map_err(failed("CodeRepository"))?,
+            main_branch_name: row
+                .try_get::<Option<String>, _>("mainBranchName")
+                .map_err(failed("CodeRepository"))?
+                .unwrap_or_else(|| "main".to_string()),
+            setup_command: row
+                .try_get("setupCommand")
+                .map_err(failed("CodeRepository"))?,
+            build_command: row
+                .try_get("buildCommand")
+                .map_err(failed("CodeRepository"))?,
+            test_command: row
+                .try_get("testCommand")
+                .map_err(failed("CodeRepository"))?,
+            max_open_fix_pull_requests: row
+                .try_get("maxOpenFixPullRequests")
+                .map_err(failed("CodeRepository"))?,
+            github_app_installation_id: row
+                .try_get("gitHubAppInstallationId")
+                .map_err(failed("CodeRepository"))?,
+            gitlab_project_id: row
+                .try_get("gitLabProjectId")
+                .map_err(failed("CodeRepository"))?,
+            secret_token: secret_token.map(|v| self.decrypt_if_encrypted(v)),
+            connection_provider: row
+                .try_get("connProvider")
+                .map_err(failed("CodeRepositoryConnection"))?,
+            connection_host_url: row
+                .try_get("connHostUrl")
+                .map_err(failed("CodeRepositoryConnection"))?,
+            connection_credentials: conn_credentials.map(|v| self.decrypt_if_encrypted(v)),
+        })
+    }
+}
+
+/// Detects Kubernetes-agent Runner rows (matching Node's
+/// `RunnerService.isKubernetesAgentRunnerRow`), which are minted with the
+/// project's telemetry ingestion key and MUST NEVER authenticate as code-fix
+/// workers.
+fn is_kubernetes_agent_runner_row(name: &str, host_info: Option<&Value>) -> bool {
+    if name.starts_with("oneuptime-k8s-ai-agent:")
+        || name.starts_with("kubernetes-agent:")
+        || name.contains("[kubernetes-agent]")
+    {
+        return true;
+    }
+    if let Some(obj) = host_info.and_then(Value::as_object) {
+        if obj.get("agentPosture").is_some_and(|v| !v.is_null())
+            || obj.get("kubernetesClusterId").is_some_and(|v| !v.is_null())
+            || obj
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|k| k.eq_ignore_ascii_case("kubernetes-agent"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn failed(table: &'static str) -> impl Fn(sqlx::Error) -> DbError {
@@ -2313,13 +2447,52 @@ impl AiPipelineStore for PgAiPipelinesStore {
             .map_err(failed("AIRun"))
     }
 
+    async fn count_pending_code_fix_tasks(
+        &self,
+        project_id: Option<&str>,
+        supported_task_types: Option<&[String]>,
+    ) -> Result<u64, DbError> {
+        let project_uuid = parse_opt_uuid("projectId", project_id)?;
+        let types_filter: Option<Vec<String>> = supported_task_types
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_vec());
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)
+               FROM "AIRun"
+               WHERE "runType" = 'CodeFix'
+                 AND "status" IN ('Scheduled', 'Queued')
+                 AND "deletedAt" IS NULL
+                 AND ($1::uuid IS NULL OR "projectId" = $1)
+                 AND ($2::text[] IS NULL OR "codeFixTaskType" = ANY($2))"#,
+        )
+        .bind(project_uuid)
+        .bind(types_filter)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
     async fn claim_next_pending_code_fix_task(
         &self,
         project_id: Option<&str>,
         ai_agent_id: Option<&str>,
     ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        self.claim_next_pending_code_fix_task_filtered(project_id, ai_agent_id, None)
+            .await
+    }
+
+    async fn claim_next_pending_code_fix_task_filtered(
+        &self,
+        project_id: Option<&str>,
+        ai_agent_id: Option<&str>,
+        supported_task_types: Option<&[String]>,
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
         let project_uuid = parse_opt_uuid("projectId", project_id)?;
         let agent_uuid = parse_opt_uuid("aiAgentId", ai_agent_id)?;
+        let types_filter: Option<Vec<String>> = supported_task_types
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_vec());
         let row = sqlx::query(
             r#"WITH candidate AS (
                    SELECT "_id"
@@ -2328,6 +2501,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                      AND "status" IN ('Scheduled', 'Queued')
                      AND "deletedAt" IS NULL
                      AND ($1::uuid IS NULL OR "projectId" = $1)
+                     AND ($3::text[] IS NULL OR "codeFixTaskType" = ANY($3))
                    ORDER BY "createdAt" ASC
                    FOR UPDATE SKIP LOCKED
                    LIMIT 1
@@ -2335,6 +2509,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                UPDATE "AIRun" AS r
                SET "status" = 'Running',
                    "startedAt" = COALESCE(r."startedAt", CURRENT_TIMESTAMP),
+                   "lastHeartbeatAt" = CURRENT_TIMESTAMP,
                    "aiAgentId" = COALESCE($2, r."aiAgentId"),
                    "attemptCount" = r."attemptCount" + 1,
                    "version" = r."version" + 1,
@@ -2347,6 +2522,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
         )
         .bind(project_uuid)
         .bind(agent_uuid)
+        .bind(types_filter)
         .fetch_optional(&self.pool)
         .await
         .map_err(failed("AIRun"))?;
@@ -2361,26 +2537,73 @@ impl AiPipelineStore for PgAiPipelinesStore {
         task_id: &str,
         status: &str,
     ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        self.update_code_fix_task_outcome(task_id, status, None, &[])
+            .await
+    }
+
+    async fn update_code_fix_task_outcome(
+        &self,
+        task_id: &str,
+        status: &str,
+        status_message: Option<&str>,
+        pull_request_urls: &[String],
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
         let id = parse_uuid("taskId", task_id)?;
+        let effective_status = if status.eq_ignore_ascii_case("InProgress") {
+            "Running"
+        } else {
+            status
+        };
         let is_terminal = matches!(
-            status,
+            effective_status,
             "Completed" | "NoFixFound" | "Error" | "Failed" | "Cancelled"
         );
+        let error_msg: Option<String> = if matches!(effective_status, "Error" | "Failed") {
+            status_message
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(|m| truncate_chars(m, 500))
+        } else {
+            None
+        };
+        let mut patch = serde_json::Map::new();
+        if let Some(msg) = status_message.map(str::trim).filter(|m| !m.is_empty()) {
+            patch.insert("statusMessage".to_string(), json!(msg));
+        }
+        if !pull_request_urls.is_empty() {
+            patch.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
+            if let Some(first) = pull_request_urls.first() {
+                patch.insert("pullRequestUrl".to_string(), json!(first));
+            }
+        }
+        let outcome_patch = if patch.is_empty() {
+            None
+        } else {
+            Some(Value::Object(patch))
+        };
         let row = sqlx::query(
             r#"UPDATE "AIRun"
                SET "status" = $1,
+                   "lastHeartbeatAt" = CURRENT_TIMESTAMP,
                    "completedAt" = CASE WHEN $2 THEN COALESCE("completedAt", CURRENT_TIMESTAMP) ELSE "completedAt" END,
+                   "errorMessage" = COALESCE($3, "errorMessage"),
+                   "taskOutcome" = CASE
+                       WHEN $4::jsonb IS NOT NULL THEN COALESCE("taskOutcome", '{}'::jsonb) || $4::jsonb
+                       ELSE "taskOutcome"
+                   END,
                    "version" = "version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $3
+               WHERE "_id" = $5
                  AND "runType" = 'CodeFix'
                  AND "deletedAt" IS NULL
                RETURNING "_id", "projectId", "codeFixTaskType", "status",
                          "triggeredByTelemetryExceptionId", "triggeredByIncidentId",
                          "taskContext", "taskOutcome""#,
         )
-        .bind(truncate_chars(status, 100))
+        .bind(truncate_chars(effective_status, 100))
         .bind(is_terminal)
+        .bind(error_msg)
+        .bind(outcome_patch)
         .bind(id)
         .fetch_optional(&self.pool)
         .await
@@ -2389,6 +2612,177 @@ impl AiPipelineStore for PgAiPipelinesStore {
             .map(code_fix_task_from_row)
             .transpose()
             .map_err(failed("AIRun"))
+    }
+
+    async fn touch_run_heartbeat(&self, run_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
+        let id = parse_uuid("runId", run_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "lastHeartbeatAt" = $1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(at)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn link_run_to_repository(
+        &self,
+        run_id: &str,
+        code_repository_id: &str,
+    ) -> Result<bool, DbError> {
+        let run_uuid = parse_uuid("runId", run_id)?;
+        let repo_uuid = parse_uuid("codeRepositoryId", code_repository_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "AIRun"
+               SET "codeRepositoryId" = COALESCE("codeRepositoryId", $1),
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(repo_uuid)
+        .bind(run_uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("AIRun"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn get_telemetry_exception_details(
+        &self,
+        exception_id: &str,
+    ) -> Result<Option<CodeFixExceptionDetails>, DbError> {
+        let Some(id) = parse_lookup_uuid(exception_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT e."_id", e."projectId", e."message", e."stackTrace",
+                      e."exceptionType", e."fingerprint", e."aiClassification",
+                      s."_id" AS "serviceId", s."name" AS "serviceName",
+                      s."serviceLanguage", s."repositoryUrl"
+               FROM "TelemetryException" e
+               LEFT JOIN "Service" s
+                 ON s."_id" = e."primaryEntityId" AND s."deletedAt" IS NULL
+               WHERE e."_id" = $1
+                 AND e."deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("TelemetryException"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let exc_id: Uuid = row.try_get("_id").map_err(failed("TelemetryException"))?;
+        let project_id: Uuid = row
+            .try_get("projectId")
+            .map_err(failed("TelemetryException"))?;
+        Ok(Some(CodeFixExceptionDetails {
+            id: exc_id.to_string(),
+            project_id: project_id.to_string(),
+            message: row
+                .try_get::<Option<String>, _>("message")
+                .map_err(failed("TelemetryException"))?
+                .unwrap_or_default(),
+            stack_trace: row
+                .try_get::<Option<String>, _>("stackTrace")
+                .map_err(failed("TelemetryException"))?
+                .unwrap_or_default(),
+            exception_type: row
+                .try_get::<Option<String>, _>("exceptionType")
+                .map_err(failed("TelemetryException"))?
+                .unwrap_or_default(),
+            fingerprint: row
+                .try_get("fingerprint")
+                .map_err(failed("TelemetryException"))?,
+            ai_classification: row
+                .try_get("aiClassification")
+                .map_err(failed("TelemetryException"))?,
+            service_id: opt_uuid_str(
+                row.try_get("serviceId")
+                    .map_err(failed("TelemetryException"))?,
+            ),
+            service_name: row
+                .try_get("serviceName")
+                .map_err(failed("TelemetryException"))?,
+            service_language: row
+                .try_get("serviceLanguage")
+                .map_err(failed("TelemetryException"))?,
+            service_repository_url: row
+                .try_get("repositoryUrl")
+                .map_err(failed("TelemetryException"))?,
+        }))
+    }
+
+    async fn list_project_code_repositories(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<CodeFixRepositoryRecord>, DbError> {
+        let Some(pid) = parse_lookup_uuid(project_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT r."_id", r."projectId", r."name", r."repositoryHostedAt",
+                      r."organizationName", r."repositoryName", r."repositoryUrl",
+                      r."mainBranchName", r."setupCommand", r."buildCommand",
+                      r."testCommand", r."maxOpenFixPullRequests",
+                      r."gitHubAppInstallationId", r."gitLabProjectId",
+                      r."secretToken",
+                      c."provider" AS "connProvider",
+                      c."hostUrl" AS "connHostUrl",
+                      c."credentials" AS "connCredentials"
+               FROM "CodeRepository" r
+               LEFT JOIN "CodeRepositoryConnection" c
+                 ON c."_id" = r."codeRepositoryConnectionId" AND c."deletedAt" IS NULL
+               WHERE r."projectId" = $1
+                 AND r."deletedAt" IS NULL
+               ORDER BY r."createdAt" ASC"#,
+        )
+        .bind(pid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed("CodeRepository"))?;
+        rows.iter()
+            .map(|row| self.map_code_repository_row(row))
+            .collect()
+    }
+
+    async fn get_code_repository(
+        &self,
+        code_repository_id: &str,
+    ) -> Result<Option<CodeFixRepositoryRecord>, DbError> {
+        let Some(id) = parse_lookup_uuid(code_repository_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT r."_id", r."projectId", r."name", r."repositoryHostedAt",
+                      r."organizationName", r."repositoryName", r."repositoryUrl",
+                      r."mainBranchName", r."setupCommand", r."buildCommand",
+                      r."testCommand", r."maxOpenFixPullRequests",
+                      r."gitHubAppInstallationId", r."gitLabProjectId",
+                      r."secretToken",
+                      c."provider" AS "connProvider",
+                      c."hostUrl" AS "connHostUrl",
+                      c."credentials" AS "connCredentials"
+               FROM "CodeRepository" r
+               LEFT JOIN "CodeRepositoryConnection" c
+                 ON c."_id" = r."codeRepositoryConnectionId" AND c."deletedAt" IS NULL
+               WHERE r."_id" = $1
+                 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("CodeRepository"))?;
+        row.as_ref()
+            .map(|r| self.map_code_repository_row(r))
+            .transpose()
     }
 
     async fn record_pull_request(
@@ -2686,7 +3080,93 @@ impl AiPipelineStore for PgAiPipelinesStore {
             id: id.to_string(),
             project_id: project_id.map(|u| u.to_string()),
             is_global_ai_agent,
-            key,
+            source: CodeFixAgentSource::AIAgent,
+            key: self.decrypt_if_encrypted(key),
+        }))
+    }
+
+    async fn get_runner_for_code_fix(
+        &self,
+        runner_id: &str,
+    ) -> Result<Option<AiAgentRecord>, DbError> {
+        let Ok(id) = Uuid::parse_str(runner_id.trim()) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT r."_id", r."projectId", r."isGlobalRunner", r."isProjectDefault",
+                      r."canRunCodeFixes", r."takesCodeFixes", r."name", r."hostInfo", r."key"
+               FROM "Runner" r
+               WHERE r."_id" = $1
+                 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed("Runner"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let name: String = row.try_get("name").map_err(failed("Runner"))?;
+        let host_info: Option<Value> = row.try_get("hostInfo").map_err(failed("Runner"))?;
+        if is_kubernetes_agent_runner_row(&name, host_info.as_ref()) {
+            return Ok(None);
+        }
+        let can_run_code_fixes: bool = row.try_get("canRunCodeFixes").map_err(failed("Runner"))?;
+        let takes_code_fixes: Option<bool> =
+            row.try_get("takesCodeFixes").map_err(failed("Runner"))?;
+        if !can_run_code_fixes || takes_code_fixes == Some(false) {
+            return Ok(None);
+        }
+        let project_id: Option<Uuid> = row.try_get("projectId").map_err(failed("Runner"))?;
+        let is_global_runner: bool = row.try_get("isGlobalRunner").map_err(failed("Runner"))?;
+        let is_project_default: bool = row.try_get("isProjectDefault").map_err(failed("Runner"))?;
+        let key: String = row.try_get("key").map_err(failed("Runner"))?;
+
+        if is_global_runner && project_id.is_none() {
+            return Ok(Some(AiAgentRecord {
+                id: id.to_string(),
+                project_id: None,
+                is_global_ai_agent: true,
+                source: CodeFixAgentSource::Runner,
+                key: self.decrypt_if_encrypted(key),
+            }));
+        }
+
+        let Some(pid) = project_id else {
+            return Ok(None);
+        };
+
+        // Project Runner must be assigned to at least one non-deleted repository
+        // (or be the project's default Runner with a non-global unpinned repository).
+        let works_in_repo: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1
+                   FROM "CodeRepository"
+                   WHERE "projectId" = $1
+                     AND "deletedAt" IS NULL
+                     AND (
+                         "runnerId" = $2
+                         OR ($3 AND "runnerId" IS NULL AND COALESCE("isGlobalRunnerPicked", false) = false)
+                     )
+               )"#,
+        )
+        .bind(pid)
+        .bind(id)
+        .bind(is_project_default)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed("CodeRepository"))?;
+
+        if !works_in_repo {
+            return Ok(None);
+        }
+
+        Ok(Some(AiAgentRecord {
+            id: id.to_string(),
+            project_id: Some(pid.to_string()),
+            is_global_ai_agent: false,
+            source: CodeFixAgentSource::Runner,
+            key: self.decrypt_if_encrypted(key),
         }))
     }
 
@@ -2710,6 +3190,26 @@ impl AiPipelineStore for PgAiPipelinesStore {
         .execute(&self.pool)
         .await
         .map_err(failed("AIAgent"))?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn heartbeat_runner(&self, runner_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
+        let id = parse_uuid("runnerId", runner_id)?;
+        let res = sqlx::query(
+            r#"UPDATE "Runner"
+               SET "lastAlive" = $1,
+                   "connectionStatus" = 'connected',
+                   "markedOfflineAt" = NULL,
+                   "version" = "version" + 1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(at)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(failed("Runner"))?;
         Ok(res.rows_affected() > 0)
     }
 

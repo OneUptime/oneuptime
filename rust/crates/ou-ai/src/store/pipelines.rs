@@ -874,17 +874,48 @@ pub struct UpsertExternalMcpServerInput {
     pub discovered_tools: Vec<String>,
 }
 
-/// Registered AI agent credential record loaded from `"AIAgent"`.
+/// Which registry a code-fix worker credential matched (`CodeFixAgentAuth.ts`).
+///
+/// Consumers writing `AIAgentTaskPullRequest.aiAgentId` MUST only populate the
+/// column for `CodeFixAgentSource::AIAgent` because that column carries a real
+/// foreign key to `"AIAgent"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CodeFixAgentSource {
+    /// Legacy project-scoped row in `"AIAgent"`.
+    #[default]
+    AIAgent,
+    /// Project or global row in `"Runner"`.
+    Runner,
+}
+
+/// Registered AI agent or Runner credential record loaded from `"AIAgent"` or `"Runner"`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AiAgentRecord {
-    /// Agent UUID (`"_id"`).
+    /// Agent or Runner UUID (`"_id"`).
     pub id: String,
-    /// Owning project UUID (`"projectId"`), if project-scoped.
+    /// Owning project UUID (`"projectId"`), `None` for a global Runner.
     pub project_id: Option<String>,
-    /// Whether this agent is an instance-wide global AI agent (`"isGlobalAIAgent"`).
+    /// Whether this agent/Runner is global (`isGlobalAIAgent` / `isGlobalRunner`).
     pub is_global_ai_agent: bool,
+    /// Registry source (`AIAgent` vs `Runner`).
+    pub source: CodeFixAgentSource,
     /// Stored secret key (plaintext or SHA-256 hex digest) used for constant-time auth.
     pub key: String,
+}
+
+impl AiAgentRecord {
+    /// Whether this identity is a global Runner serving repositories across projects.
+    pub fn is_global_runner(&self) -> bool {
+        self.source == CodeFixAgentSource::Runner
+            && self.is_global_ai_agent
+            && self.project_id.is_none()
+    }
+
+    /// Returns `Some(&self.id)` ONLY when backed by an `"AIAgent"` row (safe for
+    /// foreign keys targeting `"AIAgent"."_id"`).
+    pub fn ai_agent_table_id(&self) -> Option<&str> {
+        (self.source == CodeFixAgentSource::AIAgent).then_some(self.id.as_str())
+    }
 }
 
 impl fmt::Debug for AiAgentRecord {
@@ -893,7 +924,104 @@ impl fmt::Debug for AiAgentRecord {
             .field("id", &self.id)
             .field("project_id", &self.project_id)
             .field("is_global_ai_agent", &self.is_global_ai_agent)
+            .field("source", &self.source)
             .field("key", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Exception + owning service details served by `POST /api/ai-agent-data/get-exception-details`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeFixExceptionDetails {
+    /// `"TelemetryException"."_id"`.
+    pub id: String,
+    /// `"TelemetryException"."projectId"`.
+    pub project_id: String,
+    /// Exception message.
+    pub message: String,
+    /// Exception stack trace.
+    pub stack_trace: String,
+    /// Exception type / class name.
+    pub exception_type: String,
+    /// Exception fingerprint.
+    pub fingerprint: Option<String>,
+    /// Optional AI classification label.
+    pub ai_classification: Option<String>,
+    /// Optional owning `"Service"."_id"`.
+    pub service_id: Option<String>,
+    /// Optional owning `"Service"."name"`.
+    pub service_name: Option<String>,
+    /// Optional owning `"Service"."serviceLanguage"`.
+    pub service_language: Option<String>,
+    /// Optional `"Service"."repositoryUrl"`.
+    pub service_repository_url: Option<String>,
+}
+
+/// Connected code repository metadata (plus optional encrypted/decrypted access
+/// credentials) loaded from `"CodeRepository"` and `"CodeRepositoryConnection"`.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct CodeFixRepositoryRecord {
+    /// `"CodeRepository"."_id"`.
+    pub id: String,
+    /// `"CodeRepository"."projectId"`.
+    pub project_id: String,
+    /// Display name.
+    pub name: String,
+    /// Host provider (e.g. `"GitHub"`, `"GitLab"`).
+    pub repository_hosted_at: String,
+    /// Organization / owner name.
+    pub organization_name: String,
+    /// Repository slug / name.
+    pub repository_name: String,
+    /// Optional clone / web URL.
+    pub repository_url: Option<String>,
+    /// Default base branch (e.g. `"main"`).
+    pub main_branch_name: String,
+    /// Optional setup command (zeroed for global Runners).
+    pub setup_command: Option<String>,
+    /// Optional build command (zeroed for global Runners).
+    pub build_command: Option<String>,
+    /// Optional test command (zeroed for global Runners).
+    pub test_command: Option<String>,
+    /// Optional open-fix-PR cap configured on the repository.
+    pub max_open_fix_pull_requests: Option<i32>,
+    /// Optional GitHub App installation ID.
+    pub github_app_installation_id: Option<String>,
+    /// Optional GitLab project ID.
+    pub gitlab_project_id: Option<String>,
+    /// Optional decrypted repository token (`"CodeRepository"."secretToken"`).
+    pub secret_token: Option<String>,
+    /// Optional `"CodeRepositoryConnection"."provider"`.
+    pub connection_provider: Option<String>,
+    /// Optional `"CodeRepositoryConnection"."hostUrl"`.
+    pub connection_host_url: Option<String>,
+    /// Optional decrypted `"CodeRepositoryConnection"."credentials"` JSON/token.
+    pub connection_credentials: Option<String>,
+}
+
+impl fmt::Debug for CodeFixRepositoryRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodeFixRepositoryRecord")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("name", &self.name)
+            .field("repository_hosted_at", &self.repository_hosted_at)
+            .field("organization_name", &self.organization_name)
+            .field("repository_name", &self.repository_name)
+            .field("main_branch_name", &self.main_branch_name)
+            .field(
+                "max_open_fix_pull_requests",
+                &self.max_open_fix_pull_requests,
+            )
+            .field(
+                "secret_token",
+                &self.secret_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "connection_credentials",
+                &self.connection_credentials.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish()
     }
 }
@@ -1153,6 +1281,19 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         project_id: Option<&str>,
     ) -> Result<Option<CodeFixTaskRecord>, DbError>;
 
+    /// Counts pending code-fix `"AIRun"` rows (`status IN ('Scheduled', 'Queued')`)
+    /// optionally scoped to `project_id` and filtered by `supported_task_types`.
+    async fn count_pending_code_fix_tasks(
+        &self,
+        project_id: Option<&str>,
+        supported_task_types: Option<&[String]>,
+    ) -> Result<u64, DbError> {
+        let _ = supported_task_types;
+        Ok(u64::from(
+            self.get_pending_code_fix_task(project_id).await?.is_some(),
+        ))
+    }
+
     /// Atomically claims the oldest pending code-fix task (`status IN ('Scheduled', 'Queued')` -> `'Running'`).
     async fn claim_next_pending_code_fix_task(
         &self,
@@ -1160,12 +1301,80 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         ai_agent_id: Option<&str>,
     ) -> Result<Option<CodeFixTaskRecord>, DbError>;
 
+    /// Atomically claims the oldest pending code-fix task optionally filtered by `supported_task_types`.
+    async fn claim_next_pending_code_fix_task_filtered(
+        &self,
+        project_id: Option<&str>,
+        ai_agent_id: Option<&str>,
+        supported_task_types: Option<&[String]>,
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        let _ = supported_task_types;
+        self.claim_next_pending_code_fix_task(project_id, ai_agent_id)
+            .await
+    }
+
     /// Updates a code-fix task's status on `"AIRun"`.
     async fn update_code_fix_task_status(
         &self,
         task_id: &str,
         status: &str,
     ) -> Result<Option<CodeFixTaskRecord>, DbError>;
+
+    /// Updates a code-fix `"AIRun"` status together with optional `statusMessage`
+    /// and `pullRequestUrls` outcome metadata (touching `lastHeartbeatAt` on `InProgress`).
+    async fn update_code_fix_task_outcome(
+        &self,
+        task_id: &str,
+        status: &str,
+        status_message: Option<&str>,
+        pull_request_urls: &[String],
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        let _ = (status_message, pull_request_urls);
+        self.update_code_fix_task_status(task_id, status).await
+    }
+
+    /// Updates `"AIRun"."lastHeartbeatAt"` so a chatty worker is not swept as stale.
+    async fn touch_run_heartbeat(&self, run_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
+        let _ = (run_id, at);
+        Ok(false)
+    }
+
+    /// Links `"AIRun"."codeRepositoryId"` to `code_repository_id` when not already linked.
+    async fn link_run_to_repository(
+        &self,
+        run_id: &str,
+        code_repository_id: &str,
+    ) -> Result<bool, DbError> {
+        let _ = (run_id, code_repository_id);
+        Ok(false)
+    }
+
+    /// Loads a `"TelemetryException"` + owning `"Service"` for `/api/ai-agent-data/get-exception-details`.
+    async fn get_telemetry_exception_details(
+        &self,
+        exception_id: &str,
+    ) -> Result<Option<CodeFixExceptionDetails>, DbError> {
+        let _ = exception_id;
+        Ok(None)
+    }
+
+    /// Lists non-deleted `"CodeRepository"` rows for `project_id`.
+    async fn list_project_code_repositories(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<CodeFixRepositoryRecord>, DbError> {
+        let _ = project_id;
+        Ok(Vec::new())
+    }
+
+    /// Loads one non-deleted `"CodeRepository"` (plus joined `"CodeRepositoryConnection"`) by ID.
+    async fn get_code_repository(
+        &self,
+        code_repository_id: &str,
+    ) -> Result<Option<CodeFixRepositoryRecord>, DbError> {
+        let _ = code_repository_id;
+        Ok(None)
+    }
 
     /// Records a pull request in `"AIAgentTaskPullRequest"` and updates `"AIRun"."taskOutcome"` when linked.
     async fn record_pull_request(
@@ -1199,12 +1408,28 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     /// Loads a non-deleted `"AIAgent"` credential record by ID for constant-time key verification.
     async fn get_ai_agent(&self, ai_agent_id: &str) -> Result<Option<AiAgentRecord>, DbError>;
 
+    /// Loads a code-fix-eligible `"Runner"` credential record by ID (excluding Kubernetes-agent
+    /// runners and Runners whose `canRunCodeFixes` / `takesCodeFixes` is turned off).
+    async fn get_runner_for_code_fix(
+        &self,
+        runner_id: &str,
+    ) -> Result<Option<AiAgentRecord>, DbError> {
+        let _ = runner_id;
+        Ok(None)
+    }
+
     /// Records a heartbeat by updating `"AIAgent"."lastAlive"`.
     async fn heartbeat_ai_agent(
         &self,
         ai_agent_id: &str,
         at: DateTime<Utc>,
     ) -> Result<bool, DbError>;
+
+    /// Records a heartbeat by updating `"Runner"."lastAlive"` and `"connectionStatus"`.
+    async fn heartbeat_runner(&self, runner_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
+        let _ = (runner_id, at);
+        Ok(false)
+    }
 
     // --- AI Insights ---
 

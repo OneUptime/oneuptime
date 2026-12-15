@@ -21,6 +21,7 @@ ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
+ou-jobs.workspace = true
 ou-security.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
@@ -39,6 +40,5 @@ http-body-util.workspace = true
 log.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-http-kit.workspace = true
-ou-jobs.workspace = true
 ou-testkit.workspace = true
 tower.workspace = true

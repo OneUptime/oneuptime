@@ -1630,6 +1630,33 @@ impl ToolImportSource {
         matches!(self, Self::UptimeKuma)
     }
 
+    /// Display title matching Node's `ToolImportCatalog`.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::OpsGenie => "Opsgenie",
+            Self::PagerDuty => "PagerDuty",
+            Self::IncidentIo => "incident.io",
+            Self::SplunkOnCall => "Splunk On-Call",
+            Self::GrafanaOnCall => "Grafana OnCall",
+            Self::UptimeRobot => "UptimeRobot",
+            Self::AtlassianStatuspage => "Atlassian Statuspage",
+            Self::BetterStack => "Better Stack",
+            Self::Pingdom => "Pingdom",
+            Self::StatusCake => "StatusCake",
+            Self::UptimeKuma => "Uptime Kuma",
+        }
+    }
+
+    /// Returns `true` when this source requires `apiKeyId` (`SplunkOnCall`).
+    pub const fn requires_api_key_id(self) -> bool {
+        matches!(self, Self::SplunkOnCall)
+    }
+
+    /// Returns `true` when this source requires `apiUrl` (`GrafanaOnCall`).
+    pub const fn requires_api_url(self) -> bool {
+        matches!(self, Self::GrafanaOnCall)
+    }
+
     /// Resource kinds this source can import.
     pub const fn resource_kinds(self) -> &'static [&'static str] {
         match self {

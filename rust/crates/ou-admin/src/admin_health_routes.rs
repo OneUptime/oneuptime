@@ -1733,6 +1733,7 @@ async fn collect_scheduled_jobs(state: &AdminState) -> Value {
             r#"
             SELECT "job_name", "owner_id", "lease_expires_at", "updated_at"
             FROM "ou_cron_leases"
+            WHERE NOT starts_with("job_name", 'queue-worker:')
             ORDER BY "job_name" ASC
             LIMIT 200
             "#,

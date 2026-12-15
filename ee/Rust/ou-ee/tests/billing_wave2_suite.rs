@@ -69,11 +69,12 @@ use ou_ee::marketplace::SelfHostedUsageTransport;
 use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
+use ou_ee::workers::enterprise_job_catalog;
 use ou_ee::workers::{
     EnterpriseJobContext, EnterpriseJobExecutor, UnconfiguredSelfHostedTransport,
 };
 use ou_jobs::PgJobQueue;
-use ou_workers::catalog::{enterprise_job_catalog, DomainJobExecutor, JobDomain, JobKind, JobSpec};
+use ou_workers::catalog::{DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;

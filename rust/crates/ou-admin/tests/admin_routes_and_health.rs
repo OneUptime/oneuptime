@@ -1381,3 +1381,152 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
 
     Ok(())
 }
+
+#[tokio::test]
+async fn queue_liveness_worker_counts_and_self_heartbeat_surface_in_admin_health_and_self_monitoring(
+) -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let jobs = PgJobQueue::new(pool.clone());
+    jobs.ensure_schema().await?;
+
+    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
+    let auth = Arc::new(InMemoryAuthResolver::new("liveness-jwt-secret"));
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: Uuid::new_v4().to_string(),
+        session_id: Some("sess-live".to_string()),
+        is_master_admin: true,
+        exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
+    })?;
+    let auth_hdr = format!("Bearer {master_jwt}");
+
+    let router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_cache(Arc::clone(&cache))
+            .with_self_heartbeat_url(Some("https://hb.example.com/ingest/very-secret-token"))
+            .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
+            .with_pg_installation_health(HealthThresholds::default()),
+    );
+
+    // 1. No workers yet -> Fix finding `no-queue-workers`.
+    let (st, _, health) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(health["status"], "unhealthy");
+    let findings = health["findings"]
+        .as_array()
+        .ok_or("expected findings array")?;
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["id"] == "no-queue-workers" && f["level"] == "fix"),
+        "expected no-queue-workers fix finding: {health}"
+    );
+
+    // 2. Register 2 active workers covering all 3 queues + 1 overdue scheduled job + failed heartbeat.
+    jobs.heartbeat_queue_workers(
+        &["WorkerCritical", "WorkerNotifications", "Worker"],
+        "w-a",
+        Some("18.7.0"),
+        Duration::from_secs(90),
+    )
+    .await?;
+    jobs.heartbeat_queue_workers(
+        &["WorkerCritical"],
+        "w-b",
+        Some("18.7.0"),
+        Duration::from_secs(90),
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+           VALUES ('WorkerCritical', '{"jobName":"SelfHeartbeat:Send","isScheduledRun":true}'::jsonb, 'queued', 'repeat:SelfHeartbeat:Send:99', $1)"#,
+    )
+    .bind(Utc::now() - ChronoDuration::minutes(8))
+    .execute(&pool)
+    .await?;
+    cache
+        .set(
+            ou_admin::health_findings::SELF_HEARTBEAT_CACHE_KEY,
+            r#"{"at":"2026-12-04T12:00:00Z","statusCode":503,"error":null}"#.to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+
+    let (st, _, health2) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(health2["workers"]["activeWorkers"], 2);
+    assert_eq!(health2["queues"]["byQueue"]["WorkerCritical"]["workers"], 2);
+    assert_eq!(health2["queues"]["byQueue"]["WorkerCritical"]["overdue"], 1);
+    assert_eq!(health2["selfHeartbeat"]["host"], "hb.example.com");
+    let findings2 = health2["findings"]
+        .as_array()
+        .ok_or("expected findings2 array")?;
+    assert!(
+        !findings2.iter().any(|f| f["id"] == "no-queue-workers"),
+        "no-queue-workers should clear once workers heartbeat: {health2}"
+    );
+    assert!(
+        findings2
+            .iter()
+            .any(|f| f["id"] == "scheduled-jobs-overdue"),
+        "expected scheduled-jobs-overdue finding: {health2}"
+    );
+    assert!(
+        findings2
+            .iter()
+            .any(|f| f["id"] == "self-heartbeat-not-taken"),
+        "expected self-heartbeat-not-taken finding: {health2}"
+    );
+
+    // 3. `/api/admin/self-monitoring` exposes host/lastSentAt/lastAnswered and NEVER leaks secret token.
+    let (st, _, sm) = send(
+        &router,
+        Method::GET,
+        "/api/admin/self-monitoring",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sm["heartbeat"]["host"], "hb.example.com");
+    assert_eq!(sm["heartbeat"]["lastSentAt"], "2026-12-04T12:00:00Z");
+    assert_eq!(sm["heartbeat"]["lastAnswered"], false);
+    assert!(!sm.to_string().contains("very-secret-token"));
+
+    // 4. Record successful 200 attempt -> lastAnswered flips true and warning clears.
+    cache
+        .set(
+            ou_admin::health_findings::SELF_HEARTBEAT_CACHE_KEY,
+            r#"{"at":"2026-12-04T12:01:00Z","statusCode":200,"error":null}"#.to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+    let (st, _, sm_ok) = send(
+        &router,
+        Method::GET,
+        "/api/admin/self-monitoring",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sm_ok["heartbeat"]["lastAnswered"], true);
+
+    Ok(())
+}

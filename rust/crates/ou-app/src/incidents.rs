@@ -64,7 +64,11 @@ pub fn router(
         Arc::clone(&twilio_accounts) as Arc<dyn ou_domain_incidents::twilio::TwilioAccountSource>,
         secret.clone(),
         previous.clone(),
-    );
+    )
+    .with_billing_enabled(crate::billing_enabled(context.env))
+    .with_public_base_url(context.config.base_url())
+    .with_signing_key(context.signing_key.active_key())
+    .with_env(context.env.clone());
     if let Some(token) = context.env.get_non_empty("EXPO_ACCESS_TOKEN") {
         dispatcher = dispatcher.with_expo_push_client(ExpoPushClient::new(
             EXPO_PUSH_SEND_URL,

@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use ou_auth::account_mail::AccountMailer;
 use ou_auth::attempt_limits::AttemptLimits;
@@ -19,9 +20,11 @@ use ou_auth::oidc::{GoogleSignInConfig, MicrosoftSignInConfig, SsrfGuardedOidcHt
 use ou_auth::passkeys::CacheChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{build_identity_router, IdentityAppState};
-use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, HttpProtocol};
+use ou_auth::server_sending::SeatLimitChecker;
+use ou_auth::{exposes_verification_code_for_e2e, AuthConfig, AuthError, HttpProtocol};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_config::{AppConfig, EnvSource};
+use ou_db_pg::DbError;
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, IdentityRateLimit, IdentityRateLimitConfig,
 };
@@ -31,6 +34,7 @@ use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use crate::enterprise::{self, EnterpriseContext};
 use crate::features::Context;
 use crate::keys::encryption_secret;
+use crate::licensing::EnterpriseLicensing;
 
 /// What the installation's own setup token is derived for (Node's
 /// `DERIVED_SETUP_TOKEN_LABEL`).
@@ -121,8 +125,9 @@ where
     let env = context.env;
     let auth = auth_config(context.config, env, context.signing_key);
     let resolver = Arc::clone(context.auth);
-    let session_lengths =
-        enterprise::session_lengths(context.edition.module(), &EnterpriseContext::of(context));
+    let enterprise_ctx = EnterpriseContext::of(context);
+    let session_lengths = enterprise::session_lengths(context.edition.module(), &enterprise_ctx);
+    let licensing = enterprise::licensing(context.edition.module(), &enterprise_ctx);
     let store = PgIdentityStore::new(context.datastores.postgres.clone(), &auth)
         .with_first_account_setup_token(first_account_setup_token(env, &auth))
         .with_free_custom_domain_certificates(issues_free_custom_domain_certificates(env))
@@ -153,5 +158,27 @@ where
     if let Some(source) = session_lengths {
         state = state.with_session_lengths(source);
     }
+    if let Some(licensing) = licensing {
+        state = state.with_seat_limit_checker(Arc::new(EnterpriseSeatLimitAdapter(licensing)));
+    }
     Ok(build_identity_router(Arc::new(state)))
+}
+
+/// Bridges [`EnterpriseLicensing`] into `ou-auth`'s [`SeatLimitChecker`] so
+/// Enterprise seat caps are enforced on new account sign-ups (`#13938`).
+#[derive(Debug, Clone)]
+pub struct EnterpriseSeatLimitAdapter(pub Arc<dyn EnterpriseLicensing>);
+
+#[async_trait]
+impl SeatLimitChecker for EnterpriseSeatLimitAdapter {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
+        self.0
+            .assert_seat_available_for_new_user()
+            .await
+            .map_err(|err| match err {
+                DbError::BadData(msg) => AuthError::BadData(msg),
+                DbError::NotAuthorized(msg) => AuthError::NotAuthorized(msg),
+                other => AuthError::ServiceUnavailable(other.to_string()),
+            })
+    }
 }

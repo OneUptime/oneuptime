@@ -6,7 +6,8 @@
 
 use ou_auth::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use ou_auth::router::{
-    IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord, UserRecord,
+    IdentityStore, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
+    PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord, SamlProviderConfig, UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_testkit::or_skip;
@@ -381,5 +382,183 @@ async fn a_database_that_cannot_be_reached_is_unavailable() -> TestResult {
         }
         other => return Err(format!("a closed database answered {other:?}").into()),
     }
+    Ok(())
+}
+
+/// `#14332`: Private sessions minted via SAML/OIDC record their provider binding in PG
+/// (`*SsoId` / `*OidcId`) and are immediately invalidated & revoked when the provider is
+/// disabled, soft-deleted, or has `signInsEndedAt` after session creation; password
+/// sessions are invalidated & revoked when the resource switches to SSO-only.
+#[tokio::test]
+async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in_pg() -> TestResult
+{
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let kind = PrivateResourceKind::StatusPage;
+    let sp_id = Uuid::new_v4().to_string();
+    store.seed_private_resource(&page(kind, &sp_id)).await?;
+
+    let visitor = store
+        .upsert_private_user(PrivateUserRecord {
+            id: Uuid::new_v4().to_string(),
+            kind,
+            resource_id: sp_id.clone(),
+            project_id: sp_id.clone(),
+            email: "sso-visitor@example.com".to_string(),
+            password_hash: String::new(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+
+    let saml_id = Uuid::new_v4().to_string();
+    store
+        .seed_saml_provider(&SamlProviderConfig {
+            id: saml_id.clone(),
+            owner_id: Some(sp_id.clone()),
+            name: "Corp SAML".to_string(),
+            description: "SAML provider".to_string(),
+            is_enabled: true,
+            sign_on_url: "https://idp.example.com/sso".to_string(),
+            sign_out_url: None,
+            sign_out_of_identity_provider: false,
+            issuer_url: "https://idp.example.com".to_string(),
+            public_certificate_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+                .to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: Vec::new(),
+        })
+        .await?;
+
+    let oidc_id = Uuid::new_v4().to_string();
+    store
+        .seed_oidc_provider(&OidcProviderConfig {
+            id: oidc_id.clone(),
+            owner_id: Some(sp_id.clone()),
+            name: "Corp OIDC".to_string(),
+            description: "OIDC provider".to_string(),
+            is_enabled: true,
+            discovery_url: "https://idp.example.com/.well-known/openid-configuration".to_string(),
+            issuer_url: "https://idp.example.com".to_string(),
+            authorization_endpoint: "https://idp.example.com/authorize".to_string(),
+            client_id: "client-id".to_string(),
+            client_secret: "client-secret".to_string(),
+            scopes: "openid email profile".to_string(),
+            email_claim: "email".to_string(),
+            default_team_ids: Vec::new(),
+            disable_sign_up_with_sso: false,
+            global_attachments: Vec::new(),
+        })
+        .await?;
+
+    // 1. SAML session persists statusPageSsoId and invalidates when signInsEndedAt > createdAt.
+    let saml_binding = PrivateSsoBinding {
+        method: PrivateSsoMethod::Saml,
+        provider_id: saml_id.clone(),
+    };
+    let saml_sess = store
+        .create_private_session_with_sso(kind, &sp_id, &visitor.id, Some(saml_binding.clone()))
+        .await?;
+    assert_eq!(saml_sess.sso_binding, Some(saml_binding.clone()));
+    assert!(
+        store
+            .find_live_private_session(kind, &saml_sess.refresh_token)
+            .await?
+            .is_some(),
+        "live SAML session should be accepted while provider is enabled"
+    );
+
+    sqlx::query(
+        r#"UPDATE "StatusPageSSO" SET "signInsEndedAt" = now() + interval '1 minute' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&saml_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .find_live_private_session(kind, &saml_sess.refresh_token)
+            .await?
+            .is_none(),
+        "SAML session created before signInsEndedAt must be rejected"
+    );
+    let revoked_flag: bool = sqlx::query_scalar(
+        r#"SELECT "isRevoked" FROM "StatusPagePrivateUserSession" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&saml_sess.id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(revoked_flag, "rejected SAML session must be marked revoked");
+
+    // 2. Disabling SAML provider rejects renew_private_session too.
+    sqlx::query(
+        r#"UPDATE "StatusPageSSO" SET "signInsEndedAt" = NULL, "isEnabled" = true WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&saml_id)
+    .execute(&pool)
+    .await?;
+    let saml_sess2 = store
+        .create_private_session_with_sso(kind, &sp_id, &visitor.id, Some(saml_binding))
+        .await?;
+    sqlx::query(r#"UPDATE "StatusPageSSO" SET "isEnabled" = false WHERE "_id" = $1::uuid"#)
+        .bind(&saml_id)
+        .execute(&pool)
+        .await?;
+    assert!(
+        store
+            .renew_private_session(kind, &saml_sess2.id)
+            .await?
+            .is_none(),
+        "disabled SAML provider must reject renewal"
+    );
+
+    // 3. Soft-deleting OIDC provider invalidates its bound sessions.
+    let oidc_binding = PrivateSsoBinding {
+        method: PrivateSsoMethod::Oidc,
+        provider_id: oidc_id.clone(),
+    };
+    let oidc_sess = store
+        .create_private_session_with_sso(kind, &sp_id, &visitor.id, Some(oidc_binding))
+        .await?;
+    assert!(store
+        .find_live_private_session(kind, &oidc_sess.refresh_token)
+        .await?
+        .is_some());
+    sqlx::query(r#"UPDATE "StatusPageOIDC" SET "deletedAt" = now() WHERE "_id" = $1::uuid"#)
+        .bind(&oidc_id)
+        .execute(&pool)
+        .await?;
+    assert!(
+        store
+            .find_live_private_session(kind, &oidc_sess.refresh_token)
+            .await?
+            .is_none(),
+        "soft-deleted OIDC provider must invalidate session"
+    );
+
+    // 4. Switching StatusPage to SSO-only invalidates existing password (non-SSO) sessions.
+    let pw_sess = store
+        .create_private_session(kind, &sp_id, &visitor.id)
+        .await?;
+    assert!(store
+        .find_live_private_session(kind, &pw_sess.refresh_token)
+        .await?
+        .is_some());
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "requireSsoForLogin" = true, "enableMagicLinkLogin" = false WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&sp_id)
+    .execute(&pool)
+    .await?;
+    assert!(
+        store
+            .find_live_private_session(kind, &pw_sess.refresh_token)
+            .await?
+            .is_none(),
+        "non-SSO session must be invalidated when StatusPage switches to SSO-only"
+    );
     Ok(())
 }

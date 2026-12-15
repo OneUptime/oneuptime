@@ -1,9 +1,17 @@
 //! The identity feature set's configuration, as Node reads it.
 
-use ou_app::identity::{auth_config, first_account_setup_token, SETUP_TOKEN_LABEL};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ou_app::identity::{
+    auth_config, first_account_setup_token, EnterpriseSeatLimitAdapter, SETUP_TOKEN_LABEL,
+};
+use ou_app::licensing::{EnterpriseLicenseSnapshot, EnterpriseLicensing, SeatUsage};
 use ou_auth::crypto_tokens::TokenSigningKey;
-use ou_auth::HttpProtocol;
+use ou_auth::server_sending::SeatLimitChecker;
+use ou_auth::{AuthError, HttpProtocol};
 use ou_config::EnvSource;
+use ou_db_pg::DbError;
 
 use crate::support::{config, TestResult};
 
@@ -108,4 +116,50 @@ fn server_email_environment_reads_global_email_variables() {
     let bad = ou_app::mail::server_email_environment(&invalid);
     assert!(bad.is_set);
     assert!(bad.problem().is_some());
+}
+
+#[derive(Debug)]
+struct FakeLicensing {
+    outcome: fn() -> Result<(), DbError>,
+}
+
+#[async_trait]
+impl EnterpriseLicensing for FakeLicensing {
+    async fn snapshot(&self) -> Result<EnterpriseLicenseSnapshot, DbError> {
+        Err(DbError::BadData("unused".to_string()))
+    }
+
+    fn cached_snapshot(&self) -> Option<EnterpriseLicenseSnapshot> {
+        None
+    }
+
+    async fn seat_usage(&self) -> Result<Option<SeatUsage>, DbError> {
+        Ok(None)
+    }
+
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        (self.outcome)()
+    }
+}
+
+#[tokio::test]
+async fn enterprise_seat_limit_adapter_maps_licensing_errors() {
+    let ok = EnterpriseSeatLimitAdapter(Arc::new(FakeLicensing { outcome: || Ok(()) }));
+    assert!(ok.assert_seat_available_for_new_user().await.is_ok());
+
+    let capped = EnterpriseSeatLimitAdapter(Arc::new(FakeLicensing {
+        outcome: || Err(DbError::BadData("Seat limit reached.".to_string())),
+    }));
+    assert!(matches!(
+        capped.assert_seat_available_for_new_user().await,
+        Err(AuthError::BadData(msg)) if msg == "Seat limit reached."
+    ));
+
+    let denied = EnterpriseSeatLimitAdapter(Arc::new(FakeLicensing {
+        outcome: || Err(DbError::NotAuthorized("Not licensed.".to_string())),
+    }));
+    assert!(matches!(
+        denied.assert_seat_available_for_new_user().await,
+        Err(AuthError::NotAuthorized(msg)) if msg == "Not licensed."
+    ));
 }

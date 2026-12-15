@@ -1715,24 +1715,69 @@ async fn tool_import_read(
 
     let source = requested_tool_import_source(&body)?;
     if source.is_upload_source() {
-        return Err(PlatformError::BadData(
-            "This source is imported by uploading an export file to /tool-import/upload."
-                .to_string(),
-        ));
+        return Err(PlatformError::BadData(format!(
+            "{} is read from a file. Choose the file to read.",
+            source.title()
+        )));
     }
 
     ensure_can_create_for_source(&principal, source)?;
     ensure_no_active_import_run(&state, &project_id).await?;
+
+    let region = body.get("region").and_then(Value::as_str);
+    let api_url = body
+        .get("apiUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if source.requires_api_url() {
+        let Some(url) = api_url else {
+            return Err(PlatformError::BadData(format!(
+                "Paste your {} API URL.",
+                source.title()
+            )));
+        };
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Err(PlatformError::BadData(format!(
+                "That does not look like your {} API URL. Copy it from {}'s settings.",
+                source.title(),
+                source.title()
+            )));
+        }
+    }
+
+    let api_key_id = body
+        .get("apiKeyId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if source.requires_api_key_id() {
+        let Some(id_val) = api_key_id else {
+            return Err(PlatformError::BadData(format!(
+                "Paste your {} API ID.",
+                source.title()
+            )));
+        };
+        if id_val.len() > 256 || id_val.chars().any(char::is_whitespace) {
+            return Err(PlatformError::BadData(format!(
+                "That does not look like your {} API ID. Paste the ID on its own.",
+                source.title()
+            )));
+        }
+    }
 
     let api_key = body
         .get("apiKey")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| PlatformError::BadData("apiKey is required.".to_string()))?;
-    let region = body.get("region").and_then(Value::as_str);
-    let api_key_id = body.get("apiKeyId").and_then(Value::as_str);
-    let api_url = body.get("apiUrl").and_then(Value::as_str);
+        .ok_or_else(|| PlatformError::BadData(format!("Paste your {} API key.", source.title())))?;
+    if api_key.len() > 512 || api_key.chars().any(char::is_whitespace) {
+        return Err(PlatformError::BadData(format!(
+            "That does not look like your {} API key. Paste the key on its own.",
+            source.title()
+        )));
+    }
 
     let now = state.config.now();
     let mut run = ToolImportRunRecord {
@@ -1799,10 +1844,10 @@ async fn tool_import_upload(
 
     let source = requested_tool_import_source(&body)?;
     if !source.is_upload_source() {
-        return Err(PlatformError::BadData(
-            "File upload import is only supported for file-based sources such as UptimeKuma."
-                .to_string(),
-        ));
+        return Err(PlatformError::BadData(format!(
+            "{} is read over its API, not from a file.",
+            source.title()
+        )));
     }
 
     ensure_can_create_for_source(&principal, source)?;

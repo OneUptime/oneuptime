@@ -15,7 +15,7 @@ use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy}
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,8 +42,8 @@ pub const MAX_STEP_TIMEOUT_MS: u64 = 3_600_000;
 /// Longest a global Runner runs a step (5 minutes), Node's
 /// `GLOBAL_RUNNER_MAX_EXECUTION_TIMEOUT_IN_MS` (GlobalRunnerWork.ts).
 pub const GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS: u64 = 300_000;
-/// Default Runner alive window before `Runner:UpdateLiveStatus` marks it disconnected (2 minutes).
-pub const RUNNER_ALIVE_WINDOW_MS: i64 = 120_000;
+/// Default Runner alive window before `Runner:UpdateLiveStatus` marks it disconnected (5 minutes).
+pub const RUNNER_ALIVE_WINDOW_MS: i64 = 300_000;
 /// Grace window before `Runbook:RequeueLostScheduledRuns` requeues an unstarted `Scheduled` run.
 pub const SCHEDULED_LOST_WINDOW_MS: i64 = 300_000;
 /// Logical queue name on `ou-jobs` for Runbook execution & delayed check-backs.
@@ -179,6 +179,162 @@ pub enum ManualStepAction {
     Skip,
 }
 
+/// Title of the Manual step synthesized when a legacy runbook had `requireApproval` on its last step.
+pub const APPROVAL_AFTER_LAST_STEP_TITLE: &str = "Approve the result";
+/// Description of that synthesized Manual step.
+pub const APPROVAL_AFTER_LAST_STEP_DESCRIPTION: &str =
+    "Check what the steps above did, then mark this step complete to finish the run.";
+/// Suffix appended to the last step's ID for the synthesized trailing Manual step.
+pub const APPROVAL_AFTER_LAST_STEP_ID_SUFFIX: &str = "-approval";
+/// Fallback ID when the last step has an empty ID.
+pub const APPROVAL_AFTER_LAST_STEP_FALLBACK_ID: &str = "approval-after-last-step";
+
+/// Why a run is waiting on a step in `WaitingForManualStep` (Node's `RunbookStepWait`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunbookStepWait {
+    /// A `Manual` step awaiting operator completion or skip.
+    Manual,
+    /// An automated step paused before running (`requireApprovalBeforeRunning`).
+    ApprovalToRun,
+    /// An automated step in a pre-migration run paused after running (legacy `requireApproval`).
+    ApprovalToContinue,
+}
+
+/// Returns `true` when `step_type` can ask for approval (every step type except `Manual`).
+pub fn can_step_type_require_approval(step_type: RunbookStepType) -> bool {
+    step_type != RunbookStepType::Manual
+}
+
+/// Returns `true` when `step` asks for approval before running.
+pub fn step_requires_approval_before_running(step: &RunbookStep) -> bool {
+    can_step_type_require_approval(step.step_type) && step.require_approval_before_running
+}
+
+/// Returns `true` when `step` carries the legacy post-step `requireApproval` flag.
+pub fn has_approval_after_step(step: &RunbookStep) -> bool {
+    can_step_type_require_approval(step.step_type) && step.require_approval
+}
+
+/// Returns `true` when `step` stops the run for a person (Manual, pre-step approval, or legacy post-step approval).
+pub fn is_step_a_stop_for_a_person(step: &RunbookStep) -> bool {
+    !can_step_type_require_approval(step.step_type)
+        || step_requires_approval_before_running(step)
+        || has_approval_after_step(step)
+}
+
+/// Computes the deterministic ID for a Manual approval step appended after the last step.
+pub fn get_approval_after_last_step_id(last_step_id: &str, taken_ids: &[String]) -> String {
+    let base = if last_step_id.trim().is_empty() {
+        APPROVAL_AFTER_LAST_STEP_FALLBACK_ID.to_string()
+    } else {
+        format!("{last_step_id}{APPROVAL_AFTER_LAST_STEP_ID_SUFFIX}")
+    };
+    let mut id = base.clone();
+    let mut number = 2usize;
+    while taken_ids.iter().any(|existing| existing == &id) {
+        id = format!("{base}-{number}");
+        number += 1;
+    }
+    id
+}
+
+/// Rewrites legacy post-step `requireApproval` flags into pre-step `requireApprovalBeforeRunning`
+/// on the next step in run order (or appends a trailing Manual `"Approve the result"` step when
+/// the last step carries `requireApproval`), matching Node's `moveApprovalsBeforeTheirSteps`.
+pub fn move_approvals_before_their_steps(steps: &[RunbookStep]) -> Vec<RunbookStep> {
+    if steps.is_empty() {
+        return Vec::new();
+    }
+    let mut run_order: Vec<usize> = (0..steps.len()).collect();
+    run_order.sort_by(|&a, &b| {
+        let ord_a = steps[a].order.unwrap_or(0);
+        let ord_b = steps[b].order.unwrap_or(0);
+        ord_a.cmp(&ord_b).then_with(|| a.cmp(&b))
+    });
+
+    let mut approved_before: HashSet<usize> = HashSet::new();
+    let mut is_approved_after_last = false;
+
+    for (pos, &idx) in run_order.iter().enumerate() {
+        if !has_approval_after_step(&steps[idx]) {
+            continue;
+        }
+        if let Some(&next_idx) = run_order.get(pos + 1) {
+            if can_step_type_require_approval(steps[next_idx].step_type) {
+                approved_before.insert(next_idx);
+            }
+        } else {
+            is_approved_after_last = true;
+        }
+    }
+
+    let mut read: Vec<RunbookStep> = steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            let mut copy = step.clone();
+            copy.require_approval = false;
+            if approved_before.contains(&idx) {
+                copy.require_approval_before_running = true;
+            }
+            copy
+        })
+        .collect();
+
+    if is_approved_after_last {
+        if let Some(&last_idx) = run_order.last() {
+            let taken_ids: Vec<String> = steps.iter().map(|s| s.id.clone()).collect();
+            let highest = steps
+                .iter()
+                .map(|s| s.order.unwrap_or(0))
+                .max()
+                .unwrap_or(-1);
+            let next_order = (highest + 1).max(steps.len() as i64);
+            let id = get_approval_after_last_step_id(&steps[last_idx].id, &taken_ids);
+            read.push(RunbookStep {
+                id,
+                name: APPROVAL_AFTER_LAST_STEP_TITLE.to_string(),
+                step_type: RunbookStepType::Manual,
+                script: String::new(),
+                payload: json!({ "description": APPROVAL_AFTER_LAST_STEP_DESCRIPTION }),
+                runner_id: None,
+                resource_ai_agent_id: None,
+                cluster_identifier: None,
+                resource_identifier: None,
+                external_mcp_server_id: None,
+                secret_variable_names: Vec::new(),
+                claim_timeout_ms: None,
+                timeout_in_ms: DEFAULT_STEP_TIMEOUT_MS,
+                continue_on_error: false,
+                order: Some(next_order),
+                require_approval_before_running: false,
+                require_approval: false,
+            });
+        }
+    }
+
+    read
+}
+
+/// Returns why the run is waiting on `step_exec`, or `None` when it is not paused for a person.
+pub fn get_runbook_step_wait(step_exec: &RunbookStepExecutionState) -> Option<RunbookStepWait> {
+    if step_exec.status != RunbookStepExecutionStatus::WaitingForManualStep {
+        return None;
+    }
+    if !can_step_type_require_approval(step_exec.step.step_type) {
+        return Some(RunbookStepWait::Manual);
+    }
+    if step_requires_approval_before_running(&step_exec.step) && step_exec.approved_at.is_none() {
+        return Some(RunbookStepWait::ApprovalToRun);
+    }
+    Some(RunbookStepWait::ApprovalToContinue)
+}
+
+/// Returns `true` when the execution loop must pause before running `step_exec`.
+pub fn is_approval_needed_before_running(step_exec: &RunbookStepExecutionState) -> bool {
+    step_requires_approval_before_running(&step_exec.step) && step_exec.approved_at.is_none()
+}
+
 /// Runbook step definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,6 +378,15 @@ pub struct RunbookStep {
     /// Continue runbook even if this step fails.
     #[serde(default)]
     pub continue_on_error: bool,
+    /// Optional explicit execution order (`RunbookStep.order`).
+    #[serde(default)]
+    pub order: Option<i64>,
+    /// Pause the execution for human approval before running this step (`requireApprovalBeforeRunning`).
+    #[serde(default)]
+    pub require_approval_before_running: bool,
+    /// Legacy post-step approval flag (`requireApproval`), rewritten by `move_approvals_before_their_steps`.
+    #[serde(default)]
+    pub require_approval: bool,
 }
 
 fn default_step_timeout() -> u64 {
@@ -250,6 +415,15 @@ pub struct RunbookStepExecutionState {
     pub started_at: Option<DateTime<Utc>>,
     /// Timestamp when step finished.
     pub completed_at: Option<DateTime<Utc>>,
+    /// Timestamp when an operator approved this step to run (pre-step approval).
+    #[serde(default)]
+    pub approved_at: Option<DateTime<Utc>>,
+    /// Operator who approved this step to run.
+    #[serde(default)]
+    pub approved_by_user_id: Option<Uuid>,
+    /// Operator who completed or skipped this step.
+    #[serde(default)]
+    pub completed_by_user_id: Option<Uuid>,
 }
 
 /// Stored Runbook definition.
@@ -1208,10 +1382,21 @@ impl RunbookExecutionEngine {
         let inputs = validate_runbook_inputs(req.inputs_body.as_ref(), req.raw_body_len)
             .map_err(EngineError::InvalidInputs)?;
 
-        let step_executions = runbook
-            .steps
-            .iter()
-            .cloned()
+        let mut normalized_steps = move_approvals_before_their_steps(&runbook.steps);
+        if normalized_steps.iter().any(|s| s.order.is_some()) {
+            let mut indexed: Vec<(usize, RunbookStep)> =
+                normalized_steps.into_iter().enumerate().collect();
+            indexed.sort_by(|(ia, a), (ib, b)| {
+                a.order
+                    .unwrap_or(0)
+                    .cmp(&b.order.unwrap_or(0))
+                    .then_with(|| ia.cmp(ib))
+            });
+            normalized_steps = indexed.into_iter().map(|(_, s)| s).collect();
+        }
+
+        let step_executions = normalized_steps
+            .into_iter()
             .map(|step| RunbookStepExecutionState {
                 step,
                 status: RunbookStepExecutionStatus::Pending,
@@ -1222,6 +1407,9 @@ impl RunbookExecutionEngine {
                 note: None,
                 started_at: None,
                 completed_at: None,
+                approved_at: None,
+                approved_by_user_id: None,
+                completed_by_user_id: None,
             })
             .collect();
 
@@ -1378,6 +1566,25 @@ impl RunbookExecutionEngine {
                     | RunbookStepExecutionStatus::Skipped
                     | RunbookStepExecutionStatus::Failed
             ) {
+                // Already waiting for operator approval (or manual action), or requires
+                // approval before running and has not been approved yet.
+                if exec.step_executions[idx].status
+                    == RunbookStepExecutionStatus::WaitingForManualStep
+                    || is_approval_needed_before_running(&exec.step_executions[idx])
+                {
+                    exec.step_executions[idx].status =
+                        RunbookStepExecutionStatus::WaitingForManualStep;
+                    if exec.step_executions[idx].started_at.is_none() {
+                        exec.step_executions[idx].started_at = Some(now);
+                    }
+                    exec.status = RunbookExecutionStatus::WaitingForManualStep;
+                    exec.next_look_at = None;
+                    exec.stuck_after = None;
+                    exec.version += 1;
+                    self.executions.write().insert(exec.id, exec.clone());
+                    return Ok(exec);
+                }
+
                 let result = match step.step_type {
                     RunbookStepType::Manual => {
                         exec.step_executions[idx].status =
@@ -1474,6 +1681,22 @@ impl RunbookExecutionEngine {
                     }
                 };
                 record_step_result(&mut exec.step_executions[idx], result, now);
+                // Legacy pre-migration run whose step snapshot still holds `requireApproval`
+                // pauses after the step runs until an operator approves continuing.
+                if exec.step_executions[idx].status == RunbookStepExecutionStatus::Completed
+                    && has_approval_after_step(&step)
+                    && !step_requires_approval_before_running(&step)
+                    && exec.step_executions[idx].approved_at.is_none()
+                {
+                    exec.step_executions[idx].status =
+                        RunbookStepExecutionStatus::WaitingForManualStep;
+                    exec.status = RunbookExecutionStatus::WaitingForManualStep;
+                    exec.next_look_at = None;
+                    exec.stuck_after = None;
+                    exec.version += 1;
+                    self.executions.write().insert(exec.id, exec.clone());
+                    return Ok(exec);
+                }
             }
             if exec.step_executions[idx].status == RunbookStepExecutionStatus::Failed
                 && !step.continue_on_error
@@ -1657,45 +1880,73 @@ impl RunbookExecutionEngine {
                 .position(|s| s.step.id == step_id)
                 .ok_or(EngineError::StepNotFound)?;
 
-            if exec.step_executions[step_idx].status
-                != RunbookStepExecutionStatus::WaitingForManualStep
+            let awaiting_idx = exec
+                .step_executions
+                .iter()
+                .position(|s| s.status == RunbookStepExecutionStatus::WaitingForManualStep);
+
+            let resumes_execution = if awaiting_idx == Some(step_idx) {
+                true
+            } else if action == ManualStepAction::Skip
+                && awaiting_idx.is_some_and(|await_i| step_idx > await_i)
+                && exec.step_executions[step_idx].status == RunbookStepExecutionStatus::Pending
+                && !is_step_a_stop_for_a_person(&exec.step_executions[step_idx].step)
             {
+                false
+            } else {
                 return Err(EngineError::Conflict(format!(
                     "step `{step_id}` is {:?}, not WaitingForManualStep",
                     exec.step_executions[step_idx].status
                 )));
-            }
+            };
 
             let snapshot = exec.clone();
             let step_state = &mut exec.step_executions[step_idx];
-            step_state.status = match action {
-                ManualStepAction::Complete => RunbookStepExecutionStatus::Completed,
-                ManualStepAction::Skip => RunbookStepExecutionStatus::Skipped,
-            };
+            if action == ManualStepAction::Complete
+                && get_runbook_step_wait(step_state) == Some(RunbookStepWait::ApprovalToRun)
+            {
+                step_state.status = RunbookStepExecutionStatus::Pending;
+                step_state.approved_at = Some(now);
+                step_state.approved_by_user_id = actor_user_id;
+            } else {
+                step_state.status = match action {
+                    ManualStepAction::Complete => RunbookStepExecutionStatus::Completed,
+                    ManualStepAction::Skip => RunbookStepExecutionStatus::Skipped,
+                };
+                step_state.completed_at = Some(now);
+                step_state.completed_by_user_id = actor_user_id;
+            }
             step_state.note = note.clone();
-            step_state.completed_at = Some(now);
-            // Handed back to the queue: Scheduled until a worker picks it up
-            // (Node's advanceStep), so a lost resume job is requeued.
-            exec.status = RunbookExecutionStatus::Scheduled;
+            if resumes_execution {
+                // Handed back to the queue: Scheduled until a worker picks it up
+                // (Node's advanceStep), so a lost resume job is requeued.
+                exec.status = RunbookExecutionStatus::Scheduled;
+            }
             exec.version += 1;
-            (snapshot, exec.clone())
+            (snapshot, exec.clone(), resumes_execution)
         };
 
-        let (before, after) = previous;
+        let (before, after, resumes_execution) = previous;
 
-        // Enqueue resume job; rollback execution CAS state atomically on dispatch failure!
-        if let Err(err) = self
-            .queue
-            .enqueue(QueuedRunbookJob {
-                runbook_execution_id: execution_id,
-                delay: Duration::ZERO,
-                idempotency_key: Some(format!("manual-resume-{execution_id}-{}", after.version)),
-                enqueued_at: now,
-            })
-            .await
-        {
-            self.executions.write().insert(execution_id, before);
-            return Err(EngineError::QueueDispatchFailed(err));
+        // Enqueue resume job only when advancing the step the run was paused on;
+        // rollback execution CAS state atomically on dispatch failure!
+        if resumes_execution {
+            if let Err(err) = self
+                .queue
+                .enqueue(QueuedRunbookJob {
+                    runbook_execution_id: execution_id,
+                    delay: Duration::ZERO,
+                    idempotency_key: Some(format!(
+                        "manual-resume-{execution_id}-{}",
+                        after.version
+                    )),
+                    enqueued_at: now,
+                })
+                .await
+            {
+                self.executions.write().insert(execution_id, before);
+                return Err(EngineError::QueueDispatchFailed(err));
+            }
         }
 
         let audit_action = match action {

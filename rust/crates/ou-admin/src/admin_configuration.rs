@@ -43,6 +43,7 @@ const SECRET_NAME_MARKERS: &[&str] = &[
     "MASTER_KEY",
     "ACCESS_KEY",
     "AUTH_KEY",
+    "HEARTBEAT_URL",
 ];
 
 /// State of a secret configuration setting (never exposing its actual value).

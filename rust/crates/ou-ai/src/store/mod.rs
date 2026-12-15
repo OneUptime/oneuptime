@@ -18,6 +18,7 @@ pub use pipelines::{
     AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput,
     ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
+    CodeFixAgentSource, CodeFixExceptionDetails, CodeFixRepositoryRecord,
     CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
     CreateConversationMessageInput, OpenPullRequestInput, PullRequestRecord,
     SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,

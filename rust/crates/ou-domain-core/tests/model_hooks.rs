@@ -278,7 +278,13 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
     register_model_hooks(&mut registry)?;
     assert_eq!(
         registry.table_names(),
-        ["File", "MonitorStatusTimeline", "Project", "TableView"]
+        [
+            "File",
+            "MonitorStatusTimeline",
+            "Project",
+            "TableView",
+            "TeamMember",
+        ]
     );
     assert_eq!(
         register_model_hooks(&mut registry),
@@ -1004,5 +1010,184 @@ async fn monitor_status_timeline_delete_hook_rechains_neighbours_and_protects_hi
             MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE.to_string()
         ))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_limits() -> TestResult
+{
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let project_id = Uuid::new_v4();
+    let team_a = Uuid::new_v4();
+    let team_b = Uuid::new_v4();
+    let user_1 = Uuid::new_v4();
+    let user_2 = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug", "isEmailVerified")
+           VALUES ($1, 1, 'tm1@example.com', 'User One', 'tm1-user', TRUE),
+                  ($2, 1, 'tm2@example.com', 'User Two', 'tm2-user', TRUE)"#,
+    )
+    .bind(user_1)
+    .bind(user_2)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "planName")
+           VALUES ($1, 1, 'Free Proj', 'free-proj', 'Free')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $3, 'Team A', 'team-a'), ($2, 1, $3, 'Team B', 'team-b')"#,
+    )
+    .bind(team_a)
+    .bind(team_b)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks)?;
+    let mut cfg = PgServiceConfig {
+        hooks,
+        ..Default::default()
+    };
+    cfg.rbac.is_billing_enabled = true;
+    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+    let tm_table = ou_db_pg::metadata::find_table("TeamMember").ok_or("TeamMember table")?;
+
+    // 1. First member created accepted -> allowed on Free plan AND seeds all 55 default notification settings!
+    let mut first = Map::new();
+    first.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    first.insert("teamId".to_string(), Value::String(team_a.to_string()));
+    first.insert("userId".to_string(), Value::String(user_1.to_string()));
+    first.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+    svc.create(tm_table, first, &InteractionProps::root(), Vec::new())
+        .await?;
+
+    let seeded_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_1)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(seeded_count, 55);
+
+    // 2. Adding user_1 to a second team on the Free plan succeeds (already counted!) and stays idempotent at 55.
+    let mut second_team = Map::new();
+    second_team.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    second_team.insert("teamId".to_string(), Value::String(team_b.to_string()));
+    second_team.insert("userId".to_string(), Value::String(user_1.to_string()));
+    second_team.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+    svc.create(tm_table, second_team, &InteractionProps::root(), Vec::new())
+        .await?;
+
+    let seeded_after: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_1)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(seeded_after, 55);
+
+    // 3. Adding a second distinct user on the Free plan is refused with exact Node message!
+    let mut second_user = Map::new();
+    second_user.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    second_user.insert("teamId".to_string(), Value::String(team_a.to_string()));
+    second_user.insert("userId".to_string(), Value::String(user_2.to_string()));
+    second_user.insert("hasAcceptedInvitation".to_string(), Value::Bool(false));
+    let free_err = svc
+        .create(
+            tm_table,
+            second_user.clone(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        free_err.err(),
+        Some(DbError::BadData(
+            ou_domain_core::hooks::TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE.to_string()
+        ))
+    );
+
+    // 4. Switching to Growth with seatLimit = 1 refuses with seat-limit message; raising seatLimit = 2 allows pending invite,
+    //    and accepting the pending invite seeds all 55 default settings for user_2!
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Growth', "seatLimit" = 1 WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let seat_err = svc
+        .create(
+            tm_table,
+            second_user.clone(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        seat_err.err(),
+        Some(DbError::BadData(
+            ou_domain_core::hooks::TEAM_MEMBER_LIMIT_REACHED_MESSAGE.to_string()
+        ))
+    );
+
+    sqlx::query(r#"UPDATE "Project" SET "seatLimit" = 2 WHERE "_id" = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let pending_row = svc
+        .create(tm_table, second_user, &InteractionProps::root(), Vec::new())
+        .await?;
+    let pending_id = pending_row
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("pending TeamMember _id")?
+        .to_string();
+
+    let before_accept: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_2)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(before_accept, 0);
+
+    let mut accept_q = Map::new();
+    accept_q.insert("_id".to_string(), Value::String(pending_id));
+    let mut accept_d = Map::new();
+    accept_d.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+    svc.update_by(
+        tm_table,
+        ou_db_pg::UpdateBy::new(accept_q, accept_d, InteractionProps::root()),
+    )
+    .await?;
+
+    let after_accept: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_2)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(after_accept, 55);
     Ok(())
 }

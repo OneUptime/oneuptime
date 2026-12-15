@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use ou_app::datastores::{
     blob_store, blob_store_with_fallbacks, clickhouse_client, connect_valkey,
-    describe_postgres_tls_error, describe_postgres_tls_error_text, postgres_options, Datastores,
-    PostgresTlsInfo,
+    describe_postgres_tls_error, describe_postgres_tls_error_text, postgres_options, AppCache,
+    Datastores, PostgresTlsInfo,
 };
 use ou_app::health::check_postgres_with_tls;
 use ou_app::AppError;
-use ou_cache::ValkeyTls;
+use ou_cache::{AtomicCacheBackend, LocalCacheBackend, ValkeyTls};
 use ou_config::{ClickHouseSettings, ClickHouseTls, EnvSource, PostgresSettings, PostgresTls};
 use ou_http_kit::testing::{run_again, TestCa};
 use sqlx::postgres::{PgPoolOptions, PgSslMode};
@@ -499,5 +499,23 @@ async fn postgres_tls_verification_errors_are_explained_for_operators() -> TestR
         None
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_cache_forwards_increment_with_expiry() -> TestResult {
+    let local = AppCache::Local(Arc::new(LocalCacheBackend::new(64)));
+    assert_eq!(
+        local
+            .increment_with_expiry("app-cache-incr-test", Duration::from_secs(60))
+            .await?,
+        1
+    );
+    assert_eq!(
+        local
+            .increment_by_with_expiry("app-cache-incr-test", 4, Duration::from_secs(60))
+            .await?,
+        5
+    );
     Ok(())
 }

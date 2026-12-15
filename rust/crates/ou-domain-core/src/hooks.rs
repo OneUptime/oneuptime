@@ -17,18 +17,20 @@ use crate::monitors_probes::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_billing::BillingProvider;
+use ou_auth::default_notification_settings::seed_default_notification_settings_via_service;
+use ou_billing::{BillingProvider, SubscriptionPlans};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, HookRegistryError,
     InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgRow,
-    UpdateBy,
+    PlanType, UpdateBy,
 };
 use ou_security::malware_scan::MalwareScanner;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tracing::warn;
 use uuid::Uuid;
 
 /// The ID that names no record (Node's `ObjectID.getZeroObjectID()`).
@@ -56,8 +58,18 @@ pub const VIEW_EDIT_REFUSED_MESSAGE: &str = "You can only edit your own personal
 /// without the right to manage those.
 pub const VIEW_DELETE_REFUSED_MESSAGE: &str = "You can only delete your own personal saved views.";
 
-/// Registers the hooks of `File`, `Project`, `TableView`, and `MonitorStatusTimeline` into
-/// `registry`.
+/// How many distinct people a Free plan project may hold (`ALLOWED_PEOPLE_IN_FREE_PLAN`).
+pub const ALLOWED_PEOPLE_IN_FREE_PLAN: usize = 1;
+
+/// Refusal when a project reaches its configured `seatLimit` (`Errors.TeamMemberService.LIMIT_REACHED`).
+pub const TEAM_MEMBER_LIMIT_REACHED_MESSAGE: &str = "You have reached the user limit. You cannot invite any more users to this project. Please contact billing@oneuptime.com to increase your user limit.";
+
+/// Refusal when a Free plan project tries to invite more than one person
+/// (`Errors.TeamMemberService.LIMIT_REACHED_FOR_FREE_PLAN`).
+pub const TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE: &str = "You have reached the user limit for the free plan. To invite more people, change the plan to Growth in Project Settings > Billing and Invoices > Billing.";
+
+/// Registers the hooks of `File`, `Project`, `TableView`, `MonitorStatusTimeline`,
+/// and `TeamMember` into `registry`.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register("Project", Arc::new(ProjectHooks::default()))?;
@@ -66,6 +78,7 @@ pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookReg
         "MonitorStatusTimeline",
         Arc::new(MonitorStatusTimelineHooks),
     )?;
+    registry.register("TeamMember", Arc::new(TeamMemberHooks::default()))?;
     Ok(())
 }
 
@@ -395,6 +408,37 @@ impl ModelHooks for ProjectHooks {
         }
 
         Ok(OnUpdate::new(update_by))
+    }
+
+    /// Seeds default `UserNotificationSetting` rows for the project creator
+    /// when a project is created (`ProjectService.onCreateSuccess` -> `addDefaultNotificationSettingsForUser`, #14336).
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let project_id = created.get("_id").and_then(ou_db_pg::relation_id::read);
+        let creator_id = created
+            .get("createdByUserId")
+            .and_then(ou_db_pg::relation_id::read);
+        if let (Some(project_id), Some(creator_id)) = (project_id, creator_id) {
+            if let Err(err) = seed_default_notification_settings_via_service(
+                ctx.service,
+                &project_id,
+                &creator_id,
+            )
+            .await
+            {
+                warn!(
+                    project_id = %project_id,
+                    user_id = %creator_id,
+                    error = %err,
+                    "failed to seed default notification settings on project creation"
+                );
+            }
+        }
+        Ok(created)
     }
 }
 
@@ -926,6 +970,346 @@ impl ModelHooks for MonitorStatusTimelineHooks {
                 let mut upd = UpdateBy::new(mq, mdata, root_no_hooks());
                 upd.limit = 1;
                 ctx.service.update_by(monitor_table, upd).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `TeamMember`'s Community hooks (Node's `TeamMemberService`):
+/// - Enforces `Project.seatLimit` and the Free-plan 1-seat cap when billing is enabled (#14332).
+/// - Seeds all 55 default `UserNotificationSetting` rows when a membership is created
+///   already accepted or transitions to accepted (#14336).
+#[derive(Debug, Clone, Default)]
+pub struct TeamMemberHooks {
+    billing_enabled: Option<bool>,
+}
+
+impl TeamMemberHooks {
+    /// Overrides the billing-enabled check (defaults to `ctx.service.rbac().is_billing_enabled`).
+    pub fn with_billing_enabled(billing_enabled: bool) -> Self {
+        Self {
+            billing_enabled: Some(billing_enabled),
+        }
+    }
+}
+
+struct TeamMemberAcceptedPairs(Vec<(String, String)>);
+
+fn is_free_plan_for_team_member(project: &PgRow, props: &InteractionProps) -> bool {
+    if props.is_master_admin {
+        return false;
+    }
+    if props.current_plan == Some(PlanType::Free) {
+        return true;
+    }
+    if project
+        .get("planName")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case("Free"))
+    {
+        return true;
+    }
+    if let Some(plan_id) = project
+        .get("paymentProviderPlanId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let plans = SubscriptionPlans::from_env(std::env::vars());
+        if plans
+            .by_id(plan_id)
+            .is_some_and(|p| p.name().eq_ignore_ascii_case("Free"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[async_trait]
+impl ModelHooks for TeamMemberHooks {
+    fn relations_checked_by_service(
+        &self,
+        _write: ou_db_pg::ProjectReferenceWrite<'_>,
+    ) -> Vec<&'static str> {
+        vec!["user"]
+    }
+
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let billing_enabled = self
+            .billing_enabled
+            .unwrap_or_else(|| ctx.service.rbac().is_billing_enabled);
+
+        if billing_enabled {
+            let project_id = create_by
+                .data
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+                .or_else(|| create_by.props.normalized_tenant_id());
+
+            if let Some(project_id) = project_id {
+                if let Some(project_table) = find_table("Project") {
+                    let mut pq = Map::new();
+                    pq.insert("_id".to_string(), Value::String(project_id.clone()));
+                    let mut pselect = Map::new();
+                    pselect.insert("_id".to_string(), Value::Bool(true));
+                    pselect.insert("seatLimit".to_string(), Value::Bool(true));
+                    pselect.insert("planName".to_string(), Value::Bool(true));
+                    pselect.insert("paymentProviderPlanId".to_string(), Value::Bool(true));
+
+                    let project_opt = if let Ok(pid) = Uuid::parse_str(&project_id) {
+                        ctx.service
+                            .find_one_by_id(
+                                project_table,
+                                pid,
+                                Some(&pselect),
+                                &InteractionProps::root(),
+                            )
+                            .await?
+                    } else {
+                        ctx.service
+                            .find_by(
+                                project_table,
+                                pq,
+                                Some(&pselect),
+                                None,
+                                0,
+                                1,
+                                &InteractionProps::root(),
+                                false,
+                            )
+                            .await?
+                            .rows
+                            .into_iter()
+                            .next()
+                    };
+                    if let Some(project) = project_opt {
+                        let seat_limit = read_i64_field(&project, "seatLimit")
+                            .filter(|&n| n > 0)
+                            .and_then(|n| usize::try_from(n).ok());
+                        let is_free_plan = is_free_plan_for_team_member(&project, &create_by.props);
+
+                        if seat_limit.is_some() || is_free_plan {
+                            let mut target_user_id = create_by
+                                .data
+                                .get("userId")
+                                .and_then(ou_db_pg::relation_id::read)
+                                .or_else(|| {
+                                    create_by
+                                        .data
+                                        .get("user")
+                                        .and_then(ou_db_pg::relation_id::read)
+                                });
+
+                            if target_user_id.is_none() {
+                                if let Some(email) = create_by
+                                    .data
+                                    .get("inviteeEmail")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    if let Some(user_table) = find_table("User") {
+                                        let mut uq = Map::new();
+                                        uq.insert(
+                                            "email".to_string(),
+                                            Value::String(email.to_ascii_lowercase()),
+                                        );
+                                        let mut uselect = Map::new();
+                                        uselect.insert("_id".to_string(), Value::Bool(true));
+                                        if let Some(user_row) = ctx
+                                            .service
+                                            .find_by(
+                                                user_table,
+                                                uq,
+                                                Some(&uselect),
+                                                None,
+                                                0,
+                                                1,
+                                                &InteractionProps::root(),
+                                                false,
+                                            )
+                                            .await?
+                                            .rows
+                                            .into_iter()
+                                            .next()
+                                        {
+                                            target_user_id = user_row
+                                                .get("_id")
+                                                .and_then(ou_db_pg::relation_id::read);
+                                        }
+                                    }
+                                }
+                            }
+
+                            let mut mq = Map::new();
+                            mq.insert("projectId".to_string(), Value::String(project_id));
+                            let mut mselect = Map::new();
+                            mselect.insert("_id".to_string(), Value::Bool(true));
+                            mselect.insert("userId".to_string(), Value::Bool(true));
+                            let existing = ctx
+                                .service
+                                .find_by(
+                                    ctx.table,
+                                    mq,
+                                    Some(&mselect),
+                                    None,
+                                    0,
+                                    10_000,
+                                    &InteractionProps::root(),
+                                    false,
+                                )
+                                .await?
+                                .rows;
+
+                            let mut distinct_users: HashSet<String> = HashSet::new();
+                            for row in &existing {
+                                if let Some(uid) =
+                                    row.get("userId").and_then(ou_db_pg::relation_id::read)
+                                {
+                                    distinct_users.insert(uid.to_ascii_lowercase());
+                                }
+                            }
+
+                            let already_counted = target_user_id.as_deref().is_some_and(|uid| {
+                                distinct_users.contains(&uid.to_ascii_lowercase())
+                            });
+
+                            if !already_counted {
+                                let people = distinct_users.len();
+                                if seat_limit.is_some_and(|limit| people >= limit) {
+                                    return Err(DbError::BadData(
+                                        TEAM_MEMBER_LIMIT_REACHED_MESSAGE.to_string(),
+                                    ));
+                                }
+                                if is_free_plan && people >= ALLOWED_PEOPLE_IN_FREE_PLAN {
+                                    return Err(DbError::BadData(
+                                        TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE.to_string(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if created.get("hasAcceptedInvitation") == Some(&Value::Bool(true)) {
+            let project_id = created
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read);
+            let user_id = created.get("userId").and_then(ou_db_pg::relation_id::read);
+            if let (Some(project_id), Some(user_id)) = (project_id, user_id) {
+                if let Err(err) = seed_default_notification_settings_via_service(
+                    ctx.service,
+                    &project_id,
+                    &user_id,
+                )
+                .await
+                {
+                    warn!(
+                        project_id = %project_id,
+                        user_id = %user_id,
+                        error = %err,
+                        "failed to seed default notification settings for accepted team member"
+                    );
+                }
+            }
+        }
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true)) {
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            select.insert("projectId".to_string(), Value::Bool(true));
+            select.insert("userId".to_string(), Value::Bool(true));
+            if let Ok(found) = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    update_by.query.clone(),
+                    Some(&select),
+                    None,
+                    0,
+                    1_000,
+                    &InteractionProps::root(),
+                    false,
+                )
+                .await
+            {
+                let pairs: Vec<(String, String)> = found
+                    .rows
+                    .iter()
+                    .filter_map(|row| {
+                        let project_id =
+                            row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+                        let user_id = row.get("userId").and_then(ou_db_pg::relation_id::read)?;
+                        Some((project_id, user_id))
+                    })
+                    .collect();
+                if !pairs.is_empty() {
+                    return Ok(OnUpdate::with_carry_forward(
+                        update_by,
+                        CarryForward::new(TeamMemberAcceptedPairs(pairs)),
+                    ));
+                }
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(TeamMemberAcceptedPairs(pairs)) =
+            on_update.carry_forward.take::<TeamMemberAcceptedPairs>()
+        {
+            let mut seen: HashSet<(String, String)> = HashSet::new();
+            for (project_id, user_id) in pairs {
+                let key = (
+                    project_id.to_ascii_lowercase(),
+                    user_id.to_ascii_lowercase(),
+                );
+                if !seen.insert(key) {
+                    continue;
+                }
+                if let Err(err) = seed_default_notification_settings_via_service(
+                    ctx.service,
+                    &project_id,
+                    &user_id,
+                )
+                .await
+                {
+                    warn!(
+                        project_id = %project_id,
+                        user_id = %user_id,
+                        error = %err,
+                        "failed to seed default notification settings on invitation acceptance"
+                    );
+                }
             }
         }
         Ok(())

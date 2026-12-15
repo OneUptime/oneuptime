@@ -1224,16 +1224,16 @@ async fn admin_authentication_status(
     let sign_in_managed_by: Option<&'static str> = if user.is_master_admin {
         None
     } else if state.store.get_global_config().await?.require_sso_for_login {
-        Some("server")
+        Some("Server")
     } else if sso_manages_sign_in_of(&state, &user).await? {
-        Some("projects")
+        Some("Projects")
     } else {
         None
     };
     Ok(no_cache_json(json!({
         "hasPassword": has_password,
         "isEmailVerified": user.is_email_verified,
-        "isTwoFactorAuthEnabled": two_factor_required,
+        "isTwoFactorAuthEnabled": user.enable_two_factor_auth,
         "twoFactorAuthStatus": two_factor_status,
         "verifiedTwoFactorAuthMethodCount": verified_count,
         "unusedTwoFactorBackupCodeCount": user.backup_code_hashes.len(),
@@ -2566,6 +2566,39 @@ async fn test_webhook_channel(
     handle_testable_channel(st, "webhook", headers, qp, body).await
 }
 
+/// Server-wide push notifications disabled message (`PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE`).
+const PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE: &str = "Push notifications are turned off on this server. Turn them back on in Admin Dashboard to register devices or send push notifications.";
+
+fn read_stated_critical_alert_flag(raw: Option<&Value>) -> Option<bool> {
+    match raw? {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) if s == "true" => Some(true),
+        Value::String(s) if s == "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn is_mobile_push_device_type(device_type: &str) -> bool {
+    matches!(device_type, "ios" | "android" | "expo" | "unifiedpush")
+}
+
+fn read_push_project_id(payload: &serde_json::Map<String, Value>) -> Option<String> {
+    let raw = payload.get("projectId")?;
+    match raw {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Object(map) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    }
+}
+
 async fn push_register(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -2574,32 +2607,154 @@ async fn push_register(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
+    let project_id = match read_push_project_id(&payload) {
+        Some(raw_pid) => parse_uuid(&raw_pid, "Invalid projectId.")?,
+        None => assert_tenant_scoped(&props)?,
+    };
     let uid = assert_authenticated_project_member(&props, &project_id)?;
+
+    if state
+        .store
+        .get_global_config()
+        .await?
+        .disable_push_notifications
+    {
+        return Err(DomainError::BadData(
+            PUSH_NOTIFICATIONS_TURNED_OFF_MESSAGE.to_string(),
+        ));
+    }
+
     let token = payload
         .get("deviceToken")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData("deviceToken is required.".to_string()))?;
-    let platform = payload
-        .get("platform")
+
+    let raw_platform = payload
+        .get("deviceType")
+        .or_else(|| payload.get("platform"))
         .and_then(Value::as_str)
-        .unwrap_or("ios");
+        .map(|s| s.trim().to_ascii_lowercase());
+    let platform = match raw_platform.as_deref() {
+        None => "ios".to_string(),
+        Some(kind @ ("web" | "ios" | "android" | "expo" | "unifiedpush")) => kind.to_string(),
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "Invalid deviceType. Must be one of: web, ios, android, expo, unifiedpush."
+                    .to_string(),
+            ));
+        }
+    };
+    let is_mobile = is_mobile_push_device_type(&platform);
+    let stated_critical = read_stated_critical_alert_flag(payload.get("isCriticalAlertEnabled"));
+
+    // Deduplicate existing device by (userId, projectId, deviceToken) or renew `previousDeviceToken`.
+    let existing_devices = state.store.list_push_devices_for_user(&uid).await?;
+    let prev_token = payload
+        .get("previousDeviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != token);
+
+    if let Some(mut existing) = existing_devices
+        .iter()
+        .find(|d| d.project_id.eq_ignore_ascii_case(&project_id) && d.device_token == token)
+        .cloned()
+    {
+        if is_mobile {
+            if let Some(flag) = stated_critical {
+                existing.critical_alerts_enabled = flag;
+            }
+            if !existing.is_verified {
+                existing.is_verified = true;
+            }
+            state.store.upsert_push_device(existing.clone()).await?;
+        }
+        let mut resp = serde_json::Map::new();
+        resp.insert("success".to_string(), json!(true));
+        resp.insert("deviceId".to_string(), json!(existing.id));
+        resp.insert("alreadyRegistered".to_string(), json!(true));
+        resp.insert("registered".to_string(), json!(true));
+        resp.insert("isVerified".to_string(), json!(existing.is_verified));
+        if is_mobile {
+            resp.insert(
+                "isCriticalAlertEnabled".to_string(),
+                json!(existing.critical_alerts_enabled),
+            );
+        }
+        return Ok(Json(Value::Object(resp)));
+    }
+
+    if is_mobile {
+        if let Some(old_tok) = prev_token {
+            if let Some(mut renewed) = existing_devices.into_iter().find(|d| {
+                d.project_id.eq_ignore_ascii_case(&project_id) && d.device_token == old_tok
+            }) {
+                renewed.device_token = token.to_string();
+                renewed.is_verified = true;
+                if let Some(flag) = stated_critical {
+                    renewed.critical_alerts_enabled = flag;
+                }
+                state.store.upsert_push_device(renewed.clone()).await?;
+                return Ok(Json(json!({
+                    "success": true,
+                    "deviceId": renewed.id,
+                    "alreadyRegistered": true,
+                    "registered": true,
+                    "isVerified": true,
+                    "isCriticalAlertEnabled": renewed.critical_alerts_enabled,
+                })));
+            }
+        }
+    }
+
+    let mut prefs = serde_json::Map::new();
+    if let Some(name) = payload
+        .get("deviceName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        prefs.insert("deviceName".to_string(), json!(name));
+    }
+    if let Some(sound) = payload.get("criticalAlertSound").and_then(Value::as_str) {
+        if matches!(sound, "default" | "alarm" | "siren" | "chime" | "urgent") {
+            prefs.insert("sound".to_string(), json!(sound));
+        }
+    }
+    if let Some(vol) = payload.get("criticalAlertVolume").and_then(Value::as_u64) {
+        if (10..=100).contains(&vol) {
+            prefs.insert("volume".to_string(), json!(vol));
+        }
+    }
+
+    let critical_enabled = is_mobile && stated_critical.unwrap_or(false);
     let device = PushDeviceRecord {
         id: Uuid::new_v4().to_string(),
         project_id,
         user_id: uid,
         device_token: token.to_string(),
-        platform: platform.to_string(),
+        platform,
         is_verified: true,
-        critical_alerts_enabled: false,
-        critical_alert_preferences: json!({}),
+        critical_alerts_enabled: critical_enabled,
+        critical_alert_preferences: Value::Object(prefs),
     };
     state.store.upsert_push_device(device.clone()).await?;
-    Ok(Json(json!({
-        "deviceId": device.id,
-        "registered": true,
-    })))
+
+    let mut resp = serde_json::Map::new();
+    resp.insert("success".to_string(), json!(true));
+    resp.insert("deviceId".to_string(), json!(device.id));
+    resp.insert("alreadyRegistered".to_string(), json!(false));
+    resp.insert("registered".to_string(), json!(true));
+    resp.insert("isVerified".to_string(), json!(true));
+    if is_mobile {
+        resp.insert(
+            "isCriticalAlertEnabled".to_string(),
+            json!(critical_enabled),
+        );
+    }
+    Ok(Json(Value::Object(resp)))
 }
 
 async fn push_unregister(
@@ -2690,16 +2845,37 @@ async fn push_critical_alerts(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let uid = assert_authenticated_user(&props)?;
-    let enabled = payload
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let raw_flag = payload.get("isEnabled").or_else(|| payload.get("enabled"));
+    let enabled = match raw_flag {
+        None => true,
+        Some(v) => read_stated_critical_alert_flag(Some(v)).ok_or_else(|| {
+            DomainError::BadData("isEnabled must be either true or false.".to_string())
+        })?,
+    };
+    let filter_token = payload
+        .get("deviceToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let devices = state.store.list_push_devices_for_user(&uid).await?;
+    let mut updated_count = 0usize;
     for mut d in devices {
+        if let Some(tok) = filter_token {
+            if d.device_token != tok {
+                continue;
+            }
+        }
         d.critical_alerts_enabled = enabled;
         state.store.upsert_push_device(d).await?;
+        updated_count += 1;
     }
-    Ok(Json(json!({ "criticalAlertsEnabled": enabled })))
+    Ok(Json(json!({
+        "success": true,
+        "isCriticalAlertEnabled": enabled,
+        "criticalAlertsEnabled": enabled,
+        "devicesUpdated": updated_count,
+    })))
 }
 
 async fn push_critical_alert_preferences(

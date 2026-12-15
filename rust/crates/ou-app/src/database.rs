@@ -60,6 +60,10 @@ pub fn register_model_hooks(
     ou_ai::hooks::register_model_hooks(registry)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
     ou_domain_core::hooks::register_model_hooks(registry)?;
+    registry.register_additional(
+        "Project",
+        Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),
+    )?;
     ou_workflow::hooks::register_model_hooks(registry, workflow)?;
     ou_domain_platform::security_data_hooks::register_model_hooks(
         registry,

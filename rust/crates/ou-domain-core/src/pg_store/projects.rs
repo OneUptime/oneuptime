@@ -31,11 +31,13 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
 use ou_db_pg::{PlanType, Slug};
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashMap;
+use tracing::warn;
 use uuid::Uuid;
 
 /// Every product, in the order the products menu lists them (Node's
@@ -186,7 +188,7 @@ const SELECT_PROJECTS: &str = r#"SELECT "_id", "name", "planName", "trialEndsAt"
     "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
     "paymentProviderSubscriptionSeats",
     "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
-    "billingMarketplace",
+    "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail",
     "enableSmsNotifications", "enableCallNotifications", "enableWhatsAppNotifications",
     "enableAutoRechargeSmsOrCallBalance",
     "autoRechargeSmsOrCallByBalanceInUSD",
@@ -266,6 +268,8 @@ fn project_from(row: &PgRow) -> Result<(Uuid, ProjectRecord), sqlx::Error> {
     project.payment_provider_metered_subscription_status =
         row.try_get("paymentProviderMeteredSubscriptionStatus")?;
     project.billing_marketplace = row.try_get("billingMarketplace")?;
+    project.send_invoices_by_email = flag(row, "sendInvoicesByEmail")?;
+    project.finance_accounting_email = row.try_get("financeAccountingEmail")?;
     project.enable_sms_notifications = flag(row, "enableSmsNotifications")?;
     project.enable_call_notifications = flag(row, "enableCallNotifications")?;
     project.enable_whatsapp_notifications = flag(row, "enableWhatsAppNotifications")?;
@@ -619,6 +623,7 @@ impl ProjectStore for PgCoreStore {
                "failedAiBalanceChargeNotificationSentToOwners",
                "notEnabledAiNotificationSentToOwners",
                "maxTelemetryRetentionInDays", "defaultPagingLadder", "gitHubAppInstallationId",
+               "sendInvoicesByEmail", "financeAccountingEmail",
                "version", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
@@ -628,6 +633,7 @@ impl ProjectStore for PgCoreStore {
                $34, $35, $36, $37, $38, $39, $40, $41,
                $42, $43, $44, $45, $46, $47, $48, $49, $50,
                $51, $52, $53, $54, $55, $56, $57, $58, $59,
+               $60, $61,
                1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                "planName" = EXCLUDED."planName", "trialEndsAt" = EXCLUDED."trialEndsAt",
@@ -692,6 +698,8 @@ impl ProjectStore for PgCoreStore {
                "maxTelemetryRetentionInDays" = EXCLUDED."maxTelemetryRetentionInDays",
                "defaultPagingLadder" = EXCLUDED."defaultPagingLadder",
                "gitHubAppInstallationId" = EXCLUDED."gitHubAppInstallationId",
+               "sendInvoicesByEmail" = EXCLUDED."sendInvoicesByEmail",
+               "financeAccountingEmail" = EXCLUDED."financeAccountingEmail",
                "version" = p."version" + 1, "updatedAt" = now()"#,
         )
         .bind(id)
@@ -753,6 +761,8 @@ impl ProjectStore for PgCoreStore {
         .bind(project.max_telemetry_retention_in_days)
         .bind(&project.default_paging_ladder)
         .bind(&project.github_app_installation_id)
+        .bind(project.send_invoices_by_email)
+        .bind(&project.finance_accounting_email)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
@@ -941,6 +951,18 @@ impl ProjectStore for PgCoreStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
+        if member.has_accepted_invitation {
+            if let Err(err) =
+                seed_default_notification_settings_for_user(&self.pool, project, user).await
+            {
+                warn!(
+                    project_id = %project,
+                    user_id = %user,
+                    error = %err,
+                    "failed to seed default notification settings after team member upsert"
+                );
+            }
+        }
         Ok(())
     }
 

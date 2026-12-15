@@ -42,6 +42,9 @@ fn http_step(payload: Value) -> RunbookStep {
         claim_timeout_ms: None,
         timeout_in_ms: 5_000,
         continue_on_error: false,
+        order: None,
+        require_approval_before_running: false,
+        require_approval: false,
     }
 }
 

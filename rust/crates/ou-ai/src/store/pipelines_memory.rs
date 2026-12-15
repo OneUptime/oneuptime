@@ -20,7 +20,8 @@ use crate::store::pipelines::{
     truncate_chars, AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore,
     AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
     ApprovalDecisionRecord, AutoRemediationDecisionRecord, AutoRemediationSuggestionRecord,
-    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CompleteInvestigationInput,
+    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
+    CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
     OpenPullRequestInput, PullRequestRecord, SecurityCaseAiActionRecord,
     SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
@@ -42,7 +43,10 @@ struct MemoryPipelineTables {
     code_fix_order: Vec<String>,
     pull_requests: HashMap<String, PullRequestRecord>,
     ai_agents: HashMap<String, AiAgentRecord>,
+    runners: HashMap<String, AiAgentRecord>,
     agent_heartbeats: HashMap<String, DateTime<Utc>>,
+    exceptions: HashMap<String, CodeFixExceptionDetails>,
+    code_repositories: HashMap<String, CodeFixRepositoryRecord>,
     insights: HashMap<String, AiInsightRecord>,
     security_cases: HashMap<String, SecurityCaseAiRecord>,
     security_case_evidence: HashMap<String, Vec<SecurityCaseEvidenceRecord>>,
@@ -87,6 +91,31 @@ impl InMemoryAiPipelinesStore {
             .write()
             .ai_agents
             .insert(agent.id.clone(), agent);
+    }
+
+    /// Registers a code-fix-eligible Runner credential record for tests.
+    pub fn register_runner(&self, mut runner: AiAgentRecord) {
+        runner.source = CodeFixAgentSource::Runner;
+        self.tables
+            .write()
+            .runners
+            .insert(runner.id.clone(), runner);
+    }
+
+    /// Seeds a telemetry exception record for `/api/ai-agent-data/get-exception-details`.
+    pub fn seed_exception(&self, exception: CodeFixExceptionDetails) {
+        self.tables
+            .write()
+            .exceptions
+            .insert(exception.id.clone(), exception);
+    }
+
+    /// Seeds a connected code repository record for `/api/ai-agent-data/*`.
+    pub fn seed_code_repository(&self, repo: CodeFixRepositoryRecord) {
+        self.tables
+            .write()
+            .code_repositories
+            .insert(repo.id.clone(), repo);
     }
 
     /// Returns the last recorded approval decision for `approval_id`, if any.
@@ -1114,10 +1143,45 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(found)
     }
 
+    async fn count_pending_code_fix_tasks(
+        &self,
+        project_id: Option<&str>,
+        supported_task_types: Option<&[String]>,
+    ) -> Result<u64, DbError> {
+        let tables = self.tables.read();
+        let count = tables
+            .code_fix_order
+            .iter()
+            .filter_map(|id| tables.code_fix_tasks.get(id))
+            .filter(|t| {
+                is_pending_code_fix_status(&t.status)
+                    && project_id.is_none_or(|pid| t.project_id == pid)
+                    && supported_task_types
+                        .filter(|types| !types.is_empty())
+                        .is_none_or(|types| {
+                            types
+                                .iter()
+                                .any(|allowed| allowed.eq_ignore_ascii_case(&t.task_type))
+                        })
+            })
+            .count();
+        Ok(u64::try_from(count).unwrap_or(u64::MAX))
+    }
+
     async fn claim_next_pending_code_fix_task(
         &self,
         project_id: Option<&str>,
         ai_agent_id: Option<&str>,
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        self.claim_next_pending_code_fix_task_filtered(project_id, ai_agent_id, None)
+            .await
+    }
+
+    async fn claim_next_pending_code_fix_task_filtered(
+        &self,
+        project_id: Option<&str>,
+        ai_agent_id: Option<&str>,
+        supported_task_types: Option<&[String]>,
     ) -> Result<Option<CodeFixTaskRecord>, DbError> {
         let mut tables = self.tables.write();
         let next_id = tables
@@ -1127,6 +1191,13 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
                 tables.code_fix_tasks.get(*id).is_some_and(|t| {
                     is_pending_code_fix_status(&t.status)
                         && project_id.is_none_or(|pid| t.project_id == pid)
+                        && supported_task_types
+                            .filter(|types| !types.is_empty())
+                            .is_none_or(|types| {
+                                types
+                                    .iter()
+                                    .any(|allowed| allowed.eq_ignore_ascii_case(&t.task_type))
+                            })
                 })
             })
             .cloned();
@@ -1142,6 +1213,7 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         if let Some(run) = tables.runs.get_mut(&task_id) {
             run.status = "Running".to_string();
             run.started_at = Some(Utc::now());
+            run.last_heartbeat_at = Some(Utc::now());
             run.attempt_count = run.attempt_count.saturating_add(1);
             if let Some(agent_id) = ai_agent_id {
                 run.ai_agent_id = Some(agent_id.to_string());
@@ -1156,23 +1228,126 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         task_id: &str,
         status: &str,
     ) -> Result<Option<CodeFixTaskRecord>, DbError> {
+        self.update_code_fix_task_outcome(task_id, status, None, &[])
+            .await
+    }
+
+    async fn update_code_fix_task_outcome(
+        &self,
+        task_id: &str,
+        status: &str,
+        status_message: Option<&str>,
+        pull_request_urls: &[String],
+    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
         let mut tables = self.tables.write();
         let Some(task) = tables.code_fix_tasks.get_mut(task_id) else {
             return Ok(None);
         };
+        let effective_run_status = if status.eq_ignore_ascii_case("InProgress") {
+            "Running"
+        } else {
+            status
+        };
         task.status = status.to_string();
+        if let Some(first_url) = pull_request_urls.first() {
+            task.pull_request_url = Some(first_url.clone());
+        }
         let cloned = task.clone();
         if let Some(run) = tables.runs.get_mut(task_id) {
-            run.status = status.to_string();
+            run.status = effective_run_status.to_string();
+            let now = Utc::now();
+            run.last_heartbeat_at = Some(now);
             if matches!(
-                status,
+                effective_run_status,
                 "Completed" | "NoFixFound" | "Error" | "Failed" | "Cancelled"
             ) {
-                run.completed_at = Some(Utc::now());
+                run.completed_at = Some(now);
             }
-            run.updated_at = Utc::now();
+            if let Some(msg) = status_message.filter(|m| !m.trim().is_empty()) {
+                if matches!(effective_run_status, "Error" | "Failed") {
+                    run.error_message = Some(truncate_chars(msg, 500));
+                }
+                let mut outcome = run
+                    .task_outcome
+                    .clone()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                outcome.insert("statusMessage".to_string(), json!(msg));
+                if !pull_request_urls.is_empty() {
+                    outcome.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
+                }
+                run.task_outcome = Some(Value::Object(outcome));
+            } else if !pull_request_urls.is_empty() {
+                let mut outcome = run
+                    .task_outcome
+                    .clone()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                outcome.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
+                run.task_outcome = Some(Value::Object(outcome));
+            }
+            run.updated_at = now;
         }
         Ok(Some(cloned))
+    }
+
+    async fn touch_run_heartbeat(&self, run_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
+        let mut tables = self.tables.write();
+        if let Some(run) = tables.runs.get_mut(run_id) {
+            run.last_heartbeat_at = Some(at);
+            run.updated_at = at;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn link_run_to_repository(
+        &self,
+        run_id: &str,
+        code_repository_id: &str,
+    ) -> Result<bool, DbError> {
+        let mut tables = self.tables.write();
+        if let Some(run) = tables.runs.get_mut(run_id) {
+            if run.code_repository_id.is_none() {
+                run.code_repository_id = Some(code_repository_id.to_string());
+                run.updated_at = Utc::now();
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    async fn get_telemetry_exception_details(
+        &self,
+        exception_id: &str,
+    ) -> Result<Option<CodeFixExceptionDetails>, DbError> {
+        Ok(self.tables.read().exceptions.get(exception_id).cloned())
+    }
+
+    async fn list_project_code_repositories(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<CodeFixRepositoryRecord>, DbError> {
+        Ok(self
+            .tables
+            .read()
+            .code_repositories
+            .values()
+            .filter(|r| r.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn get_code_repository(
+        &self,
+        code_repository_id: &str,
+    ) -> Result<Option<CodeFixRepositoryRecord>, DbError> {
+        Ok(self
+            .tables
+            .read()
+            .code_repositories
+            .get(code_repository_id)
+            .cloned())
     }
 
     async fn record_pull_request(
@@ -1301,6 +1476,13 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         Ok(self.tables.read().ai_agents.get(ai_agent_id).cloned())
     }
 
+    async fn get_runner_for_code_fix(
+        &self,
+        runner_id: &str,
+    ) -> Result<Option<AiAgentRecord>, DbError> {
+        Ok(self.tables.read().runners.get(runner_id).cloned())
+    }
+
     async fn heartbeat_ai_agent(
         &self,
         ai_agent_id: &str,
@@ -1310,6 +1492,14 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
             .write()
             .agent_heartbeats
             .insert(ai_agent_id.to_string(), at);
+        Ok(true)
+    }
+
+    async fn heartbeat_runner(&self, runner_id: &str, at: DateTime<Utc>) -> Result<bool, DbError> {
+        self.tables
+            .write()
+            .agent_heartbeats
+            .insert(runner_id.to_string(), at);
         Ok(true)
     }
 

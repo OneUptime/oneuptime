@@ -37,6 +37,7 @@
 //! - Node gives a request no time limit of its own; here each attempt has
 //!   what is left of the workflow's time.
 
+use std::fmt;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -178,7 +179,6 @@ fn id_not_placed(error: &str, logs: &mut Vec<String>) -> ComponentRunOutcome {
 }
 
 /// A request as `sanitizeArgs` leaves it.
-#[derive(Debug)]
 struct ApiRequest {
     method: Method,
     /// The URL as its check approved it: where the request goes.
@@ -188,6 +188,28 @@ struct ApiRequest {
     /// The headers and body as sent, or why they cannot be. Node finds that
     /// out as it sends, so it is the request that fails, not the step.
     message: Result<(HeaderMap, Option<Bytes>), String>,
+}
+
+impl fmt::Debug for ApiRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let safe_message = match &self.message {
+            Ok((headers, body)) => format!(
+                "Ok(<{} headers, {} body bytes, [REDACTED]>)",
+                headers.len(),
+                body.as_ref().map_or(0, Bytes::len)
+            ),
+            Err(err) => format!("Err({err:?})"),
+        };
+        f.debug_struct("ApiRequest")
+            .field("method", &self.method)
+            .field("url_scheme", &self.url.scheme())
+            .field("url_host", &self.url.host_str())
+            .field("url_path", &self.url.path())
+            .field("url_query", &self.url.query().map(|_| "[REDACTED]"))
+            .field("addresses", &self.addresses)
+            .field("message", &safe_message)
+            .finish()
+    }
 }
 
 /// `sanitizeArgs`, in its order: the body and headers read, the URL found,

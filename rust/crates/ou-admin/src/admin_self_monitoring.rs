@@ -15,8 +15,13 @@ use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::answers::{exception_answer, express_body, request_id, unexplained_answer};
+use crate::health_findings::{
+    is_self_heartbeat_taken, parse_self_heartbeat_attempt, SELF_HEARTBEAT_CACHE_KEY,
+};
 use crate::master_admin_auth::MasterAdminPrincipal;
 use crate::AdminState;
+use ou_cache::CacheBackend;
+use std::sync::Arc;
 
 /// Exact validation error message matching Node's `SELF_MONITORING_ENABLED_REQUIRED_MESSAGE`.
 pub const SELF_MONITORING_ENABLED_REQUIRED_MESSAGE: &str =
@@ -64,10 +69,12 @@ pub struct ProbeHeartbeatStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelfMonitoringOutsideHeartbeat {
-    /// Whether an external heartbeat URL is configured.
-    pub configured: bool,
-    /// Last successful heartbeat timestamp, if recorded.
-    pub last_succeeded_at: Option<String>,
+    /// Host extracted from `SELF_HEARTBEAT_URL` (never the secret path/query).
+    pub host: Option<String>,
+    /// ISO-8601 timestamp of the last recorded heartbeat attempt, if any.
+    pub last_sent_at: Option<String>,
+    /// Whether the last heartbeat attempt returned HTTP 2xx, if an attempt exists.
+    pub last_answered: Option<bool>,
 }
 
 /// Complete JSON response returned by `GET`/`POST /api/admin/self-monitoring`.
@@ -190,11 +197,57 @@ async fn read_probe_heartbeats(pool: &PgPool) -> Vec<ProbeHeartbeatStatus> {
         .collect()
 }
 
+async fn read_outside_heartbeat(
+    host: Option<&str>,
+    cache: Option<&Arc<dyn CacheBackend>>,
+) -> SelfMonitoringOutsideHeartbeat {
+    let Some(host) = host.filter(|h| !h.is_empty()) else {
+        return SelfMonitoringOutsideHeartbeat {
+            host: None,
+            last_sent_at: None,
+            last_answered: None,
+        };
+    };
+    let attempt = match cache {
+        Some(cache) => cache
+            .get(SELF_HEARTBEAT_CACHE_KEY)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|raw| parse_self_heartbeat_attempt(&raw)),
+        None => None,
+    };
+    SelfMonitoringOutsideHeartbeat {
+        host: Some(host.to_string()),
+        last_sent_at: attempt.as_ref().map(|a| a.at.clone()),
+        last_answered: attempt.as_ref().map(is_self_heartbeat_taken),
+    }
+}
+
 /// Reads the live [`SelfMonitoringStatus`] from PostgreSQL `"GlobalConfig"` and `"Probe"`.
 pub async fn read_self_monitoring_status(
     pool: &PgPool,
     is_environment_endpoint_set: bool,
     is_telemetry_ingestion_disabled: bool,
+) -> Result<SelfMonitoringStatus, sqlx::Error> {
+    read_self_monitoring_status_with_heartbeat(
+        pool,
+        is_environment_endpoint_set,
+        is_telemetry_ingestion_disabled,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Reads the live [`SelfMonitoringStatus`] including external heartbeat status
+/// cached by `SelfHeartbeat:Send` under [`SELF_HEARTBEAT_CACHE_KEY`].
+pub async fn read_self_monitoring_status_with_heartbeat(
+    pool: &PgPool,
+    is_environment_endpoint_set: bool,
+    is_telemetry_ingestion_disabled: bool,
+    self_heartbeat_host: Option<&str>,
+    cache: Option<&Arc<dyn CacheBackend>>,
 ) -> Result<SelfMonitoringStatus, sqlx::Error> {
     let raw_settings: Option<Value> = sqlx::query_scalar(
         r#"
@@ -348,6 +401,7 @@ pub async fn read_self_monitoring_status(
     };
 
     let probe_heartbeats = read_probe_heartbeats(pool).await;
+    let heartbeat = read_outside_heartbeat(self_heartbeat_host, cache).await;
 
     Ok(SelfMonitoringStatus {
         is_available: true,
@@ -362,10 +416,7 @@ pub async fn read_self_monitoring_status(
         services,
         is_environment_endpoint_set,
         is_telemetry_ingestion_disabled,
-        heartbeat: SelfMonitoringOutsideHeartbeat {
-            configured: false,
-            last_succeeded_at: None,
-        },
+        heartbeat,
         probe_heartbeats,
     })
 }
@@ -459,7 +510,15 @@ pub(crate) async fn handle_get(State(state): State<AdminState>, headers: HeaderM
         return unexplained_answer(&req_id);
     };
     let (env_endpoint, telemetry_disabled) = state.telemetry_flags();
-    match read_self_monitoring_status(pool, env_endpoint, telemetry_disabled).await {
+    match read_self_monitoring_status_with_heartbeat(
+        pool,
+        env_endpoint,
+        telemetry_disabled,
+        state.self_heartbeat_host(),
+        state.cache_backend(),
+    )
+    .await
+    {
         Ok(status) => json_ok_no_store(&status),
         Err(_) => unexplained_answer(&req_id),
     }
@@ -498,7 +557,15 @@ pub(crate) async fn handle_post(
     }
 
     let (env_endpoint, telemetry_disabled) = state.telemetry_flags();
-    match read_self_monitoring_status(pool, env_endpoint, telemetry_disabled).await {
+    match read_self_monitoring_status_with_heartbeat(
+        pool,
+        env_endpoint,
+        telemetry_disabled,
+        state.self_heartbeat_host(),
+        state.cache_backend(),
+    )
+    .await
+    {
         Ok(status) => json_ok_no_store(&status),
         Err(_) => unexplained_answer(&req_id),
     }

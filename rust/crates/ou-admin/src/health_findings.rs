@@ -3,7 +3,7 @@
 //! [`InstallationHealthFindings`] for `GET /status/health` and backing
 //! `GET /api/admin/health`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,8 +11,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use ou_db_ch::ClickHouseClient;
+use ou_jobs::{
+    PgJobQueue, QueueWorkerRelease, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row as _};
+use url::Url;
 
 use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
@@ -31,6 +35,84 @@ pub const DEFAULT_DISK_WARN_PERCENT: f64 = 80.0;
 pub const DEFAULT_DISK_FIX_PERCENT: f64 = 90.0;
 /// Alive window for global probes before considered disconnected (5 minutes).
 pub const GLOBAL_PROBE_ALIVE_WINDOW_SECS: i64 = 300;
+/// Cache key storing the latest `SelfHeartbeat:Send` attempt JSON.
+pub const SELF_HEARTBEAT_CACHE_KEY: &str = "self-heartbeat-last-attempt";
+/// Canonical queue naming order (`QueueWorkersHealth.ts`).
+const QUEUE_PRIORITY_ORDER: &[&str] = &[
+    "WorkerCritical",
+    "WorkerNotifications",
+    "Worker",
+    "RecordCreatedFollowUp",
+    "MonitorIngest",
+];
+
+/// Cached record of the latest `SelfHeartbeat:Send` attempt (`SelfHeartbeatHealth.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfHeartbeatAttemptSummary {
+    /// ISO-8601 timestamp when the attempt ran.
+    pub at: String,
+    /// HTTP status code answered by the monitor, if any.
+    pub status_code: Option<u16>,
+    /// Scrubbed error when no HTTP response arrived.
+    pub error: Option<String>,
+}
+
+/// External self-heartbeat health snapshot attached to `/api/admin/health`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationHealthSelfHeartbeat {
+    /// Host extracted from `SELF_HEARTBEAT_URL` (never the secret path/query).
+    pub host: String,
+    /// Latest recorded attempt, if any.
+    pub last_attempt: Option<SelfHeartbeatAttemptSummary>,
+}
+
+/// Extracts `host[:port]` from an `http` or `https` `SELF_HEARTBEAT_URL`.
+pub fn parse_self_heartbeat_host(raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_empty() {
+        return None;
+    }
+    match parsed.port() {
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host.to_string()),
+    }
+}
+
+/// Strictly parses a cached `SelfHeartbeatAttemptSummary` JSON payload.
+pub fn parse_self_heartbeat_attempt(raw: &str) -> Option<SelfHeartbeatAttemptSummary> {
+    let mut parsed: SelfHeartbeatAttemptSummary = serde_json::from_str(raw).ok()?;
+    DateTime::parse_from_rfc3339(&parsed.at).ok()?;
+    if let Some(code) = parsed.status_code {
+        if !(100..=599).contains(&code) {
+            return None;
+        }
+        parsed.error = None;
+        return Some(parsed);
+    }
+    let err = parsed.error.as_deref()?.trim();
+    if err.is_empty() {
+        return None;
+    }
+    parsed.error = Some(err.chars().take(200).collect());
+    Some(parsed)
+}
+
+/// Returns `true` when the outside heartbeat attempt succeeded with HTTP 2xx.
+pub fn is_self_heartbeat_taken(attempt: &SelfHeartbeatAttemptSummary) -> bool {
+    attempt
+        .status_code
+        .is_some_and(|code| (200..300).contains(&code))
+}
 
 /// Threshold configuration for [`PgInstallationHealthFindings`].
 #[derive(Debug, Clone)]
@@ -162,7 +244,7 @@ pub struct MigrationHealthStatus {
     pub last_migrated_version: Option<String>,
 }
 
-/// Per-queue backlog counters from `ou_jobs`.
+/// Per-queue backlog and liveness counters from `ou_jobs` and `ou_cron_leases`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueBacklogEntry {
@@ -172,6 +254,15 @@ pub struct QueueBacklogEntry {
     pub running: u64,
     /// Jobs dead-lettered in the last hour.
     pub dead_lettered_last_hour: u64,
+    /// Number of active workers heartbeating on this queue, when inspected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<u64>,
+    /// Release breakdown of active workers on this queue.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worker_releases: Vec<QueueWorkerRelease>,
+    /// Scheduled runs overdue by more than 5 minutes, when inspected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overdue: Option<u64>,
 }
 
 /// Background queue health snapshot from `ou_jobs` and `ou_job_dead_letters`.
@@ -240,6 +331,9 @@ pub struct InstallationHealthReport {
     pub workers: WorkerHealthStatus,
     /// Probe fleet connectivity status.
     pub probes: ProbeFleetHealthStatus,
+    /// External self-heartbeat status, when `SELF_HEARTBEAT_URL` is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_heartbeat: Option<InstallationHealthSelfHeartbeat>,
 }
 
 impl InstallationHealthReport {
@@ -264,6 +358,8 @@ pub struct PgInstallationHealthFindings {
     clickhouse: Option<Arc<ClickHouseClient>>,
     cache: Option<Arc<dyn CacheBackend>>,
     thresholds: HealthThresholds,
+    monitored_queues: Vec<String>,
+    self_heartbeat_host: Option<String>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -272,6 +368,8 @@ impl std::fmt::Debug for PgInstallationHealthFindings {
             .field("has_clickhouse", &self.clickhouse.is_some())
             .field("has_cache", &self.cache.is_some())
             .field("thresholds", &self.thresholds)
+            .field("monitored_queues", &self.monitored_queues)
+            .field("self_heartbeat_host", &self.self_heartbeat_host)
             .finish_non_exhaustive()
     }
 }
@@ -284,6 +382,8 @@ impl PgInstallationHealthFindings {
             clickhouse: None,
             cache: None,
             thresholds: HealthThresholds::default(),
+            monitored_queues: Vec::new(),
+            self_heartbeat_host: None,
         }
     }
 
@@ -302,6 +402,24 @@ impl PgInstallationHealthFindings {
     /// Customizes warning and critical (`Fix`) thresholds.
     pub fn with_thresholds(mut self, thresholds: HealthThresholds) -> Self {
         self.thresholds = thresholds;
+        self
+    }
+
+    /// Sets the queues that must have active worker heartbeats (`no-queue-workers` /
+    /// `scheduled-jobs-overdue` findings).
+    pub fn with_monitored_queues<I, S>(mut self, queues: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.monitored_queues = queues.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Attaches the host extracted from `SELF_HEARTBEAT_URL` so health evaluation
+    /// inspects `"self-heartbeat-last-attempt"` in cache.
+    pub fn with_self_heartbeat_host(mut self, host: Option<String>) -> Self {
+        self.self_heartbeat_host = host;
         self
     }
 
@@ -379,6 +497,9 @@ impl PgInstallationHealthFindings {
             )
         };
 
+        // 5. External self-heartbeat check (if SELF_HEARTBEAT_URL is configured)
+        let self_heartbeat = self.check_self_heartbeat(&mut findings).await;
+
         let status_findings: Vec<InstallationHealthFinding> = findings
             .iter()
             .map(|f| InstallationHealthFinding {
@@ -413,7 +534,48 @@ impl PgInstallationHealthFindings {
             queues,
             workers,
             probes,
+            self_heartbeat,
         }
+    }
+
+    async fn check_self_heartbeat(
+        &self,
+        findings: &mut Vec<DetailedHealthFinding>,
+    ) -> Option<InstallationHealthSelfHeartbeat> {
+        let host = self.self_heartbeat_host.as_ref()?;
+        let last_attempt = match self.cache.as_ref() {
+            Some(cache) => cache
+                .get(SELF_HEARTBEAT_CACHE_KEY)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|raw| parse_self_heartbeat_attempt(&raw)),
+            None => None,
+        };
+        if let Some(ref attempt) = last_attempt {
+            if !is_self_heartbeat_taken(attempt) {
+                let message = match attempt.status_code {
+                    Some(code) => format!(
+                        "The heartbeat URL answered {code} at {}, so whoever watches this server from outside does not hear from it.",
+                        attempt.at
+                    ),
+                    None => format!(
+                        "The heartbeat URL did not answer at {}, so whoever watches this server from outside does not hear from it.",
+                        attempt.at
+                    ),
+                };
+                findings.push(DetailedHealthFinding {
+                    id: "self-heartbeat-not-taken".to_string(),
+                    level: InstallationHealthLevel::Warn,
+                    component: "heartbeat".to_string(),
+                    message,
+                });
+            }
+        }
+        Some(InstallationHealthSelfHeartbeat {
+            host: host.clone(),
+            last_attempt,
+        })
     }
 
     async fn check_clickhouse(
@@ -705,6 +867,9 @@ impl PgInstallationHealthFindings {
                         queued,
                         running,
                         dead_lettered_last_hour: 0,
+                        workers: None,
+                        worker_releases: Vec::new(),
+                        overdue: None,
                     },
                 );
             }
@@ -727,7 +892,7 @@ impl PgInstallationHealthFindings {
                 r#"
                 SELECT "queue", COUNT(*) AS dlq_cnt
                 FROM "ou_job_dead_letters"
-                WHERE "dead_lettered_at" >= NOW() - INTERVAL '1 hour'
+                WHERE "failed_at" >= NOW() - INTERVAL '1 hour'
                 GROUP BY "queue"
                 "#,
             )
@@ -793,6 +958,106 @@ impl PgInstallationHealthFindings {
             });
         }
 
+        let has_cron_leases: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'ou_cron_leases'
+            )
+            "#,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(false);
+
+        if has_cron_leases {
+            let mut liveness_queues: BTreeSet<String> =
+                self.monitored_queues.iter().cloned().collect();
+            for q in status.by_queue.keys() {
+                liveness_queues.insert(q.clone());
+            }
+            if !liveness_queues.is_empty() {
+                let ordered: Vec<String> = liveness_queues.into_iter().collect();
+                let refs: Vec<&str> = ordered.iter().map(String::as_str).collect();
+                if let Ok(snapshots) = PgJobQueue::new(self.pool.clone())
+                    .queue_liveness(&refs, Utc::now(), OVERDUE_SCHEDULED_JOB_AFTER)
+                    .await
+                {
+                    let mut without_workers: Vec<String> = Vec::new();
+                    let mut worst_overdue: Option<(String, u64)> = None;
+                    for snap in snapshots {
+                        let entry = status.by_queue.entry(snap.queue.clone()).or_default();
+                        entry.workers = snap.workers;
+                        entry.worker_releases = snap.releases;
+                        entry.overdue = snap.overdue;
+
+                        let is_monitored = self.monitored_queues.contains(&snap.queue);
+                        if is_monitored && snap.workers == Some(0) {
+                            without_workers.push(snap.queue);
+                        } else if snap.workers != Some(0) {
+                            let overdue = snap.overdue.unwrap_or(0);
+                            if overdue > 0
+                                && worst_overdue
+                                    .as_ref()
+                                    .is_none_or(|(_, best)| overdue > *best)
+                            {
+                                worst_overdue = Some((snap.queue, overdue));
+                            }
+                        }
+                    }
+
+                    if !without_workers.is_empty() {
+                        without_workers.sort_by_key(|name| {
+                            QUEUE_PRIORITY_ORDER
+                                .iter()
+                                .position(|p| p == name)
+                                .unwrap_or(QUEUE_PRIORITY_ORDER.len())
+                        });
+                        let has_critical = without_workers.iter().any(|q| q == "WorkerCritical");
+                        let has_notifications =
+                            without_workers.iter().any(|q| q == "WorkerNotifications");
+                        let level = if has_critical || has_notifications {
+                            InstallationHealthLevel::Fix
+                        } else {
+                            InstallationHealthLevel::Warn
+                        };
+                        let joined = without_workers.join(", ");
+                        let detail = if has_critical {
+                            "On-call paging, escalations and heartbeat checks are not running."
+                        } else if has_notifications {
+                            "Subscriber notifications, reports and digests are not sent."
+                        } else {
+                            "Their jobs wait, and none runs."
+                        };
+                        findings.push(DetailedHealthFinding {
+                            id: "no-queue-workers".to_string(),
+                            level,
+                            component: "queues".to_string(),
+                            message: format!(
+                                "No server takes jobs from these queues: {joined}. {detail}"
+                            ),
+                        });
+                    }
+
+                    if let Some((queue, count)) = worst_overdue {
+                        let noun = if count == 1 {
+                            "scheduled job"
+                        } else {
+                            "scheduled jobs"
+                        };
+                        findings.push(DetailedHealthFinding {
+                            id: "scheduled-jobs-overdue".to_string(),
+                            level: InstallationHealthLevel::Warn,
+                            component: "queues".to_string(),
+                            message: format!(
+                                "The {queue} queue has {count} {noun} due more than five minutes ago, so no server is taking its jobs."
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
         status
     }
 
@@ -814,14 +1079,23 @@ impl PgInstallationHealthFindings {
         }
 
         let active_cron_leases = sqlx::query_scalar::<_, i64>(
-            r#"SELECT COUNT(*) FROM "ou_cron_leases" WHERE "lease_expires_at" > NOW()"#,
+            r#"SELECT COUNT(*) FROM "ou_cron_leases"
+               WHERE "lease_expires_at" > NOW()
+                 AND NOT starts_with("job_name", $1)"#,
         )
+        .bind(QUEUE_WORKER_HEARTBEAT_PREFIX)
         .fetch_one(&self.pool)
         .await
         .unwrap_or(0);
         let active_workers = sqlx::query_scalar::<_, i64>(
-            r#"SELECT COUNT(DISTINCT "holder") FROM "ou_cron_leases" WHERE "lease_expires_at" > NOW()"#,
+            r#"SELECT COUNT(DISTINCT CASE
+                   WHEN starts_with("job_name", $1) THEN split_part("job_name", ':', 3)
+                   ELSE "owner_id"
+               END)
+               FROM "ou_cron_leases"
+               WHERE "lease_expires_at" > NOW()"#,
         )
+        .bind(QUEUE_WORKER_HEARTBEAT_PREFIX)
         .fetch_one(&self.pool)
         .await
         .unwrap_or(0);

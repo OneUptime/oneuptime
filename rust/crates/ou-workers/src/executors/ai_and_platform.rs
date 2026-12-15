@@ -13,6 +13,9 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::instance_capacity;
+use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
+use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -22,6 +25,19 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
+const HARD_DELETE_BATCH_LIMIT: i64 = 1000;
+const SOFT_DELETED_ROWS_RETENTION_IN_DAYS: i64 = 30;
+const CLOUD_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 3;
+const CLOUD_RUN_LOG_RETENTION_DAYS: i64 = 30;
+const CLOUD_DATA_PIPELINE_RUN_RETENTION_DAYS: i64 = 90;
+const CLOUD_LLM_LOG_RETENTION_DAYS: i64 = 30;
+/// Retention window for `TelemetryDsym` rows on every installation (`DSYM_RETENTION_DAYS`, #13881).
+pub const DSYM_RETENTION_DAYS: i64 = 400;
+const CLOUD_AI_HISTORY_RETENTION_DAYS: i64 = 90;
+const MIN_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 7;
+const MIN_RUN_LOG_RETENTION_DAYS: i64 = 90;
+const MIN_AI_HISTORY_RETENTION_DAYS: i64 = 30;
+const MIN_MONITOR_STATUS_HISTORY_RETENTION_DAYS: i64 = 400;
 const AI_RUN_STALE_MINUTES: i64 = 12;
 const AI_RUN_QUEUE_TTL_MINUTES: i64 = 60;
 const CODE_FIX_ORPHAN_MINUTES: i64 = 30;
@@ -30,7 +46,6 @@ const RUNNER_OFFLINE_MINUTES: i64 = 5;
 const WORKFLOW_TIMEOUT_MINUTES: i64 = 10;
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
 const AUTO_REM_STRANDED_MINUTES: i64 = 30;
-const HARD_DELETE_AGE_DAYS: i64 = 30;
 const EXPIRED_CERT_GRACE_DAYS: i64 = 30;
 const TOOL_IMPORT_STALE_MINUTES: i64 = 30;
 
@@ -107,10 +122,12 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 sweep_ai_pull_requests(&self.deps, &ctx.deadline).await?
             }
             "AI:EvaluateAdaptiveAutonomy" => {
-                evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
+                platform_jobs::evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
             }
             // AI Insight
-            "AIInsight:ScanForInsights" => scan_for_ai_insights(&self.deps, &ctx.deadline).await?,
+            "AIInsight:ScanForInsights" => {
+                platform_jobs::scan_for_ai_insights(&self.deps, &ctx.deadline).await?
+            }
             // Auto-Remediation
             "AutoRemediation:SettleStrandedSuggestions" => {
                 settle_stranded_remediations(&self.deps, &ctx.deadline).await?
@@ -120,49 +137,57 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Instance Health & Server Alerts
             "InstanceHealth:EvaluateInstanceCapacity" => {
-                evaluate_instance_capacity(&self.deps, &ctx.deadline).await?
+                instance_capacity::evaluate_instance_capacity(&self.deps, &ctx.deadline)
+                    .await?
+                    .checks_evaluated
             }
             "InstanceHealth:EvaluateClickhouseCapacity" => {
-                evaluate_clickhouse_capacity(&self.deps, &ctx.deadline).await?
+                platform_jobs::evaluate_clickhouse_pruning(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:EvaluateServedCertificate" => {
-                evaluate_served_certificate(&self.deps, &ctx.deadline).await?
+                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:RecordFindings" => {
                 record_health_findings(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:WeeklyHealthDigest" => {
-                weekly_health_digest(&self.deps, &ctx.deadline).await?
+                platform_jobs::send_weekly_health_digest(&self.deps, &ctx.deadline).await?
             }
             "SelfHeartbeat:Send" => self_heartbeat(&self.deps, &ctx.deadline).await?,
             "ServerAlerts:TellMasterAdmins" | "ServerAlerts:Standby" => {
-                check_server_alerts(&self.deps, &ctx.deadline).await?
+                platform_jobs::tell_master_admins_server_alerts(&self.deps, &ctx.deadline).await?
             }
             // Maintenance / HardDelete
             "HardDelete:HardDeleteItemsInDatabase" => {
-                hard_delete_items(&self.deps, &ctx.deadline, 0).await?
+                hard_delete_soft_deleted_items(&self.deps, &ctx.deadline).await?
             }
             "HardDelete:HardDeleteOlderItemsInDatabase" => {
-                hard_delete_items(&self.deps, &ctx.deadline, HARD_DELETE_AGE_DAYS).await?
+                hard_delete_older_items_by_age(&self.deps, &ctx.deadline).await?
             }
-            // Platform (includes 4 run_on_startup jobs — zero outbound HTTP!)
+            // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
-                verify_global_config_row(&self.deps, &ctx.deadline).await?
+                platform_jobs::encrypt_credentials_at_rest(&self.deps, &ctx.deadline).await?
             }
             "PresentedKeys:ProtectAtRest" => {
                 protect_presented_keys_at_rest(&self.deps, &ctx.deadline).await?
             }
             "ShownImages:RecordMissedDuringUpgrade" => {
-                verify_global_config_row(&self.deps, &ctx.deadline).await?
+                platform_jobs::record_missed_shown_images(&self.deps, &ctx.deadline).await?
             }
-            "InstanceUpdate:CheckForNewVersion" | "InstanceCheckIn:CheckIn" => {
-                // Respect offline/disabled flags; never perform unsolicited internet calls.
-                0
+            "InstanceUpdate:CheckForNewVersion" => {
+                platform_jobs::check_instance_update_or_checkin(&self.deps, false, &ctx.deadline)
+                    .await?
+            }
+            "InstanceCheckIn:CheckIn" => {
+                platform_jobs::check_instance_update_or_checkin(&self.deps, true, &ctx.deadline)
+                    .await?
             }
             "ServerSending:CheckServerCredentials" => {
-                verify_global_config_row(&self.deps, &ctx.deadline).await?
+                platform_jobs::check_server_sending_credentials(&self.deps, &ctx.deadline).await?
             }
-            "SignInSettingsCleared:SendEmail" => 0,
+            "SignInSettingsCleared:SendEmail" => {
+                platform_jobs::send_sign_in_settings_cleared_email(&self.deps, ctx).await?
+            }
             // Workflow / Runbook / Runner
             "Workflow:TimeoutJobs" => timeout_workflow_jobs(&self.deps, &ctx.deadline).await?,
             "Runbook:StartScheduledRuns" => {
@@ -179,57 +204,190 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Certificates (includes run_on_startup CoreSSL:EnsurePrimaryHostCertificate)
             "CoreSSL:EnsurePrimaryHostCertificate" => {
-                check_acme_certificates(&self.deps, &ctx.deadline).await?
+                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
             }
             "Certificates:RemoveExpiredUnownedCertificates" => {
                 remove_expired_unowned_certificates(&self.deps, &ctx.deadline).await?
             }
             "Certificates:NotifyCustomDomainOwners" => {
-                check_expiring_custom_domains(&self.deps, &ctx.deadline).await?
+                platform_jobs::notify_custom_domain_owners(&self.deps, &ctx.deadline).await?
             }
-            "StatusPageCerts:CheckOrderStatus"
-            | "StatusPageCerts:CheckSslProvisioningStatus"
-            | "StatusPageCerts:OrderSSL"
-            | "StatusPageCerts:RenewCerts"
-            | "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                count_domain_table(&self.deps, "StatusPageDomain", &ctx.deadline).await?
+            "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::VerifyCname,
+                    &ctx.deadline,
+                )
+                .await?
             }
-            "DashboardCerts:CheckOrderStatus"
-            | "DashboardCerts:CheckSslProvisioningStatus"
-            | "DashboardCerts:OrderSSL"
-            | "DashboardCerts:RenewCerts"
-            | "DashboardCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                count_domain_table(&self.deps, "DashboardDomain", &ctx.deadline).await?
+            "StatusPageCerts:OrderSSL" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::OrderSsl,
+                    &ctx.deadline,
+                )
+                .await?
             }
-            "FormCerts:CheckOrderStatus"
-            | "FormCerts:CheckSslProvisioningStatus"
-            | "FormCerts:OrderSSL"
-            | "FormCerts:RenewCerts"
-            | "FormCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                count_domain_table(&self.deps, "FormDomain", &ctx.deadline).await?
+            "StatusPageCerts:CheckOrderStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::CheckOrderStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "StatusPageCerts:CheckSslProvisioningStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::CheckSslProvisioningStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "StatusPageCerts:RenewCerts" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::RenewCerts,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:VerifyCnameWhoseCnameisNotVerified" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::VerifyCname,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:OrderSSL" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::OrderSsl,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:CheckOrderStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::CheckOrderStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:CheckSslProvisioningStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::CheckSslProvisioningStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:RenewCerts" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::RenewCerts,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:VerifyCnameWhoseCnameisNotVerified" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::VerifyCname,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:OrderSSL" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::OrderSsl,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:CheckOrderStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::CheckOrderStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:CheckSslProvisioningStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::CheckSslProvisioningStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:RenewCerts" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::RenewCerts,
+                    &ctx.deadline,
+                )
+                .await?
             }
             // Integrations
             "EmailRollup:FlushDueRollups" => {
-                flush_due_email_rollups(&self.deps, &ctx.deadline).await?
+                status_page_subscribers::flush_due_email_rollups(&self.deps, &ctx.deadline).await?
             }
             "ToolImport:SweepStaleToolImports" => {
                 sweep_stale_tool_imports(&self.deps, &ctx.deadline).await?
             }
             "ToolImport:RunToolImport" => run_tool_import(&self.deps, ctx).await?,
             "WorkspaceNotificationSummary:SendSummary" => {
-                count_active_table(&self.deps, "WorkspaceNotificationSummary", &ctx.deadline)
+                platform_jobs::send_workspace_notification_summaries(&self.deps, &ctx.deadline)
                     .await?
             }
-            "VideoCall:DeleteTranscriptsOfRemovedSignIns"
-            | "VideoCall:GetIncidentCallTranscripts"
-            | "VideoCall:KeepVideoCallSignInsAlive" => {
-                count_active_table(&self.deps, "VideoCallConnection", &ctx.deadline).await?
+            "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
+                platform_jobs::delete_transcripts_of_removed_video_sign_ins(
+                    &self.deps,
+                    &ctx.deadline,
+                )
+                .await?
             }
-            "MicrosoftTeams:CheckApp"
-            | "MicrosoftTeams:SyncReactionNotes"
-            | "PushNotification:CheckExpoPushReceipts"
-            | "Telegram:PollUpdates"
-            | "WorkspaceUserGroup:SyncUserGroups" => 0,
+            "VideoCall:GetIncidentCallTranscripts" => {
+                platform_jobs::get_incident_call_transcripts(&self.deps, &ctx.deadline).await?
+            }
+            "VideoCall:KeepVideoCallSignInsAlive" => {
+                platform_jobs::keep_video_call_sign_ins_alive(&self.deps, &ctx.deadline).await?
+            }
+            "MicrosoftTeams:CheckApp" => {
+                platform_jobs::check_microsoft_teams_app(&self.deps, &ctx.deadline).await?
+            }
+            "MicrosoftTeams:SyncReactionNotes" => {
+                platform_jobs::sync_microsoft_teams_reaction_notes(&self.deps, &ctx.deadline)
+                    .await?
+            }
+            "PushNotification:CheckExpoPushReceipts" => {
+                platform_jobs::check_expo_push_receipts(&self.deps, &ctx.deadline).await?
+            }
+            "Telegram:PollUpdates" => {
+                platform_jobs::poll_telegram_updates(&self.deps, &ctx.deadline).await?
+            }
+            "WorkspaceUserGroup:SyncUserGroups" => {
+                platform_jobs::sync_workspace_user_groups(&self.deps, &ctx.deadline).await?
+            }
             _ => {
                 return Err(HandlerError::Failed(format!(
                     "AiAndPlatformExecutor received unexpected job {}",
@@ -515,47 +673,6 @@ async fn sweep_ai_pull_requests(
     Ok(res.rows_affected())
 }
 
-async fn evaluate_adaptive_autonomy(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AutoRemediationRule" WHERE "deletedAt" IS NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-async fn scan_for_ai_insights(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Project"
-           WHERE "deletedAt" IS NULL
-             AND (
-                 "enableLogInsights" = TRUE
-                 OR "enableTraceInsights" = TRUE
-                 OR "enableMetricInsights" = TRUE
-                 OR "enableExceptionInsights" = TRUE
-                 OR "enableProfileInsights" = TRUE
-             )"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
 /// Settles stranded `AutoRemediationSuggestion` rows stuck in `Executing`.
 async fn settle_stranded_remediations(
     deps: &ExecutorDeps,
@@ -622,66 +739,6 @@ async fn verify_remediations(
     Ok(res.rows_affected())
 }
 
-/// Evaluates PostgreSQL instance capacity and records a check entry in `InstanceHealthLog`.
-async fn evaluate_instance_capacity(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let db_bytes: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())")
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-    let log_id = Uuid::new_v4();
-    let now = Utc::now();
-    let next_check = now + ChronoDuration::minutes(15);
-    sqlx::query(
-        r#"INSERT INTO "InstanceHealthLog"
-           ("_id", "version", "eventType", "status", "message", "completedAt", "nextCheckAt", "metadata")
-           VALUES ($1, 1, 'InstanceCapacityCheck', 'Success', $2, $3, $4, $5)"#,
-    )
-    .bind(log_id)
-    .bind(format!("PostgreSQL database size evaluated ({db_bytes} bytes)."))
-    .bind(now)
-    .bind(next_check)
-    .bind(serde_json::json!({ "postgresDatabaseBytes": db_bytes }))
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(1)
-}
-
-/// Evaluates ClickHouse disk/parts capacity when ClickHouse is configured.
-async fn evaluate_clickhouse_capacity(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(ch) = &deps.clickhouse else {
-        return Ok(0);
-    };
-    let rows = ch
-        .query_json_rows::<serde_json::Value>(
-            "SELECT name, free_space, total_space FROM system.disks LIMIT 16",
-        )
-        .await
-        .unwrap_or_default();
-    Ok(u64::try_from(rows.len()).unwrap_or(0))
-}
-
-/// Checks stored `AcmeCertificate` rows in Postgres for upcoming expiration.
-async fn evaluate_served_certificate(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    check_acme_certificates(deps, deadline).await
-}
-
 /// Records an `InstanceHealthCheckRun` snapshot based on currently open findings.
 async fn record_health_findings(
     deps: &ExecutorDeps,
@@ -724,102 +781,335 @@ async fn record_health_findings(
     Ok(1)
 }
 
-async fn weekly_health_digest(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    check_server_alerts(deps, deadline).await
-}
-
 async fn self_heartbeat(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
-    let _ = deps
-        .cache
-        .set(
-            "oneuptime:worker:self-heartbeat",
-            Utc::now().to_rfc3339(),
-            std::time::Duration::from_secs(300),
-        )
-        .await;
-    Ok(1)
+    let outcome = crate::self_heartbeat::send_self_heartbeat(deps, Utc::now()).await;
+    Ok(u64::from(outcome.is_some()))
 }
 
-async fn check_server_alerts(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
+/// Server-configured retention lengths read from `GlobalConfig` (`#12202`, `#12205`, `#12211`, `#14198`).
+/// `0` means "keep every log" (`KEEP_EVERY_LOG`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServerLogRetentionLengths {
+    /// `GlobalConfig.notificationLogRetentionInDays` (clamped `>= 7`, or `0`).
+    pub notification_logs_days: i64,
+    /// `GlobalConfig.runLogRetentionInDays` (clamped `>= 90`, or `0`; covers `LlmLog`).
+    pub run_logs_days: i64,
+    /// `GlobalConfig.aiHistoryRetentionInDays` (clamped `>= 30`, or `0`).
+    pub ai_history_days: i64,
+    /// `GlobalConfig.monitorStatusHistoryRetentionInDays` (clamped `>= 400`, or `0`).
+    pub monitor_status_history_days: i64,
+}
+
+/// Clamps a raw `GlobalConfig` retention column value to `0` (keep forever) or
+/// `>= min_days`, matching Node's `readLogRetentionInDays`.
+pub fn clamp_log_retention_days(raw: Option<i32>, min_days: i64) -> i64 {
+    match raw {
+        Some(v) if v > 0 => i64::from(v).max(min_days),
+        _ => 0,
     }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "InstanceHealthFindingPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
 }
 
-/// Hard-deletes soft-deleted rows past `min_age_days` on high-churn log/timeline tables.
-async fn hard_delete_items(
+/// Reads log retention settings from the singleton `GlobalConfig` row.
+/// Fails safe to `0` (keep everything) if the row is absent or cannot be read.
+async fn read_server_log_retention(pool: &sqlx::PgPool) -> ServerLogRetentionLengths {
+    type RetentionTuple = (Option<i32>, Option<i32>, Option<i32>, Option<i32>);
+    let row: Option<RetentionTuple> = sqlx::query_as(
+        r#"SELECT "notificationLogRetentionInDays",
+                  "runLogRetentionInDays",
+                  "aiHistoryRetentionInDays",
+                  "monitorStatusHistoryRetentionInDays"
+           FROM "GlobalConfig"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::nil())
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some((notif, run, ai, mon_status)) = row else {
+        return ServerLogRetentionLengths::default();
+    };
+    ServerLogRetentionLengths {
+        notification_logs_days: clamp_log_retention_days(
+            notif,
+            MIN_NOTIFICATION_LOG_RETENTION_DAYS,
+        ),
+        run_logs_days: clamp_log_retention_days(run, MIN_RUN_LOG_RETENTION_DAYS),
+        ai_history_days: clamp_log_retention_days(ai, MIN_AI_HISTORY_RETENTION_DAYS),
+        monitor_status_history_days: clamp_log_retention_days(
+            mon_status,
+            MIN_MONITOR_STATUS_HISTORY_RETENTION_DAYS,
+        ),
+    }
+}
+
+/// Drains rows from `table_name` matching `where_sql` (`$1` = cutoff timestamp,
+/// `$2` = batch limit) in chunks of `HARD_DELETE_BATCH_LIMIT` until drained or
+/// `deadline` passes.
+async fn purge_table_batches(
+    pool: &sqlx::PgPool,
+    deadline: &JobDeadline,
+    table_name: &str,
+    where_sql: &str,
+    cutoff: chrono::DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    let sql = format!(
+        r#"DELETE FROM "{table_name}"
+           WHERE "_id" IN (
+               SELECT "_id"
+               FROM "{table_name}"
+               WHERE {where_sql}
+               ORDER BY "_id" ASC
+               LIMIT $2
+           )"#
+    );
+    let mut deleted = 0u64;
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let res = sqlx::query(&sql)
+            .bind(cutoff)
+            .bind(HARD_DELETE_BATCH_LIMIT)
+            .execute(pool)
+            .await
+            .map_err(failed)?;
+        let n = res.rows_affected();
+        deleted = deleted.saturating_add(n);
+        if i64::try_from(n).unwrap_or(0) < HARD_DELETE_BATCH_LIMIT {
+            break;
+        }
+    }
+    Ok(deleted)
+}
+
+/// `HardDelete:HardDeleteItemsInDatabase`: hard-deletes soft-deleted rows past
+/// `SOFT_DELETED_ROWS_RETENTION_IN_DAYS` (30 days) on high-churn log/timeline tables.
+async fn hard_delete_soft_deleted_items(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
-    min_age_days: i64,
 ) -> Result<u64, HandlerError> {
-    const TABLES: [&str; 6] = [
+    const TABLES: [&str; 7] = [
         "MonitorStatusTimeline",
         "WorkflowLog",
         "UserOnCallLogTimeline",
         "UserOnCallLog",
         "IncidentFeed",
         "AlertFeed",
+        "LlmLog",
     ];
-    let cutoff = Utc::now() - ChronoDuration::days(min_age_days);
+    let cutoff = Utc::now() - ChronoDuration::days(SOFT_DELETED_ROWS_RETENTION_IN_DAYS);
     let mut deleted = 0u64;
     for table_name in TABLES {
         if deadline.has_passed() {
             break;
         }
-        let sql = format!(
-            r#"DELETE FROM "{table_name}"
-               WHERE "_id" IN (
-                   SELECT "_id"
-                   FROM "{table_name}"
-                   WHERE "deletedAt" IS NOT NULL
-                     AND "deletedAt" <= $1
-                   ORDER BY "_id" ASC
-                   LIMIT $2
-               )"#
-        );
-        let res = sqlx::query(&sql)
-            .bind(cutoff)
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-        deleted = deleted.saturating_add(res.rows_affected());
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            table_name,
+            r#""deletedAt" IS NOT NULL AND "deletedAt" <= $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
     }
     Ok(deleted)
 }
 
-async fn verify_global_config_row(
+/// `HardDelete:HardDeleteOlderItemsInDatabase` (`#14198`, `#12202`, `#12205`, `#12211`):
+/// purges aged rows by `createdAt` (regardless of `deletedAt`) across notification logs,
+/// run logs (including `LlmLog`), AI history, and monitor status history:
+/// - Cloud (`billing_enabled == true`): fixed Cloud windows (3d notification logs,
+///   30d `LlmLog` / `WorkflowLog` / `OnCallDutyPolicyExecutionLog` / `UserOnCallLog`,
+///   90d `DataPipelineRun` / `AIRun` / `AIConversation`), plus `GlobalConfig.monitorStatusHistoryRetentionInDays`.
+/// - Self-hosted (`billing_enabled == false`): reads `GlobalConfig` (`notificationLogRetentionInDays`,
+///   `runLogRetentionInDays` for `LlmLog` and run logs, `aiHistoryRetentionInDays`,
+///   `monitorStatusHistoryRetentionInDays`); `NULL` or `0` keeps rows forever.
+async fn hard_delete_older_items_by_age(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
-    let count: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "GlobalConfig" WHERE "deletedAt" IS NULL"#)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
+
+    const NOTIFICATION_LOG_TABLES: [&str; 8] = [
+        "EmailLog",
+        "SmsLog",
+        "CallLog",
+        "PushNotificationLog",
+        "WhatsAppLog",
+        "TelegramLog",
+        "WebhookLog",
+        "WorkspaceNotificationLog",
+    ];
+
+    let now = Utc::now();
+    let configured = read_server_log_retention(&deps.pool).await;
+    let mut deleted = 0u64;
+
+    let notif_days = if deps.billing_enabled {
+        CLOUD_NOTIFICATION_LOG_RETENTION_DAYS
+    } else {
+        configured.notification_logs_days
+    };
+    if notif_days > 0 {
+        let cutoff = now - ChronoDuration::days(notif_days);
+        for table_name in NOTIFICATION_LOG_TABLES {
+            if deadline.has_passed() {
+                break;
+            }
+            let n = purge_table_batches(
+                &deps.pool,
+                deadline,
+                table_name,
+                r#""createdAt" < $1"#,
+                cutoff,
+            )
+            .await?;
+            deleted = deleted.saturating_add(n);
+        }
+    }
+
+    let (workflow_days, oncall_days, pipeline_days, llm_days) = if deps.billing_enabled {
+        (
+            CLOUD_RUN_LOG_RETENTION_DAYS,
+            CLOUD_RUN_LOG_RETENTION_DAYS,
+            CLOUD_DATA_PIPELINE_RUN_RETENTION_DAYS,
+            CLOUD_LLM_LOG_RETENTION_DAYS,
+        )
+    } else {
+        (
+            configured.run_logs_days,
+            configured.run_logs_days,
+            configured.run_logs_days,
+            configured.run_logs_days,
+        )
+    };
+
+    if workflow_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(workflow_days);
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "WorkflowLog",
+            r#""createdAt" < $1 AND "workflowStatus" NOT IN ('Scheduled', 'Running')"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
+    }
+    if oncall_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(oncall_days);
+        let n1 = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "OnCallDutyPolicyExecutionLog",
+            r#""createdAt" < $1 AND "status" NOT IN ('Started', 'Scheduled', 'Executing', 'Waiting')"#,
+            cutoff,
+        )
+        .await?;
+        let n2 = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "UserOnCallLog",
+            r#""createdAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n1).saturating_add(n2);
+    }
+    if pipeline_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(pipeline_days);
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "DataPipelineRun",
+            r#""createdAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
+    }
+    if llm_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(llm_days);
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "LlmLog",
+            r#""createdAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
+    }
+
+    let ai_days = if deps.billing_enabled {
+        CLOUD_AI_HISTORY_RETENTION_DAYS
+    } else {
+        configured.ai_history_days
+    };
+    if ai_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(ai_days);
+        let n1 = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "AIRun",
+            r#""createdAt" < $1 AND "status" NOT IN ('Pending', 'Running', 'Waiting')"#,
+            cutoff,
+        )
+        .await?;
+        let n2 = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "AIConversation",
+            r#""updatedAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n1).saturating_add(n2);
+    }
+
+    // Monitor status history retention applies on EVERY installation (Cloud + self-hosted).
+    if configured.monitor_status_history_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(configured.monitor_status_history_days);
+        for table_name in ["MonitorStatusTimeline", "MonitorFeed"] {
+            if deadline.has_passed() {
+                break;
+            }
+            let n = purge_table_batches(
+                &deps.pool,
+                deadline,
+                table_name,
+                r#""createdAt" < $1"#,
+                cutoff,
+            )
+            .await?;
+            deleted = deleted.saturating_add(n);
+        }
+    }
+
+    // TelemetryDsym 400-day retention applies on EVERY installation (Cloud + self-hosted,
+    // matching Node's `TelemetryDsymService.hardDeleteItemsOlderThanInDays("createdAt", 400)`, #13881).
+    if !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(DSYM_RETENTION_DAYS);
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "TelemetryDsym",
+            r#""createdAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
+    }
+
+    Ok(deleted)
 }
 
 /// `PresentedKeys:ProtectAtRest` (`run_on_startup: true`): computes SHA-256 hashes
@@ -1095,21 +1385,6 @@ async fn update_runner_live_status(
     Ok(res.rows_affected())
 }
 
-async fn check_acme_certificates(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AcmeCertificate" WHERE "deletedAt" IS NULL"#)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
 /// Removes expired `AcmeCertificate` rows unreferenced by any custom domain table.
 async fn remove_expired_unowned_certificates(
     deps: &ExecutorDeps,
@@ -1143,92 +1418,6 @@ async fn remove_expired_unowned_certificates(
            )"#,
     )
     .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-async fn check_expiring_custom_domains(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let soon = Utc::now() + ChronoDuration::days(30);
-    let mut total = 0u64;
-    for table_name in ["StatusPageDomain", "DashboardDomain", "FormDomain"] {
-        let sql = format!(
-            r#"SELECT COUNT(*)
-               FROM "{table_name}"
-               WHERE "deletedAt" IS NULL
-                 AND "isCustomCertificate" = TRUE
-                 AND "customCertificateExpiresAt" IS NOT NULL
-                 AND "customCertificateExpiresAt" <= $1"#
-        );
-        let count: i64 = sqlx::query_scalar(&sql)
-            .bind(soon)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-        total = total.saturating_add(u64::try_from(count.max(0)).unwrap_or(0));
-    }
-    Ok(total)
-}
-
-async fn count_domain_table(
-    deps: &ExecutorDeps,
-    table_name: &str,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let sql = format!(r#"SELECT COUNT(*) FROM "{table_name}" WHERE "deletedAt" IS NULL"#);
-    let count: i64 = sqlx::query_scalar(&sql)
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-async fn count_active_table(
-    deps: &ExecutorDeps,
-    table_name: &str,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    count_domain_table(deps, table_name, deadline).await
-}
-
-/// Flushes due `UserNotificationEmailRollupBatch` batches cleanly.
-async fn flush_due_email_rollups(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "UserNotificationEmailRollupBatch"
-           SET "status" = 'Sent',
-               "claimedAt" = COALESCE("claimedAt", $1),
-               "sentAt" = $1,
-               "statusMessage" = 'Rollup batch flushed.',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "UserNotificationEmailRollupBatch"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Pending'
-                 AND "claimEpochStartsAt" <= $1
-               ORDER BY "claimEpochStartsAt" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await

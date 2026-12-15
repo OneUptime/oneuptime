@@ -3,7 +3,10 @@
 //! run is not waiting on.
 
 use chrono::{DateTime, Utc};
-use ou_runbook::engine::{EngineError, ManualStepAction};
+use ou_runbook::engine::{
+    get_runbook_step_wait, move_approvals_before_their_steps, EngineError, ManualStepAction,
+    RunbookStepWait, APPROVAL_AFTER_LAST_STEP_TITLE,
+};
 use ou_runbook::{
     Runbook, RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookStep,
     RunbookStepExecutionStatus, RunbookStepType, RunbookTriggerType, StartRunbookRequest,
@@ -29,6 +32,9 @@ fn manual_step(id: &str) -> RunbookStep {
         claim_timeout_ms: None,
         timeout_in_ms: 0,
         continue_on_error: false,
+        order: None,
+        require_approval_before_running: false,
+        require_approval: false,
     }
 }
 
@@ -210,5 +216,153 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
         act("second", None).await,
         Err(EngineError::Conflict(_))
     ));
+    Ok(())
+}
+
+fn auto_step(id: &str, order: Option<i64>) -> RunbookStep {
+    RunbookStep {
+        id: id.to_string(),
+        name: format!("Auto {id}"),
+        step_type: RunbookStepType::Bash,
+        script: String::new(),
+        payload: json!({}),
+        runner_id: None,
+        resource_ai_agent_id: None,
+        cluster_identifier: None,
+        resource_identifier: None,
+        external_mcp_server_id: None,
+        secret_variable_names: Vec::new(),
+        claim_timeout_ms: None,
+        timeout_in_ms: 0,
+        continue_on_error: false,
+        order,
+        require_approval_before_running: false,
+        require_approval: false,
+    }
+}
+
+#[test]
+fn move_approvals_before_their_steps_rewrites_legacy_post_step_flags() {
+    let mut s1 = auto_step("step-1", Some(1));
+    s1.require_approval = true;
+    let mut s2 = auto_step("step-2", Some(2));
+    s2.require_approval = true;
+    let moved = move_approvals_before_their_steps(&[s1, s2]);
+    assert_eq!(moved.len(), 3);
+    assert!(!moved[0].require_approval);
+    assert!(!moved[0].require_approval_before_running);
+    assert!(!moved[1].require_approval);
+    assert!(moved[1].require_approval_before_running);
+    assert_eq!(moved[2].id, "step-2-approval");
+    assert_eq!(moved[2].step_type, RunbookStepType::Manual);
+    assert_eq!(moved[2].name, APPROVAL_AFTER_LAST_STEP_TITLE);
+}
+
+#[tokio::test]
+async fn pre_step_approval_pauses_before_running_and_allows_skipping_later_auto_steps() -> TestResult
+{
+    let (engine, queue) = RunbookExecutionEngine::in_memory();
+    let now = Utc::now();
+    let project_id = Uuid::new_v4();
+    let approver = Uuid::new_v4();
+
+    let s1 = auto_step("s1", Some(1));
+    let mut s2 = auto_step("s2", Some(2));
+    s2.require_approval_before_running = true;
+    let s3 = auto_step("s3", Some(3));
+    let rb = runbook(project_id, vec![s3, s1, s2]);
+    engine.upsert_runbook(rb.clone());
+
+    let started = engine
+        .start_execution(start_request(&rb, project_id), now)
+        .await?;
+    // Steps are ordered by `order`: s1 -> s2 -> s3.
+    let ids: Vec<&str> = started
+        .step_executions
+        .iter()
+        .map(|s| s.step.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["s1", "s2", "s3"]);
+
+    // s1 runs (no-op empty bash), then execution pauses BEFORE s2 for ApprovalToRun.
+    let paused = engine.run_execution(started.id, now).await?;
+    assert_eq!(paused.status, RunbookExecutionStatus::WaitingForManualStep);
+    assert_eq!(
+        paused.step_executions[0].status,
+        RunbookStepExecutionStatus::Completed
+    );
+    assert_eq!(
+        paused.step_executions[1].status,
+        RunbookStepExecutionStatus::WaitingForManualStep
+    );
+    assert_eq!(
+        get_runbook_step_wait(&paused.step_executions[1]),
+        Some(RunbookStepWait::ApprovalToRun)
+    );
+
+    // Operator can skip future automated non-approval step s3 while paused, without resuming.
+    queue.drain();
+    let after_skip = engine
+        .complete_or_skip_manual_step(
+            paused.id,
+            project_id,
+            "s3",
+            ManualStepAction::Skip,
+            Some(paused.version),
+            Some(approver),
+            Some("not needed".to_string()),
+            now,
+        )
+        .await?;
+    assert_eq!(
+        after_skip.status,
+        RunbookExecutionStatus::WaitingForManualStep
+    );
+    assert_eq!(
+        after_skip.step_executions[2].status,
+        RunbookStepExecutionStatus::Skipped
+    );
+    assert_eq!(
+        after_skip.step_executions[2].completed_by_user_id,
+        Some(approver)
+    );
+    assert!(queue.snapshot().is_empty());
+
+    // Approving s2 resets s2 to Pending with approved_at / approved_by_user_id and enqueues resume.
+    let approved = engine
+        .complete_or_skip_manual_step(
+            paused.id,
+            project_id,
+            "s2",
+            ManualStepAction::Complete,
+            Some(after_skip.version),
+            Some(approver),
+            Some("approved".to_string()),
+            now,
+        )
+        .await?;
+    assert_eq!(approved.status, RunbookExecutionStatus::Scheduled);
+    assert_eq!(
+        approved.step_executions[1].status,
+        RunbookStepExecutionStatus::Pending
+    );
+    assert_eq!(approved.step_executions[1].approved_at, Some(now));
+    assert_eq!(
+        approved.step_executions[1].approved_by_user_id,
+        Some(approver)
+    );
+    assert_eq!(queue.snapshot().len(), 1);
+
+    // Resumed execution runs s2, walks past skipped s3, and completes!
+    let done = engine.run_execution(paused.id, now).await?;
+    assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    assert_eq!(
+        done.step_executions[1].status,
+        RunbookStepExecutionStatus::Completed
+    );
+    assert_eq!(
+        done.step_executions[2].status,
+        RunbookStepExecutionStatus::Skipped
+    );
     Ok(())
 }

@@ -16,8 +16,7 @@ use crate::execution::{ScheduledJobOutcome, ScheduledJobRunRecord, ScheduledJobR
 use chrono::{DateTime, SecondsFormat, Utc};
 use fred::clients::Client;
 use fred::interfaces::LuaInterface;
-use regex_automata::meta::Regex;
-use std::sync::LazyLock;
+use ou_log_redaction::{describe_run_error as shared_describe_run_error, redact_error_summary};
 
 /// The prefix of a job's record (`RECORD_KEY_PREFIX`).
 pub const RECORD_KEY_PREFIX: &str = "scheduled-job-run:";
@@ -30,12 +29,6 @@ pub const RECORD_TTL_SECS: u64 = 35 * 24 * 60 * 60;
 
 /// How long [`RECORDS_SINCE_KEY`] is kept after the last run: 90 days.
 pub const RECORDS_SINCE_TTL_SECS: u64 = 90 * 24 * 60 * 60;
-
-/// The most of an error's first line a record keeps (`ERROR_MAX_LENGTH`).
-const ERROR_MAX_LENGTH: usize = 300;
-
-/// What stands for a secret taken out of a text (`REDACTED`).
-const REDACTED: &str = "[REDACTED]";
 
 /// Node's `MULTI` for a job's record, on its one key: `ARGV` is the start
 /// (as `attemptedAt` and `startedAt`), the outcome, the end, the duration in
@@ -157,169 +150,21 @@ fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// What a record keeps of a run's error (`describeRunError`): its first line
-/// that is not blank, without the secrets Node's log redaction takes out,
-/// cut at 300 characters.
+/// What a record keeps of a run's error (`describeRunError`): delegates to
+/// `ou_log_redaction::describe_run_error` so every Node log-redaction rule
+/// (including multi-line PEM private key blocks, escaped JSON, `"code"`
+/// members, and quoted internal keys) runs *before* taking the first
+/// non-blank line and truncating to 300 characters (`#14096`).
 pub fn describe_run_error(error: Option<&str>) -> String {
-    let first_line = error
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("An error with no message");
-    let redacted = redact_log_string(first_line);
-    if redacted.chars().count() > ERROR_MAX_LENGTH {
-        let kept: String = redacted.chars().take(ERROR_MAX_LENGTH).collect();
-        format!("{kept}...")
-    } else {
-        redacted
-    }
+    shared_describe_run_error(error)
 }
 
-/// The text of each of a match's groups, `""` for one that did not take part.
-type Groups<'a> = [&'a str];
-
-/// What a rule puts in place of a match.
-type Replace = fn(&Groups<'_>) -> String;
-
-struct Rule {
-    regex: Regex,
-    replace: Replace,
-}
-
-/// The words a secret's name holds (`TEXT_SECRET_WORDS`), within a name of
-/// up to 40 more characters each side (`KEY_PREFIX`, `KEY_SUFFIX`).
-const SECRET_NAME: &str = r"[A-Za-z0-9_.-]{0,40}(?:password|passwd|passphrase|secret|token|credential|credentials|authorization|cookie|api[_-]?key|private[_-]?key|access[_-]?key|assertion|attestation|signature|raw[_-]?id|client[_-]?data[_-]?json|authenticator[_-]?data|user[_-]?handle|two[_-]?factor[_-]?secret|code[_-]?verifier|cluster[_-]?key|agent[_-]?key|runner[_-]?key|probe[_-]?key|ingestion[_-]?key|license[_-]?key)[A-Za-z0-9_.-]{0,40}";
-
-/// Node's string rules (`STRING_REDACTION_RULES`) that need no look-around,
-/// in Node's order; the JWT rule without its look-behind. Not here: the rules
-/// for JSON text stringified again, `"code"` members, and PEM key blocks.
-static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    let rules: [(String, Replace); 14] = [
-        (
-            r"(?i)(?-u:\b)(Bearer|Basic|Token)\s+([A-Za-z0-9._~+/=-]{8,})".to_string(),
-            scheme_and_token,
-        ),
-        (
-            format!(r#"(?i)"({SECRET_NAME})"(\s*:\s*)"(?:[^"\\]|\\.)*""#),
-            json_member,
-        ),
-        (
-            format!(r#"(?i)"({SECRET_NAME})"(\s*:\s*)-?[0-9]+(?:\.[0-9]+)?"#),
-            json_member,
-        ),
-        (
-            format!(
-                r#"(?i)(?-u:\b)({SECRET_NAME})(\s*[=:]\s*)(?:"[^"]*"|'[^']*'|(?:Bearer|Basic|Token)\s+[^\s,;&)\]}}"']+|[^\s,;&)\]}}"']+)"#
-            ),
-            name_and_separator,
-        ),
-        (
-            r#"(?i)(?-u:\b)(code|pin|otp|totp)(=)[^\s&#"'<>]+"#.to_string(),
-            name_and_separator,
-        ),
-        (
-            r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}".to_string(),
-            whole,
-        ),
-        (r"(?i)(?-u:\b)xox[abeprs]-[A-Za-z0-9-]{8,}".to_string(), whole),
-        (r"(?i)(?-u:\b)xapp-[A-Za-z0-9-]{8,}".to_string(), whole),
-        (
-            r"(?-u:\b)(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}(?-u:\b)|(?-u:\b)github_pat_[A-Za-z0-9_]{20,}(?-u:\b)".to_string(),
-            whole,
-        ),
-        (
-            r"(?-u:\b)(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[0-9A-Z]{16}(?-u:\b)".to_string(),
-            whole,
-        ),
-        (r"(?-u:\b)AIza[0-9A-Za-z_-]{35}(?-u:\b)".to_string(), whole),
-        (
-            r"(?i)(?-u:\b)(ouca_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_)[0-9a-f]{64}(?-u:\b)".to_string(),
-            kept_prefix,
-        ),
-        (r"(/bot)[0-9]{5,}:[A-Za-z0-9_-]{20,}".to_string(), kept_prefix),
-        (
-            r"(?i)(?-u:\b)([a-z][a-z0-9+.-]{0,63}://)([^\s/:@]+):[^\s/@]+@".to_string(),
-            url_credentials,
-        ),
-    ];
-    rules
-        .into_iter()
-        .filter_map(|(pattern, replace)| {
-            Regex::new(&pattern)
-                .ok()
-                .map(|regex| Rule { regex, replace })
-        })
-        .collect()
-});
-
-/// How many string rules there are: each compiles.
-pub fn redaction_rule_count() -> usize {
-    RULES.len()
-}
-
-/// `text` without the secrets Node's `redactLogString` takes out of it, as
-/// far as [`RULES`] go.
-fn redact_log_string(text: &str) -> String {
-    RULES
-        .iter()
-        .fold(text.to_string(), |text, rule| apply(rule, &text))
-}
-
-fn apply(rule: &Rule, text: &str) -> String {
-    let mut redacted = String::with_capacity(text.len());
-    let mut copied = 0;
-    for found in rule.regex.captures_iter(text) {
-        let groups: Vec<&str> = (0..found.group_len())
-            .map(|index| {
-                found
-                    .get_group(index)
-                    .and_then(|span| text.get(span.range()))
-                    .unwrap_or_default()
-            })
-            .collect();
-        let span = found
-            .get_match()
-            .map_or(copied..copied, |found| found.range());
-        redacted.push_str(text.get(copied..span.start).unwrap_or_default());
-        redacted.push_str(&(rule.replace)(&groups));
-        copied = span.end;
-    }
-    redacted.push_str(text.get(copied..).unwrap_or_default());
-    redacted
-}
-
-fn group<'a>(groups: &Groups<'a>, index: usize) -> &'a str {
-    groups.get(index).copied().unwrap_or_default()
-}
-
-/// `Bearer <token>`, redacted where the token holds a digit or a separator,
-/// so the scheme words still read as English.
-fn scheme_and_token(groups: &Groups<'_>) -> String {
-    let token = group(groups, 2);
-    if token.contains(|c: char| c.is_ascii_digit() || "._~+/=-".contains(c)) {
-        format!("{} {REDACTED}", group(groups, 1))
-    } else {
-        group(groups, 0).to_string()
-    }
-}
-
-fn json_member(groups: &Groups<'_>) -> String {
-    format!("\"{}\"{}\"{REDACTED}\"", group(groups, 1), group(groups, 2))
-}
-
-fn name_and_separator(groups: &Groups<'_>) -> String {
-    format!("{}{}{REDACTED}", group(groups, 1), group(groups, 2))
-}
-
-fn whole(_groups: &Groups<'_>) -> String {
-    REDACTED.to_string()
-}
-
-fn kept_prefix(groups: &Groups<'_>) -> String {
-    format!("{}{REDACTED}", group(groups, 1))
-}
-
-fn url_credentials(groups: &Groups<'_>) -> String {
-    format!("{}{}:{REDACTED}@", group(groups, 1), group(groups, 2))
+/// Redacts and summarizes an error string using `ou_log_redaction::redact_error_summary`
+/// with a custom character cap and empty-input fallback (`#14096`).
+pub fn describe_run_error_with_limit(
+    error: Option<&str>,
+    max_length: usize,
+    fallback: &str,
+) -> String {
+    redact_error_summary(error, max_length, fallback)
 }

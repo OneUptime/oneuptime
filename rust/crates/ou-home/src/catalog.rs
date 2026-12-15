@@ -558,9 +558,25 @@ impl HomeCatalog {
         let mut manifest =
             rewrite_json_origin(&self.ai_discovery.mcp_manifest, &self.home_url, home_url);
         if !is_oauth_enabled {
+            let base_url = home_url.trim_end_matches('/');
             if let Some(obj) = manifest.as_object_mut() {
                 if let Some(auth) = obj.get_mut("authentication").and_then(Value::as_object_mut) {
-                    auth.remove("oauth");
+                    auth.remove("oauth2");
+                    auth.insert("type".to_string(), Value::String("apiKey".to_string()));
+                    auth.insert("methods".to_string(), json!(["apiKey"]));
+                    let api_key_instructions = auth
+                        .get("instructions")
+                        .and_then(Value::as_str)
+                        .and_then(|text| text.split_once("use an API key instead: ").map(|(_, rest)| rest.to_string()))
+                        .unwrap_or_else(|| {
+                            format!(
+                                "Create an API key in your OneUptime project settings. Public status page tools and help tools work without authentication. On OneUptime Cloud, connecting an MCP client or using an API key needs the Growth plan or higher. See {base_url}/docs/ai/mcp-server"
+                            )
+                        });
+                    auth.insert(
+                        "instructions".to_string(),
+                        Value::String(api_key_instructions),
+                    );
                 }
             }
         }
@@ -975,11 +991,19 @@ mod tests {
         // MCP manifest OAuth toggle + origin rewrite
         let mcp_with_oauth = cat.mcp_manifest("https://oneuptime.com", true);
         assert!(mcp_with_oauth.is_object());
+        assert_eq!(mcp_with_oauth["authentication"]["type"], "oauth2");
+        assert!(mcp_with_oauth["authentication"]["oauth2"].is_object());
         let mcp_no_oauth = cat.mcp_manifest("https://self.local", false);
+        assert_eq!(mcp_no_oauth["authentication"]["type"], "apiKey");
+        assert_eq!(mcp_no_oauth["authentication"]["methods"], json!(["apiKey"]));
         assert!(mcp_no_oauth
             .get("authentication")
-            .and_then(|a| a.get("oauth"))
+            .and_then(|a| a.get("oauth2"))
             .is_none());
+        assert!(mcp_no_oauth["authentication"]["instructions"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Create an API key")
+                && s.contains("https://self.local/docs/ai/mcp-server")));
 
         // Resellers inbox substitution
         let resellers = cat.resellers_content_with_inbox("channel@example.com");
