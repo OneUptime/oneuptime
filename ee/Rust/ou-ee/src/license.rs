@@ -1257,6 +1257,12 @@ fn classify_trial_or_missing(
 pub trait LicenseInputsLoader: Send + Sync + fmt::Debug {
     /// Reads fresh license inputs (returns `Err` on transient DB outage).
     async fn load_inputs(&self) -> Result<LicenseInputs, String>;
+
+    /// Optional self-hosted cloud marketplace license snapshot computed from
+    /// `GlobalConfig.enterpriseMarketplaceBilling` when `ENTERPRISE_MARKETPLACE` is set.
+    fn marketplace_snapshot(&self, _now: DateTime<Utc>) -> Option<LicenseSnapshot> {
+        None
+    }
 }
 
 /// Static/in-memory `LicenseInputsLoader` useful for standalone deployments and tests.
@@ -1335,6 +1341,16 @@ impl LicenseProvider {
         self.invalidate();
     }
 
+    /// Returns the trusted Ed25519 public key ring used by this provider.
+    pub fn key_ring(&self) -> &TrustedLicenseKeyRing {
+        &self.key_ring
+    }
+
+    /// Returns the last computed snapshot without blocking or hitting the loader.
+    pub fn cached_snapshot(&self) -> Option<LicenseSnapshot> {
+        self.cache.read().snapshot.clone()
+    }
+
     /// Invalidates cached inputs and snapshot, bumping the monotonic invalidation sequence.
     pub fn invalidate(&self) {
         let mut guard = self.cache.write();
@@ -1408,7 +1424,12 @@ impl LicenseProvider {
             },
         };
 
-        let effective = match self.marketplace_override.read().clone() {
+        let marketplace = self
+            .marketplace_override
+            .read()
+            .clone()
+            .or_else(|| self.loader.marketplace_snapshot(now));
+        let effective = match marketplace {
             Some(mkt) => pick_better_license(token_snap, mkt),
             None => token_snap,
         };
@@ -1569,6 +1590,77 @@ pub fn evaluate_seat_limit(
         user_limit: Some(limit),
         has_seat_for_new_user: seats_in_use < limit,
         other_instance_seats,
+    }
+}
+
+/// Formats an integer with US-style comma grouping (matches JavaScript `toLocaleString()`).
+pub fn format_u64_commas(value: u64) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Formats Node's exact `EnterpriseLicenseSeatsUtil.getSeatLimitReachedMessage`.
+pub fn format_seat_limit_reached_message(seats_in_use: u64, user_limit: u64) -> String {
+    format!(
+        "This OneUptime installation has reached the {}-user limit of its enterprise license ({} in use). New users cannot be invited, signed up or provisioned until a seat is freed up or the license is expanded. Contact sales@oneuptime.com to add seats, then use \"Refresh license\" on Settings > License in the Admin Dashboard to apply the new limit.",
+        format_u64_commas(user_limit),
+        format_u64_commas(seats_in_use),
+    )
+}
+
+/// Ranks `candidate` against `current` for the never-downgrade rule (`LicenseRanking.mayReplace`).
+/// Returns `true` when `candidate` is at least as good as `current`, or when `same_token` is true.
+pub fn license_may_replace(
+    current: &LicenseSnapshot,
+    candidate: &LicenseSnapshot,
+    same_token: bool,
+) -> bool {
+    if same_token {
+        return true;
+    }
+    if candidate.status == LicenseStatus::Invalid {
+        return false;
+    }
+    let rank_status = |s: LicenseStatus| -> u8 {
+        match s {
+            LicenseStatus::Valid => 4,
+            LicenseStatus::Grace | LicenseStatus::Trial => 3,
+            LicenseStatus::Expired => 2,
+            LicenseStatus::Missing => 1,
+            LicenseStatus::Invalid => 0,
+        }
+    };
+    let rank_ver = |v: LicenseVerification| -> u8 {
+        match v {
+            LicenseVerification::Verified => 2,
+            LicenseVerification::UnverifiedLegacy => 1,
+            LicenseVerification::None => 0,
+        }
+    };
+    match rank_status(candidate.status).cmp(&rank_status(current.status)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            match rank_ver(candidate.verification).cmp(&rank_ver(current.verification)) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Less => false,
+                std::cmp::Ordering::Equal => {
+                    match (effective_end(candidate), effective_end(current)) {
+                        (Some(cand_end), Some(curr_end)) => cand_end >= curr_end,
+                        (Some(_), None) | (None, None) => true,
+                        (None, Some(_)) => false,
+                    }
+                }
+            }
+        }
     }
 }
 

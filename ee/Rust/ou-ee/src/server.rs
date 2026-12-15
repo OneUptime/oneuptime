@@ -33,6 +33,7 @@ use ou_app::datastores::Datastores;
 use ou_app::enterprise::{
     EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount, EnterpriseRouter,
 };
+use ou_app::licensing::EnterpriseLicensing;
 use ou_auth::session_length::SessionLengthSource;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_billing::BillingProvider;
@@ -59,7 +60,7 @@ use crate::pg_governance::{
 };
 use crate::pg_license::{
     build_pg_license_client_router, build_pg_license_server_router, parse_ed25519_signing_key_pem,
-    PgLicenseApiState, PgLicenseStore,
+    PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore,
 };
 use crate::pg_marketplace::{
     build_pg_cloud_marketplace_api_router, build_pg_cloud_marketplace_identity_router,
@@ -338,6 +339,8 @@ pub struct OneUptimeEnterprise {
     session_lengths: OnceLock<Arc<SessionLengthProvider>>,
     /// Shared PostgreSQL license store & provider (configured when `init`/routes run).
     license: OnceLock<(Arc<PgLicenseStore>, Arc<LicenseProvider>)>,
+    /// Shared `EnterpriseLicensing` / `SeatLimitChecker` adapter.
+    licensing_adapter: OnceLock<Arc<PgEnterpriseLicensing>>,
     /// Shared PostgreSQL/ClickHouse governance store.
     governance_store: OnceLock<Arc<PgGovernanceStore>>,
     /// Shared ClickHouse + PG audit log recorder.
@@ -682,6 +685,17 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let lengths: Arc<dyn SessionLengthSource> =
             self.session_length_provider_for(context.datastores).clone();
         Some(lengths)
+    }
+
+    fn licensing(&self, context: &EnterpriseContext<'_>) -> Option<Arc<dyn EnterpriseLicensing>> {
+        let (store, provider) = self.license_parts_for(context.datastores, Some(context.env));
+        let adapter = self.licensing_adapter.get_or_init(|| {
+            Arc::new(PgEnterpriseLicensing::new(
+                Arc::clone(store),
+                Arc::clone(provider),
+            ))
+        });
+        Some(Arc::clone(adapter) as Arc<dyn EnterpriseLicensing>)
     }
 
     fn register_worker_jobs(

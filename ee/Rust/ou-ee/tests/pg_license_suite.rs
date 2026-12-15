@@ -17,15 +17,19 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
+use ou_app::licensing::{CloudMarketplace, EnterpriseLicensing};
+use ou_auth::server_sending::SeatLimitChecker;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_ee::license::{
     build_pg_license_client_router, build_pg_license_server_router, compute_ed25519_jwk_thumbprint,
-    issue_license_token, parse_ed25519_signing_key_pem, run_report_user_count, LicenseInputsLoader,
-    LicenseProvider, LicenseServerRateLimiter, LicenseSyncUpdate, LicenseTokenClaims,
-    PgLicenseApiState, PgLicenseStore, TrustedLicenseKeyRing, UpsertLicenseInstance,
-    ACTIVITY_OFFLINE_TOKEN_ISSUED, LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
-    MAX_INSTANCES_PER_LICENSE, MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
+    format_seat_limit_reached_message, format_u64_commas, issue_license_token, license_may_replace,
+    parse_ed25519_signing_key_pem, run_report_user_count, to_app_license_snapshot,
+    LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus,
+    LicenseSyncUpdate, LicenseTokenClaims, LicenseTokenSource, LicenseVerification,
+    PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore, TrustedLicenseKeyRing,
+    UpsertLicenseInstance, ACTIVITY_OFFLINE_TOKEN_ISSUED, LICENSE_TOKEN_AUDIENCE,
+    LICENSE_TOKEN_ISSUER, MAX_INSTANCES_PER_LICENSE, MAX_SELF_SERVED_OFFLINE_INSTALLATIONS,
 };
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -449,7 +453,93 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         .0,
         StatusCode::BAD_REQUEST
     );
-    // Set key -> 200.
+    // Spin up a local mock license server for online activation & refresh.
+    let exp_online = now + ChronoDuration::days(90);
+    let (_, online_tok) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-online".to_string(),
+            license_key: "my-key".to_string(),
+            company_name: "OnlineCo".to_string(),
+            user_limit: Some(10),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: exp_online.timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: None,
+            environment: None,
+            can_be_white_labelled: Some(true),
+        },
+    )?;
+    let online_tok_clone = online_tok.clone();
+    let online_mock = Router::new().route(
+        "/api/enterprise-license/validate",
+        post(move |Json(req_body): Json<Value>| {
+            let tok = online_tok_clone.clone();
+            async move {
+                match req_body["licenseKey"].as_str().unwrap_or("") {
+                    "bad-key" => (StatusCode::BAD_REQUEST, Json(json!({ "error": "License key not found" }))),
+                    "bad-exp" => (StatusCode::OK, Json(json!({ "companyName": "X", "expiresAt": "not-a-date", "token": tok }))),
+                    "bad-tok" => (StatusCode::OK, Json(json!({ "companyName": "X", "expiresAt": exp_online.to_rfc3339(), "token": "not.a.jwt" }))),
+                    "downgrade-key" => (StatusCode::OK, Json(json!({ "companyName": "X", "expiresAt": (Utc::now() - ChronoDuration::days(60)).to_rfc3339() }))),
+                    _ => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "licenseKey": "my-key",
+                            "companyName": "OnlineCo",
+                            "expiresAt": exp_online.to_rfc3339(),
+                            "token": tok,
+                            "userLimit": 10,
+                            "isEvaluationLicense": false,
+                            "currentUserCount": 2,
+                            "userCountUpdatedAt": Utc::now().to_rfc3339(),
+                            "instances": []
+                        })),
+                    ),
+                }
+            }
+        }),
+    );
+    let val_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let val_addr = val_listener.local_addr()?;
+    let val_srv = tokio::spawn(async move {
+        let _ = axum::serve(val_listener, online_mock).await;
+    });
+    let val_server_url = format!("http://{val_addr}");
+    client_store.configure_from_env(&EnvSource::from_pairs([
+        ("ENTERPRISE_LICENSE_SERVER_URL", val_server_url.as_str()),
+        ("ENCRYPTION_SECRET", "license-enc-secret-test"),
+        ("HOST", "selfhosted.example"),
+        ("APP_VERSION", "18.7.0"),
+    ]));
+
+    // Refresh before any key or token -> 400.
+    let (st, _) = send(
+        &client_app,
+        "POST",
+        "/global-config/license/refresh",
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Online server errors / bad expiry / invalid returned token -> 400.
+    for bad_key in ["bad-key", "bad-exp", "bad-tok"] {
+        let (st, _) = send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseKey": bad_key })),
+        )
+        .await?;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "expected 400 for {bad_key}");
+    }
+
+    // Online activation -> 200 with build_license_response shape + encrypted GlobalConfig storage.
     let (st, body) = send(
         &client_app,
         "POST",
@@ -459,14 +549,52 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert!(body["license"]["status"].is_string());
-    // Set token -> 200.
-    let (_, tok) = issue_license_token(
+    assert_eq!(body["status"], "valid");
+    assert_eq!(body["licenseValid"], true);
+    assert_eq!(body["companyName"], "OnlineCo");
+    // Verify GlobalConfig stored encrypted ciphertext, not plaintext!
+    let raw_key: Option<String> = sqlx::query_scalar(
+        r#"SELECT "enterpriseLicenseKey" FROM "GlobalConfig" WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_ne!(raw_key.as_deref(), Some("my-key"));
+    assert!(raw_key.as_deref().unwrap_or("").starts_with("U2FsdGVkX1"));
+
+    // Downgrade activation refused -> 400.
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseKey": "downgrade-key" })),
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Online refresh -> 200 with build_license_response.
+    let (st, body) = send(
+        &client_app,
+        "POST",
+        "/global-config/license/refresh",
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["status"], "valid");
+
+    // Offline activation refusals: unbound token, mismatched instanceId, untrusted key, malformed, expired.
+    let local_inst = client_store.ensure_instance_id().await?.to_string();
+    let (_, unbound_tok) = issue_license_token(
         &kp,
         LicenseTokenClaims {
             iss: LICENSE_TOKEN_ISSUER.to_string(),
             aud: LICENSE_TOKEN_AUDIENCE.to_string(),
-            sub: "lic-client".to_string(),
+            sub: "lic-unbound".to_string(),
             license_key: "my-key".to_string(),
             company_name: "ClientCo".to_string(),
             user_limit: Some(10),
@@ -479,17 +607,182 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
             can_be_white_labelled: Some(true),
         },
     )?;
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseToken": unbound_tok })),
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, wrong_inst_tok) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-wrong".to_string(),
+            license_key: "my-key".to_string(),
+            company_name: "ClientCo".to_string(),
+            user_limit: Some(10),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(60)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: Some(Uuid::new_v4().to_string()),
+            environment: None,
+            can_be_white_labelled: None,
+        },
+    )?;
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseToken": wrong_inst_tok })),
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (other_kp, _, _) = make_keypair_and_ring()?;
+    let (_, untrusted_tok) = issue_license_token(
+        &other_kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-untrusted".to_string(),
+            license_key: "my-key".to_string(),
+            company_name: "ClientCo".to_string(),
+            user_limit: Some(10),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(60)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: Some(local_inst.clone()),
+            environment: None,
+            can_be_white_labelled: None,
+        },
+    )?;
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseToken": untrusted_tok })),
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseToken": "not-a-valid-token" })),
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, expired_tok) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-exp".to_string(),
+            license_key: "my-key".to_string(),
+            company_name: "ClientCo".to_string(),
+            user_limit: Some(10),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now - ChronoDuration::days(45)).timestamp(),
+            iat: Some((now - ChronoDuration::days(90)).timestamp()),
+            instance_id: Some(local_inst.clone()),
+            environment: None,
+            can_be_white_labelled: None,
+        },
+    )?;
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseToken": expired_tok })),
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Valid instance-bound offline token -> 200 with build_license_response.
+    let (_, bound_tok) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-client".to_string(),
+            license_key: "my-key".to_string(),
+            company_name: "ClientCo".to_string(),
+            user_limit: Some(10),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(60)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: Some(local_inst.clone()),
+            environment: None,
+            can_be_white_labelled: Some(true),
+        },
+    )?;
     let (st, body) = send(
         &client_app,
         "POST",
         "/global-config/license",
         &[admin],
-        Some(json!({ "licenseToken": tok })),
+        Some(json!({ "licenseToken": format!("  {bound_tok}\n") })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(body["license"]["status"], "valid");
-    // Refresh -> 200.
+    assert_eq!(body["status"], "valid");
+    assert_eq!(body["companyName"], "ClientCo");
+
+    // Refresh after offline activation -> 400 (no license key).
+    let (st, body) = send(
+        &client_app,
+        "POST",
+        "/global-config/license/refresh",
+        &[admin],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap_or("").contains("offline"));
+
+    // Declarative env token refuses writes and refreshes -> 400.
+    client_store.configure_from_env(&EnvSource::from_pairs([
+        ("ENTERPRISE_LICENSE_TOKEN", bound_tok.as_str()),
+        ("ENCRYPTION_SECRET", "license-enc-secret-test"),
+    ]));
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license",
+            &[admin],
+            Some(json!({ "licenseKey": "x" }))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         send(
             &client_app,
@@ -500,8 +793,17 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::BAD_REQUEST
     );
+    // Restore online config with key rotation test (previous secret decrypts old ciphertext!).
+    client_store.configure_from_env(&EnvSource::from_pairs([
+        ("ENTERPRISE_LICENSE_SERVER_URL", val_server_url.as_str()),
+        ("ENCRYPTION_SECRET", "rotated-new-secret"),
+        ("ENCRYPTION_SECRET_PREVIOUS", "license-enc-secret-test"),
+    ]));
+    let (_, _, decrypted_old_tok) = client_store.read_client_license().await?;
+    assert_eq!(decrypted_old_tok.as_deref(), Some(bound_tok.as_str()));
+    val_srv.abort();
     // Billing mode disables client routes (404).
     let billing_client_app = build_pg_license_client_router(
         Arc::new(PgLicenseApiState {
@@ -1499,5 +1801,256 @@ async fn pg_license_http_routers_and_report_user_count_job() -> TestResult {
         StatusCode::TOO_MANY_REQUESTS
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (kp, _, ring) = make_keypair_and_ring()?;
+    let now = Utc::now();
+
+    // Formatting and never-downgrade ranking helpers.
+    assert_eq!(format_u64_commas(1234567), "1,234,567");
+    assert!(format_seat_limit_reached_message(1000, 1000).contains("1,000-user"));
+    let mk_snap = |status, ver, exp: Option<chrono::DateTime<Utc>>| LicenseSnapshot {
+        status,
+        verification: ver,
+        source: LicenseTokenSource::Database,
+        reason: None,
+        company_name: None,
+        user_limit: None,
+        is_evaluation: false,
+        features: std::collections::BTreeSet::new(),
+        expires_at: exp,
+        grace_ends_at: None,
+        can_be_white_labelled: false,
+        valid_until_ms: 0,
+    };
+    let valid_ver = mk_snap(
+        LicenseStatus::Valid,
+        LicenseVerification::Verified,
+        Some(now + ChronoDuration::days(30)),
+    );
+    let valid_unver = mk_snap(
+        LicenseStatus::Valid,
+        LicenseVerification::UnverifiedLegacy,
+        Some(now + ChronoDuration::days(30)),
+    );
+    let valid_none = mk_snap(LicenseStatus::Valid, LicenseVerification::None, None);
+    let valid_later = mk_snap(
+        LicenseStatus::Valid,
+        LicenseVerification::Verified,
+        Some(now + ChronoDuration::days(60)),
+    );
+    let expired = mk_snap(
+        LicenseStatus::Expired,
+        LicenseVerification::Verified,
+        Some(now - ChronoDuration::days(40)),
+    );
+    let missing = mk_snap(LicenseStatus::Missing, LicenseVerification::None, None);
+    let invalid = mk_snap(LicenseStatus::Invalid, LicenseVerification::None, None);
+    assert!(license_may_replace(&valid_ver, &valid_ver, true));
+    assert!(!license_may_replace(&valid_ver, &invalid, false));
+    assert!(license_may_replace(&expired, &valid_ver, false));
+    assert!(!license_may_replace(&valid_ver, &expired, false));
+    assert!(license_may_replace(&valid_unver, &valid_ver, false));
+    assert!(!license_may_replace(&valid_ver, &valid_unver, false));
+    assert!(license_may_replace(&valid_ver, &valid_later, false));
+    assert!(!license_may_replace(&valid_later, &valid_ver, false));
+    assert!(license_may_replace(
+        &valid_none,
+        &mk_snap(LicenseStatus::Valid, LicenseVerification::None, Some(now)),
+        false
+    ));
+    assert!(!license_may_replace(
+        &mk_snap(LicenseStatus::Valid, LicenseVerification::None, Some(now)),
+        &valid_none,
+        false
+    ));
+    assert!(license_may_replace(
+        &missing,
+        &mk_snap(LicenseStatus::Trial, LicenseVerification::None, None),
+        false
+    ));
+
+    // Exercise all snapshot conversions.
+    for (status, ver, src) in [
+        (
+            LicenseStatus::Valid,
+            LicenseVerification::Verified,
+            LicenseTokenSource::Database,
+        ),
+        (
+            LicenseStatus::Grace,
+            LicenseVerification::UnverifiedLegacy,
+            LicenseTokenSource::Env,
+        ),
+        (
+            LicenseStatus::Trial,
+            LicenseVerification::None,
+            LicenseTokenSource::File,
+        ),
+        (
+            LicenseStatus::Expired,
+            LicenseVerification::None,
+            LicenseTokenSource::None,
+        ),
+        (
+            LicenseStatus::Invalid,
+            LicenseVerification::None,
+            LicenseTokenSource::None,
+        ),
+        (
+            LicenseStatus::Missing,
+            LicenseVerification::None,
+            LicenseTokenSource::None,
+        ),
+    ] {
+        let mut s = mk_snap(status, ver, None);
+        s.source = src;
+        s.features.insert(ou_ee::license::EnterpriseFeature::Scim);
+        let converted = to_app_license_snapshot(&s, Some(CloudMarketplace::Aws));
+        assert!(converted.marketplace.is_none());
+    }
+
+    // Store with marketplace billing in GlobalConfig.
+    let store = Arc::new(PgLicenseStore::from_env(
+        pool.clone(),
+        &EnvSource::from_pairs([
+            ("ENTERPRISE_MARKETPLACE", "aws"),
+            ("ENTERPRISE_LICENSE_VALIDATION_URL", "http://127.0.0.1:9/v"),
+        ]),
+    ));
+    assert_eq!(store.validation_url(), "http://127.0.0.1:9/v");
+    let mkt_json = json!({
+        "version": 1,
+        "marketplace": "AWS",
+        "verifiedAt": now.to_rfc3339(),
+        "pendingReports": []
+    });
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "enterpriseMarketplaceBilling" = $1 WHERE "_id" = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(&mkt_json)
+    .execute(&pool)
+    .await?;
+    let provider = Arc::new(LicenseProvider::new(store.clone(), ring.clone()));
+    let licensing = PgEnterpriseLicensing::new(store.clone(), provider.clone());
+    assert!(licensing.cached_snapshot().is_none());
+    let snap = licensing.snapshot().await?;
+    assert_eq!(
+        snap.status,
+        ou_app::licensing::EnterpriseLicenseStatus::Valid
+    );
+    assert_eq!(snap.marketplace, Some(CloudMarketplace::Aws));
+    assert!(licensing.cached_snapshot().is_some());
+    // Unlimited marketplace license -> seat_usage is_enforced = false, allows new user.
+    let seats = licensing.seat_usage().await?.ok_or("expected seat usage")?;
+    assert!(!seats.is_enforced);
+    EnterpriseLicensing::assert_seat_available_for_new_user(&licensing).await?;
+    SeatLimitChecker::assert_seat_available_for_new_user(&licensing).await?;
+
+    // Check other marketplace parsers.
+    for val in ["azure", "gcp", "unknown-mkt"] {
+        store.configure_from_env(&EnvSource::from_pairs([("ENTERPRISE_MARKETPLACE", val)]));
+    }
+
+    // Install a 2-seat verified license and insert 2 users -> seat limit enforced & blocks 3rd user!
+    store.configure_from_env(&EnvSource::from_pairs([("BILLING_ENABLED", "false")]));
+    let inst_id = store.ensure_instance_id().await?;
+    let (_, tok_2seats) = issue_license_token(
+        &kp,
+        LicenseTokenClaims {
+            iss: LICENSE_TOKEN_ISSUER.to_string(),
+            aud: LICENSE_TOKEN_AUDIENCE.to_string(),
+            sub: "lic-2seats".to_string(),
+            license_key: "key-2".to_string(),
+            company_name: "TwoSeatCo".to_string(),
+            user_limit: Some(2),
+            is_evaluation: false,
+            features: vec!["*".to_string()],
+            exp: (now + ChronoDuration::days(30)).timestamp(),
+            iat: Some(now.timestamp()),
+            instance_id: Some(inst_id.to_string()),
+            environment: None,
+            can_be_white_labelled: None,
+        },
+    )?;
+    store.set_client_license_token(&tok_2seats).await?;
+    provider.invalidate();
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin", "isDisabled")
+           VALUES ($1, 1, 'u1@two.test', 'u1', true, false),
+                  ($2, 1, 'u2@two.test', 'u2', false, false)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let seats = licensing.seat_usage().await?.ok_or("expected seat usage")?;
+    assert!(seats.is_enforced);
+    assert_eq!(seats.seats_in_use, 2);
+    assert_eq!(seats.seats_remaining, Some(0));
+    assert!(!seats.has_seat_for_new_user);
+    assert!(
+        EnterpriseLicensing::assert_seat_available_for_new_user(&licensing)
+            .await
+            .is_err()
+    );
+    assert!(
+        SeatLimitChecker::assert_seat_available_for_new_user(&licensing)
+            .await
+            .is_err()
+    );
+
+    // Billing enabled -> seat_usage returns None.
+    store.configure_from_env(&EnvSource::from_pairs([("BILLING_ENABLED", "true")]));
+    assert!(licensing.seat_usage().await?.is_none());
+
+    // Closed pool -> snapshot returns Err, read_seat_inputs empty row fallback.
+    let closed_store = Arc::new(PgLicenseStore::new(closed_pool().await));
+    let closed_prov = Arc::new(LicenseProvider::new(closed_store.clone(), ring.clone()));
+    let closed_lic = PgEnterpriseLicensing::new(closed_store, closed_prov);
+    assert!(closed_lic.snapshot().await.is_err());
+    assert!(closed_lic.seat_usage().await?.is_none());
+
+    // Empty GlobalConfig row -> read_seat_inputs / read_client_license return None.
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(store.read_seat_inputs().await?, (None, None, Vec::new()));
+    assert_eq!(store.read_client_license().await?, (None, None, None));
+
+    // Also verify ENTERPRISE_LICENSE_SERVER_URL fallback in run_report_user_count.
+    let report_mock = Router::new().route(
+        "/api/enterprise-license/report-user-count",
+        post(|| async { Json(json!({ "currentUserCount": 2 })) }),
+    );
+    let r_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let r_addr = r_listener.local_addr()?;
+    let r_srv = tokio::spawn(async move {
+        let _ = axum::serve(r_listener, report_mock).await;
+    });
+    sqlx::query(r#"INSERT INTO "GlobalConfig" (_id, version) VALUES ('00000000-0000-0000-0000-000000000000', 1)"#)
+        .execute(&pool)
+        .await?;
+    store.configure_from_env(&EnvSource::from_pairs([("BILLING_ENABLED", "false")]));
+    store.set_client_license_key("key-report").await?;
+    let out = run_report_user_count(
+        &store,
+        &provider,
+        &EnvSource::from_pairs([(
+            "ENTERPRISE_LICENSE_SERVER_URL",
+            format!("http://{r_addr}").as_str(),
+        )]),
+        now,
+    )
+    .await?;
+    assert!(out.reported);
+    assert_eq!(out.aggregated_user_count, Some(2));
+    r_srv.abort();
     Ok(())
 }

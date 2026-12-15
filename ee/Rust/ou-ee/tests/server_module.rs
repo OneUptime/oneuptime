@@ -102,6 +102,14 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
         .session_lengths(&parts.context())
         .ok_or("no session lengths the second time")?;
     assert!(Arc::ptr_eq(&lengths, &again));
+    // One EnterpriseLicensing adapter shared by GET /api/global-config/license and seat checks.
+    let licensing = module
+        .licensing(&parts.context())
+        .ok_or("no enterprise licensing")?;
+    let licensing_again = module
+        .licensing(&parts.context())
+        .ok_or("no enterprise licensing the second time")?;
+    assert!(Arc::ptr_eq(&licensing, &licensing_again));
     // Nothing could be read: a session check that cannot know them refuses.
     assert!(lengths.user_session_lengths().await.is_err());
     // Closed PG: help_and_support returns Err, product_branding returns None.
