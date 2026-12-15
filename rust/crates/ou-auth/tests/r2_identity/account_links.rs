@@ -75,14 +75,15 @@ async fn a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day() -> T
     );
 
     let new_password =
-        json!({ "data": { "resetPasswordToken": token, "password": "New-Password-2" } });
+        json!({ "data": { "resetPasswordToken": token, "password": "New-Password-2026!" } });
     let (status, _, body) = app.post(reset, new_password.clone()).await?;
     assert_eq!((status, body), (StatusCode::OK, json!({})));
     let account = app.account("ada@example.com").await?;
     assert_eq!(account.reset_password_token, None);
     assert_eq!(account.reset_password_expires_at, None);
     assert!(account.is_email_verified);
-    let sign_in = json!({ "data": { "email": "ada@example.com", "password": "New-Password-2" } });
+    let sign_in =
+        json!({ "data": { "email": "ada@example.com", "password": "New-Password-2026!" } });
     assert_eq!(
         app.post("/api/identity/login", sign_in).await?.0,
         StatusCode::OK
@@ -402,10 +403,101 @@ async fn while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in() ->
     Ok(())
 }
 
+/// `#13891`: `/reset-password` enforces `NewPasswordRule` (15-100 chars, not
+/// predictable) after checking token validity & expiry, without spending the
+/// token on a rejected password, and clears any pending magic link on success.
+async fn reset_password_enforces_password_rule_and_clears_pending_magic_link() -> TestResult {
+    let app = App::new()?;
+    app.store
+        .upsert_user(user("ada@example.com", "Old-Strong-Password-1!")?)
+        .await?;
+
+    // Request both a reset link and a magic link.
+    let (st, _, _) = app
+        .post(
+            "/api/identity/forgot-password",
+            json!({ "data": { "email": "ada@example.com" } }),
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let reset_token = token_of(
+        app.outbox().await?.last().ok_or("no reset email")?,
+        "reset-password",
+    )?;
+
+    let (st, _, _) = app
+        .post(
+            "/api/identity/send-magic-link",
+            json!({ "data": { "email": "ada@example.com" } }),
+        )
+        .await?;
+    assert_eq!(st, StatusCode::OK);
+    let magic_token = token_of(
+        app.outbox().await?.last().ok_or("no magic link email")?,
+        "magic-link-login",
+    )?;
+
+    // Weak / predictable passwords are refused without spending the reset token.
+    let (st, _, body) = app
+        .post(
+            "/api/identity/reset-password",
+            json!({ "data": { "resetPasswordToken": reset_token, "password": "too-short" } }),
+        )
+        .await?;
+    assert_eq!(
+        (st, body),
+        (
+            StatusCode::BAD_REQUEST,
+            message("Password must be at least 15 characters.")
+        )
+    );
+    let (st, _, body) = app
+        .post(
+            "/api/identity/reset-password",
+            json!({ "data": { "resetPasswordToken": reset_token, "password": "password1234567890" } }),
+        )
+        .await?;
+    assert_eq!(
+        (st, body),
+        (
+            StatusCode::BAD_REQUEST,
+            message("Choose a less predictable password. Try a few unrelated words.")
+        )
+    );
+    assert!(app
+        .account("ada@example.com")
+        .await?
+        .reset_password_token
+        .is_some());
+
+    // Strong password succeeds and clears the pre-existing magic link token.
+    let (st, _, body) = app
+        .post(
+            "/api/identity/reset-password",
+            json!({ "data": { "resetPasswordToken": reset_token, "password": "Brand-New-Strong-Pass-99!" } }),
+        )
+        .await?;
+    assert_eq!((st, body), (StatusCode::OK, json!({})));
+    let account = app.account("ada@example.com").await?;
+    assert!(account.reset_password_token.is_none());
+    assert!(account.magic_link_token.is_none());
+
+    // The pre-reset magic link can no longer sign in.
+    let (st, _, _) = app
+        .post(
+            "/api/identity/login-with-magic-link",
+            json!({ "data": { "token": magic_token } }),
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_reset_link_is_mailed_kept_as_its_hash_and_works_once_for_a_day,
     an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing,
     a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once,
     a_sign_in_link_is_spent_only_once_its_second_step_passes,
     while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in,
+    reset_password_enforces_password_rule_and_clears_pending_magic_link,
 );

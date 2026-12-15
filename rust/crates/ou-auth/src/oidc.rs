@@ -91,8 +91,12 @@ pub const MOBILE_SSO_SEALING_KEY_LABEL: &str = "oneuptime-mobile-sso-sealing-key
 pub const MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE: &str =
     "This sign-in link has expired or was already used. Return to the app and sign in again.";
 
-/// Mobile SSO hand-off error code.
+/// Mobile SSO hand-off error code when a flow expired or was already consumed.
 pub const MOBILE_SSO_HAND_OFF_EXPIRED_ERROR: &str = "sso_mobile_hand_off_expired";
+
+/// Mobile SSO hand-off error code when a mobile sign-in start or hand-off failed
+/// (`MOBILE_SSO_HAND_OFF_FAILED_ERROR` in `MobileSso.ts`).
+pub const MOBILE_SSO_HAND_OFF_FAILED_ERROR: &str = "sso_mobile_sign_in_failed";
 
 /// Mobile SSO flow mismatch sentinel when RelayState names another browser's flow.
 pub const MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER: &str = "another-browser";
@@ -1893,6 +1897,33 @@ impl MobileSsoHandOff {
         Some(claimed_id.to_string())
     }
 
+    /// Reads optional PKCE hand-off parameters from a start route's query
+    /// (`MobileSsoHandOffService.readRequest`).
+    ///
+    /// - When none of `codeChallenge`, `codeChallengeMethod`, `state` are
+    ///   provided, returns `Ok(None)` (legacy `?mobile=true`).
+    /// - When any parameter is present, validates all three and returns
+    ///   `Ok(Some(request))` or `Err(AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE))`.
+    pub fn read_request(
+        query: &std::collections::HashMap<String, String>,
+    ) -> Result<Option<MobileSsoHandOffRequest>, AuthError> {
+        let challenge = query.get("codeChallenge").map(String::as_str).unwrap_or("");
+        let method = query
+            .get("codeChallengeMethod")
+            .map(String::as_str)
+            .unwrap_or("");
+        let state = query.get("state").map(String::as_str).unwrap_or("");
+        if challenge.is_empty() && method.is_empty() && state.is_empty() {
+            return Ok(None);
+        }
+        Self::validate_request(&MobileSsoHandOffRequest {
+            code_challenge: challenge.to_string(),
+            code_challenge_method: method.to_string(),
+            state: state.to_string(),
+        })
+        .map(Some)
+    }
+
     /// Validates incoming PKCE hand-off parameters.
     pub fn validate_request(
         req: &MobileSsoHandOffRequest,
@@ -2019,6 +2050,43 @@ impl MobileSsoHandOff {
     }
 
     /// Builds a clamped mobile SSO error deep link (`oneuptime://sso-callback?error=...`).
+    /// Builds the legacy mobile deep link carrying session tokens directly
+    /// (`buildMobileSsoSuccessUrl` in `MobileSso.ts`), used ONLY when the mobile
+    /// app started with `?mobile=true` without PKCE hand-off parameters.
+    pub fn build_legacy_success_url(sign_in: &MobileSsoSignIn) -> String {
+        let mut qs = url::form_urlencoded::Serializer::new(String::new());
+        qs.append_pair("accessToken", &sign_in.access_token);
+        qs.append_pair("refreshToken", &sign_in.refresh_token);
+        qs.append_pair("refreshTokenExpiresAt", &sign_in.refresh_token_expires_at);
+        qs.append_pair("userId", &sign_in.user_id);
+        qs.append_pair("email", &sign_in.email);
+        qs.append_pair("name", &sign_in.name);
+        qs.append_pair(
+            "isMasterAdmin",
+            if sign_in.is_master_admin {
+                "true"
+            } else {
+                "false"
+            },
+        );
+        if let Some(global) = sign_in
+            .global_sso_token
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            qs.append_pair("globalSsoToken", global);
+        }
+        if let (Some(sso), Some(project_id)) = (
+            sign_in.sso_token.as_deref().filter(|s| !s.is_empty()),
+            sign_in.project_id.as_deref().filter(|s| !s.is_empty()),
+        ) {
+            qs.append_pair("ssoToken", sso);
+            qs.append_pair("projectId", project_id);
+        }
+        format!("{MOBILE_SSO_CALLBACK_URL}?{}", qs.finish())
+    }
+
+    /// Builds `oneuptime://sso-callback?error=...&errorDescription=...` (clamped to 512 chars).
     pub fn build_error_url(error: &str, error_description: Option<&str>) -> String {
         let clamp = |s: &str| -> String { s.chars().take(512).collect() };
         let mut qs = url::form_urlencoded::Serializer::new(String::new());

@@ -22,14 +22,24 @@
 //! provider's authorization endpoint is read from its discovery document.
 
 use crate::account_links::hash_link_token;
+use crate::attribution::{SignUpAttribution, UtmAttribution};
 use crate::passkeys::StoredWebAuthnCredential;
+use crate::request_origin::{
+    build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
+    RequestDeviceInfo, SHORT_TEXT_LIMIT,
+};
 use crate::saml::{filter_project_teams, GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::server_sending::{
+    can_send_email_publicly as eval_can_send_email_publicly,
+    is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
+};
 use crate::store::{
-    DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings,
-    IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ProjectSignInRule,
-    ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal, TotpAuthenticatorRecord,
-    UserRecord, UserSessionRecord,
+    CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
+    GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
+    PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
+    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
+    SignUpInvitationDetails, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    UserSsoProject,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
 use async_trait::async_trait;
@@ -72,8 +82,8 @@ const USER_COLUMNS: &str = r#""_id", "email", "name", "timezone", "clockFormat",
     "magicLinkToken", "magicLinkExpires""#;
 
 const SESSION_COLUMNS: &str = r#""_id", "userId", "refreshTokenExpiresAt", "isRevoked",
-    "userAgent", "ipAddress", "createdAt", "lastActiveAt", "additionalInfo",
-    "identityProviderSignOut""#;
+    "userAgent", "ipAddress", "deviceName", "deviceType", "deviceOS", "deviceBrowser",
+    "createdAt", "lastActiveAt", "additionalInfo", "identityProviderSignOut""#;
 
 const WEBAUTHN_COLUMNS: &str =
     r#""_id", "userId", "name", "credentialId", "publicKey", "counter", "transports", "isPasskey""#;
@@ -236,22 +246,29 @@ impl PgIdentityStore {
         let created_at: DateTime<Utc> = row.try_get("createdAt")?;
         let info: Option<Value> = row.try_get("additionalInfo")?;
         let sign_out: Option<Value> = row.try_get("identityProviderSignOut")?;
+        let is_global_login =
+            info.as_ref().and_then(|i| i.get("isGlobalLogin")) != Some(&Value::Bool(false));
+        let reauthenticated_at = read_sign_in_again_reauthenticated_at(info.as_ref());
         Ok(UserSessionRecord {
             id: row.try_get::<Uuid, _>("_id")?.to_string(),
             user_id: row.try_get::<Uuid, _>("userId")?.to_string(),
             refresh_token,
             refresh_token_expires_at: row.try_get("refreshTokenExpiresAt")?,
             // `UserSessionService.isSsoSignIn`: only `false` is single sign-on.
-            is_global_login: info.and_then(|i| i.get("isGlobalLogin").cloned())
-                != Some(Value::Bool(false)),
+            is_global_login,
             is_revoked: row.try_get("isRevoked")?,
             user_agent: row.try_get("userAgent")?,
             ip_address: row.try_get("ipAddress")?,
+            device_name: row.try_get("deviceName")?,
+            device_type: row.try_get("deviceType")?,
+            device_os: row.try_get("deviceOS")?,
+            device_browser: row.try_get("deviceBrowser")?,
             created_at,
             last_active_at: row
                 .try_get::<Option<DateTime<Utc>>, _>("lastActiveAt")?
                 .unwrap_or(created_at),
-            reauthenticated_at: None,
+            reauthenticated_at,
+            additional_info: info,
             saml_sign_in: sign_out.and_then(|record| self.saml_sign_in_of(&record)),
         })
     }
@@ -890,6 +907,64 @@ impl PgIdentityStore {
             self.host
         ))
     }
+    /// Reads server email settings and `serverSendingHealth` from `GlobalConfig`.
+    async fn read_server_email_config(&self) -> Result<Option<ServerEmailConfig>, AuthError> {
+        let row = sqlx::query(
+            r#"SELECT "emailServerType", "smtpTransportType", "smtpAuthType",
+               "smtpHost", "smtpPort", "smtpUsername", "smtpPassword",
+               "smtpFromEmail", "smtpFromName", "smtpClientId", "smtpClientSecret",
+               "smtpTokenUrl", "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
+               "amazonSesAuthenticationType", "amazonSesAccessKeyId",
+               "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
+               "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
+               "postmarkServerToken", "postmarkFromEmail",
+               "resendApiKey", "resendFromEmail", "serverSendingHealth"
+               FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let opt = |col: &str| -> Result<Option<String>, AuthError> {
+            row.try_get::<Option<String>, _>(col).map_err(failed)
+        };
+        let dec = |col: &str| -> Result<Option<String>, AuthError> {
+            Ok(opt(col)?.map(|v| self.decrypt(v)))
+        };
+        Ok(Some(ServerEmailConfig {
+            email_server_type: opt("emailServerType")?,
+            smtp_transport_type: opt("smtpTransportType")?,
+            smtp_auth_type: opt("smtpAuthType")?,
+            smtp_host: opt("smtpHost")?,
+            smtp_port: row.try_get("smtpPort").map_err(failed)?,
+            smtp_username: opt("smtpUsername")?,
+            smtp_password: dec("smtpPassword")?,
+            smtp_from_email: opt("smtpFromEmail")?,
+            smtp_from_name: opt("smtpFromName")?,
+            smtp_client_id: opt("smtpClientId")?,
+            smtp_client_secret: dec("smtpClientSecret")?,
+            smtp_token_url: opt("smtpTokenUrl")?,
+            sendgrid_api_key: dec("sendgridApiKey")?,
+            sendgrid_from_email: opt("sendgridFromEmail")?,
+            sendgrid_from_name: opt("sendgridFromName")?,
+            amazon_ses_authentication_type: opt("amazonSesAuthenticationType")?,
+            amazon_ses_access_key_id: opt("amazonSesAccessKeyId")?,
+            amazon_ses_secret_access_key: dec("amazonSesSecretAccessKey")?,
+            amazon_ses_region: opt("amazonSesRegion")?,
+            amazon_ses_from_email: opt("amazonSesFromEmail")?,
+            mailgun_api_key: dec("mailgunApiKey")?,
+            mailgun_domain: opt("mailgunDomain")?,
+            mailgun_from_email: opt("mailgunFromEmail")?,
+            postmark_server_token: dec("postmarkServerToken")?,
+            postmark_from_email: opt("postmarkFromEmail")?,
+            resend_api_key: dec("resendApiKey")?,
+            resend_from_email: opt("resendFromEmail")?,
+            server_sending_health: row.try_get("serverSendingHealth").map_err(failed)?,
+        }))
+    }
 }
 
 // ============================================================================
@@ -921,6 +996,28 @@ impl IdentityStore for PgIdentityStore {
             first_account_setup_token: self.first_account_setup_token.read().clone(),
             disable_magic_link_login: read("disableMagicLinkLogin")?,
         })
+    }
+
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
+        let env = ou_config::EnvSource::new();
+        match self.read_server_email_config().await {
+            Ok(config) => Ok(eval_can_send_email_publicly(config.as_ref(), &env)),
+            Err(error) => {
+                tracing::warn!(%error, "Could not read server email sending status.");
+                Ok(false)
+            }
+        }
+    }
+
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
+        let env = ou_config::EnvSource::new();
+        match self.read_server_email_config().await {
+            Ok(config) => Ok(eval_is_email_known_not_set_up(config.as_ref(), &env)),
+            Err(error) => {
+                tracing::warn!(%error, "Could not read whether server email is set up.");
+                Ok(false)
+            }
+        }
     }
 
     async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {
@@ -1041,6 +1138,124 @@ impl IdentityStore for PgIdentityStore {
         Ok(user)
     }
 
+    async fn create_user_with_attribution(
+        &self,
+        mut user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        let Some(attr) = attribution.filter(|a| a.has_stored_values()) else {
+            return self.upsert_user(user).await;
+        };
+        user.email = user.email.trim().to_ascii_lowercase();
+        let id = id_of(&user.id)
+            .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
+        let slug = Slug::get_slug(nonempty(&user.name).unwrap_or("user"), Some(100));
+        let profile_picture = user.profile_pic_id.as_deref().and_then(id_of);
+        let click_ids = attr.click_ids.clone().map(Value::Object);
+        let first_touch = attr.first_touch.clone().map(Value::Object);
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "timezone", "profilePictureId",
+               "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
+               "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken",
+               "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "version",
+               "createdByActorType", "clockFormat",
+               "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
+               "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
+               "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution",
+               "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+               $17, 1, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31,
+               $32, $33, now(), now())"#,
+        )
+        .bind(id)
+        .bind(&user.email)
+        .bind(nonempty(&user.name))
+        .bind(&slug)
+        .bind(&user.timezone)
+        .bind(profile_picture)
+        .bind(nonempty(&user.password_hash))
+        .bind(&user.password_salt)
+        .bind(user.is_password_generated)
+        .bind(user.is_email_verified)
+        .bind(user.is_blocked)
+        .bind(user.is_master_admin)
+        .bind(user.enable_two_factor_auth)
+        .bind(&user.reset_password_token)
+        .bind(user.reset_password_expires_at)
+        .bind(&user.magic_link_token)
+        .bind(user.magic_link_expires_at)
+        .bind(SYSTEM_ACTOR)
+        .bind(&user.clock_format)
+        .bind(&attr.utm.utm_source)
+        .bind(&attr.utm.utm_medium)
+        .bind(&attr.utm.utm_campaign)
+        .bind(&attr.utm.utm_term)
+        .bind(&attr.utm.utm_content)
+        .bind(&attr.utm.utm_url)
+        .bind(&attr.utm.utm_id)
+        .bind(&attr.utm.utm_source_platform)
+        .bind(&attr.utm.utm_creative_format)
+        .bind(&attr.utm.utm_marketing_tactic)
+        .bind(&attr.utm.gad_source)
+        .bind(&attr.utm.gad_campaign_id)
+        .bind(click_ids)
+        .bind(first_touch)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(user)
+    }
+
+    async fn get_user_attribution(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpAttribution>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
+               "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
+               "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let utm = UtmAttribution {
+            utm_source: row.try_get("utmSource").map_err(failed)?,
+            utm_medium: row.try_get("utmMedium").map_err(failed)?,
+            utm_campaign: row.try_get("utmCampaign").map_err(failed)?,
+            utm_term: row.try_get("utmTerm").map_err(failed)?,
+            utm_content: row.try_get("utmContent").map_err(failed)?,
+            utm_url: row.try_get("utmUrl").map_err(failed)?,
+            utm_id: row.try_get("utmId").map_err(failed)?,
+            utm_source_platform: row.try_get("utmSourcePlatform").map_err(failed)?,
+            utm_creative_format: row.try_get("utmCreativeFormat").map_err(failed)?,
+            utm_marketing_tactic: row.try_get("utmMarketingTactic").map_err(failed)?,
+            gad_source: row.try_get("gadSource").map_err(failed)?,
+            gad_campaign_id: row.try_get("gadCampaignId").map_err(failed)?,
+        };
+        let click_ids: Option<Value> = row.try_get("clickIds").map_err(failed)?;
+        let first_touch: Option<Value> = row.try_get("firstTouchAttribution").map_err(failed)?;
+        let attr = SignUpAttribution {
+            utm,
+            click_ids: click_ids.and_then(|v| match v {
+                Value::Object(map) if !map.is_empty() => Some(map),
+                _ => None,
+            }),
+            first_touch: first_touch.and_then(|v| match v {
+                Value::Object(map) if !map.is_empty() => Some(map),
+                _ => None,
+            }),
+        };
+        Ok(attr.has_stored_values().then_some(attr))
+    }
+
     async fn upgrade_password_hash(
         &self,
         user_id: &str,
@@ -1074,16 +1289,38 @@ impl IdentityStore for PgIdentityStore {
         user_agent: Option<String>,
         ip_address: Option<String>,
     ) -> Result<UserSessionRecord, AuthError> {
-        let user = id_of(user_id)
+        self.create_session_with_options(CreateSessionInput {
+            user_id: user_id.to_string(),
+            is_global_login,
+            user_agent,
+            ip_address,
+            device: RequestDeviceInfo::default(),
+            sign_in: None,
+            origin: None,
+        })
+        .await
+    }
+
+    async fn create_session_with_options(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<UserSessionRecord, AuthError> {
+        let user = id_of(&input.user_id)
             .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
         // `UserSessionService.generateRefreshToken` (`ObjectID.generate`).
         let refresh_token = Uuid::new_v4().to_string();
         let expires_at = Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS);
+        let additional_info = build_session_additional_info(
+            input.is_global_login,
+            input.sign_in.as_ref(),
+            input.origin.as_ref(),
+        );
         let sql = format!(
             r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken",
-               "refreshTokenExpiresAt", "lastActiveAt", "userAgent", "ipAddress", "isRevoked",
+               "refreshTokenExpiresAt", "lastActiveAt", "userAgent", "ipAddress",
+               "deviceName", "deviceType", "deviceOS", "deviceBrowser", "isRevoked",
                "additionalInfo", "version", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, now(), $5, $6, false, $7, 1, $8, now(), now())
+               VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, false, $11, 1, $12, now(), now())
                RETURNING {SESSION_COLUMNS}"#
         );
         let row = sqlx::query(&sql)
@@ -1091,9 +1328,28 @@ impl IdentityStore for PgIdentityStore {
             .bind(user)
             .bind(self.hash(&refresh_token))
             .bind(expires_at)
-            .bind(user_agent)
-            .bind(ip_address.map(|ip| ip.chars().take(100).collect::<String>()))
-            .bind(json!({ "isGlobalLogin": is_global_login }))
+            .bind(input.user_agent)
+            .bind(truncate_short_text(
+                input.ip_address.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_name.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_type.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_os.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_browser.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(additional_info)
             .bind(SYSTEM_ACTOR)
             .fetch_one(&self.pool)
             .await
@@ -1151,10 +1407,15 @@ impl IdentityStore for PgIdentityStore {
         let sql = format!(
             r#"UPDATE "UserSession" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
                "lastActiveAt" = $3, "userAgent" = COALESCE($4, "userAgent"),
+               "ipAddress" = COALESCE($5, "ipAddress"),
+               "deviceName" = COALESCE($6, "deviceName"),
+               "deviceType" = COALESCE($7, "deviceType"),
+               "deviceOS" = COALESCE($8, "deviceOS"),
+               "deviceBrowser" = COALESCE($9, "deviceBrowser"),
                "additionalInfo" = COALESCE("additionalInfo", '{{}}'::jsonb)
-                   || jsonb_build_object('reportsActivityWhileInUse', $5::boolean),
+                   || jsonb_build_object('reportsActivityWhileInUse', $10::boolean),
                "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $6::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               WHERE "_id" = $11::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING {SESSION_COLUMNS}"#
         );
         let row = sqlx::query(&sql)
@@ -1162,6 +1423,26 @@ impl IdentityStore for PgIdentityStore {
             .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
             .bind(renewal.last_active_at)
             .bind(&renewal.user_agent)
+            .bind(truncate_short_text(
+                renewal.ip_address.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_name.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_type.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_os.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_browser.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
             .bind(renewal.reports_activity_while_in_use)
             .bind(session_id)
             .fetch_optional(&self.pool)
@@ -1559,6 +1840,139 @@ impl IdentityStore for PgIdentityStore {
         .await
         .map_err(failed)?;
         Ok(manages.unwrap_or(false))
+    }
+
+    async fn find_user_sso_projects(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT DISTINCT p."_id", p."name"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+               WHERE tm."userId" = $1
+                 AND tm."hasAcceptedInvitation" = true
+                 AND tm."deletedAt" IS NULL
+                 AND (
+                   EXISTS (
+                     SELECT 1 FROM "ProjectSSO" s
+                     WHERE s."projectId" = p."_id" AND s."isEnabled" = true AND s."deletedAt" IS NULL
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM "ProjectOIDC" o
+                     WHERE o."projectId" = p."_id" AND o."isEnabled" = true AND o."deletedAt" IS NULL
+                   )
+                 )
+               ORDER BY p."name" ASC
+               LIMIT $2"#,
+        )
+        .bind(user)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let project_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_name = text(&row, "name").map_err(failed)?;
+            out.push(UserSsoProject {
+                project_id: project_id.to_string(),
+                project_name,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn find_sign_up_invitation_details(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT tm."projectId",
+                      p."name" AS "projectName",
+                      tm."hasAcceptedInvitation",
+                      tm."inviteeName",
+                      inv."name" AS "inviterName",
+                      inv."email" AS "inviterEmail"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+               LEFT JOIN "User" inv ON inv."_id" = tm."createdByUserId" AND inv."deletedAt" IS NULL
+               WHERE tm."userId" = $1
+                 AND tm."deletedAt" IS NULL
+                 AND trim(COALESCE(p."name", '')) <> ''
+               ORDER BY tm."hasAcceptedInvitation" ASC, tm."createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(user)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let project_name = text(&row, "projectName")
+            .map_err(failed)?
+            .trim()
+            .to_string();
+        if project_name.is_empty() {
+            return Ok(None);
+        }
+        let is_accepted = flag(&row, "hasAcceptedInvitation").map_err(failed)?;
+        let invitee_name: Option<String> = row
+            .try_get::<Option<String>, _>("inviteeName")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let inviter_raw_name: Option<String> = row
+            .try_get::<Option<String>, _>("inviterName")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let inviter_raw_email: Option<String> = row
+            .try_get::<Option<String>, _>("inviterEmail")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(Some(SignUpInvitationDetails {
+            project_id: project_id.to_string(),
+            project_name,
+            inviter_name: inviter_raw_name.or(inviter_raw_email),
+            invitee_name,
+            is_accepted,
+        }))
+    }
+
+    async fn accept_project_invitations_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(0);
+        };
+        let done = sqlx::query(
+            r#"UPDATE "TeamMember"
+               SET "hasAcceptedInvitation" = true,
+                   "invitationAcceptedAt" = now(),
+                   "updatedAt" = now(),
+                   "version" = "version" + 1
+               WHERE "userId" = $1 AND "projectId" = $2
+                 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .bind(project)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(usize::try_from(done.rows_affected()).unwrap_or(0))
     }
 
     async fn save_email_verification_token(
@@ -2057,27 +2471,66 @@ impl IdentityStore for PgIdentityStore {
         kind: PrivateResourceKind,
         resource_id: &str,
     ) -> Result<Option<PrivateResourceConfig>, AuthError> {
+        Ok(self
+            .find_private_resource_details(kind, resource_id)
+            .await?
+            .filter(|details| !details.is_archived)
+            .map(|details| details.config))
+    }
+
+    async fn find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
         let Some(id) = id_of(resource_id) else {
             return Ok(None);
         };
         let sql = match kind {
             PrivateResourceKind::StatusPage => {
-                r#"SELECT "projectId", NOT "isPublicStatusPage" AS "requireSignIn", "requireSsoForLogin",
-                   "enableMagicLinkLogin", COALESCE(NULLIF("pageTitle", ''), "name") AS "name",
-                   NULL::uuid AS "shareKey"
-                   FROM "StatusPage" WHERE "_id" = $1 AND "isArchived" = false
-                   AND "deletedAt" IS NULL"#
+                r#"SELECT sp."projectId",
+                          NOT sp."isPublicStatusPage" AS "requireSignIn",
+                          sp."requireSsoForLogin",
+                          sp."enableMagicLinkLogin",
+                          COALESCE(NULLIF(sp."pageTitle", ''), sp."name") AS "name",
+                          sp."isArchived",
+                          (sp."enableMasterPassword" AND NULLIF(sp."masterPassword", '') IS NOT NULL) AS "hasMasterPassword",
+                          (NOT sp."isArchived" AND f."_id" IS NOT NULL) AS "isLogoServed",
+                          sp."smtpConfigId",
+                          NULL::uuid AS "shareKey"
+                   FROM "StatusPage" sp
+                   LEFT JOIN "File" f
+                     ON f."_id" = sp."logoFileId"
+                    AND f."projectId" = sp."projectId"
+                    AND f."deletedAt" IS NULL
+                   WHERE sp."_id" = $1 AND sp."deletedAt" IS NULL"#
             }
             PrivateResourceKind::Dashboard => {
-                r#"SELECT "projectId", (NOT "isPublicDashboard" OR "requireSignIn") AS "requireSignIn",
-                   "requireSsoForLogin", false AS "enableMagicLinkLogin", "name",
-                   NULL::uuid AS "shareKey"
-                   FROM "Dashboard" WHERE "_id" = $1 AND "isArchived" = false
-                   AND "deletedAt" IS NULL"#
+                r#"SELECT "projectId",
+                          (NOT "isPublicDashboard" OR "requireSignIn") AS "requireSignIn",
+                          "requireSsoForLogin",
+                          false AS "enableMagicLinkLogin",
+                          COALESCE(NULLIF("pageTitle", ''), "name") AS "name",
+                          "isArchived",
+                          ("enableMasterPassword" AND NULLIF("masterPassword", '') IS NOT NULL) AS "hasMasterPassword",
+                          false AS "isLogoServed",
+                          NULL::uuid AS "smtpConfigId",
+                          NULL::uuid AS "shareKey"
+                   FROM "Dashboard"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
             PrivateResourceKind::Form => {
-                r#"SELECT "projectId", "requireSignIn", "requireSsoForLogin",
-                   false AS "enableMagicLinkLogin", "name", "shareKey" FROM "Form"
+                r#"SELECT "projectId",
+                          "requireSignIn",
+                          "requireSsoForLogin",
+                          false AS "enableMagicLinkLogin",
+                          "name",
+                          NOT "isEnabled" AS "isArchived",
+                          false AS "hasMasterPassword",
+                          false AS "isLogoServed",
+                          NULL::uuid AS "smtpConfigId",
+                          "shareKey"
+                   FROM "Form"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
         };
@@ -2090,16 +2543,43 @@ impl IdentityStore for PgIdentityStore {
             return Ok(None);
         };
         let project: Uuid = row.try_get("projectId").map_err(failed)?;
-        let read = || -> Result<(bool, bool, bool, String, Option<Uuid>), sqlx::Error> {
+        let read = || -> Result<
+            (
+                bool,
+                bool,
+                bool,
+                String,
+                bool,
+                bool,
+                bool,
+                Option<String>,
+                Option<Uuid>,
+            ),
+            sqlx::Error,
+        > {
             Ok((
                 flag(&row, "requireSignIn")?,
                 flag(&row, "requireSsoForLogin")?,
                 flag(&row, "enableMagicLinkLogin")?,
                 text(&row, "name")?,
+                flag(&row, "isArchived")?,
+                flag(&row, "hasMasterPassword")?,
+                flag(&row, "isLogoServed")?,
+                uuid_text(&row, "smtpConfigId")?,
                 row.try_get("shareKey")?,
             ))
         };
-        let (require_sign_in, sso_only, magic_links, name, share_key) = read().map_err(failed)?;
+        let (
+            require_sign_in,
+            sso_only,
+            magic_links,
+            name,
+            is_archived,
+            has_master_password,
+            is_logo_served,
+            smtp_config_id,
+            share_key,
+        ) = read().map_err(failed)?;
         let public_url = match kind {
             PrivateResourceKind::StatusPage => {
                 self.public_address(
@@ -2130,15 +2610,28 @@ impl IdentityStore for PgIdentityStore {
                 .await?
             }
         };
-        Ok(Some(PrivateResourceConfig {
-            kind,
-            resource_id: id.to_string(),
-            project_id: project.to_string(),
-            require_sign_in,
-            allow_password_sign_in: !sso_only,
-            allow_magic_link_sign_in: magic_links,
-            public_url,
-            name,
+        let logo_url = is_logo_served.then(|| {
+            format!(
+                "{}{}/status-page-api/logo/{id}",
+                self.protocol.as_prefix(),
+                self.host
+            )
+        });
+        Ok(Some(PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: id.to_string(),
+                project_id: project.to_string(),
+                require_sign_in,
+                allow_password_sign_in: !sso_only,
+                allow_magic_link_sign_in: magic_links,
+                public_url,
+                name,
+            },
+            is_archived,
+            has_master_password,
+            logo_url,
+            smtp_config_id,
         }))
     }
 
@@ -2466,6 +2959,33 @@ impl IdentityStore for PgIdentityStore {
             .await
             .map_err(failed)?;
         Ok(())
+    }
+
+    async fn revoke_all_private_sessions(
+        &self,
+        kind: PrivateResourceKind,
+        private_user_id: &str,
+        reason: &str,
+    ) -> Result<usize, AuthError> {
+        let Some(user) = id_of(private_user_id) else {
+            return Ok(0);
+        };
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"UPDATE "{sessions}"
+               SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
+                   "updatedAt" = now(), "version" = "version" + 1
+               WHERE "{session_user}" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL"#,
+            sessions = tables.sessions,
+            session_user = tables.session_user,
+        );
+        let done = sqlx::query(&sql)
+            .bind(user)
+            .bind(reason)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(usize::try_from(done.rows_affected()).unwrap_or(0))
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {
