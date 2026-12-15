@@ -1082,6 +1082,12 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         context.signing_key.active_key(),
     );
     oauth_config.disabled = env.parse_switch("DISABLE_MCP_OAUTH", false, false, &mut warnings);
+    oauth_config.cimd_enabled = !env.parse_switch(
+        "DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS",
+        false,
+        false,
+        &mut warnings,
+    );
     let write_policy = WritePolicy {
         read_only: env.parse_switch("MCP_READ_ONLY", false, false, &mut warnings),
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),

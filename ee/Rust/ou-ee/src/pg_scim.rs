@@ -33,6 +33,7 @@ use axum::routing::{delete, get, post};
 use axum::{Extension, Router};
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate,
     OnUpdate, PgHookRegistry, PgRow, UpdateBy,
@@ -319,6 +320,15 @@ fn slug_for(prefix: &str, id: Uuid) -> String {
     format!("{prefix}-{}", id.simple())
 }
 
+/// Trims and caps an IdP display name to `max_chars` (`50` for `"User".name`, `100` for
+/// `"TeamMember"."inviteeName"`).
+fn cap_scim_name(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    let trimmed = raw?.trim();
+    let kept: String = trimmed.chars().take(max_chars).collect();
+    let kept = kept.trim();
+    (!kept.is_empty()).then(|| kept.to_string())
+}
+
 impl PgScimStore {
     /// Creates a new PostgreSQL SCIM store.
     pub fn new(pool: PgPool, is_billing_enabled: bool) -> Self {
@@ -593,11 +603,102 @@ impl PgScimStore {
         Ok(ids.into_iter().map(|u| u.to_string()).collect())
     }
 
+    /// Returns `true` when SCIM should auto-accept a new team membership for `user_id`
+    /// (`ProjectSCIMAccountPolicy.addUserToTeam`): always on self-hosted; on Cloud only when
+    /// the user already holds at least one accepted membership in `project_id`.
+    async fn should_accept_membership(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        if !self.is_billing_enabled {
+            return Ok(true);
+        }
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "TeamMember"
+                   WHERE "projectId" = $1
+                     AND "userId" = $2
+                     AND "hasAcceptedInvitation" = true
+                     AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Returns `true` when this project manages `user_id` (`ProjectSCIMAccountPolicy.isAccountManagedByProject`):
+    /// non-master-admin, accepted in `project_id`, and no membership in any other project.
+    async fn may_change_user_name(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "User" u
+                   WHERE u._id = $2
+                     AND u."deletedAt" IS NULL
+                     AND COALESCE(u."isMasterAdmin", false) = false
+               )
+               AND EXISTS(
+                   SELECT 1 FROM "TeamMember" tm
+                   WHERE tm."projectId" = $1
+                     AND tm."userId" = $2
+                     AND tm."hasAcceptedInvitation" = true
+                     AND tm."deletedAt" IS NULL
+               )
+               AND NOT EXISTS(
+                   SELECT 1 FROM "TeamMember" tm
+                   WHERE tm."projectId" <> $1
+                     AND tm."userId" = $2
+                     AND tm."deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Resolves the `TeamMember.inviteeName` to attach on creation: explicit IdP `displayName`
+    /// first, otherwise any existing `inviteeName` in `project_id` or `User.name`.
+    async fn resolve_invitee_name(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+        provided: Option<&str>,
+    ) -> Result<Option<String>, sqlx::Error> {
+        if let Some(name) = cap_scim_name(provided, 100) {
+            return Ok(Some(name));
+        }
+        let stored: Option<String> = sqlx::query_scalar(
+            r#"SELECT COALESCE(
+                   (SELECT "inviteeName" FROM "TeamMember"
+                    WHERE "projectId" = $1 AND "userId" = $2
+                      AND "inviteeName" IS NOT NULL AND "deletedAt" IS NULL
+                    LIMIT 1),
+                   (SELECT name FROM "User"
+                    WHERE _id = $2 AND "deletedAt" IS NULL
+                    LIMIT 1)
+               )"#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        Ok(cap_scim_name(stored.as_deref(), 100))
+    }
+
     async fn ensure_team_membership(
         &self,
         project_id: Uuid,
         team_id: Uuid,
         user_id: Uuid,
+        invitee_name: Option<&str>,
     ) -> Result<(), sqlx::Error> {
         let exists: Option<Uuid> = sqlx::query_scalar(
             r#"SELECT _id FROM "TeamMember"
@@ -609,19 +710,31 @@ impl PgScimStore {
         .bind(user_id)
         .fetch_optional(&self.pool)
         .await?;
-        if exists.is_none() {
-            sqlx::query(
-                r#"INSERT INTO "TeamMember"
-                   (_id, version, "teamId", "projectId", "userId",
-                    "hasAcceptedInvitation", "invitationAcceptedAt")
-                   VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(team_id)
-            .bind(project_id)
-            .bind(user_id)
-            .execute(&self.pool)
+        if exists.is_some() {
+            return Ok(());
+        }
+        let accept = self.should_accept_membership(project_id, user_id).await?;
+        let resolved_name = self
+            .resolve_invitee_name(project_id, user_id, invitee_name)
             .await?;
+        let accepted_at = accept.then(Utc::now);
+        sqlx::query(
+            r#"INSERT INTO "TeamMember"
+               (_id, version, "teamId", "projectId", "userId",
+                "hasAcceptedInvitation", "invitationAcceptedAt", "inviteeName")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(team_id)
+        .bind(project_id)
+        .bind(user_id)
+        .bind(accept)
+        .bind(accepted_at)
+        .bind(resolved_name.as_deref())
+        .execute(&self.pool)
+        .await?;
+        if accept {
+            seed_default_notification_settings_for_user(&self.pool, project_id, user_id).await?;
         }
         Ok(())
     }
@@ -631,11 +744,12 @@ impl PgScimStore {
         &self,
         project_id: Uuid,
         user_id: Uuid,
+        invitee_name: Option<&str>,
     ) -> Result<(), sqlx::Error> {
         let real = self.real_group_ids_for_user(project_id, user_id).await?;
         let unassigned_id = self.ensure_unassigned_team(project_id).await?;
         if real.is_empty() {
-            self.ensure_team_membership(project_id, unassigned_id, user_id)
+            self.ensure_team_membership(project_id, unassigned_id, user_id, invitee_name)
                 .await?;
         } else {
             sqlx::query(
@@ -849,6 +963,7 @@ impl PgScimStore {
         .await
         .map_err(db_fail)?;
 
+        let stored_user_name = cap_scim_name(Some(display_name), 50);
         let user_id = match existing_user {
             Some(id) => id,
             None => {
@@ -858,7 +973,7 @@ impl PgScimStore {
                        VALUES ($1, 1, $2, $3, $4)"#,
                 )
                 .bind(id)
-                .bind(display_name)
+                .bind(stored_user_name.as_deref())
                 .bind(&email)
                 .bind(slug_for("user", id))
                 .execute(&self.pool)
@@ -915,12 +1030,17 @@ impl PgScimStore {
         if active {
             if !conn.enable_push_groups && !conn.default_team_ids.is_empty() {
                 for &team_id in &conn.default_team_ids {
-                    self.ensure_team_membership(conn.project_id, team_id, user_id)
-                        .await
-                        .map_err(db_fail)?;
+                    self.ensure_team_membership(
+                        conn.project_id,
+                        team_id,
+                        user_id,
+                        Some(display_name),
+                    )
+                    .await
+                    .map_err(db_fail)?;
                 }
             }
-            self.reconcile_unassigned_membership(conn.project_id, user_id)
+            self.reconcile_unassigned_membership(conn.project_id, user_id, Some(display_name))
                 .await
                 .map_err(db_fail)?;
         }
@@ -963,8 +1083,9 @@ impl PgScimStore {
                 .map_err(db_fail)?;
                 user.groups.clear();
             } else if active && !conn.enable_push_groups && !conn.config.below_plan {
+                let put_name = body.get("displayName").and_then(|v| v.as_str());
                 for &team_id in &conn.default_team_ids {
-                    self.ensure_team_membership(conn.project_id, team_id, user_id)
+                    self.ensure_team_membership(conn.project_id, team_id, user_id, put_name)
                         .await
                         .map_err(db_fail)?;
                 }
@@ -977,12 +1098,37 @@ impl PgScimStore {
         if is_put {
             if let Some(name) = body.get("displayName").and_then(|v| v.as_str()) {
                 user.display_name = name.to_string();
-                sqlx::query(r#"UPDATE "User" SET name = $2, "updatedAt" = NOW() WHERE _id = $1"#)
+                if let Some(invitee_name) = cap_scim_name(Some(name), 100) {
+                    sqlx::query(
+                        r#"UPDATE "TeamMember"
+                           SET "inviteeName" = $3, "updatedAt" = NOW()
+                           WHERE "projectId" = $1
+                             AND "userId" = $2
+                             AND "hasAcceptedInvitation" = false
+                             AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(conn.project_id)
                     .bind(user_id)
-                    .bind(name)
+                    .bind(&invitee_name)
                     .execute(&self.pool)
                     .await
                     .map_err(db_fail)?;
+                }
+                if self
+                    .may_change_user_name(conn.project_id, user_id)
+                    .await
+                    .map_err(db_fail)?
+                {
+                    let capped_name = cap_scim_name(Some(name), 50);
+                    sqlx::query(
+                        r#"UPDATE "User" SET name = $2, "updatedAt" = NOW() WHERE _id = $1"#,
+                    )
+                    .bind(user_id)
+                    .bind(capped_name.as_deref())
+                    .execute(&self.pool)
+                    .await
+                    .map_err(db_fail)?;
+                }
             }
         }
         Ok(user_to_scim_json(&user))
@@ -1155,23 +1301,13 @@ impl PgScimStore {
             .filter_map(|s| hyphenated_uuid(s))
             .filter(|u| valid_users.contains(u))
         {
-            sqlx::query(
-                r#"INSERT INTO "TeamMember"
-                   (_id, version, "teamId", "projectId", "userId",
-                    "hasAcceptedInvitation", "invitationAcceptedAt")
-                   VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(team_id)
-            .bind(conn.project_id)
-            .bind(uid)
-            .execute(&self.pool)
-            .await
-            .map_err(db_fail)?;
+            self.ensure_team_membership(conn.project_id, team_id, uid, None)
+                .await
+                .map_err(db_fail)?;
             touched.insert(uid);
         }
         for uid in touched {
-            self.reconcile_unassigned_membership(conn.project_id, uid)
+            self.reconcile_unassigned_membership(conn.project_id, uid, None)
                 .await
                 .map_err(db_fail)?;
         }
@@ -1395,7 +1531,7 @@ impl PgScimStore {
         .await
         .map_err(db_fail)?;
         for uid in members.iter().filter_map(|s| hyphenated_uuid(s)) {
-            self.reconcile_unassigned_membership(conn.project_id, uid)
+            self.reconcile_unassigned_membership(conn.project_id, uid, None)
                 .await
                 .map_err(db_fail)?;
         }

@@ -1564,3 +1564,219 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_scim_cloud_distinguishes_pending_invitations_from_accepted_members() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let scim_id = Uuid::new_v4();
+    let bearer = "cloud-scim-bearer";
+
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
+           VALUES ($1, 1, 'CloudProj', 'cloud-proj', 'Enterprise')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM"
+           (_id, version, "projectId", name, "bearerToken", "autoProvisionUsers", "autoDeprovisionUsers", "enablePushGroups")
+           VALUES ($1, 1, $2, 'Okta Cloud', $3, true, true, true)"#,
+    )
+    .bind(scim_id)
+    .bind(project_id)
+    .bind(ScimConnectionConfig::hash_secret(bearer))
+    .execute(&pool)
+    .await?;
+
+    let state = Arc::new(PgScimApiState {
+        license: make_license_provider(true)?,
+        token_signing_key: TokenSigningKey::from_encryption_secret(Some("cloud-scim-key")),
+        public_url: "https://oneuptime.test".to_string(),
+        store: Arc::new(PgScimStore::new(pool.clone(), true)),
+    });
+    let id_app = build_pg_scim_identity_router(state);
+    let auth: Header = (
+        "authorization",
+        Box::leak(format!("Bearer {bearer}").into_boxed_str()),
+    );
+
+    // 1. Provisioning a new user on Cloud creates a pending invitation with truncated inviteeName.
+    let long_name = format!("  {}  ", "A".repeat(120));
+    let (st, created) = send(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{scim_id}/Users"),
+        &[auth],
+        Some(json!({
+            "userName": "cloud-invitee@scim.test",
+            "displayName": long_name,
+            "active": true
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let user_id = Uuid::parse_str(created["id"].as_str().ok_or("no cloud user id")?)?;
+
+    let pending_row: (bool, Option<chrono::DateTime<Utc>>, Option<String>) = sqlx::query_as(
+        r#"SELECT "hasAcceptedInvitation", "invitationAcceptedAt", "inviteeName"
+           FROM "TeamMember"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        !pending_row.0,
+        "Cloud SCIM must invite rather than auto-accept"
+    );
+    assert!(pending_row.1.is_none());
+    assert_eq!(pending_row.2.as_deref(), Some("A".repeat(100).as_str()));
+
+    // 2. PUT while pending updates TeamMember.inviteeName without overwriting User.name.
+    let original_user_name: Option<String> =
+        sqlx::query_scalar(r#"SELECT name FROM "User" WHERE _id = $1"#)
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        send(
+            &id_app,
+            "PUT",
+            &format!("/scim/v2/{scim_id}/Users/{user_id}"),
+            &[auth],
+            Some(json!({
+                "userName": "cloud-invitee@scim.test",
+                "displayName": "Renamed Invitee",
+                "active": true
+            }))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let updated_invitee_name: Option<String> = sqlx::query_scalar(
+        r#"SELECT "inviteeName" FROM "TeamMember"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(updated_invitee_name.as_deref(), Some("Renamed Invitee"));
+    let user_name_still_original: Option<String> =
+        sqlx::query_scalar(r#"SELECT name FROM "User" WHERE _id = $1"#)
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(user_name_still_original, original_user_name);
+
+    // 3. Adding the pending invitee to a SCIM group keeps the membership pending and carries inviteeName.
+    let (st, grp1) = send(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{scim_id}/Groups"),
+        &[auth],
+        Some(json!({
+            "displayName": "Cloud Ops",
+            "members": [{ "value": user_id.to_string() }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let grp1_id = Uuid::parse_str(grp1["id"].as_str().ok_or("no grp1 id")?)?;
+    let grp1_member: (bool, Option<String>) = sqlx::query_as(
+        r#"SELECT "hasAcceptedInvitation", "inviteeName"
+           FROM "TeamMember"
+           WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(grp1_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!grp1_member.0);
+    assert_eq!(grp1_member.1.as_deref(), Some("Renamed Invitee"));
+
+    // 4. Once the user accepts and has a verified email, subsequent SCIM group memberships auto-accept
+    //    and seed default UserNotificationSetting rows, and PUT updates User.name.
+    sqlx::query(r#"UPDATE "User" SET "isEmailVerified" = true WHERE _id = $1"#)
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "TeamMember"
+           SET "hasAcceptedInvitation" = true, "invitationAcceptedAt" = NOW()
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+
+    let (st, grp2) = send(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{scim_id}/Groups"),
+        &[auth],
+        Some(json!({
+            "displayName": "Cloud SRE",
+            "members": [{ "value": user_id.to_string() }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let grp2_id = Uuid::parse_str(grp2["id"].as_str().ok_or("no grp2 id")?)?;
+    let grp2_accepted: bool = sqlx::query_scalar(
+        r#"SELECT "hasAcceptedInvitation" FROM "TeamMember"
+           WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(grp2_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(grp2_accepted);
+
+    let notif_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationSetting"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(notif_count, 55);
+
+    assert_eq!(
+        send(
+            &id_app,
+            "PUT",
+            &format!("/scim/v2/{scim_id}/Users/{user_id}"),
+            &[auth],
+            Some(json!({
+                "userName": "cloud-invitee@scim.test",
+                "displayName": "Accepted Member",
+                "active": true
+            }))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let renamed_user: Option<String> =
+        sqlx::query_scalar(r#"SELECT name FROM "User" WHERE _id = $1"#)
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(renamed_user.as_deref(), Some("Accepted Member"));
+
+    Ok(())
+}

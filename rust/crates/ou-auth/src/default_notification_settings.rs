@@ -334,7 +334,7 @@ pub async fn seed_default_notification_settings_for_user(
             sqlx::query(
                 r#"INSERT INTO "UserNotificationRule"
                    ("_id", "version", "projectId", "userId", "userEmailId",
-                    "ruleType", "startAfterMinutes", "createdByActorType",
+                    "ruleType", "notifyAfterMinutes", "createdByActorType",
                     "createdAt", "updatedAt")
                    VALUES ($1, 1, $2, $3, $4, $5, 0, 'System', NOW(), NOW())"#,
             )
@@ -536,7 +536,7 @@ pub async fn seed_default_notification_settings_via_service(
                 data.insert("userId".to_string(), json!(user_id));
                 data.insert("userEmailId".to_string(), json!(email_id));
                 data.insert("ruleType".to_string(), json!(rule_type));
-                data.insert("startAfterMinutes".to_string(), json!(0));
+                data.insert("notifyAfterMinutes".to_string(), json!(0));
                 let _ = service.create(rule_table, data, &root, Vec::new()).await;
             }
         }
