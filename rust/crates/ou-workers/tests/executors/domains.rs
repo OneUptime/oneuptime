@@ -1492,3 +1492,265 @@ async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallba
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn probe_offline_report_consumer_emails_once_per_day_and_honors_billing_and_ping_only(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, vec![]);
+    let project_id = create_project(&pool, "ProbeOfflineProj").await?;
+    let owner_id = create_user(&pool).await?;
+
+    let team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Owners', 'owners') RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectOwner', FALSE)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+
+    let probe_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Probe"
+           (version, key, name, description, slug, "probeVersion", "projectId", "isGlobalProbe")
+           VALUES (1, 'probe-key-1', 'Custom-Edge', 'Edge probe', 'custom-edge', '1.0.0', $1, FALSE)
+           RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    // Enqueue onto raw Postgres `ou_jobs` queue "probe-offline-report" (exact `ou-ingest` shape!).
+    let pg_queue = Arc::new(ou_workers::PgQueueBackend::new(pool.clone()));
+    pg_queue.ensure_schema().await?;
+    let env = EnvSource::from_pairs([("APP_VERSION", "18.8.0"), ("WORKER_QUEUES", "all")]);
+    let runtime = WorkerRuntime::new(
+        WorkerConfig::from_env(&env),
+        pg_queue.clone(),
+        Arc::new(ou_workers::execution::InMemoryCronLeaseStore::new()),
+        Arc::clone(&deps.cache),
+        Arc::new(ou_workers::execution::InMemoryProcessRegistry::new()),
+        Arc::new(ou_workers::execution::InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            PgOwnerProbeRunner::new(pool.clone()),
+        ))),
+    );
+    ou_workers::register_queue_consumers(&runtime, &deps);
+    runtime.also_work(QueueName::MonitorIngest);
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+
+    // 1. Ping-only report -> zero emails!
+    pg_queue
+        .enqueue(&ou_jobs::EnqueueJob::new(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            json!({
+                "probeId": probe_id.to_string(),
+                "statusReport": {
+                    "isWebsiteCheckOffline": false,
+                    "isPortCheckOffline": false,
+                    "isPingCheckOffline": true
+                }
+            }),
+        ))
+        .await?;
+    let first = runtime
+        .process_next_raw_job(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            QueueName::MonitorIngest,
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+        )
+        .await?;
+    assert!(first.is_some());
+    let logs_after_ping: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(logs_after_ping, 0, "ping-only report must not send email");
+
+    // 2. Website + Port offline report -> sends 1 email to ProjectOwner.
+    let offline_payload = json!({
+        "probeId": probe_id.to_string(),
+        "statusReport": {
+            "isWebsiteCheckOffline": true,
+            "isPortCheckOffline": true,
+            "isPingCheckOffline": true,
+            "hostname": "probe-node-1"
+        }
+    });
+    pg_queue
+        .enqueue(&ou_jobs::EnqueueJob::new(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            offline_payload.clone(),
+        ))
+        .await?;
+    let second = runtime
+        .process_next_raw_job(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            QueueName::MonitorIngest,
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+        )
+        .await?;
+    assert!(second.is_some());
+    let logs_after_first: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(logs_after_first, 1, "first offline report must email owner");
+
+    // 3. Second report same day -> suppressed by claim_todays_email!
+    pg_queue
+        .enqueue(&ou_jobs::EnqueueJob::new(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            offline_payload.clone(),
+        ))
+        .await?;
+    let third = runtime
+        .process_next_raw_job(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            QueueName::MonitorIngest,
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+        )
+        .await?;
+    assert!(third.is_some());
+    let logs_after_dup: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        logs_after_dup, 1,
+        "daily dedup must suppress duplicate offline email for same probe"
+    );
+
+    // 4. Billing enabled -> no email even for a fresh global probe.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" (_id, version, "adminNotificationEmail")
+           VALUES ($1, 1, 'admin@example.com')
+           ON CONFLICT (_id) DO UPDATE SET "adminNotificationEmail" = EXCLUDED."adminNotificationEmail""#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let global_probe_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Probe"
+           (version, key, name, description, slug, "probeVersion", "isGlobalProbe")
+           VALUES (1, 'global-key-1', 'Global-1', 'Global probe', 'global-1', '1.0.0', TRUE)
+           RETURNING _id"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let billing_deps = deps.clone().with_billing_enabled(true);
+    ou_workers::consumers::probe_offline::handle_probe_offline_report(
+        &billing_deps,
+        &json!({
+            "probeId": global_probe_id.to_string(),
+            "statusReport": { "isWebsiteCheckOffline": true }
+        }),
+    )
+    .await?;
+    let logs_after_cloud: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        logs_after_cloud, 1,
+        "billing_enabled=true must skip probe offline email"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn llm_log_retention_honors_cloud_30d_and_self_hosted_run_log_retention() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (self_hosted_deps, _cache) = deps(&pool, vec![]);
+    let cloud_deps = self_hosted_deps.clone().with_billing_enabled(true);
+    let project_id = create_project(&pool, "LlmLogRetentionProj").await?;
+    let now = Utc::now();
+
+    let insert_llm_log = |age_days: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "LlmLog"
+                   (version, "projectId", status, "createdAt", "updatedAt")
+                   VALUES (1, $1, 'Success', $2, $2) RETURNING _id"#,
+            )
+            .bind(project_id)
+            .bind(now - ChronoDuration::days(age_days))
+            .fetch_one(&pool)
+            .await
+        }
+    };
+
+    let very_old = insert_llm_log(120).await?;
+    let mid_old = insert_llm_log(45).await?;
+    let fresh = insert_llm_log(5).await?;
+
+    // 1. Self-hosted with GlobalConfig.runLogRetentionInDays = NULL -> keep everything!
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" (_id, version, "runLogRetentionInDays", "notificationLogRetentionInDays", "aiHistoryRetentionInDays")
+           VALUES ($1, 1, NULL, NULL, NULL)
+           ON CONFLICT (_id) DO UPDATE SET "runLogRetentionInDays" = NULL, "notificationLogRetentionInDays" = NULL, "aiHistoryRetentionInDays" = NULL"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    run_job(
+        &self_hosted_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let count_keep: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count_keep, 3, "NULL runLogRetentionInDays keeps all LlmLog rows");
+
+    // 2. Self-hosted with runLogRetentionInDays = 30 -> clamped to min 90d! Deletes 120d row, keeps 45d & 5d.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "runLogRetentionInDays" = 30 WHERE _id = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    run_job(
+        &self_hosted_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let remaining_ids: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT _id FROM "LlmLog" ORDER BY "createdAt" ASC"#)
+            .fetch_all(&pool)
+            .await?;
+    assert!(!remaining_ids.contains(&very_old));
+    assert!(remaining_ids.contains(&mid_old), "45d row must survive 90d min clamp");
+    assert!(remaining_ids.contains(&fresh));
+
+    // 3. Cloud (billing_enabled = true) -> fixed 30d window! Deletes 45d row, keeps 5d row.
+    run_job(
+        &cloud_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let cloud_remaining: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT _id FROM "LlmLog""#)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(cloud_remaining, vec![fresh]);
+    Ok(())
+}

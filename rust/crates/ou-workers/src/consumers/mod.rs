@@ -9,6 +9,7 @@
 pub mod ai_investigation;
 pub mod audit_log_write;
 pub mod marketing_event;
+pub mod probe_offline;
 pub mod record_created_follow_up;
 pub mod session_replay;
 pub mod telemetry;
@@ -18,6 +19,7 @@ use crate::consumers::ai_investigation::{
 };
 use crate::consumers::audit_log_write::{AuditLogWriteConsumer, AUDIT_LOG_WRITE_JOB_NAME};
 use crate::consumers::marketing_event::{MarketingEventConsumer, MARKETING_EVENT_HANDLER_NAME};
+use crate::consumers::probe_offline::{ProbeOfflineReportConsumer, PROBE_OFFLINE_REPORT_QUEUE};
 use crate::consumers::record_created_follow_up::{
     FollowUpHandlerKind, RecordCreatedFollowUpConsumer, EPISODE_MEMBERS_ADDED_POST_JOB,
     RECORD_CREATED_FOLLOW_UP_JOB, RECORD_STATE_CHANGE_FOLLOW_UP_JOB,
@@ -134,4 +136,19 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
         Arc::new(SessionReplayConsumer::new(deps.clone()));
     dict.register_handler(SESSION_REPLAY_HANDLER_NAME, replay_timeout, replay_consumer);
     runtime.also_work(QueueName::SessionReplay);
+
+    // 7. Probe offline status reports (`probe-offline-report` raw queue + MonitorIngest handler, #14142)
+    let probe_offline_timeout = lock_timeout_ms(QueueName::MonitorIngest);
+    let probe_offline_consumer: Arc<dyn WorkerJobHandler> =
+        Arc::new(ProbeOfflineReportConsumer::new(deps.clone()));
+    dict.register_handler(
+        PROBE_OFFLINE_REPORT_QUEUE,
+        probe_offline_timeout,
+        probe_offline_consumer,
+    );
+    runtime.also_work_raw_queue(
+        PROBE_OFFLINE_REPORT_QUEUE,
+        QueueName::MonitorIngest,
+        PROBE_OFFLINE_REPORT_QUEUE,
+    );
 }

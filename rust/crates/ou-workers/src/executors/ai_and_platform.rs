@@ -25,6 +25,17 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
+const HARD_DELETE_BATCH_LIMIT: i64 = 1000;
+const SOFT_DELETED_ROWS_RETENTION_IN_DAYS: i64 = 30;
+const CLOUD_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 3;
+const CLOUD_RUN_LOG_RETENTION_DAYS: i64 = 30;
+const CLOUD_DATA_PIPELINE_RUN_RETENTION_DAYS: i64 = 90;
+const CLOUD_LLM_LOG_RETENTION_DAYS: i64 = 30;
+const CLOUD_AI_HISTORY_RETENTION_DAYS: i64 = 90;
+const MIN_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 7;
+const MIN_RUN_LOG_RETENTION_DAYS: i64 = 90;
+const MIN_AI_HISTORY_RETENTION_DAYS: i64 = 30;
+const MIN_MONITOR_STATUS_HISTORY_RETENTION_DAYS: i64 = 400;
 const AI_RUN_STALE_MINUTES: i64 = 12;
 const AI_RUN_QUEUE_TTL_MINUTES: i64 = 60;
 const CODE_FIX_ORPHAN_MINUTES: i64 = 30;
@@ -33,7 +44,6 @@ const RUNNER_OFFLINE_MINUTES: i64 = 5;
 const WORKFLOW_TIMEOUT_MINUTES: i64 = 10;
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
 const AUTO_REM_STRANDED_MINUTES: i64 = 30;
-const HARD_DELETE_AGE_DAYS: i64 = 30;
 const EXPIRED_CERT_GRACE_DAYS: i64 = 30;
 const TOOL_IMPORT_STALE_MINUTES: i64 = 30;
 
@@ -147,10 +157,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Maintenance / HardDelete
             "HardDelete:HardDeleteItemsInDatabase" => {
-                hard_delete_items(&self.deps, &ctx.deadline, 0).await?
+                hard_delete_soft_deleted_items(&self.deps, &ctx.deadline).await?
             }
             "HardDelete:HardDeleteOlderItemsInDatabase" => {
-                hard_delete_items(&self.deps, &ctx.deadline, HARD_DELETE_AGE_DAYS).await?
+                hard_delete_older_items_by_age(&self.deps, &ctx.deadline).await?
             }
             // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
@@ -777,45 +787,308 @@ async fn self_heartbeat(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u
     Ok(u64::from(outcome.is_some()))
 }
 
-/// Hard-deletes soft-deleted rows past `min_age_days` on high-churn log/timeline tables.
-async fn hard_delete_items(
+/// Server-configured retention lengths read from `GlobalConfig` (`#12202`, `#12205`, `#12211`, `#14198`).
+/// `0` means "keep every log" (`KEEP_EVERY_LOG`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServerLogRetentionLengths {
+    /// `GlobalConfig.notificationLogRetentionInDays` (clamped `>= 7`, or `0`).
+    pub notification_logs_days: i64,
+    /// `GlobalConfig.runLogRetentionInDays` (clamped `>= 90`, or `0`; covers `LlmLog`).
+    pub run_logs_days: i64,
+    /// `GlobalConfig.aiHistoryRetentionInDays` (clamped `>= 30`, or `0`).
+    pub ai_history_days: i64,
+    /// `GlobalConfig.monitorStatusHistoryRetentionInDays` (clamped `>= 400`, or `0`).
+    pub monitor_status_history_days: i64,
+}
+
+/// Clamps a raw `GlobalConfig` retention column value to `0` (keep forever) or
+/// `>= min_days`, matching Node's `readLogRetentionInDays`.
+pub fn clamp_log_retention_days(raw: Option<i32>, min_days: i64) -> i64 {
+    match raw {
+        Some(v) if v > 0 => i64::from(v).max(min_days),
+        _ => 0,
+    }
+}
+
+/// Reads log retention settings from the singleton `GlobalConfig` row.
+/// Fails safe to `0` (keep everything) if the row is absent or cannot be read.
+async fn read_server_log_retention(pool: &sqlx::PgPool) -> ServerLogRetentionLengths {
+    type RetentionTuple = (Option<i32>, Option<i32>, Option<i32>, Option<i32>);
+    let row: Option<RetentionTuple> = sqlx::query_as(
+        r#"SELECT "notificationLogRetentionInDays",
+                  "runLogRetentionInDays",
+                  "aiHistoryRetentionInDays",
+                  "monitorStatusHistoryRetentionInDays"
+           FROM "GlobalConfig"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::nil())
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some((notif, run, ai, mon_status)) = row else {
+        return ServerLogRetentionLengths::default();
+    };
+    ServerLogRetentionLengths {
+        notification_logs_days: clamp_log_retention_days(notif, MIN_NOTIFICATION_LOG_RETENTION_DAYS),
+        run_logs_days: clamp_log_retention_days(run, MIN_RUN_LOG_RETENTION_DAYS),
+        ai_history_days: clamp_log_retention_days(ai, MIN_AI_HISTORY_RETENTION_DAYS),
+        monitor_status_history_days: clamp_log_retention_days(
+            mon_status,
+            MIN_MONITOR_STATUS_HISTORY_RETENTION_DAYS,
+        ),
+    }
+}
+
+/// Drains rows from `table_name` matching `where_sql` (`$1` = cutoff timestamp,
+/// `$2` = batch limit) in chunks of `HARD_DELETE_BATCH_LIMIT` until drained or
+/// `deadline` passes.
+async fn purge_table_batches(
+    pool: &sqlx::PgPool,
+    deadline: &JobDeadline,
+    table_name: &str,
+    where_sql: &str,
+    cutoff: chrono::DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    let sql = format!(
+        r#"DELETE FROM "{table_name}"
+           WHERE "_id" IN (
+               SELECT "_id"
+               FROM "{table_name}"
+               WHERE {where_sql}
+               ORDER BY "_id" ASC
+               LIMIT $2
+           )"#
+    );
+    let mut deleted = 0u64;
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let res = sqlx::query(&sql)
+            .bind(cutoff)
+            .bind(HARD_DELETE_BATCH_LIMIT)
+            .execute(pool)
+            .await
+            .map_err(failed)?;
+        let n = res.rows_affected();
+        deleted = deleted.saturating_add(n);
+        if i64::try_from(n).unwrap_or(0) < HARD_DELETE_BATCH_LIMIT {
+            break;
+        }
+    }
+    Ok(deleted)
+}
+
+/// `HardDelete:HardDeleteItemsInDatabase`: hard-deletes soft-deleted rows past
+/// `SOFT_DELETED_ROWS_RETENTION_IN_DAYS` (30 days) on high-churn log/timeline tables.
+async fn hard_delete_soft_deleted_items(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
-    min_age_days: i64,
 ) -> Result<u64, HandlerError> {
-    const TABLES: [&str; 6] = [
+    const TABLES: [&str; 7] = [
         "MonitorStatusTimeline",
         "WorkflowLog",
         "UserOnCallLogTimeline",
         "UserOnCallLog",
         "IncidentFeed",
         "AlertFeed",
+        "LlmLog",
     ];
-    let cutoff = Utc::now() - ChronoDuration::days(min_age_days);
+    let cutoff = Utc::now() - ChronoDuration::days(SOFT_DELETED_ROWS_RETENTION_IN_DAYS);
     let mut deleted = 0u64;
     for table_name in TABLES {
         if deadline.has_passed() {
             break;
         }
-        let sql = format!(
-            r#"DELETE FROM "{table_name}"
-               WHERE "_id" IN (
-                   SELECT "_id"
-                   FROM "{table_name}"
-                   WHERE "deletedAt" IS NOT NULL
-                     AND "deletedAt" <= $1
-                   ORDER BY "_id" ASC
-                   LIMIT $2
-               )"#
-        );
-        let res = sqlx::query(&sql)
-            .bind(cutoff)
-            .bind(BATCH_LIMIT)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-        deleted = deleted.saturating_add(res.rows_affected());
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            table_name,
+            r#""deletedAt" IS NOT NULL AND "deletedAt" <= $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
     }
+    Ok(deleted)
+}
+
+/// `HardDelete:HardDeleteOlderItemsInDatabase` (`#14198`, `#12202`, `#12205`, `#12211`):
+/// purges aged rows by `createdAt` (regardless of `deletedAt`) across notification logs,
+/// run logs (including `LlmLog`), AI history, and monitor status history:
+/// - Cloud (`billing_enabled == true`): fixed Cloud windows (3d notification logs,
+///   30d `LlmLog` / `WorkflowLog` / `OnCallDutyPolicyExecutionLog` / `UserOnCallLog`,
+///   90d `DataPipelineRun` / `AIRun` / `AIConversation`), plus `GlobalConfig.monitorStatusHistoryRetentionInDays`.
+/// - Self-hosted (`billing_enabled == false`): reads `GlobalConfig` (`notificationLogRetentionInDays`,
+///   `runLogRetentionInDays` for `LlmLog` and run logs, `aiHistoryRetentionInDays`,
+///   `monitorStatusHistoryRetentionInDays`); `NULL` or `0` keeps rows forever.
+async fn hard_delete_older_items_by_age(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+) -> Result<u64, HandlerError> {
+    if deadline.has_passed() {
+        return Ok(0);
+    }
+
+    const NOTIFICATION_LOG_TABLES: [&str; 8] = [
+        "EmailLog",
+        "SmsLog",
+        "CallLog",
+        "PushNotificationLog",
+        "WhatsAppLog",
+        "TelegramLog",
+        "WebhookLog",
+        "WorkspaceNotificationLog",
+    ];
+
+    let now = Utc::now();
+    let configured = read_server_log_retention(&deps.pool).await;
+    let mut deleted = 0u64;
+
+    let notif_days = if deps.billing_enabled {
+        CLOUD_NOTIFICATION_LOG_RETENTION_DAYS
+    } else {
+        configured.notification_logs_days
+    };
+    if notif_days > 0 {
+        let cutoff = now - ChronoDuration::days(notif_days);
+        for table_name in NOTIFICATION_LOG_TABLES {
+            if deadline.has_passed() {
+                break;
+            }
+            let n = purge_table_batches(
+                &deps.pool,
+                deadline,
+                table_name,
+                r#""createdAt" < $1"#,
+                cutoff,
+            )
+            .await?;
+            deleted = deleted.saturating_add(n);
+        }
+    }
+
+    let (workflow_days, oncall_days, pipeline_days, llm_days) = if deps.billing_enabled {
+        (
+            CLOUD_RUN_LOG_RETENTION_DAYS,
+            CLOUD_RUN_LOG_RETENTION_DAYS,
+            CLOUD_DATA_PIPELINE_RUN_RETENTION_DAYS,
+            CLOUD_LLM_LOG_RETENTION_DAYS,
+        )
+    } else {
+        (
+            configured.run_logs_days,
+            configured.run_logs_days,
+            configured.run_logs_days,
+            configured.run_logs_days,
+        )
+    };
+
+    if workflow_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(workflow_days);
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "WorkflowLog",
+            r#""createdAt" < $1 AND "workflowStatus" NOT IN ('Scheduled', 'Running')"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
+    }
+    if oncall_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(oncall_days);
+        let n1 = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "OnCallDutyPolicyExecutionLog",
+            r#""createdAt" < $1 AND "status" NOT IN ('Started', 'Scheduled', 'Executing', 'Waiting')"#,
+            cutoff,
+        )
+        .await?;
+        let n2 = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "UserOnCallLog",
+            r#""createdAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n1).saturating_add(n2);
+    }
+    if pipeline_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(pipeline_days);
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "DataPipelineRun",
+            r#""createdAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
+    }
+    if llm_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(llm_days);
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "LlmLog",
+            r#""createdAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
+    }
+
+    let ai_days = if deps.billing_enabled {
+        CLOUD_AI_HISTORY_RETENTION_DAYS
+    } else {
+        configured.ai_history_days
+    };
+    if ai_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(ai_days);
+        let n1 = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "AIRun",
+            r#""createdAt" < $1 AND "status" NOT IN ('Pending', 'Running', 'Waiting')"#,
+            cutoff,
+        )
+        .await?;
+        let n2 = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "AIConversation",
+            r#""updatedAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n1).saturating_add(n2);
+    }
+
+    // Monitor status history retention applies on EVERY installation (Cloud + self-hosted).
+    if configured.monitor_status_history_days > 0 && !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(configured.monitor_status_history_days);
+        for table_name in ["MonitorStatusTimeline", "MonitorFeed"] {
+            if deadline.has_passed() {
+                break;
+            }
+            let n = purge_table_batches(
+                &deps.pool,
+                deadline,
+                table_name,
+                r#""createdAt" < $1"#,
+                cutoff,
+            )
+            .await?;
+            deleted = deleted.saturating_add(n);
+        }
+    }
+
     Ok(deleted)
 }
 

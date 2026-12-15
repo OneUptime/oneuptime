@@ -214,6 +214,9 @@ type Stop = watch::Receiver<Option<Drain>>;
 /// Each worked queue's wakeup.
 type Wakes = Arc<BTreeMap<QueueName, Arc<Notify>>>;
 
+/// Each worked auxiliary raw queue's wakeup.
+type RawWakes = Arc<BTreeMap<&'static str, Arc<Notify>>>;
+
 impl WorkerRuntime {
     /// Works this process's queues and queues its schedules' runs as they fall
     /// due, until `shutdown` settles; then stops taking jobs and drains the
@@ -275,11 +278,29 @@ impl WorkerRuntime {
                 .map(|queue| (*queue, Arc::new(Notify::new())))
                 .collect(),
         );
+        let active_named_queues: Vec<crate::NamedQueueBinding> = self
+            .named_queues
+            .lock()
+            .iter()
+            .copied()
+            .filter(|b| queues.contains(&b.parent_queue))
+            .collect();
+        let raw_wakes: RawWakes = Arc::new(
+            active_named_queues
+                .iter()
+                .map(|b| (b.raw_queue, Arc::new(Notify::new())))
+                .collect(),
+        );
         let counts = Arc::new(Counts::default());
         let mut tasks = JoinSet::new();
         match self.queue_backend.job_wakeups().await {
             Ok(heard) => {
-                tasks.spawn(wake_queues(heard, Arc::clone(&wakes), stop.clone()));
+                tasks.spawn(wake_queues(
+                    heard,
+                    Arc::clone(&wakes),
+                    Arc::clone(&raw_wakes),
+                    stop.clone(),
+                ));
             }
             Err(err) => tracing::warn!("Queue workers could not hear about queued jobs, and look for them every few seconds instead: {err}"),
         }
@@ -299,6 +320,19 @@ impl WorkerRuntime {
                 .stalled_check_every
                 .unwrap_or(stalled_interval(lease));
             tasks.spawn(Arc::clone(&self).look_after_queue(*queue, every, stop.clone()));
+        }
+        for binding in active_named_queues {
+            let lease = settings
+                .lock_duration
+                .unwrap_or(binding.parent_queue.policy().lock_duration);
+            let wake = Arc::clone(&raw_wakes[&binding.raw_queue]);
+            tasks.spawn(Arc::clone(&self).work_raw_queue(
+                binding,
+                lease,
+                wake,
+                stop.clone(),
+                Arc::clone(&counts),
+            ));
         }
         if !queues.is_empty() {
             tasks.spawn(Arc::clone(&self).keep_queue_worker_heartbeats(
@@ -352,6 +386,26 @@ impl WorkerRuntime {
         let mut also = self.also_worked.lock();
         if !also.contains(&queue) {
             also.push(queue);
+        }
+    }
+
+    /// Has [`Self::run`] also drain raw `ou_jobs.queue` partition `raw_queue`
+    /// whenever `parent_queue` is worked here, dispatching payloads without a
+    /// `"jobName"` field to `default_job_name`.
+    pub fn also_work_raw_queue(
+        &self,
+        raw_queue: &'static str,
+        parent_queue: QueueName,
+        default_job_name: &'static str,
+    ) {
+        let binding = crate::NamedQueueBinding {
+            raw_queue,
+            parent_queue,
+            default_job_name,
+        };
+        let mut named = self.named_queues.lock();
+        if !named.iter().any(|b| b.raw_queue == raw_queue) {
+            named.push(binding);
         }
     }
 
@@ -488,6 +542,97 @@ impl WorkerRuntime {
         }
         running.abort_all();
         unfinished
+    }
+
+    async fn work_raw_queue(
+        self: Arc<Self>,
+        binding: crate::NamedQueueBinding,
+        lease: Duration,
+        wake: Arc<Notify>,
+        mut stop: Stop,
+        counts: Arc<Counts>,
+    ) -> Vec<String> {
+        let queue = binding.parent_queue;
+        let at_once = self.config.concurrency_for(queue).max(1);
+        let look_again = queue
+            .policy()
+            .drain_delay_secs
+            .map_or(DEFAULT_DRAIN_DELAY, Duration::from_secs);
+        let mut running = JoinSet::new();
+        let jobs = RunningJobs::default();
+        let mut taken: u64 = 0;
+        while stop.borrow().is_none() {
+            while running.try_join_next().is_some() {}
+            if running.len() >= at_once {
+                tokio::select! {
+                    _ = running.join_next() => {}
+                    _ = stop.changed() => {}
+                }
+                continue;
+            }
+            match self
+                .queue_backend
+                .claim_raw_next(binding.raw_queue, &self.config.worker_id, lease)
+                .await
+            {
+                Ok(Some(claimed)) => {
+                    counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
+                    taken += 1;
+                    let place = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
+                    running.spawn(Arc::clone(&self).run_raw_job(
+                        binding,
+                        claimed,
+                        lease,
+                        place,
+                    ));
+                }
+                Ok(None) => {
+                    wait_for_work(&wake, look_again, &mut stop).await;
+                }
+                Err(err) => {
+                    say_queue_error(queue, &err);
+                    wait_for_work(&wake, look_again, &mut stop).await;
+                }
+            }
+        }
+        let drain = stop.borrow().unwrap_or(Drain {
+            deadline: Instant::now(),
+            budget: Duration::ZERO,
+        });
+        while let Ok(Some(_)) = tokio::time::timeout_at(drain.deadline, running.join_next()).await {
+        }
+        let unfinished = describe_unfinished(queue, &jobs.lock());
+        running.abort_all();
+        unfinished
+    }
+
+    async fn run_raw_job(
+        self: Arc<Self>,
+        binding: crate::NamedQueueBinding,
+        claimed: ClaimedJob,
+        lease: Duration,
+        place: Running,
+    ) {
+        let queue = binding.parent_queue;
+        let job_id = claimed.id;
+        let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
+        let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
+        let job = self.process_claimed_job_with_fallback(
+            queue,
+            claimed,
+            Some(binding.default_job_name),
+        );
+        tokio::pin!(job);
+        let ended: Result<JobProcessOutcome, WorkerError> = loop {
+            tokio::select! {
+                ended = &mut job => break ended,
+                _ = renewals.tick() => self.renew_lock(queue, job_id, lease).await,
+            }
+        };
+        if let Err(err) = ended {
+            say_queue_error(queue, &err);
+        }
+        drop(place);
     }
 
     /// How long a queue's worker that found no job waits before looking
@@ -694,6 +839,7 @@ fn stalled_interval(lock: Duration) -> Duration {
 async fn wake_queues(
     heard: Option<mpsc::Receiver<String>>,
     wakes: Wakes,
+    raw_wakes: RawWakes,
     mut stop: Stop,
 ) -> Vec<String> {
     let Some(mut heard) = heard else {
@@ -701,7 +847,12 @@ async fn wake_queues(
     };
     loop {
         tokio::select! {
-            Some(name) = heard.recv() => wake_queue(&wakes, &name),
+            Some(name) = heard.recv() => {
+                wake_queue(&wakes, &name);
+                if let Some(wake) = raw_wakes.get(name.as_str()) {
+                    wake.notify_one();
+                }
+            }
             _ = stop.changed() => return Vec::new(),
         }
     }

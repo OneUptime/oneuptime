@@ -171,6 +171,17 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError>;
 
+    /// Atomically claims the highest-priority ready job on an arbitrary raw
+    /// `ou_jobs.queue` partition name (e.g. `"probe-offline-report"`).
+    async fn claim_raw_next(
+        &self,
+        _raw_queue: &str,
+        _worker_id: &str,
+        _lease: Duration,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        Ok(None)
+    }
+
     /// Acknowledges completion of a claimed job.
     async fn ack(&self, job_id: i64, worker_id: &str) -> Result<bool, WorkerError>;
 
@@ -306,6 +317,18 @@ impl WorkerQueueBackend for PgQueueBackend {
     ) -> Result<Option<ClaimedJob>, WorkerError> {
         self.inner
             .claim_next(queue.as_str(), worker_id, lease)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
+    }
+
+    async fn claim_raw_next(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        self.inner
+            .claim_next(raw_queue, worker_id, lease)
             .await
             .map_err(|e| WorkerError::Queue(e.to_string()))
     }
@@ -622,12 +645,21 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
+        self.claim_raw_next(queue.as_str(), worker_id, lease).await
+    }
+
+    async fn claim_raw_next(
+        &self,
+        raw_queue: &str,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
         let now = Utc::now();
         let mut guard = self.jobs.lock();
         let best_id = guard
             .values()
             .filter(|j| {
-                j.queue == queue.as_str()
+                j.queue == raw_queue
                     && j.status == InMemoryJobStatus::Queued
                     && j.available_at <= now
             })
@@ -1279,6 +1311,18 @@ impl DomainJobExecutor for OwnerDispatchJobExecutor {
     }
 }
 
+/// Binding for an auxiliary raw `ou_jobs.queue` partition (such as `"probe-offline-report"`)
+/// worked alongside a canonical [`QueueName`] whenever that parent queue is worked here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedQueueBinding {
+    /// Raw `ou_jobs.queue` column value to drain.
+    pub raw_queue: &'static str,
+    /// Canonical queue governing gating (`WORKER_QUEUES`), lease, retry, and concurrency policy.
+    pub parent_queue: QueueName,
+    /// Default registered handler name used when a job payload omits `"jobName"`.
+    pub default_job_name: &'static str,
+}
+
 /// Unified background worker runtime coordinating queues, cron schedules, leases,
 /// rollout dedup, rolling-upgrade handoff, owner-notification dispatch, `BasicCron`,
 /// boot gating, and KEDA metrics.
@@ -1295,6 +1339,7 @@ pub struct WorkerRuntime {
     boot: Arc<BootCoordinator>,
     unported: Mutex<Vec<UnportedJob>>,
     also_worked: Mutex<Vec<QueueName>>,
+    named_queues: Mutex<Vec<NamedQueueBinding>>,
     shutdown_begun: tokio::sync::watch::Sender<bool>,
 }
 
@@ -1334,6 +1379,7 @@ impl WorkerRuntime {
             boot: Arc::new(BootCoordinator::new()),
             unported: Mutex::new(Vec::new()),
             also_worked: Mutex::new(Vec::new()),
+            named_queues: Mutex::new(Vec::new()),
             shutdown_begun: tokio::sync::watch::Sender::new(false),
         }
     }
@@ -1635,6 +1681,36 @@ impl WorkerRuntime {
             .await
     }
 
+    /// Claims and executes one ready job from a raw `ou_jobs.queue` partition
+    /// using `parent_queue`'s retry/lease policy and `default_job_name` when
+    /// the payload omits `"jobName"`.
+    pub async fn process_next_raw_job(
+        &self,
+        raw_queue: &str,
+        parent_queue: QueueName,
+        default_job_name: &str,
+    ) -> Result<Option<JobProcessOutcome>, WorkerError> {
+        let lease = parent_queue.policy().lock_duration;
+        if !self.boot.is_gate_open() {
+            return Err(WorkerError::BootGateClosed);
+        }
+        if self.config.disable_queue_workers
+            || !self.config.worker_queues.is_worked_here(parent_queue)
+        {
+            return Ok(None);
+        }
+        let Some(claimed) = self
+            .queue_backend
+            .claim_raw_next(raw_queue, &self.config.worker_id, lease)
+            .await?
+        else {
+            return Ok(None);
+        };
+        self.process_claimed_job_with_fallback(parent_queue, claimed, Some(default_job_name))
+            .await
+            .map(Some)
+    }
+
     /// Runs a job [`Self::claim_job`] claimed on `queue`, then acks it, fails
     /// it (to retry or dead-letter, as its queue retries) or hands it back,
     /// as [`Self::process_next_job`] does.
@@ -1642,6 +1718,16 @@ impl WorkerRuntime {
         &self,
         queue: QueueName,
         claimed: ClaimedJob,
+    ) -> Result<JobProcessOutcome, WorkerError> {
+        self.process_claimed_job_with_fallback(queue, claimed, None)
+            .await
+    }
+
+    pub(crate) async fn process_claimed_job_with_fallback(
+        &self,
+        queue: QueueName,
+        claimed: ClaimedJob,
+        fallback_job_name: Option<&str>,
     ) -> Result<JobProcessOutcome, WorkerError> {
         let policy = queue.policy();
         let (base_backoff, max_backoff) = retry_backoff(&policy);
@@ -1654,6 +1740,11 @@ impl WorkerRuntime {
             Some(name) => {
                 if let Some(h) = self.dictionary.get_handler(name) {
                     (name.to_string(), Some(h))
+                } else if let Some(fb) = fallback_job_name {
+                    match self.dictionary.get_handler(fb) {
+                        Some(h) => (fb.to_string(), Some(h)),
+                        None => (name.to_string(), None),
+                    }
                 } else if !queue.is_schedule_claimed() {
                     match self.dictionary.get_handler(queue.as_str()) {
                         Some(h) => (queue.as_str().to_string(), Some(h)),
@@ -1664,7 +1755,12 @@ impl WorkerRuntime {
                 }
             }
             None => {
-                if !queue.is_schedule_claimed() {
+                if let Some(fb) = fallback_job_name {
+                    match self.dictionary.get_handler(fb) {
+                        Some(h) => (fb.to_string(), Some(h)),
+                        None => (fb.to_string(), None),
+                    }
+                } else if !queue.is_schedule_claimed() {
                     match self.dictionary.get_handler(queue.as_str()) {
                         Some(h) => (queue.as_str().to_string(), Some(h)),
                         None => ("unknown".to_string(), None),
