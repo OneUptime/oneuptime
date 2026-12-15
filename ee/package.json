@@ -27,6 +27,11 @@
   "overrides": {
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
+    },
+    "glob": "^14.0.9",
+    "test-exclude": {
+      ".": "^7.0.2",
+      "minimatch": "^11.0.12"
     }
   }
 }

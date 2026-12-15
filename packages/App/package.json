@@ -60,6 +60,14 @@
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
     },
-    "sucrase": "^3.35.1"
+    "sucrase": "^3.35.1",
+    "glob": "^14.0.9",
+    "test-exclude": {
+      ".": "^7.0.2",
+      "minimatch": "^11.0.12"
+    },
+    "nodemon": {
+      "minimatch": "^11.0.12"
+    }
   }
 }

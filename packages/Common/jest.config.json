@@ -1,9 +1,15 @@
 {
   "preset": "ts-jest",
-  "testPathIgnorePatterns": ["/node_modules/", "/dist/"],
+  "testPathIgnorePatterns": [
+    "/node_modules/",
+    "/dist/"
+  ],
   "verbose": true,
   "workerIdleMemoryLimit": "2GiB",
-  "modulePathIgnorePatterns": ["<rootDir>/build/dist/", "<rootDir>/build/npm/"],
+  "modulePathIgnorePatterns": [
+    "<rootDir>/build/dist/",
+    "<rootDir>/build/npm/"
+  ],
   "moduleNameMapper": {
     "\\.(svg|png|jpg|jpeg|gif|webp)$": "<rootDir>/Tests/__mocks__/styleMock.js",
     "Common/(.*)": "<rootDir>/$1",
@@ -41,30 +47,38 @@
     "^@oneuptime/ee-dashboard$": "<rootDir>/../App/FeatureSet/Dashboard/src/Enterprise/CommunityPlugins.ts",
     "^@oneuptime/ee-admin-dashboard$": "<rootDir>/../App/FeatureSet/AdminDashboard/src/Enterprise/CommunityPlugins.ts"
   },
-  "moduleFileExtensions": ["ts", "tsx", "js", "json"],
+  "moduleFileExtensions": [
+    "ts",
+    "tsx",
+    "js",
+    "json"
+  ],
   "transform": {
     ".(ts|tsx)": [
       "ts-jest",
       {
-        "tsconfig": { "isolatedModules": true },
+        "tsconfig": {
+          "isolatedModules": true
+        },
         "babelConfig": false
       }
     ]
   },
-  "transformIgnorePatterns": ["/node_modules/(?!(uuid|locter|yaml|@azure)/)"],
+  "transformIgnorePatterns": [
+    "/node_modules/(?!(uuid|locter|yaml|@azure)/)"
+  ],
   "testEnvironment": "<rootDir>/Tests/Utils/TimezoneEnvironment.js",
-  "setupFilesAfterEnv": ["<rootDir>/Tests/jest.setup.ts"],
+  "setupFilesAfterEnv": [
+    "<rootDir>/Tests/jest.setup.ts"
+  ],
   "collectCoverage": false,
   "testTimeout": 60000,
-  "coverageReporters": ["text", "lcov"],
+  "coverageReporters": [
+    "text",
+    "lcov"
+  ],
   "testRegex": "./Tests/(.*)\\.test\\.(ts|tsx)$",
-  "collectCoverageFrom": ["./**/*.{ts,tsx}"],
-  "coverageThreshold": {
-    "global": {
-      "lines": 0,
-      "functions": 0,
-      "branches": 0,
-      "statements": 0
-    }
-  }
+  "collectCoverageFrom": [
+    "./**/*.{ts,tsx}"
+  ]
 }
