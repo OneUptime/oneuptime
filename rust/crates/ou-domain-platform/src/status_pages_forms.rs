@@ -9,10 +9,10 @@ use crate::request_transport::is_https_request;
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, FormFollowUpDetail,
     FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, PlatformConfig,
-    PlatformDomainState, StatusPageContent, StatusPageDomainRecord, StatusPageRecord,
-    StatusPageSubscriberRecord, StoredFile,
+    PlatformDomainState, StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StoredFile,
 };
 use crate::status_page_content;
+use crate::status_page_subscribers;
 use crate::unserved::{refusing, Check, Model, Permissions, Unserved};
 use crate::{
     assert_authenticated_project_principal, assert_can_write, caller_reads_in_project,
@@ -338,27 +338,28 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         // -- StatusPage Subscribers --
         .route(
             "/status-page/subscribe/{statusPageId}",
-            post(status_page_subscribe),
+            post(status_page_subscribers::subscribe),
         )
         .route(
             "/status-page/manage-subscription/{statusPageId}",
-            post(status_page_manage_subscription),
+            post(status_page_subscribers::manage_subscription),
         )
         .route(
             "/status-page/confirm-subscription/{statusPageSubscriberId}",
-            get(status_page_confirm_subscription),
+            get(status_page_subscribers::confirm_subscription),
         )
         .route(
             "/status-page/unsubscribe/{statusPageId}/{subscriberId}/{token}",
-            get(status_page_unsubscribe).post(status_page_unsubscribe),
+            get(status_page_subscribers::get_unsubscribe_link_details)
+                .post(status_page_subscribers::unsubscribe_with_link),
         )
         .route(
             "/status-page/update-subscription/{statusPageId}/{subscriberId}/{token}",
-            put(status_page_update_subscription),
+            put(status_page_subscribers::update_subscription),
         )
         .route(
             "/status-page/get-subscription/{statusPageId}/{subscriberId}/{token}",
-            post(status_page_get_subscription),
+            post(status_page_subscribers::get_subscription),
         )
         // -- Legacy StatusPageSubscriberAPI (non-mutating redirect without exposing token) --
         .route(
@@ -1244,7 +1245,13 @@ async fn status_page_subscriber_resources(
 ) -> Result<Json<Value>, PlatformError> {
     let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
     let content = state.store.status_page_content(&page.id).await?;
-    let sub = verify_subscriber_token(&state, &status_page_id, &subscriber_id, &token).await?;
+    let sub = status_page_subscribers::verify_subscriber_token(
+        &state,
+        &status_page_id,
+        &subscriber_id,
+        &token,
+    )
+    .await?;
     Ok(Json(json!({
         "resources": content.resources,
         "subscribedResourceIds": sub.subscribed_resource_ids,
@@ -1439,160 +1446,6 @@ async fn status_page_acme_challenge(
         challenge,
     )
         .into_response())
-}
-
-async fn status_page_subscribe(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
-    Path(status_page_id): Path<String>,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
-    let email = body
-        .get("subscriberEmail")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| s.contains('@'))
-        .ok_or_else(|| PlatformError::BadData("subscriberEmail is required.".to_string()))?;
-
-    let subscriber = StatusPageSubscriberRecord {
-        id: Uuid::new_v4().to_string(),
-        status_page_id: page.id.clone(),
-        project_id: page.project_id.clone(),
-        subscriber_email: Some(email.to_string()),
-        // StatusPageSubscriberUnsubscribeToken.generate: 32 random bytes as
-        // 64 lowercase hex characters, the only shape Node's link check takes.
-        unsubscribe_token: ou_crypto::generate_password_salt(),
-        is_confirmed: false,
-        is_unsubscribed: false,
-        subscribed_resource_ids: body
-            .get("statusPageResources")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
-    };
-    let id = subscriber.id.clone();
-    state.store.upsert_subscriber(subscriber).await?;
-
-    Ok(Json(json!({
-        "subscribed": true,
-        "subscriberId": id,
-        "statusPageId": page.id,
-    })))
-}
-
-async fn status_page_manage_subscription(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: HeaderMap,
-    Path(status_page_id): Path<String>,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
-    let email = body
-        .get("subscriberEmail")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| s.contains('@'))
-        .ok_or_else(|| PlatformError::BadData("subscriberEmail is required.".to_string()))?;
-    // Constant generic response to avoid subscriber email enumeration.
-    let _ = state.store.list_subscribers(&page.id).await?;
-    Ok(Json(json!({
-        "status": "ok",
-        "message": format!("If {email} is subscribed, a management link has been emailed.")
-    })))
-}
-
-async fn status_page_confirm_subscription(
-    State(state): State<Arc<PlatformDomainState>>,
-    Path(subscriber_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let mut sub = state
-        .store
-        .get_subscriber(&subscriber_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Subscriber not found.".to_string()))?;
-    sub.is_confirmed = true;
-    state.store.upsert_subscriber(sub.clone()).await?;
-    Ok(Json(json!({
-        "confirmed": true,
-        "subscriberId": sub.id,
-    })))
-}
-
-async fn verify_subscriber_token(
-    state: &PlatformDomainState,
-    status_page_id: &str,
-    subscriber_id: &str,
-    token: &str,
-) -> Result<StatusPageSubscriberRecord, PlatformError> {
-    let sub = state
-        .store
-        .get_subscriber(subscriber_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Subscriber not found.".to_string()))?;
-    if sub.status_page_id != status_page_id || !timing_safe_equal(token, &sub.unsubscribe_token) {
-        return Err(PlatformError::BadData(
-            "Invalid or expired subscription token.".to_string(),
-        ));
-    }
-    Ok(sub)
-}
-
-async fn status_page_unsubscribe(
-    State(state): State<Arc<PlatformDomainState>>,
-    Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let mut sub = verify_subscriber_token(&state, &status_page_id, &subscriber_id, &token).await?;
-    sub.is_unsubscribed = true;
-    state.store.upsert_subscriber(sub.clone()).await?;
-    Ok(Json(json!({
-        "unsubscribed": true,
-        "subscriberId": sub.id,
-    })))
-}
-
-async fn status_page_update_subscription(
-    State(state): State<Arc<PlatformDomainState>>,
-    Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
-    let mut sub = verify_subscriber_token(&state, &status_page_id, &subscriber_id, &token).await?;
-    if let Some(arr) = body.get("subscribedResourceIds").and_then(Value::as_array) {
-        sub.subscribed_resource_ids = arr
-            .iter()
-            .filter_map(Value::as_str)
-            .map(ToString::to_string)
-            .collect();
-    }
-    if let Some(unsub) = body.get("isUnsubscribed").and_then(Value::as_bool) {
-        sub.is_unsubscribed = unsub;
-    }
-    state.store.upsert_subscriber(sub.clone()).await?;
-    Ok(Json(json!({
-        "updated": true,
-        "subscriberId": sub.id,
-        "subscribedResourceIds": sub.subscribed_resource_ids,
-        "isUnsubscribed": sub.is_unsubscribed,
-    })))
-}
-
-async fn status_page_get_subscription(
-    State(state): State<Arc<PlatformDomainState>>,
-    Path((status_page_id, subscriber_id, token)): Path<(String, String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    let sub = verify_subscriber_token(&state, &status_page_id, &subscriber_id, &token).await?;
-    Ok(Json(json!({
-        "subscriberId": sub.id,
-        "statusPageId": sub.status_page_id,
-        "isConfirmed": sub.is_confirmed,
-        "isUnsubscribed": sub.is_unsubscribed,
-        "subscribedResourceIds": sub.subscribed_resource_ids,
-    })))
 }
 
 /// Legacy `GET /api/status-page-subscriber/unsubscribe/{id}`

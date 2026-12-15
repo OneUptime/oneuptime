@@ -29,12 +29,14 @@ mod pg_ops;
 mod pg_slo;
 mod pg_status_page;
 pub mod pg_store;
+mod pg_subscribers;
 pub mod request_transport;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod slo;
 pub mod state;
 pub mod status_page_content;
+pub mod status_page_subscribers;
 pub mod status_page_uptime;
 pub mod status_pages_forms;
 #[cfg(feature = "testing")]

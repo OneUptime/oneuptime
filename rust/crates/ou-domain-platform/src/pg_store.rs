@@ -14,8 +14,9 @@ use crate::state::{
     PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
     SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
     SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord,
-    StoreResult, StoredFile, ToolImportRunRecord,
+    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberFull,
+    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    ToolImportRunRecord, UnsubscribedSubscriberOutcome,
 };
 use crate::PlatformError;
 use async_trait::async_trait;
@@ -656,6 +657,76 @@ impl PlatformStore for PgPlatformStore {
 
     async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()> {
         self.write_subscriber(&subscriber).await.map_err(failed)
+    }
+
+    async fn get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        self.pg_get_subscriber_full(subscriber_id).await
+    }
+
+    async fn list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        self.pg_list_subscribers_full(status_page_id).await
+    }
+
+    async fn upsert_subscriber_full(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        self.pg_upsert_subscriber_full(subscriber).await
+    }
+
+    async fn soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
+        self.pg_soft_delete_subscriber(subscriber_id).await
+    }
+
+    async fn atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        self.pg_atomic_unsubscribe_subscriber(status_page_id, subscriber_id, unsubscribed_at)
+            .await
+    }
+
+    async fn get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        self.pg_get_status_page_subscriber_policy(status_page_id)
+            .await
+    }
+
+    async fn is_status_page_private_user_email(
+        &self,
+        status_page_id: &str,
+        email: &str,
+    ) -> StoreResult<bool> {
+        self.pg_is_status_page_private_user_email(status_page_id, email)
+            .await
+    }
+
+    async fn validate_status_page_resource_ids(
+        &self,
+        status_page_id: &str,
+        resource_ids: &[String],
+    ) -> StoreResult<bool> {
+        self.pg_validate_status_page_resource_ids(status_page_id, resource_ids)
+            .await
+    }
+
+    async fn find_status_page_owner_emails(
+        &self,
+        status_page_id: &str,
+        creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        self.pg_find_status_page_owner_emails(status_page_id, creator_user_id)
+            .await
     }
 
     async fn get_scheduled_maintenance(

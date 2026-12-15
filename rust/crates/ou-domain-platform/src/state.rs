@@ -3,6 +3,7 @@
 
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::status_page_subscribers::LiveSubscriberNotifier;
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -13,8 +14,8 @@ use ou_db_pg::server_products::{
     SERVER_PRODUCTS_ENV_VAR,
 };
 use ou_db_pg::{
-    find_table, operational_wildcard_for, DatabaseRequestType, PgService, PgServiceConfig,
-    RbacEngine, SqlxPgExecutor,
+    find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, PgService,
+    PgServiceConfig, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor, WorkflowTriggerEmitter,
 };
 use ou_security::{
     ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
@@ -705,6 +706,244 @@ pub struct StatusPageSubscriberRecord {
     pub is_unsubscribed: bool,
     /// Subscribed resource IDs.
     pub subscribed_resource_ids: Vec<String>,
+}
+
+/// Full status page subscriber record covering all 5 contact channels,
+/// confirmation codes, language, team-added provenance, and resource/event-type flags
+/// (`StatusPageSubscriberService`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageSubscriberFull {
+    /// Core subscriber fields.
+    pub record: StatusPageSubscriberRecord,
+    /// SMS phone number (E.164).
+    pub subscriber_phone: Option<String>,
+    /// Slack incoming webhook URL (stored encrypted in PG).
+    pub slack_incoming_webhook_url: Option<String>,
+    /// Slack workspace name.
+    pub slack_workspace_name: Option<String>,
+    /// Microsoft Teams incoming webhook URL (stored encrypted in PG).
+    pub microsoft_teams_incoming_webhook_url: Option<String>,
+    /// Microsoft Teams workspace name.
+    pub microsoft_teams_workspace_name: Option<String>,
+    /// Generic webhook URL (stored encrypted in PG).
+    pub subscriber_webhook: Option<String>,
+    /// 64-hex confirmation code sent in the confirmation link.
+    pub subscription_confirmation_token: Option<String>,
+    /// Whether the team added this subscriber (dashboard/API/workflow) vs visitor sign-up.
+    pub is_added_by_team: bool,
+    /// Whether to send the "You have subscribed" welcome message.
+    pub send_you_have_subscribed_message: bool,
+    /// Normalized subscriber language code (e.g. `"en"`, `"de"`), or `None` for page default.
+    pub language: Option<String>,
+    /// Creation timestamp (used for 24h confirmation-link expiry & `holdsItsContact`).
+    pub created_at: Option<DateTime<Utc>>,
+    /// Timestamp when unsubscribed.
+    pub unsubscribed_at: Option<DateTime<Utc>>,
+    /// Teammate who added this subscriber (for `notifyTeamOfUnsubscribe`).
+    pub created_by_user_id: Option<String>,
+    /// Whether subscribed to all resources on the status page.
+    pub is_subscribed_to_all_resources: bool,
+    /// Whether subscribed to all status page event types.
+    pub is_subscribed_to_all_event_types: bool,
+    /// Specific event types when `is_subscribed_to_all_event_types == false`.
+    pub status_page_event_types: Vec<String>,
+}
+
+impl StatusPageSubscriberFull {
+    /// Wraps a minimal [`StatusPageSubscriberRecord`] with Node's default extra fields.
+    pub fn from_record(record: StatusPageSubscriberRecord) -> Self {
+        let all_resources = record.subscribed_resource_ids.is_empty();
+        Self {
+            record,
+            subscriber_phone: None,
+            slack_incoming_webhook_url: None,
+            slack_workspace_name: None,
+            microsoft_teams_incoming_webhook_url: None,
+            microsoft_teams_workspace_name: None,
+            subscriber_webhook: None,
+            subscription_confirmation_token: None,
+            is_added_by_team: false,
+            send_you_have_subscribed_message: true,
+            language: None,
+            created_at: None,
+            unsubscribed_at: None,
+            created_by_user_id: None,
+            is_subscribed_to_all_resources: all_resources,
+            is_subscribed_to_all_event_types: true,
+            status_page_event_types: Vec::new(),
+        }
+    }
+}
+
+/// Page- and project-level subscriber settings read by `StatusPageSubscriberService`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusPageSubscriberPolicy {
+    /// Status Page UUID.
+    pub status_page_id: String,
+    /// Owning Project UUID.
+    pub project_id: String,
+    /// Page display title (falls back to name).
+    pub page_title: String,
+    /// Public base URL of the status page (custom domain or `/status-page/{id}`).
+    pub status_page_url: String,
+    /// Whether the status page is archived.
+    pub is_archived: bool,
+    /// Whether the owning project is blocked by a master admin.
+    pub is_project_blocked: bool,
+    /// Channel enablement flags.
+    pub enable_email_subscribers: bool,
+    pub enable_sms_subscribers: bool,
+    pub enable_slack_subscribers: bool,
+    pub enable_microsoft_teams_subscribers: bool,
+    pub enable_webhook_subscribers: bool,
+    /// Restricts subscribers to private users of the status page (email only).
+    pub limit_subscribers_to_private_users: bool,
+    /// Optional allowlist of email domains (lowercased, stripped of leading `@`).
+    pub allowed_subscriber_email_domains: Vec<String>,
+    /// Whether the project is on the Free billing plan.
+    pub is_free_plan: bool,
+    /// Whether the project's billing subscription is unpaid.
+    pub is_subscription_unpaid: bool,
+    /// Count of existing active subscribers in the project (for Free plan limit).
+    pub project_subscriber_count: u64,
+}
+
+impl Default for StatusPageSubscriberPolicy {
+    fn default() -> Self {
+        Self {
+            status_page_id: String::new(),
+            project_id: String::new(),
+            page_title: String::new(),
+            status_page_url: String::new(),
+            is_archived: false,
+            is_project_blocked: false,
+            enable_email_subscribers: true,
+            enable_sms_subscribers: true,
+            enable_slack_subscribers: true,
+            enable_microsoft_teams_subscribers: true,
+            enable_webhook_subscribers: true,
+            limit_subscribers_to_private_users: false,
+            allowed_subscriber_email_domains: Vec::new(),
+            is_free_plan: false,
+            is_subscription_unpaid: false,
+            project_subscriber_count: 0,
+        }
+    }
+}
+
+/// Outcome returned when `atomic_unsubscribe_subscriber` actually transitions a
+/// row from `isUnsubscribed = false` to `true`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsubscribedSubscriberOutcome {
+    /// Unsubscribed subscriber UUID.
+    pub subscriber_id: String,
+    /// Owning Project UUID.
+    pub project_id: String,
+    /// Status Page UUID.
+    pub status_page_id: String,
+}
+
+/// Kind of subscriber notification message sent by `StatusPageSubscriberService`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubscriberNotificationKind {
+    /// Confirmation link (`confirm-subscription/{id}?verification-token={code}`).
+    Confirmation,
+    /// Welcome ("You have subscribed") notification.
+    Subscribed,
+    /// Manage-subscription link (`update-subscription/{id}-{token}`).
+    ManageSubscriptionLink,
+}
+
+/// Outbound subscriber message dispatched by [`SubscriberNotifier`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriberNotificationMessage {
+    /// Message kind.
+    pub kind: SubscriberNotificationKind,
+    /// Project UUID.
+    pub project_id: String,
+    /// Status Page UUID.
+    pub status_page_id: String,
+    /// Subscriber UUID.
+    pub subscriber_id: String,
+    /// Status Page title.
+    pub page_title: String,
+    /// Channel (`email`, `sms`, `slack`, `microsoft-teams`, `webhook`).
+    pub channel: String,
+    /// Destination address/phone/webhook URL.
+    pub destination: String,
+    /// Action link (confirmation link, manage link, or unsubscribe link).
+    pub action_url: String,
+    /// Unsubscribe link (`{statusPageUrl}/unsubscribe/{id}-{token}`).
+    pub unsubscribe_url: String,
+    /// Language code if set.
+    pub language: Option<String>,
+}
+
+/// Team notification emitted when a team-added subscriber unsubscribes itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamUnsubscribeNotice {
+    /// Project UUID.
+    pub project_id: String,
+    /// Status Page UUID.
+    pub status_page_id: String,
+    /// Subscriber UUID.
+    pub subscriber_id: String,
+    /// Status Page title.
+    pub page_title: String,
+    /// Contact channel (`email`, `sms`, `slack`, `microsoft-teams`, `webhook`).
+    pub channel: String,
+    /// Contact description (unmasked email/phone/workspace/webhook).
+    pub contact: String,
+    /// Source of unsubscribe (`unsubscribe-link`, `manage-subscription`, etc.).
+    pub source: String,
+    /// Recipient teammate email addresses (status page owners + creator).
+    pub recipient_emails: Vec<String>,
+    /// When the unsubscribe occurred.
+    pub unsubscribed_at: DateTime<Utc>,
+}
+
+/// Asynchronous dispatcher for subscriber confirmation, welcome, manage-link,
+/// and team unsubscribe notifications (#14032).
+#[async_trait]
+pub trait SubscriberNotifier: Send + Sync + fmt::Debug {
+    /// Sends a confirmation, welcome, or manage-subscription notification.
+    async fn send_subscriber_message(&self, message: SubscriberNotificationMessage);
+    /// Notifies status page owners and the creator when a team-added subscriber unsubscribes.
+    async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice);
+}
+
+/// In-memory recording [`SubscriberNotifier`] used in unit and integration tests.
+#[derive(Debug, Default)]
+pub struct RecordingSubscriberNotifier {
+    messages: RwLock<Vec<SubscriberNotificationMessage>>,
+    team_notices: RwLock<Vec<TeamUnsubscribeNotice>>,
+}
+
+impl RecordingSubscriberNotifier {
+    /// Snapshot of all dispatched subscriber messages.
+    pub fn messages(&self) -> Vec<SubscriberNotificationMessage> {
+        self.messages.read().clone()
+    }
+
+    /// Snapshot of all dispatched team unsubscribe notices.
+    pub fn team_notices(&self) -> Vec<TeamUnsubscribeNotice> {
+        self.team_notices.read().clone()
+    }
+}
+
+#[async_trait]
+impl SubscriberNotifier for RecordingSubscriberNotifier {
+    async fn send_subscriber_message(&self, message: SubscriberNotificationMessage) {
+        self.messages.write().push(message);
+    }
+
+    async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice) {
+        self.team_notices.write().push(notice);
+    }
 }
 
 /// Stored Scheduled Maintenance event (a `ScheduledMaintenance` row).
@@ -1554,6 +1793,114 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// Upserts a subscriber.
     async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()>;
 
+    /// Loads the full subscriber record (all channels, confirmation code, team flag, timestamps).
+    async fn get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        Ok(self
+            .get_subscriber(subscriber_id)
+            .await?
+            .map(StatusPageSubscriberFull::from_record))
+    }
+
+    /// Lists all non-deleted full subscribers on a status page.
+    async fn list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        Ok(self
+            .list_subscribers(status_page_id)
+            .await?
+            .into_iter()
+            .map(StatusPageSubscriberFull::from_record)
+            .collect())
+    }
+
+    /// Persists a full subscriber record (including encrypted webhooks/token & resource joins).
+    async fn upsert_subscriber_full(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        self.upsert_subscriber(subscriber.record).await
+    }
+
+    /// Soft-deletes a replaced subscriber row (`deletedAt = now()`).
+    async fn soft_delete_subscriber(&self, _subscriber_id: &str) -> StoreResult<()> {
+        Ok(())
+    }
+
+    /// Atomically transitions a subscriber from `isUnsubscribed = false` to `true` in a
+    /// single statement, returning `Some(...)` ONLY when the transition occurred (idempotent).
+    async fn atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        _unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        let Some(mut sub) = self.get_subscriber(subscriber_id).await? else {
+            return Ok(None);
+        };
+        if !sub.status_page_id.eq_ignore_ascii_case(status_page_id) || sub.is_unsubscribed {
+            return Ok(None);
+        }
+        sub.is_unsubscribed = true;
+        let out = UnsubscribedSubscriberOutcome {
+            subscriber_id: sub.id.clone(),
+            project_id: sub.project_id.clone(),
+            status_page_id: sub.status_page_id.clone(),
+        };
+        self.upsert_subscriber(sub).await?;
+        Ok(Some(out))
+    }
+
+    /// Reads page- and project-level subscriber validation settings for `status_page_id`.
+    async fn get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        let Some(page) = self.find_status_page(status_page_id).await? else {
+            return Ok(None);
+        };
+        let count = self.list_subscribers(&page.id).await?.len() as u64;
+        Ok(Some(StatusPageSubscriberPolicy {
+            status_page_id: page.id.clone(),
+            project_id: page.project_id.clone(),
+            page_title: page.name.clone(),
+            status_page_url: format!("/status-page/{}", page.id),
+            is_archived: page.is_archived,
+            project_subscriber_count: count,
+            ..StatusPageSubscriberPolicy::default()
+        }))
+    }
+
+    /// Returns whether `email` is a registered private user on `status_page_id`.
+    async fn is_status_page_private_user_email(
+        &self,
+        _status_page_id: &str,
+        _email: &str,
+    ) -> StoreResult<bool> {
+        Ok(false)
+    }
+
+    /// Returns whether every ID in `resource_ids` is a live resource of `status_page_id`.
+    async fn validate_status_page_resource_ids(
+        &self,
+        _status_page_id: &str,
+        _resource_ids: &[String],
+    ) -> StoreResult<bool> {
+        Ok(true)
+    }
+
+    /// Returns deduplicated active teammate emails for a status page's owners plus optional creator.
+    async fn find_status_page_owner_emails(
+        &self,
+        _status_page_id: &str,
+        _creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     // -- Scheduled Maintenance & Attachments ----------------------------------
     /// Looks up a scheduled maintenance event by project & ID.
     async fn get_scheduled_maintenance(
@@ -1833,6 +2180,10 @@ pub struct InMemoryPlatformStore {
     acme_challenges: RwLock<HashMap<String, String>>,
     badge_tokens: RwLock<HashMap<String, Option<String>>>,
     subscribers: RwLock<HashMap<String, StatusPageSubscriberRecord>>,
+    subscribers_full: RwLock<HashMap<String, StatusPageSubscriberFull>>,
+    subscriber_policies: RwLock<HashMap<String, StatusPageSubscriberPolicy>>,
+    status_page_private_users: RwLock<HashMap<String, HashSet<String>>>,
+    status_page_owner_emails: RwLock<HashMap<String, Vec<String>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
     files: RwLock<HashMap<String, StoredFile>>,
@@ -1901,6 +2252,39 @@ impl InMemoryPlatformStore {
         self.form_sessions
             .write()
             .insert(session.session_id.clone(), session);
+    }
+
+    /// Seeds subscriber validation policy for a status page in memory.
+    pub fn seed_subscriber_policy(&self, policy: StatusPageSubscriberPolicy) {
+        self.subscriber_policies
+            .write()
+            .insert(policy.status_page_id.clone(), policy);
+    }
+
+    /// Seeds a full subscriber record in memory.
+    pub fn seed_subscriber_full(&self, sub: StatusPageSubscriberFull) {
+        self.subscribers
+            .write()
+            .insert(sub.record.id.clone(), sub.record.clone());
+        self.subscribers_full
+            .write()
+            .insert(sub.record.id.clone(), sub);
+    }
+
+    /// Seeds an allowed private user email on a status page in memory.
+    pub fn seed_status_page_private_user(&self, status_page_id: &str, email: &str) {
+        self.status_page_private_users
+            .write()
+            .entry(status_page_id.to_string())
+            .or_default()
+            .insert(email.trim().to_ascii_lowercase());
+    }
+
+    /// Seeds status page owner emails (for `notifyTeamOfUnsubscribe` tests).
+    pub fn seed_status_page_owner_emails(&self, status_page_id: &str, emails: Vec<String>) {
+        self.status_page_owner_emails
+            .write()
+            .insert(status_page_id.to_string(), emails);
     }
 
     /// Seeds a scheduled maintenance event.
@@ -2132,10 +2516,156 @@ impl PlatformStore for InMemoryPlatformStore {
     }
 
     async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()> {
+        let id = subscriber.id.clone();
         self.subscribers
             .write()
-            .insert(subscriber.id.clone(), subscriber);
+            .insert(id.clone(), subscriber.clone());
+        let mut full_map = self.subscribers_full.write();
+        if let Some(existing) = full_map.get_mut(&id) {
+            existing.record = subscriber;
+        } else {
+            full_map.insert(id, StatusPageSubscriberFull::from_record(subscriber));
+        }
         Ok(())
+    }
+
+    async fn get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        if let Some(full) = self.subscribers_full.read().get(subscriber_id).cloned() {
+            return Ok(Some(full));
+        }
+        Ok(self
+            .subscribers
+            .read()
+            .get(subscriber_id)
+            .cloned()
+            .map(StatusPageSubscriberFull::from_record))
+    }
+
+    async fn list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        let full_map = self.subscribers_full.read();
+        let basic_map = self.subscribers.read();
+        let mut out = Vec::new();
+        for (id, rec) in basic_map.iter() {
+            if rec.status_page_id == status_page_id {
+                if let Some(full) = full_map.get(id) {
+                    out.push(full.clone());
+                } else {
+                    out.push(StatusPageSubscriberFull::from_record(rec.clone()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn upsert_subscriber_full(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        self.subscribers
+            .write()
+            .insert(subscriber.record.id.clone(), subscriber.record.clone());
+        self.subscribers_full
+            .write()
+            .insert(subscriber.record.id.clone(), subscriber);
+        Ok(())
+    }
+
+    async fn soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
+        self.subscribers.write().remove(subscriber_id);
+        self.subscribers_full.write().remove(subscriber_id);
+        Ok(())
+    }
+
+    async fn atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        let mut basic = self.subscribers.write();
+        let mut full = self.subscribers_full.write();
+        let Some(rec) = basic.get_mut(subscriber_id) else {
+            return Ok(None);
+        };
+        if !rec.status_page_id.eq_ignore_ascii_case(status_page_id) || rec.is_unsubscribed {
+            return Ok(None);
+        }
+        rec.is_unsubscribed = true;
+        if let Some(f) = full.get_mut(subscriber_id) {
+            f.record.is_unsubscribed = true;
+            f.unsubscribed_at = Some(unsubscribed_at);
+        }
+        Ok(Some(UnsubscribedSubscriberOutcome {
+            subscriber_id: rec.id.clone(),
+            project_id: rec.project_id.clone(),
+            status_page_id: rec.status_page_id.clone(),
+        }))
+    }
+
+    async fn get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        if let Some(mut policy) = self.subscriber_policies.read().get(status_page_id).cloned() {
+            let count = self
+                .subscribers
+                .read()
+                .values()
+                .filter(|s| s.project_id == policy.project_id)
+                .count() as u64;
+            policy.project_subscriber_count = count;
+            return Ok(Some(policy));
+        }
+        let Some(page) = self.status_pages.read().get(status_page_id).cloned() else {
+            return Ok(None);
+        };
+        let count = self
+            .subscribers
+            .read()
+            .values()
+            .filter(|s| s.project_id == page.project_id)
+            .count() as u64;
+        Ok(Some(StatusPageSubscriberPolicy {
+            status_page_id: page.id.clone(),
+            project_id: page.project_id.clone(),
+            page_title: page.name.clone(),
+            status_page_url: format!("/status-page/{}", page.id),
+            is_archived: page.is_archived,
+            project_subscriber_count: count,
+            ..StatusPageSubscriberPolicy::default()
+        }))
+    }
+
+    async fn is_status_page_private_user_email(
+        &self,
+        status_page_id: &str,
+        email: &str,
+    ) -> StoreResult<bool> {
+        let lower = email.trim().to_ascii_lowercase();
+        Ok(self
+            .status_page_private_users
+            .read()
+            .get(status_page_id)
+            .is_some_and(|set| set.contains(&lower)))
+    }
+
+    async fn find_status_page_owner_emails(
+        &self,
+        status_page_id: &str,
+        _creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        Ok(self
+            .status_page_owner_emails
+            .read()
+            .get(status_page_id)
+            .cloned()
+            .unwrap_or_default())
     }
 
     async fn get_scheduled_maintenance(
@@ -2868,7 +3398,6 @@ impl ImporterClient for InMemoryImporterClient {
 // ============================================================================
 
 /// Shared Axum router state for `ou-domain-platform`.
-#[derive(Debug)]
 pub struct PlatformDomainState {
     /// Installation & runtime configuration.
     pub config: PlatformConfig,
@@ -2899,6 +3428,25 @@ pub struct PlatformDomainState {
     /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
     /// (`ServerProducts`, `Admin Dashboard > Settings > Products`).
     server_products: RwLock<Option<ServerProducts>>,
+    /// Subscriber notification dispatcher (confirmation, welcome, manage-link, team notice).
+    pub subscriber_notifier: Arc<dyn SubscriberNotifier>,
+    /// Optional audit emitter (`AuditEmitter`) for subscriber/domain writes.
+    pub audit_emitter: Option<Arc<dyn AuditEmitter>>,
+    /// Optional workflow trigger emitter (`WorkflowTriggerEmitter`) for subscriber/domain writes.
+    pub workflow_emitter: Option<Arc<dyn WorkflowTriggerEmitter>>,
+    /// Optional realtime event emitter (`RealtimeEventEmitter`) for subscriber/domain writes.
+    pub realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
+}
+
+impl fmt::Debug for PlatformDomainState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformDomainState")
+            .field("config", &self.config)
+            .field("has_audit_emitter", &self.audit_emitter.is_some())
+            .field("has_workflow_emitter", &self.workflow_emitter.is_some())
+            .field("has_realtime_emitter", &self.realtime_emitter.is_some())
+            .finish()
+    }
 }
 
 impl PlatformDomainState {
@@ -2946,6 +3494,10 @@ impl PlatformDomainState {
             health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
             server_disabled_products: RwLock::new(BTreeMap::new()),
             server_products: RwLock::new(None),
+            subscriber_notifier: Arc::new(RecordingSubscriberNotifier::default()),
+            audit_emitter: None,
+            workflow_emitter: None,
+            realtime_emitter: None,
         }
     }
 
@@ -2963,6 +3515,14 @@ impl PlatformDomainState {
         env: &EnvSource,
     ) -> Self {
         let not_served = Arc::new(NotServed::from_env(env));
+        let is_billing_enabled = config.is_billing_enabled;
+        let host = config.host.clone();
+        let notifier = Arc::new(LiveSubscriberNotifier::from_env(
+            store.pg_pool().cloned(),
+            env,
+            is_billing_enabled,
+            &host,
+        ));
         let state = Self::with_components(
             config,
             store.clone(),
@@ -2971,7 +3531,8 @@ impl PlatformDomainState {
             not_served.clone(),
             not_served,
         )
-        .with_rate_limits(rate_limits, env);
+        .with_rate_limits(rate_limits, env)
+        .with_subscriber_notifier(notifier);
         let mut sp_warnings = Vec::new();
         if let Some(pool) = store.pg_pool() {
             let service = Arc::new(PgService::new(
@@ -3028,6 +3589,30 @@ impl PlatformDomainState {
         rate_limit: PublicDashboardRateLimit,
     ) -> Self {
         self.public_dashboard_rate_limit = rate_limit;
+        self
+    }
+
+    /// Attaches a custom [`SubscriberNotifier`] (e.g. recording test spy or live mail/SMS sender).
+    pub fn with_subscriber_notifier(mut self, notifier: Arc<dyn SubscriberNotifier>) -> Self {
+        self.subscriber_notifier = notifier;
+        self
+    }
+
+    /// Attaches an [`AuditEmitter`] for subscriber and platform write hooks.
+    pub fn with_audit_emitter(mut self, emitter: Arc<dyn AuditEmitter>) -> Self {
+        self.audit_emitter = Some(emitter);
+        self
+    }
+
+    /// Attaches a [`WorkflowTriggerEmitter`] for subscriber and platform write hooks.
+    pub fn with_workflow_emitter(mut self, emitter: Arc<dyn WorkflowTriggerEmitter>) -> Self {
+        self.workflow_emitter = Some(emitter);
+        self
+    }
+
+    /// Attaches a [`RealtimeEventEmitter`] for subscriber and platform write hooks.
+    pub fn with_realtime_emitter(mut self, emitter: Arc<dyn RealtimeEventEmitter>) -> Self {
+        self.realtime_emitter = Some(emitter);
         self
     }
 

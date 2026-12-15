@@ -80,7 +80,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
     let private_page_id = Uuid::new_v4().to_string();
     let form_id = Uuid::new_v4().to_string();
     let sub_id = Uuid::new_v4().to_string();
-    let secret_token = "super-secret-unsub-token-never-leaked";
+    let secret_token = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
     let mut assets = BTreeMap::new();
     assets.insert("favicon".to_string(), b"ICO".to_vec());
@@ -482,18 +482,16 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .status,
         StatusCode::OK
     );
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/unsubscribe/{page_id}/{sub_id}/wrong-token"),
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
+    let wrong_unsub = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/unsubscribe/{page_id}/{sub_id}/wrong-token"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(wrong_unsub.status, StatusCode::OK);
+    assert_eq!(wrong_unsub.json()?["state"], "Invalid");
     assert_eq!(
         send(
             &router,
@@ -1283,18 +1281,16 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/unsubscribe/{noindex_id}/missing/tok"),
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
+    let bad_unsub = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/unsubscribe/{noindex_id}/missing/tok"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(bad_unsub.status, StatusCode::OK);
+    assert_eq!(bad_unsub.json()?["state"], "Invalid");
     // A project ID that is not an ID is refused before the route runs, as
     // UserMiddleware refuses it.
     assert_eq!(
@@ -2343,7 +2339,11 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
 
     // A subscriber who unsubscribes through their own link.
     let sub_id = Uuid::new_v4().to_string();
-    let token = format!("{}-{}", "unsubscribe", Uuid::new_v4());
+    let token = format!(
+        "{:032x}{:032x}",
+        Uuid::new_v4().as_u128(),
+        Uuid::new_v4().as_u128()
+    );
     let subscriber = |id: &str, status_page_id: &str| StatusPageSubscriberRecord {
         id: id.to_string(),
         status_page_id: status_page_id.to_string(),

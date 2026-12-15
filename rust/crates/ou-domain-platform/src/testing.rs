@@ -16,8 +16,9 @@ use crate::state::{
     ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
     SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
     SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
-    StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    ToolImportRunRecord,
+    StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
+    StatusPageSubscriberRecord, StoreResult, StoredFile, ToolImportRunRecord,
+    UnsubscribedSubscriberOutcome,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -326,6 +327,7 @@ impl TwinStore {
         } else {
             content.resources.clone()
         };
+        let mut first_monitor_id: Option<Uuid> = None;
         for (idx, res) in resource_items.iter().enumerate() {
             let res_id = res
                 .get("id")
@@ -338,6 +340,9 @@ impl TwinStore {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("Resource");
             let monitor_id = Uuid::new_v4();
+            if first_monitor_id.is_none() {
+                first_monitor_id = Some(monitor_id);
+            }
             sqlx::query(
                 r#"INSERT INTO "Monitor" (
                        "_id", "projectId", "name", "slug", "monitorType",
@@ -453,6 +458,16 @@ impl TwinStore {
                 .bind(page_id)
                 .execute(pool)
                 .await?;
+                if let Some(monitor_id) = first_monitor_id {
+                    sqlx::query(
+                        r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
+                           VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                    )
+                    .bind(inc_id)
+                    .bind(monitor_id)
+                    .execute(pool)
+                    .await?;
+                }
             }
 
             if !content.episodes.is_empty() {
@@ -485,6 +500,16 @@ impl TwinStore {
                         .bind(page_id)
                         .execute(pool)
                         .await?;
+                        if let Some(monitor_id) = first_monitor_id {
+                            sqlx::query(
+                                r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
+                                   VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                            )
+                            .bind(helper_id)
+                            .bind(monitor_id)
+                            .execute(pool)
+                            .await?;
+                        }
                         helper_id
                     }
                 };
@@ -1127,6 +1152,138 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.upsert_subscriber(subscriber).await,
             None => self.memory.upsert_subscriber(subscriber).await,
+        }
+    }
+
+    async fn get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        match &self.postgres {
+            Some(store) => store.get_subscriber_full(subscriber_id).await,
+            None => self.memory.get_subscriber_full(subscriber_id).await,
+        }
+    }
+
+    async fn list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        match &self.postgres {
+            Some(store) => store.list_subscribers_full(status_page_id).await,
+            None => self.memory.list_subscribers_full(status_page_id).await,
+        }
+    }
+
+    async fn upsert_subscriber_full(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_subscriber_full(subscriber).await,
+            None => self.memory.upsert_subscriber_full(subscriber).await,
+        }
+    }
+
+    async fn soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.soft_delete_subscriber(subscriber_id).await,
+            None => self.memory.soft_delete_subscriber(subscriber_id).await,
+        }
+    }
+
+    async fn atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .atomic_unsubscribe_subscriber(status_page_id, subscriber_id, unsubscribed_at)
+                    .await
+            }
+            None => {
+                self.memory
+                    .atomic_unsubscribe_subscriber(status_page_id, subscriber_id, unsubscribed_at)
+                    .await
+            }
+        }
+    }
+
+    async fn get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .get_status_page_subscriber_policy(status_page_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .get_status_page_subscriber_policy(status_page_id)
+                    .await
+            }
+        }
+    }
+
+    async fn is_status_page_private_user_email(
+        &self,
+        status_page_id: &str,
+        email: &str,
+    ) -> StoreResult<bool> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .is_status_page_private_user_email(status_page_id, email)
+                    .await
+            }
+            None => {
+                self.memory
+                    .is_status_page_private_user_email(status_page_id, email)
+                    .await
+            }
+        }
+    }
+
+    async fn validate_status_page_resource_ids(
+        &self,
+        status_page_id: &str,
+        resource_ids: &[String],
+    ) -> StoreResult<bool> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .validate_status_page_resource_ids(status_page_id, resource_ids)
+                    .await
+            }
+            None => {
+                self.memory
+                    .validate_status_page_resource_ids(status_page_id, resource_ids)
+                    .await
+            }
+        }
+    }
+
+    async fn find_status_page_owner_emails(
+        &self,
+        status_page_id: &str,
+        creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .await
+            }
         }
     }
 
