@@ -2052,5 +2052,165 @@ async fn pg_enterprise_licensing_seat_limits_and_marketplace_billing() -> TestRe
     assert!(out.reported);
     assert_eq!(out.aggregated_user_count, Some(2));
     r_srv.abort();
+
+    // Cover license_may_replace Invalid status rank, key-rotation decrypt, apply_client_sync with token,
+    // parse_optional_rfc3339(None), validation server unreachable / "message" error, refresh failure & closed DB,
+    // and seat_usage error branches on closed store / dropped User table.
+    assert!(license_may_replace(&invalid, &valid_ver, false));
+
+    // Key rotation: encrypt under old secret, decrypt under rotated (new + previous) secret!
+    store.configure_from_env(&EnvSource::from_pairs([(
+        "ENCRYPTION_SECRET",
+        "old-rot-sec",
+    )]));
+    store.set_client_license_key("rot-key-123").await?;
+    store
+        .apply_client_sync(&LicenseSyncUpdate {
+            license_token: Some("synced-tok-123".to_string()),
+            expires_at: None,
+            company_name: Some("RotCo".to_string()),
+            user_limit: Some(10),
+            is_evaluation: Some(false),
+            current_user_count: None,
+            user_count_updated_at: None,
+        })
+        .await?;
+    store.configure_from_env(&EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", "new-rot-sec"),
+        ("ENCRYPTION_SECRET_PREVIOUS", "old-rot-sec"),
+    ]));
+    let (_, dec_key, dec_tok) = store.read_client_license().await?;
+    assert_eq!(dec_key.as_deref(), Some("rot-key-123"));
+    assert_eq!(dec_tok.as_deref(), Some("synced-tok-123"));
+
+    // Validation server returning 400 {"message": ...}, 200 without expiresAt, and unreachable URL on refresh.
+    let msg_mock = Router::new().route(
+        "/api/enterprise-license/validate",
+        post(|Json(body): Json<Value>| async move {
+            if body["licenseKey"].as_str() == Some("msg-fail") {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "message": "Message only failure" })),
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "companyName": "NoExpCo",
+                    "userLimit": 10
+                })),
+            )
+        }),
+    );
+    let m_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let m_addr = m_listener.local_addr()?;
+    let m_srv = tokio::spawn(async move {
+        let _ = axum::serve(m_listener, msg_mock).await;
+    });
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let limiter = Arc::new(LicenseServerRateLimiter::from_env(
+        Arc::new(LocalCacheBackend::new(64)),
+        &EnvSource::new(),
+    ));
+    store.configure_from_env(&EnvSource::from_pairs([(
+        "ENTERPRISE_LICENSE_VALIDATION_URL",
+        format!("http://{m_addr}/api/enterprise-license/validate").as_str(),
+    )]));
+    let client_app = build_pg_license_client_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: false,
+            store: store.clone(),
+            provider: provider.clone(),
+            signing_key: None,
+            rate_limiter: limiter.clone(),
+        }),
+        ids.auth(),
+    );
+    let (st, val) = send(
+        &client_app,
+        "POST",
+        "/global-config/license",
+        &[admin],
+        Some(json!({ "licenseKey": "msg-fail" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(val["error"], "Message only failure");
+
+    // 200 without expiresAt (covers parse_optional_rfc3339(None))
+    let (st, _) = send(
+        &client_app,
+        "POST",
+        "/global-config/license",
+        &[admin],
+        Some(json!({ "licenseKey": "ok-no-exp" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    m_srv.abort();
+
+    // Unreachable validation server on refresh covers send error (1533-1538) + refresh Err return (1802).
+    store.configure_from_env(&EnvSource::from_pairs([(
+        "ENTERPRISE_LICENSE_VALIDATION_URL",
+        "http://127.0.0.1:1/api/enterprise-license/validate",
+    )]));
+    assert_eq!(
+        send(
+            &client_app,
+            "POST",
+            "/global-config/license/refresh",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Closed pool on refresh hits read_client_license Err (1783).
+    let closed_store2 = Arc::new(PgLicenseStore::new(closed_pool().await));
+    let closed_prov2 = Arc::new(LicenseProvider::new(closed_store2.clone(), ring.clone()));
+    let closed_app = build_pg_license_client_router(
+        Arc::new(PgLicenseApiState {
+            is_billing_enabled: false,
+            store: closed_store2.clone(),
+            provider: closed_prov2,
+            signing_key: None,
+            rate_limiter: limiter,
+        }),
+        ids.auth(),
+    );
+    assert_eq!(
+        send(
+            &closed_app,
+            "POST",
+            "/global-config/license/refresh",
+            &[admin],
+            None
+        )
+        .await?
+        .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+
+    // seat_usage error branches: 1) cached valid snapshot + closed store -> read_seat_inputs Err (1243);
+    // 2) valid GlobalConfig + dropped User table -> count_local_users Err (1248).
+    let valid_mem_loader = Arc::new(ou_ee::license::InMemoryLicenseInputsLoader::new(
+        ou_ee::license::LicenseInputs {
+            instance_id: Some(inst_id.to_string()),
+            db_token: Some(tok_2seats),
+            ..ou_ee::license::LicenseInputs::default()
+        },
+    ));
+    let valid_mem_prov = Arc::new(LicenseProvider::new(valid_mem_loader, ring));
+    let lic_closed_store = PgEnterpriseLicensing::new(closed_store2, valid_mem_prov.clone());
+    assert!(lic_closed_store.seat_usage().await.is_err());
+
+    sqlx::query(r#"DROP TABLE "User" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    let lic_no_user_tbl = PgEnterpriseLicensing::new(store, valid_mem_prov);
+    assert!(lic_no_user_tbl.seat_usage().await.is_err());
     Ok(())
 }

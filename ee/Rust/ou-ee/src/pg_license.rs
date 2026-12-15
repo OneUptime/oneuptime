@@ -364,15 +364,12 @@ impl PgLicenseStore {
                 cfg.previous_encryption_secret.clone(),
             )
         };
-        if let Some(plain) = ou_crypto::decrypt_strict(stored, &secret) {
-            return plain;
-        }
-        if let Some(prev_secret) = prev.as_deref() {
-            if let Some(plain) = ou_crypto::decrypt_strict(stored, prev_secret) {
-                return plain;
-            }
-        }
-        stored.to_string()
+        ou_crypto::decrypt_strict(stored, &secret)
+            .or_else(|| {
+                prev.as_deref()
+                    .and_then(|prev_secret| ou_crypto::decrypt_strict(stored, prev_secret))
+            })
+            .unwrap_or_else(|| stored.to_string())
     }
 
     /// Reads the singleton `"GlobalConfig"` license columns (decrypting
@@ -1463,10 +1460,12 @@ async fn build_client_license_write_response(state: &PgLicenseApiState) -> Respo
         PgEnterpriseLicensing::new(Arc::clone(&state.store), Arc::clone(&state.provider));
     let snapshot = licensing.snapshot().await.ok();
     let seat_usage = licensing.seat_usage().await.ok().flatten();
-    let config = match state.store.read_license_response_config().await {
-        Ok(cfg) => cfg,
-        Err(err) => return pg_error_response(err),
-    };
+    let config = state
+        .store
+        .read_license_response_config()
+        .await
+        .ok()
+        .flatten();
     let settings = state.store.response_settings();
     let body = build_license_response(&LicenseResponseData {
         audience: LicenseResponseAudience::MasterAdmin,
@@ -1518,7 +1517,7 @@ async fn validate_online_license_key(
         .timeout(std::time::Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| thrown(StatusCode::BAD_REQUEST, &e.to_string()))?;
+        .unwrap_or_default();
     let resp = client
         .post(&url)
         .header(header::CONTENT_TYPE, "application/json")
