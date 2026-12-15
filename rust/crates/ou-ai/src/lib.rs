@@ -44,6 +44,7 @@ pub mod redaction;
 pub mod rejected_parameter;
 pub mod service;
 pub mod store;
+pub mod telemetry;
 pub mod tokens;
 pub mod usage;
 
@@ -134,6 +135,15 @@ pub use pipelines::{
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
+pub use telemetry::{
+    build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,
+    GenAiAttributes, GenAiMessage, GenAiMetricOutcome, GenAiMetricRecord, GenAiPart,
+    GenAiRequestAttributesInput, GenAiResponseAttributesInput, GenAiTelemetrySink, GenAiTextPart,
+    GenAiToolCallPart, GenAiToolCallResponsePart, InMemoryGenAiTelemetrySink, LlmCallContentLimits,
+    LlmCallTelemetry, RecordedOperationDuration, RecordedTokenUsage, TelemetryAttributeValue,
+    TracingGenAiTelemetrySink, CAPTURE_MESSAGE_CONTENT_ENV_VAR, LLM_CALL_CONTENT_LIMITS,
+    MAX_GEN_AI_METRIC_MODEL_LENGTH,
+};
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
     AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,

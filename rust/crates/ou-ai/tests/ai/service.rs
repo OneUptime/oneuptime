@@ -1010,9 +1010,9 @@ async fn a_failed_call_is_logged_in_words_that_quote_nothing(stores: &Stores) ->
     );
 
     // A provider that could not be reached is a server error, logged in its first line.
-    model.answer(Err(LlmError::Transport("connection refused".to_string())));
+    let unreachable = "OpenAI API request failed: the LLM provider refused the connection.";
+    model.answer(Err(LlmError::Transport(unreachable.to_string())));
     let failed = service.execute_with_logging(ask("AI Chat")).await;
-    let unreachable = "LLM provider transport error: connection refused";
     assert!(
         matches!(&failed, Err(DbError::Database(message)) if message == unreachable),
         "{failed:?}"

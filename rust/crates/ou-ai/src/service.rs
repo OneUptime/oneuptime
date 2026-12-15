@@ -29,6 +29,10 @@ use crate::store::{
     is_unowned_global_provider, provider_for_chat, AiLogStore, LlmLogRecord, LlmLogStatus,
     LlmProviderRecord, LlmProviderStore, ProjectAiRow, ProjectAiStore,
 };
+use crate::telemetry::{
+    build_gen_ai_metric_record, GenAiMetricOutcome, GenAiRequestAttributesInput,
+    GenAiResponseAttributesInput, GenAiTelemetrySink, LlmCallTelemetry, TracingGenAiTelemetrySink,
+};
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::usage::{
     project_daily_limit_message, record_ai_token_limit_run_error, AiUsage, AlreadyRead,
@@ -123,6 +127,13 @@ pub struct AiLogRequest {
     pub keep_embedded_data: bool,
     /// A short, bounded call, run on the provider's Fast Model Name when it has one.
     pub use_fast_model: bool,
+    /// Conversation identifier (`conversationId`), recorded as `gen_ai.conversation.id` (falls
+    /// back to `ai_run_id` when unset).
+    pub conversation_id: Option<String>,
+    /// Override whether prompt and response content may be recorded in OpenTelemetry span
+    /// attributes (`recordContentInTelemetry`): `Some(false)` suppresses recording even when
+    /// `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` is enabled.
+    pub record_content_in_telemetry: Option<bool>,
 }
 
 impl AiLogRequest {
@@ -149,6 +160,8 @@ impl AiLogRequest {
             store_content_previews: true,
             keep_embedded_data: false,
             use_fast_model: false,
+            conversation_id: None,
+            record_content_in_telemetry: None,
         }
     }
 }
@@ -442,6 +455,8 @@ pub struct AiService {
     usage: AiUsage,
     billing: AiBilling,
     llm: Arc<dyn LlmCompletionBackend>,
+    telemetry: Arc<dyn GenAiTelemetrySink>,
+    capture_message_content_override: Option<bool>,
 }
 
 /// The stores hold the providers' keys: only what the service counts with is printed.
@@ -477,7 +492,28 @@ impl AiService {
             usage,
             billing,
             llm,
+            telemetry: Arc::new(TracingGenAiTelemetrySink),
+            capture_message_content_override: None,
         }
+    }
+
+    /// Installs a custom [`GenAiTelemetrySink`] to observe `gen_ai.*` span attributes and
+    /// metrics emitted for every [`ProjectLlm::execute_with_logging`] call.
+    pub fn with_telemetry_sink(mut self, telemetry: Arc<dyn GenAiTelemetrySink>) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
+    /// Overrides `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` for this service instance
+    /// (useful for deterministic tests without mutating process environment variables).
+    pub fn with_capture_message_content(mut self, enabled: bool) -> Self {
+        self.capture_message_content_override = Some(enabled);
+        self
+    }
+
+    fn is_content_recording_on(&self) -> bool {
+        self.capture_message_content_override
+            .unwrap_or_else(LlmCallTelemetry::is_content_recording_on_env)
     }
 
     /// The kill switch over a row already read (`assertProjectAIEnabledOnRow`): strictly a
@@ -493,7 +529,8 @@ impl AiService {
         Ok(project)
     }
 
-    /// Writes `log`, refused for `refusal`, and refuses the call in the same words.
+    /// Writes `log`, refused for `refusal`, records `gen_ai` metrics, and refuses the call in
+    /// the same words.
     async fn refuse(
         &self,
         mut log: LlmLogRecord,
@@ -503,7 +540,23 @@ impl AiService {
         log.status = refusal.status;
         log.status_message = Some(js_substring(&refusal.message, STATUS_MESSAGE_LENGTH));
         finish(&mut log, started_at);
+        let provider_name = log.llm_type.clone().unwrap_or_default();
+        let model_name = log.model_name.clone();
+        let duration_ms = log.duration_ms.unwrap_or(0);
+        let outcome = match refusal.status {
+            LlmLogStatus::InsufficientBalance => GenAiMetricOutcome::InsufficientBalance,
+            LlmLogStatus::BudgetExceeded => GenAiMetricOutcome::BudgetExceeded,
+            LlmLogStatus::Error => GenAiMetricOutcome::Error,
+            LlmLogStatus::Success => GenAiMetricOutcome::Success,
+        };
         self.logs.create_log(log).await?;
+        self.telemetry.record_metrics(build_gen_ai_metric_record(
+            &provider_name,
+            model_name.as_deref(),
+            outcome,
+            duration_ms,
+            None,
+        ));
         Err(DbError::BadData(refusal.message))
     }
 
@@ -599,10 +652,33 @@ impl AiService {
         request: &AiLogRequest,
         call: Call<'_>,
         log: &mut LlmLogRecord,
+        call_id: &str,
+        record_content: bool,
     ) -> Result<AiLogResponse, CallFailure> {
+        let completion_request = call.completion_request(request)?;
+        let conversation_id = request
+            .conversation_id
+            .as_deref()
+            .map(js_trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .or_else(|| request.ai_run_id.map(|id| id.to_string()));
+        self.telemetry.record_span_attributes(
+            call_id,
+            LlmCallTelemetry::get_request_attributes(&GenAiRequestAttributesInput {
+                llm_type: completion_request.llm_provider_config.llm_type,
+                model_name: completion_request.llm_provider_config.model_name.as_deref(),
+                feature: Some(request.feature.as_str()),
+                conversation_id: conversation_id.as_deref(),
+                max_tokens: request.max_tokens,
+                temperature: completion_request.temperature,
+                messages: &call.messages,
+                record_content,
+            }),
+        );
         let response = self
             .llm
-            .complete(&call.completion_request(request)?)
+            .complete(&completion_request)
             .await
             .map_err(CallFailure::Llm)?;
         log.status = LlmLogStatus::Success;
@@ -629,6 +705,21 @@ impl AiService {
                 .await
                 .map_err(CallFailure::Db)?;
         }
+        let effective_model = response
+            .model_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .or(call.model_name.as_deref());
+        self.telemetry.record_span_attributes(
+            call_id,
+            LlmCallTelemetry::get_response_attributes(&GenAiResponseAttributesInput {
+                model_name: effective_model,
+                response: &response,
+                usage: response.usage.as_ref(),
+                cost_in_usd_cents: (log.cost_in_usd_cents != 0).then_some(log.cost_in_usd_cents),
+                record_content,
+            }),
+        );
         // Counted in today's usage before its AI Log is written, so the next check counts it.
         self.usage
             .counter()
@@ -656,6 +747,13 @@ impl AiService {
             .create_log(log.clone())
             .await
             .map_err(CallFailure::Db)?;
+        self.telemetry.record_metrics(build_gen_ai_metric_record(
+            &format!("{:?}", completion_request.llm_provider_config.llm_type),
+            effective_model,
+            GenAiMetricOutcome::Success,
+            log.duration_ms.unwrap_or(0),
+            response.usage.clone(),
+        ));
         Ok(answer_of(response, llm_log_id, log.clone()))
     }
 
@@ -882,6 +980,11 @@ impl ProjectLlm for AiService {
         {
             return self.refuse(log, started_at, refusal).await;
         }
+        let call_id = Uuid::new_v4().to_string();
+        let record_content = request.record_content_in_telemetry != Some(false)
+            && self.is_content_recording_on();
+        let provider_type = provider.llm_type.clone().unwrap_or_default();
+        let model_name_for_error = model_name.clone();
         let call = Call {
             provider: &provider,
             model_name,
@@ -890,7 +993,10 @@ impl ProjectLlm for AiService {
             cost_per_million_tokens,
             started_at,
         };
-        let failure = match self.send(&request, call, &mut log).await {
+        let failure = match self
+            .send(&request, call, &mut log, &call_id, record_content)
+            .await
+        {
             Ok(answer) => return Ok(answer),
             Err(failure) => failure,
         };
@@ -903,6 +1009,17 @@ impl ProjectLlm for AiService {
         log.status = LlmLogStatus::Error;
         log.status_message = Some(js_substring(&error_message, STATUS_MESSAGE_LENGTH));
         finish(&mut log, started_at);
+        self.telemetry.record_span_attributes(
+            &call_id,
+            LlmCallTelemetry::get_failure_attributes(&failure),
+        );
+        self.telemetry.record_metrics(build_gen_ai_metric_record(
+            &provider_type,
+            model_name_for_error.as_deref(),
+            GenAiMetricOutcome::Error,
+            log.duration_ms.unwrap_or(0),
+            None,
+        ));
         self.logs.create_log(log).await?;
         Err(if request.store_error_details {
             failure.into_db_error()
