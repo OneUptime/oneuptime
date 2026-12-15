@@ -35,6 +35,7 @@ RUN apt-get update -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
         ca-certificates \
         dnsutils \
+        fping \
         iputils-ping \
         libcap2-bin \
         traceroute \

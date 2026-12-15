@@ -10,6 +10,7 @@ pub mod batcher;
 pub mod client;
 pub mod config;
 pub mod daemon;
+pub mod discovery;
 pub mod ingress;
 pub mod interface_addresses;
 pub mod monitors;
