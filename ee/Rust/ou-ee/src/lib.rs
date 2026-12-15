@@ -17,6 +17,7 @@
 //! (`ou_app::enterprise::EnterpriseModule`), which `oneuptime-ee` hands it.
 
 pub mod billing;
+pub mod billing_hooks;
 pub mod caller;
 pub mod governance;
 pub mod license;

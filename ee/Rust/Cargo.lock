@@ -2409,6 +2409,7 @@ dependencies = [
  "ou-db-pg",
  "ou-frontend-host",
  "ou-http-kit",
+ "ou-jobs",
  "ou-notifications",
  "ou-security",
  "ou-testkit",

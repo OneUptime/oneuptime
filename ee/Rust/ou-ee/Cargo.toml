@@ -33,6 +33,7 @@ ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-frontend-host.workspace = true
 ou-http-kit.workspace = true
+ou-jobs.workspace = true
 ou-notifications.workspace = true
 ou-security.workspace = true
 ou-wire.workspace = true

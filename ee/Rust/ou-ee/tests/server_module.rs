@@ -149,14 +149,14 @@ async fn every_router_is_mounted_and_billings_only_with_billing() -> TestResult 
     let module = OneUptimeEnterprise::default();
     let community = Parts::new(&[]).await?;
     let routers = module.routers(&community.context());
-    assert_eq!(routers.len(), 11);
+    assert_eq!(routers.len(), 12);
     assert!(routers.iter().all(|router| router.router.is_ok()));
     assert!(!routers
         .iter()
         .any(|router| router.name.contains("license server")
-            || router.name.contains("billing")
             || router.name.contains("marketplaces")
             || router.name.contains("Vercel")));
+    assert!(routers.iter().any(|router| router.name.contains("billing")));
 
     // Exercise with explicit shared PgAuthResolver, signing private key, and Valkey cache.
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
@@ -204,7 +204,7 @@ async fn every_router_is_mounted_and_billings_only_with_billing() -> TestResult 
     // BILLING_ENABLED is exactly `true`, as Node reads it.
     let spelled = Parts::new(&[("BILLING_ENABLED", "True")]).await?;
     assert!(!is_billing_enabled(&spelled.env));
-    assert_eq!(module.routers(&spelled.context()).len(), 11);
+    assert_eq!(module.routers(&spelled.context()).len(), 12);
     Ok(())
 }
 

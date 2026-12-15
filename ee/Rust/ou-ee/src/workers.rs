@@ -3,12 +3,16 @@
 //! Registers real PostgreSQL / ClickHouse / Valkey / Stripe executors for all
 //! **21** Enterprise worker jobs in `ou_workers::catalog::enterprise_job_catalog()`.
 
+use crate::billing::{BillingProvider, BillingService};
 use crate::license::LicenseProvider;
 use crate::marketplace::{
     run_self_hosted_usage_job, SelfHostedMarketplaceConfig, SelfHostedReportOutcome,
     SelfHostedUsageTransport,
 };
-use crate::pg_billing::PgBillingStore;
+use crate::pg_billing::{
+    billing_settings_from_env, subscription_plans_from_env, BillingMailer, PgBillingStore,
+    PgPayAsYouGoService,
+};
 use crate::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
 use crate::pg_license::{run_report_user_count, PgLicenseStore};
 use crate::pg_marketplace::PgMarketplaceStore;
@@ -16,8 +20,8 @@ use crate::session_length::SessionLengthProvider;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_auth::session_length::SessionLengthSource;
-use ou_billing::BillingProvider;
-use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_workers::catalog::{
     enterprise_job_catalog, DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
@@ -64,6 +68,14 @@ pub struct EnterpriseJobContext {
     pub billing_provider: Option<Arc<dyn BillingProvider>>,
     /// Self-hosted Kubernetes marketplace metering transport.
     pub self_hosted_transport: Arc<dyn SelfHostedUsageTransport>,
+    /// Optional shared cache backend (Valkey or local) for pass cursors and PAYG cache.
+    pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Semaphore mutex backend for distributed billing locks.
+    pub semaphore: Arc<Semaphore>,
+    /// Optional transactional billing mailer (`ProjectSubscriptionOverdue.hbs`).
+    pub billing_mailer: Option<Arc<dyn BillingMailer>>,
+    /// Base dashboard URL for overdue email links.
+    pub dashboard_url: String,
 }
 
 impl fmt::Debug for EnterpriseJobContext {
@@ -98,6 +110,10 @@ impl EnterpriseJobContext {
             governance_store,
             billing_provider,
             self_hosted_transport: Arc::new(UnconfiguredSelfHostedTransport),
+            cache: None,
+            semaphore: Arc::new(Semaphore::in_process()),
+            billing_mailer: None,
+            dashboard_url: String::new(),
         }
     }
 
@@ -107,6 +123,30 @@ impl EnterpriseJobContext {
         transport: Arc<dyn SelfHostedUsageTransport>,
     ) -> Self {
         self.self_hosted_transport = transport;
+        self
+    }
+
+    /// Attaches a shared cache backend (Valkey or local).
+    pub fn with_cache(mut self, cache: Option<Arc<dyn CacheBackend>>) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// Attaches a [`Semaphore`] backend for distributed locks.
+    pub fn with_semaphore(mut self, semaphore: Arc<Semaphore>) -> Self {
+        self.semaphore = semaphore;
+        self
+    }
+
+    /// Attaches a [`BillingMailer`] for overdue subscription emails.
+    pub fn with_billing_mailer(mut self, mailer: Option<Arc<dyn BillingMailer>>) -> Self {
+        self.billing_mailer = mailer;
+        self
+    }
+
+    /// Sets the base dashboard URL used in overdue subscription emails.
+    pub fn with_dashboard_url(mut self, url: impl Into<String>) -> Self {
+        self.dashboard_url = url.into();
         self
     }
 }
@@ -144,14 +184,28 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let now = Utc::now();
-        let billing_store = PgBillingStore::new(self.ctx.pool.clone());
+        let billing_store = Arc::new(PgBillingStore::new(self.ctx.pool.clone()));
+        let plans = subscription_plans_from_env(&self.ctx.env);
+        let billing_settings = billing_settings_from_env(&self.ctx.env);
+        let billing_service =
+            BillingService::new(billing_settings, self.ctx.billing_provider.clone());
+        let payg = PgPayAsYouGoService::new(
+            Arc::clone(&billing_store),
+            self.ctx.cache.clone(),
+            plans.clone(),
+        );
         let license_store = PgLicenseStore::from_env(self.ctx.pool.clone(), &self.ctx.env);
         let marketplace_store = PgMarketplaceStore::new(self.ctx.pool.clone());
 
         let (records, summary) = match spec.name {
             "ActiveMonitoring:ReportUsage" => {
                 let count = billing_store
-                    .report_active_monitor_usage(payload_project_id(ctx))
+                    .report_active_monitor_usage_with_provider(
+                        payload_project_id(ctx),
+                        &billing_service,
+                        &payg,
+                        now,
+                    )
                     .await
                     .map_err(job_err)?;
                 (
@@ -311,7 +365,14 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             }
             "MeteredPlan:ReportTelemetryMeteredPlan" => {
                 let count = billing_store
-                    .report_telemetry_metered_plan(now)
+                    .report_telemetry_metered_plan_with_provider(
+                        &billing_service,
+                        &payg,
+                        self.ctx.cache.as_deref(),
+                        &self.ctx.semaphore,
+                        now,
+                        false,
+                    )
                     .await
                     .map_err(job_err)?;
                 (
@@ -333,7 +394,12 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             }
             "PaymentProvider:CheckSubscriptionStatus" => {
                 let count = billing_store
-                    .check_subscription_statuses(self.ctx.billing_provider.as_deref(), now)
+                    .check_subscription_statuses_with_pass(
+                        self.ctx.billing_provider.as_deref(),
+                        self.ctx.cache.as_deref(),
+                        now,
+                        false,
+                    )
                     .await
                     .map_err(job_err)?;
                 (
@@ -343,21 +409,28 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             }
             "PaymentProvider:PopulatePlanNameInProject" => {
                 let count = billing_store
-                    .populate_missing_plan_names()
+                    .populate_missing_plan_names_with_plans(&plans)
                     .await
                     .map_err(job_err)?;
                 (count, format!("populated plan name for {count} project(s)"))
             }
             "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue" => {
                 let count = billing_store
-                    .process_overdue_subscriptions()
+                    .send_overdue_subscription_emails(
+                        self.ctx.billing_mailer.as_deref(),
+                        &self.ctx.dashboard_url,
+                    )
                     .await
                     .map_err(job_err)?;
                 (count, format!("notified {count} overdue project(s)"))
             }
             "PaymentProvider:UpdateTeamMembersIfNull" => {
                 let count = billing_store
-                    .update_team_members_if_null()
+                    .reconcile_drifted_seats(
+                        self.ctx.billing_provider.as_deref(),
+                        &plans,
+                        &self.ctx.semaphore,
+                    )
                     .await
                     .map_err(job_err)?;
                 (
@@ -378,7 +451,11 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 let mut synced = 0u64;
                 for pid in project_ids {
                     let _ = billing_store
-                        .sync_project_seats(pid, self.ctx.billing_provider.as_deref())
+                        .sync_project_seats_locked(
+                            pid,
+                            self.ctx.billing_provider.as_deref(),
+                            &self.ctx.semaphore,
+                        )
                         .await
                         .map_err(job_err)?;
                     synced += 1;
