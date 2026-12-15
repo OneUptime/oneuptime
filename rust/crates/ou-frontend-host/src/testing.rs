@@ -658,7 +658,10 @@ pub mod rows {
     pub async fn soft_delete(pool: &PgPool, table: &str, id: &str) -> Result<(), TestError> {
         let statement =
             format!(r#"UPDATE "{table}" SET "deletedAt" = now() WHERE "_id" = $1::uuid"#);
-        sqlx::query(&statement).bind(id).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .bind(id)
+            .execute(pool)
+            .await?;
         Ok(())
     }
 
@@ -674,7 +677,7 @@ pub mod rows {
         T: for<'q> sqlx::Encode<'q, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send,
     {
         let statement = format!(r#"UPDATE "{table}" SET "{column}" = $2 WHERE "_id" = $1::uuid"#);
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(id)
             .bind(value)
             .execute(pool)

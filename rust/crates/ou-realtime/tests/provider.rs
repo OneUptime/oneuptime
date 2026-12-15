@@ -318,9 +318,9 @@ impl World {
             .execute(pool)
             .await?;
             for table in ["IncidentState", "IncidentSeverity"] {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'One', 'one', '#000000', 1)"#
-                ))
+                )))
                 .bind(parent_of(id, table))
                 .bind(id)
                 .execute(pool)

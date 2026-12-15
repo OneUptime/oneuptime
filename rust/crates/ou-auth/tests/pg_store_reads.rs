@@ -256,7 +256,7 @@ async fn a_login_code_node_left_is_no_session_to_renew() -> TestResult {
             let info = json!({ key: "login-code" });
             let pool = pool.clone();
             async move {
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(session?)
                     .bind(info)
                     .execute(&pool)

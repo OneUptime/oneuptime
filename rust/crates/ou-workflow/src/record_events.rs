@@ -166,7 +166,7 @@ impl PgWorkflowTriggerEmitter {
             "SELECT \"{tenant_column}\"::text FROM \"{}\" WHERE \"_id\" = $1::uuid",
             table.table_name
         );
-        let project: Option<Option<String>> = sqlx::query_scalar(&sql)
+        let project: Option<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&event.record_id)
             .fetch_optional(&self.pool)
             .await?;
@@ -271,7 +271,7 @@ impl PgWorkflowTriggerEmitter {
             columns.join(", "),
             table.table_name
         );
-        let row: Option<Value> = sqlx::query_scalar(&sql)
+        let row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&event.record_id)
             .fetch_optional(&self.pool)
             .await?;

@@ -1094,8 +1094,11 @@ impl LiveDataSourceExecutor {
             "SELECT row_to_json(ou_q) AS row_json FROM ({sql_clean}) AS ou_q LIMIT {}",
             max_rows + 1
         );
-        let res =
-            tokio::time::timeout(self.query_timeout, sqlx::query(&wrapped).fetch_all(&pool)).await;
+        let res = tokio::time::timeout(
+            self.query_timeout,
+            sqlx::query(sqlx::AssertSqlSafe(wrapped.as_str())).fetch_all(&pool),
+        )
+        .await;
         pool.close().await;
 
         let pg_rows = match res {
@@ -1249,7 +1252,7 @@ impl LiveDataSourceExecutor {
             let max_exec_sql = format!("SET SESSION MAX_EXECUTION_TIME = {timeout_ms}");
             let _ = tokio::time::timeout(
                 self.connect_timeout,
-                conn.execute(sqlx::raw_sql(&max_exec_sql)),
+                conn.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(max_exec_sql.as_str()))),
             )
             .await;
 
@@ -1257,7 +1260,9 @@ impl LiveDataSourceExecutor {
             let select_limit_sql = format!("SET SESSION SQL_SELECT_LIMIT = {fetch_limit}");
             tokio::time::timeout(
                 self.connect_timeout,
-                conn.execute(sqlx::raw_sql(&select_limit_sql)),
+                conn.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    select_limit_sql.as_str(),
+                ))),
             )
             .await
             .map_err(|_| "MySQL query setup timed out.".to_string())?
@@ -1283,7 +1288,7 @@ impl LiveDataSourceExecutor {
             })?;
 
             let read_fut = async {
-                let mut stream = conn.fetch(sqlx::raw_sql(final_sql));
+                let mut stream = conn.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(final_sql)));
                 let mut rows = Vec::new();
                 while let Some(row) = stream.try_next().await? {
                     rows.push(mysql_row_to_json(&row));

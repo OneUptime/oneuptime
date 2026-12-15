@@ -31,7 +31,7 @@ async fn refusal(
     binds: &[&str],
     table: &str,
 ) -> Result<DbError, Box<dyn std::error::Error>> {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for bind in binds {
         query = query.bind(*bind);
     }

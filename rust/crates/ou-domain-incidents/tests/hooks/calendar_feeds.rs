@@ -265,9 +265,9 @@ const GAP_REFUSAL: &str = "Minimum gap must be a whole number of minutes between
 
 /// The project's two schedules, and another project with one of its own.
 async fn schedules(pool: &sqlx::PgPool) -> TestResult {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ('{OTHER_PROJECT}', 1, 'Globex', 'globex')"#
-    ))
+    )))
     .execute(pool)
     .await?;
     for (id, project, name) in [
@@ -275,11 +275,11 @@ async fn schedules(pool: &sqlx::PgPool) -> TestResult {
         (SECOND_SCHEDULE, PROJECT, "secondary"),
         (OTHER_SCHEDULE, OTHER_PROJECT, "theirs"),
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone",
                    "version", "createdByActorType", "createdAt", "updatedAt")
                VALUES ('{id}', '{project}', '{name}', '{name}', 'UTC', 1, 'User', now(), now())"#
-        ))
+        )))
         .execute(pool)
         .await?;
     }
@@ -323,11 +323,11 @@ async fn stored_shared(
         past_days,
         future_days,
         minimum_gap_minutes,
-    ): SharedFeedRow = sqlx::query_as(&format!(
+    ): SharedFeedRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT "projectId", "tokenHash", "tokenHint", "rotatedAt", "pastDays", "futureDays",
                   "minimumGapMinutes"
              FROM "{table}" WHERE "_id" = $1"#
-    ))
+    )))
     .bind(id)
     .fetch_one(pool)
     .await?;
@@ -344,9 +344,11 @@ async fn stored_shared(
 
 /// How many feeds `table` holds.
 async fn feeds_in(pool: &sqlx::PgPool, table: &str) -> Result<i64, sqlx::Error> {
-    let (count,): (i64,) = sqlx::query_as(&format!(r#"SELECT count(*) FROM "{table}""#))
-        .fetch_one(pool)
-        .await?;
+    let (count,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT count(*) FROM "{table}""#
+    )))
+    .fetch_one(pool)
+    .await?;
     Ok(count)
 }
 

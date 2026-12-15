@@ -181,11 +181,11 @@ async fn seed_project(pool: &PgPool, node: &Node, scenario: &Value) -> TestResul
             let Some(order) = state["order"].as_i64() else {
                 continue;
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "color", "order",
                      "isCreatedState", "isAcknowledgedState", "isResolvedState"{slug})
                    VALUES ($1, 1, $2, $3, '#ff0000', $4, $5, $6, $7{slug_value})"#
-            ))
+            )))
             .bind(uuid(&state["_id"])?)
             .bind(project)
             .bind(state["name"].as_str())
@@ -208,10 +208,10 @@ async fn seed_project(pool: &PgPool, node: &Node, scenario: &Value) -> TestResul
             } else {
                 project
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived")
                    VALUES ($1, 1, $2, $3, $3, '#ff0000', $4, $5)"#
-            ))
+            )))
             .bind(id)
             .bind(owner)
             .bind(format!("severity-{id}"))
@@ -457,11 +457,11 @@ impl ModelHooks for StandIns {
             let answer = *self.timelines.lock();
             let record = id_in(&create_by.data, kind.timeline_record_column());
             let state = id_in(&create_by.data, kind.timeline_state_column());
-            let current: Option<Uuid> = sqlx::query_scalar(&format!(
+            let current: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "{}" FROM "{}" WHERE "_id" = $1"#,
                 kind.current_state_column(),
                 kind.table()
-            ))
+            )))
             .bind(record)
             .fetch_optional(&self.pool)
             .await
@@ -478,9 +478,9 @@ impl ModelHooks for StandIns {
                 RecordKind::Incident => "IncidentState",
                 RecordKind::Alert => "AlertState",
             };
-            let created: Option<Uuid> = sqlx::query_scalar(&format!(
+            let created: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "_id" FROM "{state_table}" WHERE "projectId" = $1 AND "isCreatedState" = true"#
-            ))
+            )))
             .bind(id_in(&create_by.data, "projectId"))
             .fetch_optional(&self.pool)
             .await
@@ -500,11 +500,11 @@ impl ModelHooks for StandIns {
     ) -> Result<PgRow, DbError> {
         // A state timeline moves its record to its state.
         if let Some((kind, true)) = kind_of(ctx.table.table_name) {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{}" SET "{}" = $1 WHERE "_id" = $2"#,
                 kind.table(),
                 kind.current_state_column()
-            ))
+            )))
             .bind(id_in(&created, kind.timeline_state_column()))
             .bind(id_in(&created, kind.timeline_record_column()))
             .execute(&self.pool)

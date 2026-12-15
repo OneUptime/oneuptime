@@ -600,7 +600,7 @@ impl PgIngestionKeys {
     }
 
     async fn key_row(&self, sql: &str, value: &str) -> Result<Option<KeyRow>, sqlx::Error> {
-        let row = sqlx::query(sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(value)
             .fetch_optional(&self.pool)
             .await?;

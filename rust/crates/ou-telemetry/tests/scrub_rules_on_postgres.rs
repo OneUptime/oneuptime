@@ -164,7 +164,7 @@ async fn insert(
         columns.join(", "),
         values.join(", ")
     );
-    let mut query = sqlx::query(&sql)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&row.id)
         .bind(project_id)
         .bind(row.name)

@@ -220,7 +220,10 @@ async fn read_rules(
     let Ok(project) = Uuid::parse_str(project_id) else {
         return Ok(Vec::new());
     };
-    let rows = sqlx::query(sql).bind(project).fetch_all(pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(project)
+        .fetch_all(pool)
+        .await?;
     let mut rules = Vec::with_capacity(rows.len());
     for row in &rows {
         if let Some(rule) = scrub_rule(row, signal)? {

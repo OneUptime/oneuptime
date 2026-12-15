@@ -273,7 +273,7 @@ pub async fn find_pipelines_page(
            ORDER BY "createdAt" ASC, "_id" ASC
            LIMIT $2 OFFSET $3"#
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(since)
         .bind(PIPELINES_PER_PAGE)
         .bind(skip)

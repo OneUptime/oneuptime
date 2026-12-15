@@ -1041,12 +1041,12 @@ async fn a_sweep_reports_what_failed_and_stops_at_its_deadline() -> TestResult {
     )
     .execute(&pool)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"CREATE TRIGGER refuse_stamp BEFORE UPDATE ON "Monitor" FOR EACH ROW
            WHEN (NEW."_id" = '{}' AND NEW."incomingRequestMonitorHeartbeatCheckedAt" IS NOT NULL)
            EXECUTE FUNCTION refuse_stamp()"#,
         monitors[0]
-    ))
+    )))
     .execute(&pool)
     .await?;
     let deadline = JobDeadline::none();

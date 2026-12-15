@@ -249,7 +249,7 @@ struct Roster {
 }
 
 async fn execute(pool: &PgPool, sql: &str, binds: &[Value]) -> Result<(), sqlx::Error> {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for bind in binds {
         query = match bind {
             Value::String(text) => query.bind(text.clone()),

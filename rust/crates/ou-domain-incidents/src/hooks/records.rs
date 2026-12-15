@@ -527,7 +527,7 @@ async fn take_next_number(
         r#"UPDATE "Project" SET "{counter}" = GREATEST("{counter}" + 1, COALESCE("{starts_at}", 0)) WHERE "_id" = $1::uuid RETURNING "{counter}" AS "counter", "{prefix}" AS "prefix""#
     );
     let translate = |error| PostgresErrorTranslator::translate_sqlx(&error, Some("Project"));
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .fetch_optional(pool)
         .await
@@ -1863,7 +1863,7 @@ async fn release_created_notification(postgres: Option<&PgPool>, names: &Names, 
     let sql = format!(
         r#"WITH "updated" AS (UPDATE "{table}" SET "{column}" = $1, "createdNotificationHeldAt" = $2, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $3::uuid AND "{column}" = $4 AND "createdNotificationHeldAt" = $5 RETURNING "_id") SELECT "_id" FROM "updated""#
     );
-    let released = sqlx::query(&sql)
+    let released = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(false)
         .bind(None::<DateTime<Utc>>)
         .bind(id_of(created, "_id"))

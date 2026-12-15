@@ -383,10 +383,10 @@ async fn set_columns(
             r#"({list}) = (SELECT {list} FROM jsonb_populate_record(NULL::"RumApplication", $2))"#
         ));
     }
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "RumApplication" SET {} WHERE "_id" = $1::uuid"#,
         assignments.join(", ")
-    ))
+    )))
     .bind(id)
     .bind(sqlx::types::Json(columns))
     .bind(updated_at_ms)

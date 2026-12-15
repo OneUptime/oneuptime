@@ -1638,6 +1638,13 @@ fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
     }
 }
 
+/// Marks SQL this crate built as safe for `sqlx::query`: the query compiler
+/// and statements below put every identifier through `quote_ident` and bind
+/// every value as a `$n` parameter, so no caller data reaches the SQL text.
+fn compiled_sql(sql: &str) -> sqlx::AssertSqlSafe<&str> {
+    sqlx::AssertSqlSafe(sql)
+}
+
 #[async_trait]
 impl PgExecutor for SqlxPgExecutor {
     async fn find(&self, req: &FindExecRequest) -> Result<Vec<PgRow>, DbError> {
@@ -1645,7 +1652,7 @@ impl PgExecutor for SqlxPgExecutor {
             "SELECT row_to_json(_ou_r) AS _row FROM ({}) AS _ou_r",
             req.compiled.sql
         );
-        let q = bind_sqlx_params(sqlx::query(&wrapped), &req.compiled.params);
+        let q = bind_sqlx_params(sqlx::query(compiled_sql(&wrapped)), &req.compiled.params);
         let rows = q
             .fetch_all(self.pool_for(req.use_read_replica))
             .await
@@ -1662,7 +1669,10 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn count(&self, req: &CountExecRequest) -> Result<u64, DbError> {
-        let q = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params);
+        let q = bind_sqlx_params(
+            sqlx::query(compiled_sql(&req.compiled.sql)),
+            &req.compiled.params,
+        );
         let row = q
             .fetch_one(self.pool_for(req.use_read_replica))
             .await
@@ -1679,7 +1689,7 @@ impl PgExecutor for SqlxPgExecutor {
             "SELECT row_to_json(_ou_g) AS _row FROM ({}) AS _ou_g",
             req.compiled.sql
         );
-        let q = bind_sqlx_params(sqlx::query(&wrapped), &req.compiled.params);
+        let q = bind_sqlx_params(sqlx::query(compiled_sql(&wrapped)), &req.compiled.params);
         let rows = q
             .fetch_all(self.pool_for(req.use_read_replica))
             .await
@@ -1703,10 +1713,13 @@ impl PgExecutor for SqlxPgExecutor {
 
     async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
         let mut tx = self.primary.begin().await.map_err(database_error)?;
-        bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        bind_sqlx_params(
+            sqlx::query(compiled_sql(&req.compiled.sql)),
+            &req.compiled.params,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
             for m2m in &req.m2m_writes {
                 let q_jt = quote_ident(&m2m.join_table)?;
@@ -1716,7 +1729,7 @@ impl PgExecutor for SqlxPgExecutor {
                     "INSERT INTO {q_jt} ({q_src}, {q_dst}) VALUES ($1, $2) ON CONFLICT DO NOTHING"
                 );
                 for &dst in &m2m.target_ids {
-                    sqlx::query(&sql)
+                    sqlx::query(compiled_sql(&sql))
                         .bind(src_id)
                         .bind(dst)
                         .execute(&mut *tx)
@@ -1732,12 +1745,13 @@ impl PgExecutor for SqlxPgExecutor {
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
         let changes = req.list_changes.iter().flatten();
         if req.m2m_replacements.is_empty() && changes.clone().next().is_none() {
-            let res = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
-                .execute(&self.primary)
-                .await
-                .map_err(|e| {
-                    PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name))
-                })?;
+            let res = bind_sqlx_params(
+                sqlx::query(compiled_sql(&req.compiled.sql)),
+                &req.compiled.params,
+            )
+            .execute(&self.primary)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
             return Ok(res.rows_affected());
         }
         // The rows and their lists are written together: the update names the rows it wrote
@@ -1746,7 +1760,7 @@ impl PgExecutor for SqlxPgExecutor {
         // save of the relation, and `updateRowWithListEntries`).
         let mut tx = self.primary.begin().await.map_err(database_error)?;
         let returning = format!("{} RETURNING t0.\"_id\"", req.compiled.sql);
-        let written = bind_sqlx_params(sqlx::query(&returning), &req.compiled.params)
+        let written = bind_sqlx_params(sqlx::query(compiled_sql(&returning)), &req.compiled.params)
             .fetch_all(&mut *tx)
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
@@ -1791,7 +1805,7 @@ impl PgExecutor for SqlxPgExecutor {
             let delete = format!(
                 "DELETE FROM {q_jt} WHERE {q_src} = ANY($1) AND ($2::uuid[] IS NULL OR {q_dst} = ANY($2))"
             );
-            sqlx::query(&delete)
+            sqlx::query(compiled_sql(&delete))
                 .bind(&ids)
                 .bind(taken_off)
                 .execute(&mut *tx)
@@ -1800,7 +1814,7 @@ impl PgExecutor for SqlxPgExecutor {
             let insert = format!(
                 "INSERT INTO {q_jt} ({q_src}, {q_dst}) SELECT s, d FROM UNNEST($1::uuid[]) AS s, UNNEST($2::uuid[]) AS d ON CONFLICT DO NOTHING"
             );
-            sqlx::query(&insert)
+            sqlx::query(compiled_sql(&insert))
                 .bind(&ids)
                 .bind(added)
                 .execute(&mut *tx)
@@ -1812,17 +1826,20 @@ impl PgExecutor for SqlxPgExecutor {
     }
 
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {
-        let res = bind_sqlx_params(sqlx::query(&req.compiled.sql), &req.compiled.params)
-            .execute(&self.primary)
-            .await
-            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
+        let res = bind_sqlx_params(
+            sqlx::query(compiled_sql(&req.compiled.sql)),
+            &req.compiled.params,
+        )
+        .execute(&self.primary)
+        .await
+        .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(req.table.table_name)))?;
         Ok(res.rows_affected())
     }
 
     async fn move_in_list(&self, req: &MoveInListExecRequest) -> Result<(), DbError> {
         let mut tx = self.primary.begin().await.map_err(database_error)?;
         for stmt in &req.compiled_updates {
-            bind_sqlx_params(sqlx::query(&stmt.sql), &stmt.params)
+            bind_sqlx_params(sqlx::query(compiled_sql(&stmt.sql)), &stmt.params)
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| {
@@ -1844,7 +1861,7 @@ impl PgExecutor for SqlxPgExecutor {
             return Ok(Vec::new());
         }
         let compiled = compile_m2m_batch_read(join_table, src_col, dst_col, src_ids)?;
-        let rows = bind_sqlx_params(sqlx::query(&compiled.sql), &compiled.params)
+        let rows = bind_sqlx_params(sqlx::query(compiled_sql(&compiled.sql)), &compiled.params)
             .fetch_all(&self.primary)
             .await
             .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(join_table)))?;
@@ -1877,7 +1894,7 @@ impl PgExecutor for SqlxPgExecutor {
         let t_sql = format!(
             "SELECT {q_fk}, \"teamId\" FROM {q_tt} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
         );
-        for row in sqlx::query(&u_sql)
+        for row in sqlx::query(compiled_sql(&u_sql))
             .bind(record_ids)
             .fetch_all(&self.primary)
             .await
@@ -1890,7 +1907,7 @@ impl PgExecutor for SqlxPgExecutor {
                 result.entry(rec).or_default().0.push(uid);
             }
         }
-        for row in sqlx::query(&t_sql)
+        for row in sqlx::query(compiled_sql(&t_sql))
             .bind(record_ids)
             .fetch_all(&self.primary)
             .await
@@ -1947,7 +1964,7 @@ impl PgExecutor for SqlxPgExecutor {
             "SELECT row_to_json(_ou_r) AS _row FROM (SELECT {} FROM {q_table} WHERE \"_id\" = $1{deleted_clause} LIMIT 1) AS _ou_r",
             selected.join(", ")
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(compiled_sql(&sql))
             .bind(id)
             .fetch_optional(&self.primary)
             .await

@@ -62,7 +62,9 @@ async fn database() -> Result<Option<(TestPgDatabase, PgPool)>, Box<dyn std::err
         format!("INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{FAY}', 1, 'Fay', 'fay@example.com', 'fay')"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&pool)
+            .await?;
     }
     // (person, accepted, name typed with the invitation, days ago)
     let memberships: [(&str, bool, Option<&str>, i32); 9] = [

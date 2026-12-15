@@ -237,10 +237,10 @@ impl PgCoreStore {
             let (user, key) = key_from(row).map_err(failed)?;
             keys_of.entry(user).or_default().push(key);
         }
-        let sessions = sqlx::query(&format!(
+        let sessions = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT s."userId", COUNT(*)::bigint AS "sessions" FROM "UserSession" s
                WHERE s."userId" = ANY($1) AND {LIVE_SESSION_WITHOUT_SSO} GROUP BY s."userId""#
-        ))
+        )))
         .bind(&ids)
         .fetch_all(&self.pool)
         .await
@@ -486,18 +486,20 @@ impl UserStore for PgCoreStore {
         let Some(id) = id_of(user_id) else {
             return Ok(None);
         };
-        let rows = sqlx::query(&format!(r#"{SELECT_USERS} AND u."_id" = $1"#))
-            .bind(id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"{SELECT_USERS} AND u."_id" = $1"#
+        )))
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
         Ok(self.users_from(rows).await?.pop())
     }
 
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"{SELECT_USERS} ORDER BY u."createdAt", u."_id""#
-        ))
+        )))
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
@@ -562,13 +564,13 @@ impl UserStore for PgCoreStore {
         if user.sessions_without_sso == 0 {
             // `UserSessionService.endSessionsSignedInWithoutSso`, for this user:
             // the sessions it ends, in the order Node's `updateBy` finds them.
-            let ended: Vec<String> = sqlx::query_scalar(&format!(
+            let ended: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"WITH ended AS (UPDATE "UserSession" s SET "isRevoked" = true,
                    "revokedAt" = now(), "revokedReason" = $2, "version" = s."version" + 1,
                    "updatedAt" = now() WHERE s."userId" = $1 AND {LIVE_SESSION_WITHOUT_SSO}
                    RETURNING s."_id", s."createdAt")
                    SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#
-            ))
+            )))
             .bind(id)
             .bind(SIGNED_IN_WITHOUT_SSO_REASON)
             .fetch_all(&self.pool)
@@ -760,9 +762,9 @@ impl UserStore for PgCoreStore {
         if normalized.is_empty() {
             return Ok(None);
         }
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"{SELECT_USERS} AND LOWER(u."email") = $1 ORDER BY u."createdAt", u."_id" LIMIT 1"#
-        ))
+        )))
         .bind(normalized)
         .fetch_all(&self.pool)
         .await

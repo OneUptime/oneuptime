@@ -121,7 +121,7 @@ impl ResourceScopeStore for PgResourceScopeStore {
             users = owner.owner_user_table,
             teams = owner.owner_team_table,
         );
-        sqlx::query_scalar::<_, String>(&sql)
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
             .bind(user_id)
             .bind(team_ids)
@@ -149,7 +149,7 @@ impl ResourceScopeStore for PgResourceScopeStore {
             table = kind.table_name,
             fk = kind.fk_column,
         );
-        sqlx::query_scalar::<_, String>(&sql)
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
             .bind(label_ids)
             .fetch_all(&self.pool)

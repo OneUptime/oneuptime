@@ -266,7 +266,7 @@ async fn resolve_simple_identifiers(
         col = spec.pg_column,
         tbl = spec.pg_table,
     );
-    match sqlx::query(&sql)
+    match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_uuid)
         .bind(&uuids)
         .fetch_all(pool)

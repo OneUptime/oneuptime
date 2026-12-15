@@ -340,8 +340,9 @@ async fn apply_migration(conn: &mut PgConnection, migration: &SqlMigration) -> R
 
     if migration.non_transactional {
         for statement in split_statements(&migration.sql) {
+            // Migration SQL ships inside the binary.
             (&mut *conn)
-                .execute(statement.as_str())
+                .execute(sqlx::AssertSqlSafe(statement.as_str()))
                 .await
                 .map_err(|err| failed(&statement, err))?;
         }
@@ -355,8 +356,9 @@ async fn apply_migration(conn: &mut PgConnection, migration: &SqlMigration) -> R
 
     let mut tx = conn.begin().await?;
     for statement in split_statements(&migration.sql) {
+        // Migration SQL ships inside the binary.
         (&mut *tx)
-            .execute(statement.as_str())
+            .execute(sqlx::AssertSqlSafe(statement.as_str()))
             .await
             .map_err(|err| failed(&statement, err))?;
     }

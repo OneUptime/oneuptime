@@ -92,7 +92,9 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         format!("INSERT INTO \"MetricPipelineRule\" (_id, version, \"projectId\", name, \"ruleType\", \"serviceId\") VALUES ('{PIPELINE_OF_TEAM}', 1, '{PROJECT}', 'seeded', 'Filter', '{SERVICE_OF_TEAM}'), ('{PIPELINE_OF_NOBODY}', 1, '{PROJECT}', 'seeded', 'Filter', '{SERVICE_OF_NOBODY}')"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -240,7 +242,7 @@ async fn stored(
     let sql = format!(
         "SELECT t.\"deletedAt\" IS NULL, to_jsonb(t.*) ->> $1 FROM \"{table}\" t WHERE t._id = $2"
     );
-    let row: (bool, Option<String>) = sqlx::query_as(&sql)
+    let row: (bool, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(column)
         .bind(Uuid::parse_str(id)?)
         .fetch_one(pool)

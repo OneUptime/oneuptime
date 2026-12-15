@@ -869,7 +869,10 @@ async fn incoming_call_voice_and_dial_status_escalation_repeat_and_answer_in_liv
         "ProjectCallSMSConfig",
     ] {
         let q = format!(r#"DELETE FROM "{table}" WHERE "projectId" = $1"#);
-        let _ = sqlx::query(&q).bind(project_id).execute(&pool).await;
+        let _ = sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
+            .bind(project_id)
+            .execute(&pool)
+            .await;
     }
     let _ = sqlx::query(r#"DELETE FROM "Project" WHERE "_id" = $1"#)
         .bind(project_id)
@@ -1268,7 +1271,7 @@ async fn live_pg_project_smtp_config_logs_per_log_callbacks_and_subscriber_previ
         "ProjectCallSMSConfig",
     ] {
         let q = format!(r#"DELETE FROM "{table}" WHERE "projectId" IN ($1, $2)"#);
-        let _ = sqlx::query(&q)
+        let _ = sqlx::query(sqlx::AssertSqlSafe(q.as_str()))
             .bind(project_id)
             .bind(other_project_id)
             .execute(&pool)

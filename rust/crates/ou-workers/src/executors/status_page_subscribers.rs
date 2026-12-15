@@ -588,7 +588,7 @@ pub async fn run_subscriber_notification_job(
             status = meta.status_col,
             msg = meta.msg_col,
         );
-        let mut q = sqlx::query(&skip_sql);
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(skip_sql.as_str()));
         if !extra_time_pred.is_empty() {
             q = q.bind(now).bind(BATCH_LIMIT);
         } else {
@@ -610,7 +610,7 @@ pub async fn run_subscriber_notification_job(
                 status = meta.status_col,
                 msg = meta.msg_col,
             );
-            let _ = sqlx::query(&skip_no_time)
+            let _ = sqlx::query(sqlx::AssertSqlSafe(skip_no_time.as_str()))
                 .bind(BATCH_LIMIT)
                 .execute(&deps.pool)
                 .await;
@@ -648,7 +648,7 @@ pub async fn run_subscriber_notification_job(
         status = meta.status_col,
     );
 
-    let pending_rows = sqlx::query(&select_sql)
+    let pending_rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
         .bind(BATCH_LIMIT)
         .fetch_all(&deps.pool)
         .await
@@ -851,7 +851,9 @@ async fn claim_pending_row(
         table = meta.table,
         status = meta.status_col,
     );
-    let mut query = sqlx::query(&sql).bind(id).bind(version);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .bind(version);
     if meta.claimed_at_col.is_some() {
         query = query.bind(now);
     }
@@ -868,7 +870,10 @@ async fn claim_pending_row(
                      AND "deletedAt" IS NULL"#,
                 table = meta.table,
             );
-            let _ = sqlx::query(&skip_upd).bind(id).execute(pool).await;
+            let _ = sqlx::query(sqlx::AssertSqlSafe(skip_upd.as_str()))
+                .bind(id)
+                .execute(pool)
+                .await;
         }
         Ok(true)
     } else {
@@ -893,7 +898,7 @@ async fn settle_notification_status(
                "updatedAt" = NOW()
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#
     );
-    sqlx::query(&sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(status)
         .bind(&clipped)
@@ -1682,7 +1687,7 @@ async fn load_eligible_status_pages(
            ORDER BY "name" ASC, "_id" ASC"#
     );
 
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(candidate_ids)
         .bind(project_id)
         .fetch_all(pool)
@@ -1825,7 +1830,7 @@ async fn query_subscribers_batch(
            LIMIT $3"#
     );
 
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(page.id)
         .bind(after_id)
         .bind(SUBSCRIBER_BATCH_SIZE)

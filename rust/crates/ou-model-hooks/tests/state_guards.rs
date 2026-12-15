@@ -109,7 +109,7 @@ async fn seeded(pool: &PgPool) -> Result<PgService, Box<dyn std::error::Error>> 
             r#"INSERT INTO "ScheduledMaintenanceState" (_id, version, "projectId", name, slug, color, "order", "{flag_column}", "isArchived", "createdAt")
                VALUES ($1::uuid, 1, $2::uuid, $3, $3, '#000000', $4, $5, $6, now() - make_interval(mins => $7))"#
         );
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(id)
             .bind(project)
             .bind(name)
@@ -129,7 +129,7 @@ async fn seeded(pool: &PgPool) -> Result<PgService, Box<dyn std::error::Error>> 
             r#"INSERT INTO "ScheduledMaintenanceState" (version, "projectId", name, slug, color, "order", "{flag}")
                VALUES (1, $1::uuid, $2, $2, '#000000', $3, true)"#
         );
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(OLD_PROJECT)
             .bind(name)
             .bind(order)

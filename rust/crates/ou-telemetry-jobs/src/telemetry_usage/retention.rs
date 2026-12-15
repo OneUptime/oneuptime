@@ -157,7 +157,7 @@ async fn delete_all_where(
 ) -> Result<u64, sqlx::Error> {
     let mut deleted = 0;
     while !has_passed() {
-        let in_batch = sqlx::query(rows.delete_batch_sql())
+        let in_batch = sqlx::query(sqlx::AssertSqlSafe(rows.delete_batch_sql()))
             .bind(cutoff)
             .execute(pool)
             .await?

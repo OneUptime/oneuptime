@@ -559,7 +559,10 @@ async fn private_password_row(
         r#"SELECT "password", "passwordSalt", "version", "updatedAt" FROM "{table}"
            WHERE "_id" = $1"#
     );
-    let row = sqlx::query(&sql).bind(id).fetch_one(pool).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
     Ok((
         row.try_get("password")?,
         row.try_get("passwordSalt")?,
@@ -617,7 +620,7 @@ async fn a_private_users_password_is_stored_again_as_node_stores_it() -> TestRes
             .await?;
         let sql =
             format!(r#"UPDATE "{table}" SET "version" = 3, "updatedAt" = $2 WHERE "_id" = $1"#);
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(visitor)
             .bind(written_at)
             .execute(&pool)

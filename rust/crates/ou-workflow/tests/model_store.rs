@@ -93,10 +93,10 @@ async fn seed_incident(
     let mut ids = Vec::new();
     for table in ["IncidentState", "IncidentSeverity"] {
         let id = Uuid::new_v4().to_string();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO \"{table}\" (\"_id\", version, \"projectId\", name, slug, color, \"order\") \
              VALUES ($1::uuid, 1, $2::uuid, 'x', $3, '#000000', 1)"
-        ))
+        )))
         .bind(&id)
         .bind(project)
         .bind(format!("x-{id}"))

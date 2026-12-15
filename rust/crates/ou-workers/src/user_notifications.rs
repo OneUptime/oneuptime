@@ -456,7 +456,7 @@ pub async fn check_project_channel_gate(
            FROM "Project"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .fetch_optional(pool)
         .await?;
@@ -837,7 +837,7 @@ impl ChannelDispatcher {
                             "createdAt" ASC
                    LIMIT 1"#
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(project_id)
                 .fetch_optional(&self.pool)
                 .await?

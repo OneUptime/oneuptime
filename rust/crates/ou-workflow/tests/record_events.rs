@@ -618,7 +618,7 @@ async fn seed_incident_needs(pool: &PgPool, project: &str) -> Fallible<(Uuid, Uu
             "INSERT INTO \"{table}\" (\"_id\", version, \"projectId\", name, slug, color, \"order\") \
              VALUES ($1, 1, $2::uuid, $3, $4, '#ff0000', 1)"
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(project)
             .bind(table)

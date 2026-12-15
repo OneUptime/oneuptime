@@ -234,9 +234,9 @@ mod tests {
 
     /// The rows of `table`, in the order of their ids.
     async fn rows(pool: &PgPool, table: &str) -> Result<Vec<Value>, sqlx::Error> {
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT row_to_json(t) FROM \"{table}\" t ORDER BY \"_id\""
-        ))
+        )))
         .fetch_all(pool)
         .await
     }

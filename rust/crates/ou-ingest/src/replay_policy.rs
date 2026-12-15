@@ -605,7 +605,7 @@ impl SessionReplayPolicySource for PgSessionReplayPolicySource {
         app_identifier: &str,
     ) -> Result<Option<RumApplicationRow>, PolicyReadError> {
         let row: Option<(String, Option<DateTime<Utc>>, Json<Map<String, Value>>)> =
-            sqlx::query_as(&self.find_sql)
+            sqlx::query_as(sqlx::AssertSqlSafe(self.find_sql.as_str()))
                 .bind(project_id)
                 .bind(trim_js(&app_identifier.to_lowercase()))
                 .fetch_optional(&self.pool)

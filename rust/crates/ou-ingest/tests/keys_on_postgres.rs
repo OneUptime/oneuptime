@@ -866,7 +866,10 @@ async fn register_device(
 }
 
 async fn set_device(pool: &PgPool, sql: &str, id: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(sql).bind(id).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

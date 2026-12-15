@@ -45,7 +45,9 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         ),
     ];
     for statement in statements {
-        sqlx::query(&statement).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -181,7 +183,7 @@ async fn a_templates_owners_are_asked_about_before_it_is_saved_and_added_after()
         let sql = format!(
             r#"SELECT "{owner_column}"::text FROM "{owner_table}" WHERE "incidentTemplateId" = $1::uuid"#
         );
-        let owners: Vec<String> = sqlx::query_scalar(&sql)
+        let owners: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&template_id)
             .fetch_all(&pool)
             .await?;

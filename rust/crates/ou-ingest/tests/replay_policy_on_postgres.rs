@@ -86,7 +86,10 @@ async fn insert_app(pool: &PgPool, project_id: &str, identifier: &str) -> Result
 }
 
 async fn execute(pool: &PgPool, sql: &str, id: &str) -> TestResult {
-    sqlx::query(sql).bind(id).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

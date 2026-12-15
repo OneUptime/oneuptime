@@ -2049,12 +2049,16 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     };
     let admin_pool = sqlx::PgPool::connect(&pg_url).await?;
     let db_name = format!("ou_ops_enc_test_{}", std::process::id());
-    let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS \"{db_name}\""))
-        .execute(&admin_pool)
-        .await;
-    sqlx::query(&format!("CREATE DATABASE \"{db_name}\""))
-        .execute(&admin_pool)
-        .await?;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{db_name}\""
+    )))
+    .execute(&admin_pool)
+    .await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{db_name}\""
+    )))
+    .execute(&admin_pool)
+    .await?;
 
     let mut test_url = url::Url::parse(&pg_url)?;
     test_url.set_path(&format!("/{db_name}"));
@@ -2361,9 +2365,11 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     );
 
     pool.close().await;
-    let _ = sqlx::query(&format!("DROP DATABASE IF EXISTS \"{db_name}\""))
-        .execute(&admin_pool)
-        .await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{db_name}\""
+    )))
+    .execute(&admin_pool)
+    .await;
     admin_pool.close().await;
     Ok(())
 }

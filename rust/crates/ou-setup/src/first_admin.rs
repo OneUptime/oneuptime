@@ -109,9 +109,9 @@ impl std::fmt::Debug for FirstAdminStep<'_> {
 
 /// How many rows `table` holds, soft-deleted ones aside (`countBy`).
 async fn count(pool: &PgPool, table: &str) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM \"{table}\" WHERE \"deletedAt\" IS NULL"
-    ))
+    )))
     .fetch_one(pool)
     .await
 }
@@ -326,7 +326,7 @@ mod tests {
             match &self.election {
                 Election::Taken { then } => {
                     for statement in *then {
-                        let done = sqlx::query(statement).execute(&self.pool).await;
+                        let done = sqlx::query(*statement).execute(&self.pool).await;
                         assert!(done.is_ok(), "{done:?}");
                     }
                     Ok(Some(lease))

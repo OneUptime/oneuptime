@@ -152,9 +152,9 @@ impl TwinStore {
             .collect::<Vec<_>>()
             .join(", ");
         let table = format!("\"{}\"", table.replace('"', "\"\""));
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {table} ({columns}) SELECT {columns} FROM jsonb_populate_record(NULL::{table}, $1)"
-        ))
+        )))
         .bind(sqlx::types::Json(serde_json::Value::Object(row)))
         .execute(pool)
         .await?;
@@ -215,9 +215,9 @@ impl TwinStore {
             };
             let file = Uuid::new_v4();
             insert_file(pool, file, Some(project), name, "image/png", bytes).await?;
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "StatusPage" SET "{column}" = $1 WHERE "_id" = $2"#
-            ))
+            )))
             .bind(file)
             .bind(id)
             .execute(pool)
@@ -831,7 +831,7 @@ impl TwinStore {
         };
         row.execute(pool).await?;
         for file in &holder.file_ids {
-            sqlx::query(files)
+            sqlx::query(sqlx::AssertSqlSafe(files))
                 .bind(id)
                 .bind(uuid(file)?)
                 .execute(pool)

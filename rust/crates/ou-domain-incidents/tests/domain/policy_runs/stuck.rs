@@ -48,7 +48,7 @@ async fn database() -> Result<Option<(TestPgDatabase, PgPool)>, AnyError> {
     let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ('{PROJECT}', 1, 'Acme', 'acme');
            INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version")
            VALUES ('{POLICY}', '{PROJECT}', 'Primary', 'primary', 1),
@@ -62,7 +62,7 @@ async fn database() -> Result<Option<(TestPgDatabase, PgPool)>, AnyError> {
                "incidentSeverityId", "version")
            VALUES ('{INCIDENT}', '{PROJECT}', 'Checkout is down', 'checkout-is-down', '{STATE}', '{SEVERITY}', 1),
                   ('{OTHER_INCIDENT}', '{PROJECT}', 'Search is slow', 'search-is-slow', '{STATE}', '{SEVERITY}', 1);"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     Ok(Some((database, pool)))
@@ -611,13 +611,13 @@ async fn a_run_that_moved_on_since_it_was_read_is_left_as_it_is() -> TestResult 
     let run = Run::of_policy("Started", 6)?;
     run.write(&pool).await?;
     // The run's updates are refused, as a run another worker moved on is no longer Started.
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"CREATE FUNCTION keep_run() RETURNS trigger LANGUAGE plpgsql AS $$
            BEGIN RETURN NULL; END $$;
            CREATE TRIGGER keep_run BEFORE UPDATE ON "OnCallDutyPolicyExecutionLog"
            FOR EACH ROW WHEN (OLD."_id" = '{}') EXECUTE FUNCTION keep_run();"#,
         run.id
-    ))
+    )))
     .execute(&pool)
     .await?;
     let settled = tick(&pool, &service, &cache).await?;

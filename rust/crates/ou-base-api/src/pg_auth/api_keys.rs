@@ -224,7 +224,7 @@ impl PgAuthResolver {
         let query = format!(
             r#"SELECT 1 FROM "ApiKey" WHERE "deletedAt" IS NULL AND "apiKey" ~* '{KEY_STORED_AS_WRITTEN_SQL_PATTERN}' LIMIT 1"#
         );
-        let answer = sqlx::query_scalar::<_, i32>(&query)
+        let answer = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(query.as_str()))
             .fetch_optional(&self.pool)
             .await;
         let may_remain = keys_may_remain_stored_as_written(answer);
@@ -273,7 +273,7 @@ impl PgAuthResolver {
         let update = format!(
             r#"UPDATE "{table}" SET "{column}" = $1 WHERE "_id" = $2::uuid AND "{column}" = $3"#
         );
-        let replaced = sqlx::query(&update)
+        let replaced = sqlx::query(sqlx::AssertSqlSafe(update.as_str()))
             .bind(current)
             .bind(id)
             .bind(previous)

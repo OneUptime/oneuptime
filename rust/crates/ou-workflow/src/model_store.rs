@@ -100,7 +100,7 @@ impl PgBaseModelStore {
             table = table.table_name,
             reachable = reachable.join(" AND "),
         );
-        let found: Vec<String> = sqlx::query_scalar(&sql)
+        let found: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(ids)
             .fetch_all(&self.pool)
             .await
@@ -210,7 +210,7 @@ impl PgBaseModelStore {
                  AND \"isPrivate\" = true AND \"deletedAt\" IS NULL)",
                 record = column.record_table,
             );
-            let is_private: bool = sqlx::query_scalar(&sql)
+            let is_private: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(named)
                 .fetch_one(&self.pool)
                 .await

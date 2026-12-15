@@ -131,7 +131,9 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         ),
     ];
     for statement in statements {
-        sqlx::query(&statement).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -235,7 +237,10 @@ async fn column(
     id: &str,
 ) -> Result<Option<String>, sqlx::Error> {
     let sql = format!(r#"SELECT "{column}"::text FROM "{table_name}" WHERE "_id" = $1::uuid"#);
-    sqlx::query_scalar(&sql).bind(id).fetch_one(pool).await
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .fetch_one(pool)
+        .await
 }
 
 /// A row of a state timeline: its state, whether its owners are told, its subscribers'
@@ -588,7 +593,7 @@ async fn a_template_fills_in_what_the_incident_does_not_say() -> TestResult {
         let sql = format!(
             r#"SELECT "{list_column}"::text FROM "{join_table}" WHERE "incidentId" = $1::uuid"#
         );
-        let ids: Vec<String> = sqlx::query_scalar(&sql)
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&incident)
             .fetch_all(&pool)
             .await?;
@@ -646,7 +651,7 @@ async fn an_incident_declared_by_hand_starts_as_its_project_says() -> TestResult
         let sql = format!(r#"UPDATE "Project" SET "{column}" = $1 WHERE "_id" = $2::uuid"#);
         let pool = pool.clone();
         async move {
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(on)
                 .bind(PROJECT)
                 .execute(&pool)
@@ -841,7 +846,7 @@ async fn a_monitor_hands_over_roles_and_owners_with_the_incident_it_opens() -> T
         let sql = format!(
             r#"SELECT "{owner_column}"::text, "isOwnerNotified" FROM "{owner_table}" WHERE "incidentId" = $1::uuid"#
         );
-        let owners: Vec<(String, bool)> = sqlx::query_as(&sql)
+        let owners: Vec<(String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&incident)
             .fetch_all(&pool)
             .await?;
@@ -898,7 +903,7 @@ async fn the_owners_a_person_picks_are_added_once_the_incident_is_saved() -> Tes
         let sql = format!(
             r#"SELECT "{owner_column}"::text, "isOwnerNotified" FROM "{owner_table}" WHERE "incidentId" = $1::uuid"#
         );
-        let owners: Vec<(String, bool)> = sqlx::query_as(&sql)
+        let owners: Vec<(String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&incident)
             .fetch_all(&pool)
             .await?;
@@ -933,11 +938,11 @@ fn holding(user: Option<&str>, grants: Vec<UserPermission>) -> InteractionProps 
 
 /// How many incidents and alerts the project has, and the numbers it has handed out.
 async fn records_and_numbers(pool: &PgPool) -> Result<(i64, i64, i64, i64), sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT (SELECT count(*) FROM "Incident"), (SELECT count(*) FROM "Alert"),
             COALESCE("incidentCounter", 0)::bigint, COALESCE("alertCounter", 0)::bigint
             FROM "Project" WHERE "_id" = '{PROJECT}'"#
-    ))
+    )))
     .fetch_one(pool)
     .await
 }
@@ -1137,7 +1142,9 @@ async fn the_status_pages_a_declarer_picks_are_pages_they_can_read() -> TestResu
         ),
     ];
     for statement in statements {
-        sqlx::query(&statement).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&pool)
+            .await?;
     }
     let service = records(&pool)?;
     let picking = |pages: Value| json!({"title": "Checkout is down", "incidentSeverityId": SEVERITY, "statusPages": pages});

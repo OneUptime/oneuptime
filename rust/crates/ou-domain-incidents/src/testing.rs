@@ -163,13 +163,13 @@ impl ProjectMembers {
             return Ok(());
         };
         for channel in channels {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "User{channel}" ("_id", "projectId", "userId", "phone",
                        "verificationCode", "isVerified", "version", "createdByActorType",
                        "createdAt", "updatedAt")
                    VALUES (gen_random_uuid(), $1::uuid, $2::uuid, '+14155550100', 'x', true, 1,
                        'System', now(), now())"#
-            ))
+            )))
             .bind(project_id)
             .bind(user_id)
             .execute(pool)

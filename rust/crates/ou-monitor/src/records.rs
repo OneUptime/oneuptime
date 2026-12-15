@@ -578,11 +578,11 @@ impl MonitorRecords {
         kind: RecordKind,
         project_id: Uuid,
     ) -> Result<ProjectStates, RecordsError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState"
                FROM "{}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
             kind.state_table()
-        ))
+        )))
         .bind(project_id)
         .fetch_all(&self.pool)
         .await?;
@@ -609,14 +609,14 @@ impl MonitorRecords {
             ),
             RecordKind::Alert => (r#"NULL::varchar"#, r#"r."monitorId" = $1"#),
         };
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT r."_id", r."createdCriteriaId", {template} AS "createdTemplateId", r."seriesFingerprint"
                FROM "{table}" r
                WHERE {of_monitor} AND r."{state}" = ANY($2) AND r."deletedAt" IS NULL
                ORDER BY r."createdAt" DESC LIMIT $3"#,
             table = kind.table(),
             state = kind.current_state_column(),
-        ))
+        )))
         .bind(monitor_id)
         .bind(unresolved)
         .bind(OPEN_RECORDS_READ)
@@ -960,11 +960,11 @@ impl MonitorRecords {
                 "{monitor_id} - Criteria \"{criteria_name}\" references {noun} severity {wanted}, which does not belong to project {project_id}. Falling back to this project's default severity."
             );
         }
-        let first: Option<Uuid> = sqlx::query_scalar(&format!(
+        let first: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id" FROM "{}" WHERE "projectId" = $1 AND "isArchived" = false AND "deletedAt" IS NULL
                ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC LIMIT 1"#,
             kind.severity_table()
-        ))
+        )))
         .bind(project_id)
         .fetch_optional(&self.pool)
         .await?;
@@ -985,9 +985,9 @@ impl MonitorRecords {
         id: &str,
         project_id: Uuid,
     ) -> Result<Option<Uuid>, RecordsError> {
-        let found = sqlx::query_scalar(&format!(
+        let found = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id" FROM "{table_name}" WHERE "_id" = $1::uuid AND "projectId" = $2 AND "deletedAt" IS NULL"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .fetch_optional(&self.pool)

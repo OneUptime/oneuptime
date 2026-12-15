@@ -242,7 +242,10 @@ async fn seed(
         .unwrap_or_default();
     let names = names.join(", ");
     let sql = format!("INSERT INTO \"{table_name}\" ({names}) SELECT {names} FROM jsonb_populate_record(NULL::\"{table_name}\", $1)");
-    sqlx::query(&sql).bind(&record).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(&record)
+        .execute(pool)
+        .await?;
     Ok(id)
 }
 

@@ -727,7 +727,7 @@ async fn dashboard_resource_list(
             r#"SELECT COUNT(*)::bigint FROM "{table_name}"
                WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
         );
-        total_count = sqlx::query_scalar::<_, i64>(&count_sql)
+        total_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
             .bind(project_uuid)
             .fetch_one(pool)
             .await
@@ -743,7 +743,7 @@ async fn dashboard_resource_list(
                    LIMIT 100
                ) t"#
         );
-        rows = sqlx::query_scalar::<_, Value>(&rows_sql)
+        rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(rows_sql.as_str()))
             .bind(project_uuid)
             .fetch_all(pool)
             .await
@@ -856,7 +856,7 @@ async fn query_home_overview_table_part(
         r#"SELECT COUNT(*)::bigint FROM "{table_name}"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL {extra_where}"#
     );
-    let count = sqlx::query_scalar::<_, i64>(&count_sql)
+    let count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
         .bind(project_uuid)
         .fetch_one(pool)
         .await
@@ -870,7 +870,7 @@ async fn query_home_overview_table_part(
                LIMIT {HOME_ATTENTION_LIST_LIMIT}
            ) t"#
     );
-    let items = sqlx::query_scalar::<_, Value>(&list_sql)
+    let items = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(list_sql.as_str()))
         .bind(project_uuid)
         .fetch_all(pool)
         .await

@@ -1671,14 +1671,14 @@ pub async fn list_custom_domains_for_parent_pg(
     // from its parent rather than carrying its own `labels` column) still get
     // their `fullDomain` for `AcmeCertificate` & `CertificateOrderFailures` lookup.
     let parent_col = kind.parent_column();
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id", "projectId", "{parent_col}" AS "parentId", "fullDomain",
            "cnameVerificationToken", "isCnameVerified", "isSslProvisioned",
            "isCustomCertificate"
            FROM "{table_name}"
            WHERE "_id" = ANY($1) AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC, "_id""#
-    ))
+    )))
     .bind(&authorized_ids)
     .fetch_all(pool)
     .await

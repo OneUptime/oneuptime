@@ -1587,7 +1587,7 @@ impl Installation {
              VALUES (1, $1, $2, $3, 'status', $4, 'token', true, true, $5, $6, clock_timestamp())",
             kind.table()
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
             .bind(Uuid::new_v4())
             .bind(Uuid::new_v4())

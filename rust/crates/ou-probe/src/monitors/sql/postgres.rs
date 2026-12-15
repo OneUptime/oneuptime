@@ -88,7 +88,9 @@ impl PgSession {
     pub(crate) async fn execute(&mut self, sql: &str) -> Result<(), DbError> {
         // The connection's own (boxed) futures: those of `RawSql` and `Query` are generic
         // over the executor's lifetime, and the daemon's task could not be proven `Send`.
-        let run = self.connection.execute(sqlx::raw_sql(sql));
+        let run = self
+            .connection
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
         match tokio::time::timeout(self.query_timeout, run).await {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error)) => Err(pg_error(error, &self.host, self.port)),
@@ -100,7 +102,7 @@ impl PgSession {
     pub(crate) async fn fetch(&mut self, sql: &str) -> Result<Vec<JsRow>, DbError> {
         let run = self
             .connection
-            .fetch_all(sqlx::query(sql).persistent(false));
+            .fetch_all(sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(false));
         match tokio::time::timeout(self.query_timeout, run).await {
             Ok(Ok(rows)) => Ok(rows.iter().map(pg_row).collect()),
             Ok(Err(error)) => Err(pg_error(error, &self.host, self.port)),

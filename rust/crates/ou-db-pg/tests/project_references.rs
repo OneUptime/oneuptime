@@ -102,13 +102,17 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         format!("INSERT INTO \"CloudAccount\" (_id, version, \"projectId\", name, provider, \"accountId\") VALUES ('{THEIR_ACCOUNT}', 1, '{OTHER}', 'Production', 'aws', '123456789012')"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
 
 async fn count(pool: &PgPool, sql: &str) -> Result<i64, sqlx::Error> {
-    let (count,): (i64,) = sqlx::query_as(sql).fetch_one(pool).await?;
+    let (count,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await?;
     Ok(count)
 }
 
@@ -884,7 +888,7 @@ async fn the_lookups_a_check_makes() -> TestResult {
     let person = |id: &str| ProjectScopedReference::new("User", id, "User");
 
     // A project whose memberships fill a read: each person not found is asked after alone.
-    sqlx::query(&format!("INSERT INTO \"TeamMember\" (_id, version, \"projectId\", \"userId\", \"hasAcceptedInvitation\") SELECT gen_random_uuid(), 1, '{PROJECT}', '{OWNER}', true FROM generate_series(1, 10000)"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO \"TeamMember\" (_id, version, \"projectId\", \"userId\", \"hasAcceptedInvitation\") SELECT gen_random_uuid(), 1, '{PROJECT}', '{OWNER}', true FROM generate_series(1, 10000)")))
         .execute(&pool)
         .await?;
     let people = [person(OWNER), person(INVITED), person(OUTSIDER)];

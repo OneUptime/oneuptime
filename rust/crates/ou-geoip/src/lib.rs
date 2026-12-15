@@ -205,8 +205,8 @@ pub struct GeoIpDatabase {
 impl std::fmt::Debug for GeoIpDatabase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GeoIpDatabase")
-            .field("database_type", &self.reader.metadata.database_type)
-            .field("ip_version", &self.reader.metadata.ip_version)
+            .field("database_type", &self.reader.metadata().database_type)
+            .field("ip_version", &self.reader.metadata().ip_version)
             .finish()
     }
 }
@@ -228,36 +228,15 @@ impl GeoIpDatabase {
 
     /// Looks up city/region/country metadata for `ip`.
     pub fn lookup(&self, ip: IpAddr) -> Option<GeoIpLocation> {
-        let city: maxminddb::geoip2::City<'_> = self.reader.lookup(ip).ok()?;
-        let country_iso_code = city
-            .country
-            .as_ref()
-            .and_then(|c| c.iso_code)
-            .map(ToString::to_string);
-        let country_name = city
-            .country
-            .as_ref()
-            .and_then(|c| c.names.as_ref())
-            .and_then(|n| n.get("en"))
-            .map(|s| (*s).to_string());
-        let region_name = city
-            .subdivisions
-            .as_ref()
-            .and_then(|subs| subs.first())
-            .and_then(|s| s.names.as_ref())
-            .and_then(|n| n.get("en"))
-            .map(|s| (*s).to_string());
-        let city_name = city
-            .city
-            .as_ref()
-            .and_then(|c| c.names.as_ref())
-            .and_then(|n| n.get("en"))
-            .map(|s| (*s).to_string());
+        // An address with no record decodes to `Ok(None)`, like a lookup error.
+        let result = self.reader.lookup(ip).ok()?;
+        let city: maxminddb::geoip2::City<'_> = result.decode().ok().flatten()?;
+        let english = |names: &maxminddb::geoip2::Names<'_>| names.english.map(ToString::to_string);
         Some(GeoIpLocation {
-            country_iso_code,
-            country_name,
-            region_name,
-            city_name,
+            country_iso_code: city.country.iso_code.map(ToString::to_string),
+            country_name: english(&city.country.names),
+            region_name: city.subdivisions.first().and_then(|s| english(&s.names)),
+            city_name: english(&city.city.names),
         })
     }
 }

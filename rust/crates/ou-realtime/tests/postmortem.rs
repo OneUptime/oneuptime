@@ -149,9 +149,9 @@ impl World {
             ("IncidentState", state_of(project)),
             ("IncidentSeverity", severity_of(project)),
         ] {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'One', 'one', '#000000', 1)"#
-            ))
+            )))
             .bind(id)
             .bind(project)
             .execute(&pool)

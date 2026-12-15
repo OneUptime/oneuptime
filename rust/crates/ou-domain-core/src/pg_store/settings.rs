@@ -328,7 +328,7 @@ impl PgCoreStore {
         project: Uuid,
         record: Uuid,
     ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT r."customFields", ARRAY(
                  SELECT f."name"::text FROM "{definition}" f
                  WHERE f."projectId" = r."projectId" AND f."deletedAt" IS NULL
@@ -336,7 +336,7 @@ impl PgCoreStore {
                ) AS "fileFields"
                FROM "{table}" r
                WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#
-        ))
+        )))
         .bind(record)
         .bind(project)
         .fetch_optional(self.pool())
@@ -365,7 +365,7 @@ impl PgCoreStore {
         project: Uuid,
         name: &str,
     ) -> Result<Vec<CustomFieldOptionCount>, DomainError> {
-        let rows = sqlx::query(&COUNT_VALUES.replace("{table}", table))
+        let rows = sqlx::query(sqlx::AssertSqlSafe(COUNT_VALUES.replace("{table}", table)))
             .bind(project)
             .bind(name)
             .bind(COUNTED_VALUES)
@@ -394,11 +394,11 @@ impl PgCoreStore {
     ) -> Result<Vec<CustomFieldCopier>, DomainError> {
         let mut copiers = Vec::new();
         for (resource, table) in MAPPING_TARGETS {
-            let names: Vec<String> = sqlx::query_scalar(&format!(
+            let names: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "name" FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL
                    AND "mapFromResourceType" = 'Monitor' AND "mapFromCustomFieldName" = $2
                    AND "name" <> '' ORDER BY "createdAt" DESC LIMIT $3"#
-            ))
+            )))
             .bind(project)
             .bind(name)
             .bind(LISTED_COPIERS)
@@ -420,7 +420,7 @@ impl SettingsStore for PgCoreStore {
         let Some(id) = id_of(id) else {
             return Ok(None);
         };
-        let row = sqlx::query(&format!(r#"{FILE_COLUMNS}"_id" = $1"#))
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(r#"{FILE_COLUMNS}"_id" = $1"#)))
             .bind(id)
             .fetch_optional(self.pool())
             .await
@@ -432,11 +432,13 @@ impl SettingsStore for PgCoreStore {
         &self,
         token: &str,
     ) -> Result<Option<StoredFileRecord>, DomainError> {
-        let row = sqlx::query(&format!(r#"{FILE_COLUMNS}"imageAccessToken" = $1"#))
-            .bind(token)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(failed)?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"{FILE_COLUMNS}"imageAccessToken" = $1"#
+        )))
+        .bind(token)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
         row.as_ref().map(stored_file).transpose().map_err(failed)
     }
 
@@ -507,10 +509,10 @@ impl SettingsStore for PgCoreStore {
         let (Some((path, definition, records)), Some(field)) = (tables, id_of(field_id)) else {
             return Ok(None);
         };
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "name", "customFieldType", "projectId" FROM "{definition}"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        ))
+        )))
         .bind(field)
         .fetch_optional(self.pool())
         .await
@@ -551,11 +553,14 @@ impl SettingsStore for PgCoreStore {
         let Some(id) = id_of(id) else {
             return Ok(None);
         };
-        let row = sqlx::query(&custom_domains_query(kind, r#""_id" = $1"#))
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(failed)?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(custom_domains_query(
+            kind,
+            r#""_id" = $1"#,
+        )))
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
         row.map(|row| custom_domain(kind, &row))
             .transpose()
             .map_err(failed)
@@ -570,10 +575,10 @@ impl SettingsStore for PgCoreStore {
             return Ok(Vec::new());
         };
         let (_, column) = domain_table(kind);
-        let rows = sqlx::query(&custom_domains_query(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(custom_domains_query(
             kind,
             &format!(r#""{column}" = $1 ORDER BY "createdAt" DESC, "_id""#),
-        ))
+        )))
         .bind(parent)
         .fetch_all(self.pool())
         .await
@@ -618,7 +623,7 @@ impl SettingsStore for PgCoreStore {
                RETURNING 1"#,
             UPDATE_CUSTOM_DOMAIN.replace("{table}", table)
         );
-        let changed = sqlx::query(&sql)
+        let changed = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(required_id(&domain.id)?)
             .bind(&domain.full_domain)
             .bind(&domain.cname_verification_token)
@@ -721,11 +726,11 @@ impl SettingsStore for PgCoreStore {
             return Ok(());
         };
         for table in ["Project", "CodeRepository"] {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{table}" SET "gitHubAppInstallationId" = NULL,
                    "version" = "version" + 1, "updatedAt" = now()
                    WHERE "gitHubAppInstallationId" = $1 AND "deletedAt" IS NULL"#
-            ))
+            )))
             .bind(&installation)
             .execute(self.pool())
             .await

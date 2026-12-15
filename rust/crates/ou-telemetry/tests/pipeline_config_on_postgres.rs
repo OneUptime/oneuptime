@@ -101,9 +101,9 @@ async fn pipeline(
     project_id: &str,
     row: &PipelineRow<'_>,
 ) -> Result<String, sqlx::Error> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" (version, "projectId", name, "filterQuery", "sortOrder", "isEnabled", "deletedAt", "createdAt") VALUES (1, $1::uuid, $2, $3, $4, $5, CASE WHEN $6 THEN now() END, now() - make_interval(mins => $7)) RETURNING _id::text"#
-    ))
+    )))
     .bind(project_id)
     .bind(row.name)
     .bind(row.filter_query)
@@ -135,9 +135,9 @@ async fn processor(
         Of::Log(id) => ("LogPipelineProcessor", "logPipelineId", id),
         Of::Trace(id) => ("TracePipelineProcessor", "tracePipelineId", id),
     };
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" (version, "projectId", "{column}", name, "processorType", configuration, "sortOrder", "isEnabled") VALUES (1, $1::uuid, $2::uuid, $3, $4, $5, $6, $7)"#
-    ))
+    )))
     .bind(project_id)
     .bind(pipeline_id)
     .bind(name)
@@ -158,9 +158,9 @@ async fn drop_filter(
     sort_order: i32,
     is_enabled: bool,
 ) -> Result<String, sqlx::Error> {
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" (version, "projectId", name, "filterQuery", action, "samplePercentage", "sortOrder", "isEnabled") VALUES (1, $1::uuid, $2, $3, $4, $5, $6, $7) RETURNING _id::text"#
-    ))
+    )))
     .bind(project_id)
     .bind(name)
     .bind(filter_query)
@@ -873,7 +873,7 @@ async fn metric_rule(
         columns.join(", "),
         values.join(", ")
     );
-    let mut query = sqlx::query_scalar(&sql)
+    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .bind(rule_type)
         .bind(sort_order);

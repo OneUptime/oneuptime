@@ -220,7 +220,7 @@ async fn expire(
     from: &str,
     before: DateTime<Utc>,
 ) -> Result<u64, sqlx::Error> {
-    let done = sqlx::query(sql)
+    let done = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(FAILED)
         .bind(code)
         .bind(reason)

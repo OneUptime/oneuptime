@@ -872,7 +872,7 @@ async fn purge_table_batches(
         if deadline.has_passed() {
             break;
         }
-        let res = sqlx::query(&sql)
+        let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(cutoff)
             .bind(HARD_DELETE_BATCH_LIMIT)
             .execute(pool)

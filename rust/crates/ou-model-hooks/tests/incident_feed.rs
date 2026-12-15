@@ -44,7 +44,9 @@ async fn seeded(pool: &PgPool) -> Result<PgService, Box<dyn std::error::Error>> 
         ),
     ];
     for statement in statements {
-        sqlx::query(&statement).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

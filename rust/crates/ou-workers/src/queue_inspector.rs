@@ -398,7 +398,7 @@ async fn list_queue_jobs(
         }
     };
 
-    let rows = match sqlx::query(sql)
+    let rows = match sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&queue)
         .bind(now)
         .bind(limit)

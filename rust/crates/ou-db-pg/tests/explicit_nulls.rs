@@ -49,7 +49,10 @@ async fn stored(
     id: &str,
 ) -> Result<Option<String>, sqlx::Error> {
     let sql = format!("SELECT \"{column}\"::text FROM \"{table_name}\" WHERE _id = $1::uuid");
-    sqlx::query_scalar(&sql).bind(id).fetch_one(pool).await
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .fetch_one(pool)
+        .await
 }
 
 #[tokio::test]
@@ -62,7 +65,9 @@ async fn a_null_is_stored_in_a_column_of_any_type() -> TestResult {
         format!("INSERT INTO \"DataProduct\" (_id, version, \"projectId\", name, \"ownerTeamId\", \"maxDataAgeInMinutes\", \"slaTargetPercentage\") VALUES ('{PRODUCT}', 1, '{PROJECT}', 'Orders', '{TEAM}', 60, 99.5)"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&pool)
+            .await?;
     }
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

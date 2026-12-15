@@ -1474,10 +1474,10 @@ async fn refuse_writes(pool: &PgPool, table: &str, when: &str) -> Result<(), sql
     )
     .execute(pool)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"CREATE TRIGGER "refuseWrite" BEFORE UPDATE ON "{table}"
            FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION "refuseWrite"()"#
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())

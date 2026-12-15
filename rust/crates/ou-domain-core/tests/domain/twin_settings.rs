@@ -175,7 +175,7 @@ async fn seed_file(pool: &PgPool, file: &StoredFileRecord) -> Result<(), DomainE
             }
             let mut made = Vec::new();
             for table in ["IncidentState", "IncidentSeverity"] {
-                let id: Uuid = sqlx::query_scalar(&format!(
+                let id: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     r#"WITH made AS (
                          INSERT INTO "{table}" ("projectId", "name", "slug", "color", "order",
                            "version", "createdAt", "updatedAt")
@@ -185,7 +185,7 @@ async fn seed_file(pool: &PgPool, file: &StoredFileRecord) -> Result<(), DomainE
                        SELECT "_id" FROM made
                        UNION ALL SELECT "_id" FROM "{table}" WHERE "projectId" = $1
                        LIMIT 1"#
-                ))
+                )))
                 .bind(project)
                 .bind(Slug::get_slug(table, Some(100)))
                 .fetch_one(pool)
@@ -250,7 +250,7 @@ async fn seed_record(pool: &PgPool, entry: &CustomFieldRecordEntry) -> Result<()
     .map_err(refused)?;
     let mut made = Vec::new();
     for table in ["IncidentState", "IncidentSeverity"] {
-        let id: Uuid = sqlx::query_scalar(&format!(
+        let id: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"WITH made AS (
                  INSERT INTO "{table}" ("projectId", "name", "slug", "color", "order",
                    "version", "createdAt", "updatedAt")
@@ -260,7 +260,7 @@ async fn seed_record(pool: &PgPool, entry: &CustomFieldRecordEntry) -> Result<()
                SELECT "_id" FROM made
                UNION ALL SELECT "_id" FROM "{table}" WHERE "projectId" = $1
                LIMIT 1"#
-        ))
+        )))
         .bind(project)
         .bind(Slug::get_slug(table, Some(100)))
         .fetch_one(pool)
@@ -318,12 +318,12 @@ async fn seed_definition(
     entry: &CustomFieldDefinitionEntry,
 ) -> Result<(), DomainError> {
     let table = definition_table(&entry.table_path)?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" ("_id", "projectId", "name", "customFieldType",
            "dropdownOptions", "version", "createdAt", "updatedAt")
            VALUES ($1, $2, 'Priority', 'Dropdown', 'High,Low', 1, now(), now())
            ON CONFLICT ("_id") DO UPDATE SET "projectId" = EXCLUDED."projectId""#
-    ))
+    )))
     .bind(uuid(&entry.id)?)
     .bind(uuid(&entry.project_id)?)
     .execute(pool)
@@ -353,11 +353,11 @@ async fn seed_custom_domain(pool: &PgPool, domain: &CustomDomainRecord) -> Resul
         CustomDomainKind::Dashboard => (r#"slug", "dashboardViewConfig"#, "$3, '{}'::jsonb"),
         CustomDomainKind::Form => ("shareKey", "gen_random_uuid()"),
     };
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{page_table}" ("_id", "projectId", "name", "{column}", "version",
            "createdAt", "updatedAt") VALUES ($1, $2, 'Seeded page', {value}, 1, now(), now())
            ON CONFLICT ("_id") DO NOTHING"#
-    ))
+    )))
     .bind(page)
     .bind(project)
     .bind(Slug::get_slug(page_table, Some(100)))
@@ -384,7 +384,7 @@ async fn seed_custom_domain(pool: &PgPool, domain: &CustomDomainRecord) -> Resul
     .await
     .map_err(refused)?;
     let page_column = domain.kind.parent_column();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" ("_id", "projectId", "domainId", "{page_column}", "subdomain",
            "fullDomain", "cnameVerificationToken", "isCnameVerified", "isSslProvisioned",
            "isCustomCertificate", "version", "createdAt", "updatedAt")
@@ -394,7 +394,7 @@ async fn seed_custom_domain(pool: &PgPool, domain: &CustomDomainRecord) -> Resul
            "isCnameVerified" = EXCLUDED."isCnameVerified",
            "isSslProvisioned" = EXCLUDED."isSslProvisioned",
            "isCustomCertificate" = EXCLUDED."isCustomCertificate""#
-    ))
+    )))
     .bind(uuid(&domain.id)?)
     .bind(project)
     .bind(apex_id)

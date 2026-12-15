@@ -519,14 +519,14 @@ async fn report_rehashed_on_use(
             r#"SELECT count(*)::bigint FROM {quoted_table} AS "row" WHERE {deleted_clause}({predicate})"#
         );
         let count: i64 = if has_begun {
-            sqlx::query_scalar(&count_sql)
+            sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()))
                 .bind(&col.table)
                 .bind(&col.column)
                 .fetch_one(pool)
                 .await
                 .unwrap_or(0)
         } else {
-            sqlx::query_scalar(&count_sql)
+            sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()))
                 .fetch_one(pool)
                 .await
                 .unwrap_or(0)
@@ -550,7 +550,7 @@ async fn report_rehashed_on_use(
             let list_sql = format!(
                 r#"SELECT "row"."_id"::text AS "id", {name_expr}, {project_expr} FROM {quoted_table} AS "row" WHERE {deleted_clause}({predicate}) ORDER BY "row"."_id" LIMIT {MOST_LISTED_REHASH}"#
             );
-            if let Ok(rows) = sqlx::query(&list_sql)
+            if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(list_sql.as_str()))
                 .bind(&col.table)
                 .bind(&col.column)
                 .fetch_all(pool)
@@ -804,7 +804,10 @@ pub async fn rotate_database(
                 "SELECT count(*)::bigint FROM {} WHERE ({any_non_null})",
                 quote_ident(&table.table)
             );
-            let count: i64 = sqlx::query_scalar(&sql).fetch_one(pool).await.unwrap_or(0);
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0);
             if count > 0 {
                 console.say(&format!(
                     "  {}: {} rows with encrypted columns",
@@ -842,7 +845,10 @@ pub async fn rotate_database(
         };
         if has_pending_table {
             let clear_sql = format!("DELETE FROM {}", quote_ident(PENDING_REHASH_TABLE));
-            if let Err(err) = sqlx::query(&clear_sql).execute(&mut *tx).await {
+            if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(clear_sql.as_str()))
+                .execute(&mut *tx)
+                .await
+            {
                 console.warn(&format!(
                     "Could not reset {PENDING_REHASH_TABLE} before rotation: {err}"
                 ));
@@ -861,7 +867,7 @@ pub async fn rotate_database(
                     pending = quote_ident(PENDING_REHASH_TABLE),
                     table = quote_ident(&col.table)
                 );
-                if let Err(err) = sqlx::query(&insert_sql)
+                if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
                     .bind(&col.table)
                     .bind(&col.column)
                     .execute(&mut *tx)
@@ -944,7 +950,11 @@ pub async fn rotate_database(
                     "SELECT {select_list} FROM {} WHERE \"_id\" {cmp} $1::uuid AND ({any_non_null}) ORDER BY \"_id\" LIMIT {BATCH_SIZE}",
                     quote_ident(&table.table)
                 );
-                let rows = match sqlx::query(&sql).bind(cursor).fetch_all(pool).await {
+                let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(cursor)
+                    .fetch_all(pool)
+                    .await
+                {
                     Ok(rows) => rows,
                     Err(err) => {
                         console.warn(&format!("Error reading {}: {err}", table.table));
@@ -1036,7 +1046,7 @@ pub async fn rotate_database(
                         quote_ident(&table.table),
                         set_clauses.join(", ")
                     );
-                    let mut query = sqlx::query(&update_sql);
+                    let mut query = sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()));
                     for (_, val, _) in &updates {
                         query = query.bind(val);
                     }
@@ -1184,7 +1194,11 @@ pub async fn adopt_database(
                 "SELECT {select_list} FROM {} WHERE \"_id\" {cmp} $1::uuid AND ({any_non_null}) ORDER BY \"_id\" LIMIT {BATCH_SIZE}",
                 quote_ident(&table.table)
             );
-            let rows = match sqlx::query(&sql).bind(cursor).fetch_all(pool).await {
+            let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(cursor)
+                .fetch_all(pool)
+                .await
+            {
                 Ok(rows) => rows,
                 Err(err) => {
                     console.warn(&format!("Error scanning {}: {err}", table.table));

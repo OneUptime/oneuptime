@@ -50,7 +50,9 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         format!("INSERT INTO \"OnCallDutyPolicy\" (_id, version, \"projectId\", name, slug) VALUES ('{POLICY}', 1, '{PROJECT}', 'Primary', 'primary')"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -582,10 +584,11 @@ impl WorkflowTriggerEmitter for DbPrivacyCheckedWorkflowEmitter {
             "SELECT \"isPrivate\" FROM \"{}\" WHERE \"_id\" = $1::uuid",
             event.table_name
         );
-        let is_private: Result<Option<bool>, _> = sqlx::query_scalar(&sql)
-            .bind(&event.record_id)
-            .fetch_optional(&self.pool)
-            .await;
+        let is_private: Result<Option<bool>, _> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&event.record_id)
+                .fetch_optional(&self.pool)
+                .await;
         // Fail closed: only explicitly false starts workflows.
         if matches!(is_private, Ok(Some(false))) {
             self.started
@@ -613,20 +616,20 @@ async fn updates_and_soft_deletes_of_private_capable_records_report_workflows_an
         ("AlertSeverity", alert_sev, true),
     ] {
         if has_slug {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO \"{tbl}\" (_id, version, \"projectId\", name, slug, color, \"order\") \
                  VALUES ($1, 1, '{PROJECT}', $2, $3, '#ff0000', 1)"
-            ))
+            )))
             .bind(id)
             .bind(tbl)
             .bind(format!("{tbl}-{id}"))
             .execute(&pool)
             .await?;
         } else {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO \"{tbl}\" (_id, version, \"projectId\", name, color, \"order\") \
                  VALUES ($1, 1, '{PROJECT}', $2, '#ff0000', 1)"
-            ))
+            )))
             .bind(id)
             .bind(tbl)
             .execute(&pool)
@@ -936,9 +939,9 @@ async fn file_bytea_writes_reads_updates_relations_and_base64_hook_scanning_matc
     assert_eq!(read_updated2.get("file"), Some(&wire2));
 
     // 5. Reading File through a relation (`User.profilePictureFile`) decodes nested bytea too!
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE \"User\" SET \"profilePictureId\" = $1 WHERE _id = '{OWNER}'"
-    ))
+    )))
     .bind(buf_id)
     .execute(&pool)
     .await?;

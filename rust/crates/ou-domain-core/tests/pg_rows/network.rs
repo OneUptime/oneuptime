@@ -141,7 +141,7 @@ async fn clear(pool: &PgPool) -> TestResult {
         .execute(&mut *tx)
         .await?;
     for table in WRITTEN_TABLES {
-        sqlx::query(&format!(r#"DELETE FROM "{table}""#))
+        sqlx::query(sqlx::AssertSqlSafe(format!(r#"DELETE FROM "{table}""#)))
             .execute(&mut *tx)
             .await?;
     }
@@ -374,9 +374,9 @@ async fn version_of(
     table: &str,
     row: &str,
 ) -> Result<i32, Box<dyn std::error::Error>> {
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "version" FROM "{table}" WHERE "_id" = $1"#
-    ))
+    )))
     .bind(id(row)?)
     .fetch_one(pool)
     .await?)

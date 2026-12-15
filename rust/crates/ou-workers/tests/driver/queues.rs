@@ -410,7 +410,9 @@ async fn finished(
 }
 
 async fn count(pool: &PgPool, sql: &str) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(sql).fetch_one(pool).await
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
 }
 
 /// Finished jobs past what the queue keeps go, by count and by age, and

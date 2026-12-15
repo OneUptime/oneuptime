@@ -70,14 +70,14 @@ struct NodeChannel<'a> {
 
 impl NodeChannel<'_> {
     async fn write(&self, pool: &PgPool) -> TestResult {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{table}" ("_id", "projectId", "userId", "{address_column}",
                "isVerified", "verificationCode", "verificationCodeExpiresAt",
                "verificationFailedAttempts", "verificationCodeSentAt", "version", "createdAt",
                "updatedAt") VALUES ($1, $2, $3, $4, false, $5, $6, 2, $7, 3, $7, $7)"#,
             table = self.table,
             address_column = self.address_column,
-        ))
+        )))
         .bind(id(self.row)?)
         .bind(id(PROJECT)?)
         .bind(id(self.user)?)
@@ -94,12 +94,12 @@ impl NodeChannel<'_> {
 /// A rule of `USER`'s naming a channel through `column`, as
 /// `UserNotificationRuleService` makes one; `deleted` says when it went.
 async fn node_rule(pool: &PgPool, column: &str, channel: &str, deleted: bool) -> TestResult {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserNotificationRule" ("projectId", "userId", "{column}", "ruleType",
            "notifyAfterMinutes", "version", "deletedAt")
            VALUES ($1, $2, $3, 'When incident on-call policy is executed', 5, 1,
            CASE WHEN $4 THEN now() END)"#
-    ))
+    )))
     .bind(id(PROJECT)?)
     .bind(id(USER)?)
     .bind(id(channel)?)
@@ -141,7 +141,7 @@ async fn clear(pool: &PgPool) -> TestResult {
         .execute(&mut *tx)
         .await?;
     for table in WRITTEN_TABLES {
-        sqlx::query(&format!(r#"DELETE FROM "{table}""#))
+        sqlx::query(sqlx::AssertSqlSafe(format!(r#"DELETE FROM "{table}""#)))
             .execute(&mut *tx)
             .await?;
     }
@@ -658,10 +658,10 @@ async fn telegram_workspace_and_webhook_channels_are_nodes_rows(pool: &PgPool) -
             ("29:1a2b", "Olive"),
         ),
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{table}" ("_id", "projectId", "userId", {columns}, "isVerified",
                "version") VALUES ($1, $2, $3, $4, $5, true, 1)"#
-        ))
+        )))
         .bind(id(row)?)
         .bind(id(PROJECT)?)
         .bind(id(USER)?)

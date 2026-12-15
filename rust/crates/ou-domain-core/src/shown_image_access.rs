@@ -472,13 +472,13 @@ pub async fn is_shown_to(
 
         let markdown_custom_fields = if readable_cols.contains(&CUSTOM_FIELDS_COLUMN) {
             if let Some((_, _, def_table)) = find_custom_field_kind_by_table(table.table_name) {
-                sqlx::query_scalar::<_, String>(&format!(
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
                     r#"SELECT "name" FROM "{def_table}"
                        WHERE "projectId" = $1
                          AND "deletedAt" IS NULL
                          AND "customFieldType" = 'Markdown'
                        ORDER BY "createdAt" ASC, "name" ASC"#
-                ))
+                )))
                 .bind(project_uuid)
                 .fetch_all(pool)
                 .await
@@ -641,13 +641,13 @@ pub async fn read_custom_field_record_for_caller(
         return Ok(None);
     }
 
-    let file_fields: Vec<String> = sqlx::query_scalar(&format!(
+    let file_fields: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "name"::text FROM "{definition_table}"
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
              AND "customFieldType" IN ('File', 'MultipleFiles')
              AND "name" <> ''"#
-    ))
+    )))
     .bind(project_uuid)
     .fetch_all(pool)
     .await

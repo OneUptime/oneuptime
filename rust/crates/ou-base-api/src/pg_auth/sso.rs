@@ -214,12 +214,13 @@ impl PgAuthResolver {
                     WHERE "_id" = $1::uuid AND "projectId" = $2::uuid AND "deletedAt" IS NULL
                     ORDER BY "createdAt" DESC, "_id" ASC LIMIT 1"#
                     );
-                    let row: Option<(bool, Option<DateTime<Utc>>)> = sqlx::query_as(&query)
-                        .bind(provider)
-                        .bind(project)
-                        .fetch_optional(&pool)
-                        .await
-                        .map_err(database_error)?;
+                    let row: Option<(bool, Option<DateTime<Utc>>)> =
+                        sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
+                            .bind(provider)
+                            .bind(project)
+                            .fetch_optional(&pool)
+                            .await
+                            .map_err(database_error)?;
                     Ok(ProviderStanding {
                         is_on: row.is_some_and(|(enabled, _)| enabled),
                         sign_ins_ended_at_ms: row
@@ -277,11 +278,12 @@ impl PgAuthResolver {
                     FROM "{table}" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL
                     ORDER BY "createdAt" DESC, "_id" ASC LIMIT 1"#
                     );
-                    let row: Option<(bool, bool, Option<DateTime<Utc>>)> = sqlx::query_as(&query)
-                        .bind(id)
-                        .fetch_optional(&pool)
-                        .await
-                        .map_err(database_error)?;
+                    let row: Option<(bool, bool, Option<DateTime<Utc>>)> =
+                        sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
+                            .bind(id)
+                            .fetch_optional(&pool)
+                            .await
+                            .map_err(database_error)?;
                     Ok(GlobalTrust {
                         is_usable: row.is_some_and(|(enabled, _, _)| enabled),
                         restrict_to_attached_projects: row.is_some_and(|(_, restrict, _)| restrict),
@@ -314,12 +316,13 @@ impl PgAuthResolver {
                     WHERE "{link_column}" = $1::uuid AND "deletedAt" IS NULL
                     ORDER BY "createdAt" DESC, "_id" ASC LIMIT $2"#
                     );
-                    let rows: Vec<(String, bool)> = sqlx::query_as(&query)
-                        .bind(provider_id)
-                        .bind(LIMIT_PER_PROJECT)
-                        .fetch_all(&pool)
-                        .await
-                        .map_err(database_error)?;
+                    let rows: Vec<(String, bool)> =
+                        sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
+                            .bind(provider_id)
+                            .bind(LIMIT_PER_PROJECT)
+                            .fetch_all(&pool)
+                            .await
+                            .map_err(database_error)?;
                     Ok(Attachments {
                         has_any_attachment_rows: !rows.is_empty(),
                         enabled_project_ids: rows

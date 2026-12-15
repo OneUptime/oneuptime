@@ -725,7 +725,7 @@ async fn sync_inventory_entities(
                ORDER BY "_id" ASC
                LIMIT $1"#
         );
-        let rows = match sqlx::query(&sql)
+        let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(BATCH_LIMIT)
             .fetch_all(&deps.pool)
             .await
@@ -1156,7 +1156,7 @@ async fn compute_recording_rules(
            ORDER BY "_id" ASC
            LIMIT $2"#
     );
-    let rows = sqlx::query(&select_sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
         .bind(window_end)
         .bind(BATCH_LIMIT)
         .fetch_all(&deps.pool)
@@ -1200,7 +1200,7 @@ async fn compute_recording_rules(
                  AND "deletedAt" IS NULL
                  AND "computedUntil" IS NOT DISTINCT FROM $3"#
         );
-        let claimed = sqlx::query(&claim_sql)
+        let claimed = sqlx::query(sqlx::AssertSqlSafe(claim_sql.as_str()))
             .bind(rule_id)
             .bind(window_end)
             .bind(prev_until)
@@ -1288,7 +1288,7 @@ async fn compute_recording_rules(
                         let rb_sql = format!(
                             r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
                         );
-                        let _ = sqlx::query(&rb_sql)
+                        let _ = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
                             .bind(rule_id)
                             .bind(prev_until)
                             .execute(&deps.pool)
@@ -1301,7 +1301,7 @@ async fn compute_recording_rules(
                     let rb_sql = format!(
                         r#"UPDATE "{table}" SET "computedUntil" = $2, "updatedAt" = NOW() WHERE "_id" = $1"#
                     );
-                    let _ = sqlx::query(&rb_sql)
+                    let _ = sqlx::query(sqlx::AssertSqlSafe(rb_sql.as_str()))
                         .bind(rule_id)
                         .bind(prev_until)
                         .execute(&deps.pool)

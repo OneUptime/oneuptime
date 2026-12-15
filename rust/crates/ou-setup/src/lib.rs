@@ -224,10 +224,10 @@ pub(crate) mod test_support {
         )
         .execute(pool)
         .await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TRIGGER \"ou_test_refuse_{operation}\" BEFORE {operation} ON \"{table}\" \
              FOR EACH ROW EXECUTE FUNCTION ou_test_refuse()"
-        ))
+        )))
         .execute(pool)
         .await?;
         Ok(())
@@ -239,9 +239,9 @@ pub(crate) mod test_support {
         table: &str,
         operation: &str,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP TRIGGER \"ou_test_refuse_{operation}\" ON \"{table}\""
-        ))
+        )))
         .execute(pool)
         .await?;
         Ok(())

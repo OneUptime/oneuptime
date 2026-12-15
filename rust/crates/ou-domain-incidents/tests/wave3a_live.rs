@@ -96,7 +96,7 @@ fn pg_service(pool: &PgPool) -> Arc<PgService> {
 }
 
 async fn seed_base_project(pool: &PgPool) -> TestResult {
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "User" ("_id", "name", "email", "slug", "timezone", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{ADA}', 'Ada Lovelace', 'ada@example.com', 'ada-1', 'America/New_York', 1, 'System', now(), now()),
                   ('{GRACE}', NULL, 'grace@example.com', 'grace-2', 'UTC', 1, 'System', now(), now()),
@@ -125,7 +125,7 @@ async fn seed_base_project(pool: &PgPool) -> TestResult {
            VALUES ('{ALERT_1}', '{PROJ}', 'High Latency', 'p99 > 2s', '{ALERT_STATE}', '{ALERT_SEV}', 1, 'ALT-1', 1, 'System', now(), now());
            INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{STATUS_PAGE}', '{PROJ}', 'Public Status', 'public-status-1', 1, 'System', now(), now());"#
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())
@@ -318,7 +318,7 @@ async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResul
     let ws_send_id = Uuid::new_v4();
     let ws_other_id = Uuid::new_v4();
 
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "EmailLog" ("_id", "projectId", "incidentId", "userId", "toEmail", "subject", "status", "version", "createdAt", "updatedAt")
            VALUES ('{email_id}', '{PROJ}', '{INC_1}', '{ADA}', 'ada@example.com', 'Incident INC-1', 'Success', 1, '2026-06-10T12:08:00Z', '2026-06-10T12:08:00Z');
            INSERT INTO "EmailLog" ("_id", "projectId", "incidentId", "statusPageId", "toEmail", "subject", "status", "version", "createdAt", "updatedAt")
@@ -338,7 +338,7 @@ async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResul
            INSERT INTO "WorkspaceNotificationLog" ("_id", "projectId", "incidentId", "workspaceType", "actionType", "channelName", "status", "version", "createdAt", "updatedAt")
            VALUES ('{ws_send_id}', '{PROJ}', '{INC_1}', 'Slack', 'SendMessage', '#incidents', 'Success', 1, '2026-06-10T12:01:00Z', '2026-06-10T12:01:00Z'),
                   ('{ws_other_id}', '{PROJ}', '{INC_1}', 'Slack', 'CreateChannel', '#inc-1', 'Success', 1, '2026-06-10T12:00:30Z', '2026-06-10T12:00:30Z');"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -449,7 +449,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
     let cmd_via_payload_id = Uuid::new_v4();
     let cmd_manual_ignored_id = Uuid::new_v4();
 
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"-- Investigation with BOTH incident & alert IDs -> incident wins!
            INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "humanVerdict", "modelName", "analysisTldr", "triggeredByIncidentId", "triggeredByAlertId", "version", "createdAt", "updatedAt")
            VALUES ('{inv_both_id}', '{PROJ}', 'Investigation', 'Completed', 'confirmed', 'claude-sonnet', 'Connection pool leak', '{INC_1}', '{ALERT_1}', 1, '2026-06-10T10:05:00Z', '2026-06-10T10:05:00Z');
@@ -471,7 +471,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
            VALUES ('{cmd_via_sugg_id}', '{PROJ}', 'step-1', 'Script', 'Succeeded', 'kubectl rollout restart', 30000, now(), 'AiRemediation', '{suggestion_id}', '{{"displayCommand":"kubectl rollout restart deploy/api"}}'::jsonb, 1, '2026-06-10T10:02:00Z', '2026-06-10T10:02:00Z'),
                   ('{cmd_via_payload_id}', '{PROJ}', 'step-2', 'Script', 'Succeeded', 'df -h', 30000, now(), 'AiInvestigation', NULL, '{{"incidentId":"{INC_1}","alertId":"{ALERT_1}","model":"gpt-4o-mini"}}'::jsonb, 1, '2026-06-10T10:01:00Z', '2026-06-10T10:01:00Z'),
                   ('{cmd_manual_ignored_id}', '{PROJ}', 'step-3', 'Script', 'Succeeded', 'echo hi', 30000, now(), 'Manual', NULL, '{{"incidentId":"{INC_1}"}}'::jsonb, 1, '2026-06-10T10:00:00Z', '2026-06-10T10:00:00Z');"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -556,7 +556,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
     let policy_id = Uuid::new_v4();
     let held_run_id = Uuid::new_v4();
     let ai_insight_id = Uuid::new_v4();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "Incident" SET "aiInvestigationDecision" = '{{"code":"monitor_cooldown"}}'::jsonb WHERE "_id" = '{INC_1}';
            INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
            VALUES ('{policy_id}', '{PROJ}', 'AI Held Policy', 'ai-held-policy', 1, '2026-06-10T09:00:00Z', '2026-06-10T09:00:00Z');
@@ -564,7 +564,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
            VALUES ('{held_run_id}', '{PROJ}', '{policy_id}', '{INC_1}', 'Executed', 'Resolved while held', 'Incident Created', 'Resolved by AI', 1, '2026-06-10T10:06:00Z', '2026-06-10T10:06:00Z');
            INSERT INTO "AIInsight" ("_id", "projectId", "fingerprint", "title", "detailMarkdown", "insightType", "severity", "status", "occurrenceCount", "firstSeenAt", "lastSeenAt", "version", "createdAt", "updatedAt")
            VALUES ('{ai_insight_id}', '{PROJ}', 'fp-checkout-latency', 'Latency drift on checkout', 'p99 rose 3x', 'LatencyRegression', 'High', 'Open', 4, '2026-06-09T10:00:00Z', '2026-06-10T10:00:00Z', 1, '2026-06-10T10:00:00Z', '2026-06-10T10:00:00Z');"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -700,11 +700,11 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
     let store = PgOnCallStore::new(pool.clone(), "test-secret", None);
 
     // Enable allowUnverifiedAdminPhoneNotifications on GlobalConfig.
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "GlobalConfig" ("_id", "allowUnverifiedAdminPhoneNotifications", "version", "createdAt", "updatedAt")
            VALUES ('{GLOBAL_CONFIG_ID}', true, 1, now(), now())
            ON CONFLICT ("_id") DO UPDATE SET "allowUnverifiedAdminPhoneNotifications" = true;"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -726,7 +726,7 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
     let exec_tl_id = Uuid::new_v4();
     let uocl_id = Uuid::new_v4();
 
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserPush" ("_id", "projectId", "userId", "deviceToken", "deviceType", "deviceName", "isVerified", "version", "createdAt", "updatedAt")
            VALUES ('{push_id}', '{PROJ}', '{ADA}', 'ExponentPushToken[secret123]', 'iOS', 'Ada iPhone', true, 1, now(), now());
            INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
@@ -766,7 +766,7 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
            INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType", "status", "statusMessage", "userEmailId", "version", "createdAt", "updatedAt")
            VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Bounce 1', '{email_id}', 1, now() - interval '3 hours', now()),
                   (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Bounce 2', '{email_id}', 1, now() - interval '2 hours', now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -840,10 +840,10 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
     assert!(alert_created_cov.is_opt_out);
 
     // 3rd consecutive Error -> is_undelivered becomes true!
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType", "status", "statusMessage", "userEmailId", "version", "createdAt", "updatedAt")
            VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Error', 'Bounce 3', '{email_id}', 1, now() - interval '1 hour', now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let ada_3 = store
@@ -861,10 +861,10 @@ async fn pg_user_readiness_methods_masking_undelivered_coverage_and_reminders() 
     );
 
     // Newer 'Sent' row clears is_undelivered!
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType", "status", "statusMessage", "userEmailId", "version", "createdAt", "updatedAt")
            VALUES (gen_random_uuid(), '{PROJ}', '{ADA}', '{uocl_id}', '{exec_id}', '{exec_tl_id}', 'Incident Created', 'Sent', 'Delivered', '{email_id}', 1, now(), now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let ada_recovered = store
@@ -1020,7 +1020,7 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     let exec_tl_id = Uuid::new_v4();
     let uocl_id = Uuid::new_v4();
 
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
            VALUES ('{user_email_id}', '{PROJ}', '{ADA}', 'ada-oncall@example.com', '123456', true, 1, now(), now());
            INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "incidentSeverityId", "userEmailId", "notifyAfterMinutes", "isOptOut", "version", "createdAt", "updatedAt")
@@ -1031,7 +1031,7 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
            VALUES ('{exec_tl_id}', '{PROJ}', '{exec_id}', 'Incident Created', 'Executing', 'Paging', 1, now(), now());
            INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "triggeredByIncidentId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
            VALUES ('{uocl_id}', '{PROJ}', '{ADA}', '{INC_1}', '{exec_id}', '{exec_tl_id}', 'Scheduled', 'Scheduled', 'Incident Created', 1, now(), now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -1277,10 +1277,10 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     })
     .to_string();
     let call_id = Uuid::new_v4();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "IncidentVideoCall" ("_id", "projectId", "incidentId", "provider", "joinUrl", "version", "createdAt", "updatedAt")
            VALUES ('{call_id}', '{PROJ}', '{INC_1}', 'Zoom', 'https://zoom.us/j/123', 1, now(), now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let out = provider
@@ -1364,12 +1364,12 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     // 4. start_code_task: seed action item + code repository in PG.
     let item_id = Uuid::new_v4();
     let repo_id = Uuid::new_v4();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "IncidentPostmortemActionItem" ("_id", "projectId", "incidentId", "title", "description", "status", "version", "createdAt", "updatedAt")
            VALUES ('{item_id}', '{PROJ}', '{INC_1}', 'Add connection pool timeout', 'Cap idle conns at 50', 'Open', 1, now(), now());
            INSERT INTO "CodeRepository" ("_id", "projectId", "name", "slug", "repositoryHostedAt", "organizationName", "repositoryName", "version", "createdAt", "updatedAt")
            VALUES ('{repo_id}', '{PROJ}', 'Backend', 'backend-1', 'GitHub', 'acme', 'backend', 1, now(), now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -1470,11 +1470,11 @@ async fn set_server_products_off(
     off: &[&str],
 ) -> Result<(), sqlx::Error> {
     let val = json!({ "off": off });
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "GlobalConfig" ("_id", "serverProducts", "version", "createdAt", "updatedAt")
            VALUES ('{GLOBAL_CONFIG_ID}', $1, 1, now(), now())
            ON CONFLICT ("_id") DO UPDATE SET "serverProducts" = EXCLUDED."serverProducts""#
-    ))
+    )))
     .bind(val)
     .execute(pool)
     .await?;
@@ -2009,13 +2009,13 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
 
     // Ensure ADA is a confirmed TeamMember in PROJ (required by pager's membership gate).
     let team_id = Uuid::new_v4();
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
            VALUES ('{team_id}', '{PROJ}', 'Responders', 'responders-test', 1, now(), now());
            INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "version", "createdAt", "updatedAt")
            VALUES ('{}', '{PROJ}', '{team_id}', '{ADA}', true, 1, now(), now());"#,
         Uuid::new_v4()
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -2035,7 +2035,7 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     let uocl_id = Uuid::new_v4();
     let created_at = Utc::now();
 
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "verificationCode", "isVerified", "version", "createdAt", "updatedAt")
            VALUES ('{user_email_id}', '{PROJ}', '{ADA}', 'ada-delayed@example.com', '654321', true, 1, now(), now());
            INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType", "incidentSeverityId", "userEmailId", "notifyAfterMinutes", "repeatEveryMinutes", "isOptOut", "version", "createdAt", "updatedAt")
@@ -2047,7 +2047,7 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
            INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "triggeredByIncidentId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "version", "createdAt", "updatedAt")
            VALUES ('{uocl_id}', '{PROJ}', '{ADA}', '{INC_1}', '{exec_id}', '{exec_tl_id}', 'Executing', 'Waiting', 'Incident Created', 1, '{ts}', '{ts}');"#,
         ts = created_at.to_rfc3339()
-    ))
+    )))
     .execute(&pool)
     .await?;
 

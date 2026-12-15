@@ -792,7 +792,7 @@ impl PgAuditLogRecorder {
             r#"SELECT row_to_json(t) FROM "{}" t WHERE _id = $1 LIMIT 1"#,
             table.table_name
         );
-        let row: Option<Value> = sqlx::query_scalar(&sql)
+        let row: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(record_id)
             .fetch_optional(&self.pool)
             .await
@@ -2258,7 +2258,9 @@ impl PgGovernanceStore {
             sqlx::query("SET LOCAL statement_timeout = '30000'")
                 .execute(&mut *conn)
                 .await?;
-            sqlx::query(&clean).fetch_all(&mut *conn).await
+            sqlx::query(sqlx::AssertSqlSafe(clean.as_str()))
+                .fetch_all(&mut *conn)
+                .await
         }
         .await;
         let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;

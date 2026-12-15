@@ -653,7 +653,7 @@ impl PgCoreStore {
 
     /// The IDs `statement` picks for `id`, as text.
     async fn ids_for(&self, statement: &str, id: Uuid) -> Result<Vec<String>, DomainError> {
-        let ids: Vec<Uuid> = sqlx::query_scalar(statement)
+        let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
             .bind(id)
             .fetch_all(&self.pool)
             .await
@@ -1634,7 +1634,7 @@ impl MonitorStore for PgCoreStore {
     ) -> Result<Option<MonitorTemplateChangeRecord>, DomainError> {
         let query =
             format!(r#"{SELECT_TEMPLATE_CHANGE_COLS} WHERE "_id" = $1 AND "deletedAt" IS NULL"#);
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(id_of(id))
             .fetch_optional(&self.pool)
             .await
@@ -1650,7 +1650,7 @@ impl MonitorStore for PgCoreStore {
             r#"{SELECT_TEMPLATE_CHANGE_COLS} WHERE "projectId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC, "_id" DESC"#
         );
-        let rows = sqlx::query(&query)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(id_of(project_id))
             .fetch_all(&self.pool)
             .await
@@ -1761,7 +1761,7 @@ impl MonitorStore for PgCoreStore {
 
     async fn get_probe(&self, id: &str) -> Result<Option<ProbeRecord>, DomainError> {
         let query = format!(r#"{SELECT_PROBE_COLS} WHERE "_id" = $1 AND "deletedAt" IS NULL"#);
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(id_of(id))
             .fetch_optional(&self.pool)
             .await
@@ -1776,7 +1776,7 @@ impl MonitorStore for PgCoreStore {
     async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError> {
         let query =
             format!(r#"{SELECT_PROBE_COLS} WHERE "deletedAt" IS NULL ORDER BY "createdAt", "_id""#);
-        let rows = sqlx::query(&query)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .fetch_all(&self.pool)
             .await
             .map_err(failed)?;

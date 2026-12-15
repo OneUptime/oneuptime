@@ -248,7 +248,7 @@ pub async fn find_due_projects(
     after: Option<Uuid>,
 ) -> Result<DueProjectsPage, sqlx::Error> {
     let sql = due_projects_statement(after.is_some());
-    let mut query = sqlx::query_as::<_, (String, i32)>(&sql)
+    let mut query = sqlx::query_as::<_, (String, i32)>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(now)
         .bind(MIN_DISCOVERED_DEVICE_RETENTION_IN_DAYS);
     if let Some(after) = after {

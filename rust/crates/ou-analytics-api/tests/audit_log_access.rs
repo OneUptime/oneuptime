@@ -331,7 +331,9 @@ async fn seed_pg_and_ch() -> Result<
         .execute(&mut *tx)
         .await?;
     for stmt in &pg_stmts {
-        sqlx::query(stmt).execute(&mut *tx).await?;
+        sqlx::query(sqlx::AssertSqlSafe(stmt.as_str()))
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
 

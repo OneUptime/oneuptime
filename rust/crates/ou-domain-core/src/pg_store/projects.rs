@@ -362,7 +362,7 @@ impl PgCoreStore {
         .into_iter()
         .enumerate()
         {
-            let rows = sqlx::query(sql)
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(&ids)
                 .fetch_all(&self.pool)
                 .await
@@ -515,7 +515,7 @@ async fn members(
     bind: Option<Uuid>,
 ) -> Result<Vec<TeamMemberRecord>, DomainError> {
     let sql = format!(r#"{SELECT_TEAM_MEMBERS}{filter} ORDER BY m."createdAt", m."_id""#);
-    let mut query = sqlx::query(&sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
     if let Some(id) = bind {
         query = query.bind(id);
     }
@@ -532,11 +532,13 @@ impl ProjectStore for PgCoreStore {
         let Some(id) = id_of(project_id) else {
             return Ok(None);
         };
-        let rows = sqlx::query(&format!(r#"{SELECT_PROJECTS} AND "_id" = $1"#))
-            .bind(id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"{SELECT_PROJECTS} AND "_id" = $1"#
+        )))
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
         Ok(self.projects_from(rows).await?.pop())
     }
 
@@ -787,10 +789,12 @@ impl ProjectStore for PgCoreStore {
     }
 
     async fn list_projects(&self) -> Result<Vec<ProjectRecord>, DomainError> {
-        let rows = sqlx::query(&format!(r#"{SELECT_PROJECTS} ORDER BY "createdAt", "_id""#))
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"{SELECT_PROJECTS} ORDER BY "createdAt", "_id""#
+        )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
         self.projects_from(rows).await
     }
 
@@ -1088,7 +1092,7 @@ impl ProjectStore for PgCoreStore {
                        "version" = "version" + 1, "updatedAt" = now()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             };
-            sqlx::query(sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(pid)
                 .bind(bal)
                 .execute(&self.pool)
@@ -1109,7 +1113,7 @@ impl ProjectStore for PgCoreStore {
                        "version" = "version" + 1, "updatedAt" = now()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             };
-            sqlx::query(sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(pid)
                 .bind(bal)
                 .execute(&self.pool)
@@ -1224,7 +1228,7 @@ impl ProjectStore for PgCoreStore {
             ));
         }
         let sql = parts.join(" UNION ALL ");
-        let used: Vec<String> = sqlx::query_scalar(&sql)
+        let used: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(pid)
             .fetch_all(&self.pool)
             .await

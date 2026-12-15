@@ -169,7 +169,7 @@ async fn an_incident_made_through_the_shared_service_is_numbered_on_the_apps_poo
             r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ('{severity}', 1, '{project}', 'Major', 'major', '#FF0000', 1)"#
         ),
     ] {
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .execute(&datastores.postgres)
             .await?;
     }

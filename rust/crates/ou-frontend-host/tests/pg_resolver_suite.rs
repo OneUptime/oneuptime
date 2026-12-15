@@ -64,14 +64,18 @@ fn resolver(pool: &PgPool) -> PgFrontendResolver {
 /// Moves `table` away, so that every read of it fails, until [`restore`] puts it back.
 async fn break_table(pool: &PgPool, table: &str) -> TestResult {
     let statement = format!(r#"ALTER TABLE "{table}" RENAME TO "{table}_away""#);
-    sqlx::query(&statement).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
 /// Puts `table` back.
 async fn restore(pool: &PgPool, table: &str) -> TestResult {
     let statement = format!(r#"ALTER TABLE "{table}_away" RENAME TO "{table}""#);
-    sqlx::query(&statement).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

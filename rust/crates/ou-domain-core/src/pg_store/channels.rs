@@ -430,11 +430,14 @@ impl ChannelStore for PgCoreStore {
         let Some(id) = id_of(id) else {
             return Ok(None);
         };
-        let row = sqlx::query(&select_verifiable(kind, r#"c."_id" = $1"#))
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(failed)?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(select_verifiable(
+            kind,
+            r#"c."_id" = $1"#,
+        )))
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
         row.map(|row| channel_of(kind, &row))
             .transpose()
             .map_err(failed)
@@ -450,10 +453,10 @@ impl ChannelStore for PgCoreStore {
         };
         let mut channels = Vec::new();
         for kind in VERIFIABLE_KINDS {
-            let rows = sqlx::query(&select_verifiable(
+            let rows = sqlx::query(sqlx::AssertSqlSafe(select_verifiable(
                 kind,
                 r#"c."projectId" = $1 AND c."userId" = $2"#,
-            ))
+            )))
             .bind(project)
             .bind(user)
             .fetch_all(self.pool())
@@ -474,7 +477,7 @@ impl ChannelStore for PgCoreStore {
             .verification_code_digest
             .clone()
             .unwrap_or_else(unusable_digest);
-        sqlx::query(&upsert_verifiable(record.kind))
+        sqlx::query(sqlx::AssertSqlSafe(upsert_verifiable(record.kind)))
             .bind(required_id(&record.id)?)
             .bind(required_id(&record.project_id)?)
             .bind(optional_id(Some(&record.user_id))?)
@@ -504,7 +507,7 @@ impl ChannelStore for PgCoreStore {
             r#"DELETE FROM "{}" WHERE "_id" = $1"#,
             verifiable(kind).table
         );
-        let done = sqlx::query(&statement)
+        let done = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(id)
             .execute(self.pool())
             .await
@@ -520,13 +523,14 @@ impl ChannelStore for PgCoreStore {
     ) -> Result<FailedAttemptIncrement, DomainError> {
         let not_found = || DomainError::NotFound("Channel not found.".to_string());
         let id = id_of(id).ok_or_else(not_found)?;
-        let attempts: Option<i32> = sqlx::query_scalar(&count_failed_guess(kind))
-            .bind(id)
-            .bind(i32::try_from(max_attempts).unwrap_or(i32::MAX))
-            .bind(unusable_digest())
-            .fetch_optional(self.pool())
-            .await
-            .map_err(failed)?;
+        let attempts: Option<i32> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(count_failed_guess(kind)))
+                .bind(id)
+                .bind(i32::try_from(max_attempts).unwrap_or(i32::MAX))
+                .bind(unusable_digest())
+                .fetch_optional(self.pool())
+                .await
+                .map_err(failed)?;
         let attempts = attempts.ok_or_else(not_found)?;
         let failed_attempts = u32::try_from(attempts).unwrap_or(0);
         Ok(FailedAttemptIncrement {
@@ -584,7 +588,7 @@ impl ChannelStore for PgCoreStore {
             r#"SELECT "_id", "projectId", "userId", {target} AS "target" FROM "{table}"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#
         );
-        let row = sqlx::query(&statement)
+        let row = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(id)
             .fetch_optional(self.pool())
             .await
@@ -613,7 +617,7 @@ impl ChannelStore for PgCoreStore {
         let Some(id) = id_of(id) else {
             return Ok(None);
         };
-        let row = sqlx::query(&format!(r#"{PUSH_COLUMNS} "_id" = $1"#))
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(r#"{PUSH_COLUMNS} "_id" = $1"#)))
             .bind(id)
             .fetch_optional(self.pool())
             .await
@@ -628,9 +632,9 @@ impl ChannelStore for PgCoreStore {
         let Some(user) = id_of(user_id) else {
             return Ok(Vec::new());
         };
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"{PUSH_COLUMNS} "userId" = $1 ORDER BY "createdAt", "_id""#
-        ))
+        )))
         .bind(user)
         .fetch_all(self.pool())
         .await
@@ -772,7 +776,7 @@ impl ChannelStore for PgCoreStore {
                                AND "deletedAt" IS NULL
                            )"#
                     );
-                    let exists: bool = sqlx::query_scalar(&check_sql)
+                    let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(check_sql.as_str()))
                         .bind(project)
                         .bind(user)
                         .bind(rule_type)
@@ -792,7 +796,7 @@ impl ChannelStore for PgCoreStore {
                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, now(), now())"#
                     );
                     for &(wait_mins, repeat_mins) in &steps {
-                        sqlx::query(&insert_sql)
+                        sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
                             .bind(Uuid::new_v4())
                             .bind(project)
                             .bind(user)
@@ -819,7 +823,7 @@ impl ChannelStore for PgCoreStore {
                        AND "{channel_col}" = $4 AND "deletedAt" IS NULL
                    )"#
             );
-            let exists: bool = sqlx::query_scalar(&check_sql)
+            let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(check_sql.as_str()))
                 .bind(project)
                 .bind(user)
                 .bind(shift_rule)
@@ -837,7 +841,7 @@ impl ChannelStore for PgCoreStore {
                     "createdByActorType", "version", "createdAt", "updatedAt")
                    VALUES ($1, $2, $3, $4, $5, 0, 0, $6, 1, now(), now())"#
             );
-            sqlx::query(&insert_sql)
+            sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
                 .bind(Uuid::new_v4())
                 .bind(project)
                 .bind(user)

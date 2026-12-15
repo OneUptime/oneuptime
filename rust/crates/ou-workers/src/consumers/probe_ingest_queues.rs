@@ -720,7 +720,7 @@ impl ProbeIngestQueueConsumer {
             table = target.table,
             error_col = target.error_col,
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(resource_id)
             .bind(probe_id)
             .bind(status)
@@ -814,7 +814,7 @@ impl ProbeIngestQueueConsumer {
             table = target.table,
             sets = set_clauses.join(", "),
         );
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(test_id)
             .bind(probe_id)
             .bind(status)
@@ -881,7 +881,7 @@ impl ProbeIngestQueueConsumer {
                        "version" = "version" + 1
                    WHERE {where_clause}"#,
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(target_id)
                 .bind(probe_id)
                 .bind(checked_at)
@@ -909,7 +909,7 @@ impl ProbeIngestQueueConsumer {
                        "version" = "version" + 1
                    WHERE {where_clause}"#,
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(target_id)
                 .bind(probe_id)
                 .bind(checked_at)

@@ -85,7 +85,9 @@ async fn seeded(
         format!("INSERT INTO \"Team\" (_id, version, \"projectId\", name, slug) VALUES ('{TEAM}', 1, '{PROJECT}', 'SRE', 'sre')"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     let own = Arc::new(OwnRuleHooks::default());
     let mut hooks = PgHookRegistry::new();

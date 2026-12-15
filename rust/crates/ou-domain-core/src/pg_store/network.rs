@@ -870,9 +870,9 @@ impl NetworkInventoryStore for PgCoreStore {
         &self,
         project_id: &str,
     ) -> Result<Vec<NetworkDeviceRecord>, DomainError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"{DEVICES} ORDER BY d."createdAt" DESC, d."_id""#
-        ))
+        )))
         .bind(id_of(project_id))
         .fetch_all(self.pool())
         .await
@@ -888,12 +888,14 @@ impl NetworkInventoryStore for PgCoreStore {
         project_id: &str,
         device_id: &str,
     ) -> Result<Option<NetworkDeviceRecord>, DomainError> {
-        let row = sqlx::query(&format!(r#"{DEVICES} AND d."_id" = $2"#))
-            .bind(id_of(project_id))
-            .bind(id_of(device_id))
-            .fetch_optional(self.pool())
-            .await
-            .map_err(failed)?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"{DEVICES} AND d."_id" = $2"#
+        )))
+        .bind(id_of(project_id))
+        .bind(id_of(device_id))
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
         row.as_ref().map(device_of).transpose().map_err(failed)
     }
 
@@ -1323,11 +1325,13 @@ impl NetworkInventoryStore for PgCoreStore {
         &self,
         import_id: &str,
     ) -> Result<Option<NetworkDiscoveryImportRecord>, DomainError> {
-        let row = sqlx::query(&format!(r#"{IMPORTS} AND i."_id" = $1"#))
-            .bind(id_of(import_id))
-            .fetch_optional(self.pool())
-            .await
-            .map_err(failed)?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"{IMPORTS} AND i."_id" = $1"#
+        )))
+        .bind(id_of(import_id))
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
         row.as_ref().map(import_of).transpose().map_err(failed)
     }
 
@@ -1335,9 +1339,9 @@ impl NetworkInventoryStore for PgCoreStore {
         &self,
         project_id: &str,
     ) -> Result<Vec<NetworkDiscoveryImportRecord>, DomainError> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"{IMPORTS} AND i."projectId" = $1 ORDER BY i."createdAt" DESC, i."_id""#
-        ))
+        )))
         .bind(id_of(project_id))
         .fetch_all(self.pool())
         .await
@@ -1449,11 +1453,13 @@ impl NetworkInventoryStore for PgCoreStore {
     }
 
     async fn list_hosts(&self, project_id: &str) -> Result<Vec<HostRecord>, DomainError> {
-        let rows = sqlx::query(&format!(r#"{HOSTS} ORDER BY "createdAt" DESC, "_id""#))
-            .bind(id_of(project_id))
-            .fetch_all(self.pool())
-            .await
-            .map_err(failed)?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"{HOSTS} ORDER BY "createdAt" DESC, "_id""#
+        )))
+        .bind(id_of(project_id))
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
         rows.iter()
             .map(host_of)
             .collect::<Result<_, _>>()
@@ -1465,7 +1471,7 @@ impl NetworkInventoryStore for PgCoreStore {
         project_id: &str,
         host_id: &str,
     ) -> Result<Option<HostRecord>, DomainError> {
-        let row = sqlx::query(&format!(r#"{HOSTS} AND "_id" = $2"#))
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(r#"{HOSTS} AND "_id" = $2"#)))
             .bind(id_of(project_id))
             .bind(id_of(host_id))
             .fetch_optional(self.pool())
@@ -1637,7 +1643,7 @@ impl NetworkInventoryStore for PgCoreStore {
         let cid = required_id(connection_id)?;
         let pid = required_id(project_id)?;
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        let row = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("{CONNECTION} FOR UPDATE")))
             .bind(cid)
             .bind(pid)
             .fetch_optional(&mut *tx)
@@ -1675,7 +1681,7 @@ impl NetworkInventoryStore for PgCoreStore {
         let cid = required_id(connection_id)?;
         let pid = required_id(project_id)?;
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        let row = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("{CONNECTION} FOR UPDATE")))
             .bind(cid)
             .bind(pid)
             .fetch_optional(&mut *tx)
@@ -1717,7 +1723,7 @@ impl NetworkInventoryStore for PgCoreStore {
         let cid = required_id(connection_id)?;
         let pid = required_id(project_id)?;
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        let exists = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+        let exists = sqlx::query(sqlx::AssertSqlSafe(format!("{CONNECTION} FOR UPDATE")))
             .bind(cid)
             .bind(pid)
             .fetch_optional(&mut *tx)
@@ -1928,7 +1934,7 @@ impl NetworkInventoryStore for PgCoreStore {
         let id = required_id(&conn.id)?;
         let project = required_id(&conn.project_id)?;
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        let row = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("{CONNECTION} FOR UPDATE")))
             .bind(id)
             .bind(project)
             .fetch_optional(&mut *tx)
@@ -1978,9 +1984,9 @@ impl NetworkInventoryStore for PgCoreStore {
         let Some(resource) = id_of(resource_id) else {
             return Ok(Vec::new());
         };
-        let added: Option<Option<Value>> = sqlx::query_scalar(&format!(
+        let added: Option<Option<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "addedMetrics" FROM ({RESOURCE_CONNECTION}) AS "read""#
-        ))
+        )))
         .bind(resource)
         .bind(id_of(project_id))
         .fetch_optional(self.pool())
@@ -2001,13 +2007,15 @@ impl NetworkInventoryStore for PgCoreStore {
         let resource = required_id(resource_id)?;
         let project = required_id(project_id)?;
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        let row = sqlx::query(&format!(r#"{RESOURCE_CONNECTION} FOR UPDATE OF c"#))
-            .bind(resource)
-            .bind(project)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(failed)?
-            .ok_or_else(|| DomainError::NotFound("Cloud resource not found.".to_string()))?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"{RESOURCE_CONNECTION} FOR UPDATE OF c"#
+        )))
+        .bind(resource)
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| DomainError::NotFound("Cloud resource not found.".to_string()))?;
         let read = || -> Result<(Uuid, String, Option<Value>, String), sqlx::Error> {
             Ok((
                 row.try_get("_id")?,
@@ -2077,10 +2085,10 @@ impl NetworkInventoryStore for PgCoreStore {
             return Ok(None);
         };
         let (table, pick, _, _) = agents.row();
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id", "keyHash", "connectionStatus" FROM "{table}"
                WHERE "projectId" = $1 AND {pick} AND "deletedAt" IS NULL"#
-        ))
+        )))
         .bind(id_of(project_id))
         .bind(id_of(resource_id))
         .fetch_optional(self.pool())
@@ -2115,14 +2123,14 @@ impl NetworkInventoryStore for PgCoreStore {
         };
         let (table, pick, columns, values) = agents.row();
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        let changed = sqlx::query(&format!(
+        let changed = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "{table}" SET "keyHash" = $3, "connectionStatus" = $4,
                "version" = "version" + CASE WHEN ("keyHash", "connectionStatus")
                  IS DISTINCT FROM ($3, $4) THEN 1 ELSE 0 END,
                "updatedAt" = CASE WHEN ("keyHash", "connectionStatus")
                  IS DISTINCT FROM ($3, $4) THEN now() ELSE "updatedAt" END
                WHERE "projectId" = $1 AND {pick} AND "deletedAt" IS NULL"#
-        ))
+        )))
         .bind(project)
         .bind(resource)
         .bind(record.agent_key_hash.as_deref())
@@ -2131,11 +2139,11 @@ impl NetworkInventoryStore for PgCoreStore {
         .await
         .map_err(failed)?;
         if changed.rows_affected() == 0 {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "{table}" ("_id", "projectId", {columns}, "keyHash",
                    "connectionStatus", "createdByActorType", "version", "createdAt", "updatedAt")
                    VALUES (gen_random_uuid(), $1, {values}, $3, $4, $5, 1, now(), now())"#
-            ))
+            )))
             .bind(project)
             .bind(resource)
             .bind(record.agent_key_hash.as_deref())

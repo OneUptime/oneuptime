@@ -293,12 +293,13 @@ pub(crate) async fn classify_ended_ai_hold(
            ORDER BY "startsAt" DESC, "createdAt" DESC
            LIMIT 1"#
     );
-    let latest_actor: Option<Option<Uuid>> = sqlx::query_scalar(&timeline_sql)
-        .bind(project_id)
-        .bind(record_id)
-        .fetch_optional(pool)
-        .await
-        .ok();
+    let latest_actor: Option<Option<Uuid>> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(timeline_sql.as_str()))
+            .bind(project_id)
+            .bind(record_id)
+            .fetch_optional(pool)
+            .await
+            .ok();
     if matches!(latest_actor, Some(Some(_))) {
         return AI_HOLD_HANDLED_BY_PERSON;
     }
@@ -313,7 +314,7 @@ pub(crate) async fn classify_ended_ai_hold(
                ORDER BY "createdAt" DESC
                LIMIT 20"#
         );
-        if let Ok(rows) = sqlx::query(&sugg_sql)
+        if let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(sugg_sql.as_str()))
             .bind(project_id)
             .bind(record_id)
             .fetch_all(pool)
@@ -524,7 +525,7 @@ async fn read_ai_hold_record_state(
            FROM "{record_table}"
            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
     );
-    let rec_row = sqlx::query(&record_sql)
+    let rec_row = sqlx::query(sqlx::AssertSqlSafe(record_sql.as_str()))
         .bind(record_id)
         .bind(project_id)
         .fetch_optional(pool)
@@ -558,7 +559,7 @@ async fn read_ai_hold_record_state(
            ORDER BY "createdAt" DESC
            LIMIT 1"#
     );
-    let run_row = sqlx::query(&run_sql)
+    let run_row = sqlx::query(sqlx::AssertSqlSafe(run_sql.as_str()))
         .bind(project_id)
         .bind(record_id)
         .fetch_optional(pool)
@@ -584,7 +585,7 @@ async fn read_ai_hold_record_state(
                  AND "stage" = 'Evaluated'
            )"#
     );
-    let is_remediation_evaluated: bool = sqlx::query_scalar(&dec_sql)
+    let is_remediation_evaluated: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(dec_sql.as_str()))
         .bind(project_id)
         .bind(record_id)
         .fetch_one(pool)
@@ -600,7 +601,7 @@ async fn read_ai_hold_record_state(
            ORDER BY "createdAt" DESC
            LIMIT 20"#
     );
-    let sugg_rows = sqlx::query(&sugg_sql)
+    let sugg_rows = sqlx::query(sqlx::AssertSqlSafe(sugg_sql.as_str()))
         .bind(project_id)
         .bind(record_id)
         .fetch_all(pool)
@@ -660,11 +661,12 @@ async fn resolve_record_by_ai(
            ORDER BY "order" ASC, "createdAt" ASC
            LIMIT 1"#
     );
-    let resolved_state_id: Option<Uuid> = sqlx::query_scalar(&state_sql)
-        .bind(project_id)
-        .fetch_optional(deps.pool)
-        .await
-        .map_err(pg_failed)?;
+    let resolved_state_id: Option<Uuid> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(state_sql.as_str()))
+            .bind(project_id)
+            .fetch_optional(deps.pool)
+            .await
+            .map_err(pg_failed)?;
 
     let Some(state_id) = resolved_state_id else {
         tracing::warn!(
@@ -704,7 +706,7 @@ async fn resolve_record_by_ai(
                    SET "{current_col}" = $2, "updatedAt" = NOW()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL AND "{current_col}" IS DISTINCT FROM $2"#
             );
-            let _ = sqlx::query(&upd)
+            let _ = sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
                 .bind(record_id)
                 .bind(state_id)
                 .execute(deps.pool)
@@ -748,7 +750,7 @@ async fn hand_off_record_runs(
            ORDER BY e."_id" ASC
            LIMIT $4"#
     );
-    let runs = sqlx::query(&select_sql)
+    let runs = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
         .bind(project_id)
         .bind(record_id)
         .bind(AI_HOLD_HOLDING)
@@ -956,7 +958,7 @@ async fn write_handoff_feed(
            VALUES ($1, NOW(), NOW(), 1, $2, $3, 'OnCallPolicy', $4, '#6b7280', $5)"#
     );
 
-    match sqlx::query(&sql)
+    match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(Uuid::new_v4())
         .bind(project_id)
         .bind(record_id)

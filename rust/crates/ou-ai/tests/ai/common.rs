@@ -157,9 +157,9 @@ impl Stores {
                     ("IncidentSeverity", INCIDENT_SEVERITY),
                     ("AlertSeverity", ALERT_SEVERITY),
                 ] {
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         r#"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1, 1, $2, 'One', $3, '#000000', 1) ON CONFLICT DO NOTHING"#
-                    ))
+                    )))
                     .bind(if id == PROJECT { state } else { Uuid::new_v4() })
                     .bind(id)
                     .bind(format!("{table}-{id}"))

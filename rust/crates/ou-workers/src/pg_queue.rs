@@ -282,23 +282,28 @@ mod tests {
             r#"INSERT INTO "ou_jobs" ("queue", "payload") SELECT 'q', '{}' FROM generate_series(1, 3)"#,
             r#"ANALYZE "ou_jobs""#,
         ] {
-            sqlx::query(fill).execute(&pool).await?;
+            sqlx::query(sqlx::AssertSqlSafe(fill))
+                .execute(&pool)
+                .await?;
         }
 
-        let stalled: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {RECLAIM_STALLED_SQL}"))
-            .bind("q")
-            .bind(1_i64)
-            .bind(STALLED_TOO_OFTEN)
-            .fetch_all(&pool)
-            .await?;
+        let stalled: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN {RECLAIM_STALLED_SQL}"
+        )))
+        .bind("q")
+        .bind(1_i64)
+        .bind(STALLED_TOO_OFTEN)
+        .fetch_all(&pool)
+        .await?;
         let stalled = stalled.join("\n");
         assert!(stalled.contains("idx_ou_jobs_running"), "{stalled}");
         assert!(!stalled.contains("Seq Scan on ou_jobs"), "{stalled}");
 
-        let due: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {NEXT_DUE_AT_SQL}"))
-            .bind("q")
-            .fetch_all(&pool)
-            .await?;
+        let due: Vec<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {NEXT_DUE_AT_SQL}")))
+                .bind("q")
+                .fetch_all(&pool)
+                .await?;
         let due = due.join("\n");
         assert!(due.contains("idx_ou_jobs_ready"), "{due}");
         assert!(!due.contains("Seq Scan"), "{due}");

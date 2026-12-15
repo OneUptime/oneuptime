@@ -330,7 +330,9 @@ LIMIT {BATCH_SIZE}"#,
         notify = change.notify_column,
         due = change.due_column,
     );
-    let mut read = sqlx::query(&sql).bind(now).bind(after_id);
+    let mut read = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(now)
+        .bind(after_id);
     if let EventQuery::InStates(ids) = query {
         read = read.bind(ids);
     }

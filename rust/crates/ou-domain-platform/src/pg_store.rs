@@ -305,7 +305,7 @@ impl PgPlatformStore {
             r#"SELECT {STATUS_PAGE_COLUMNS} FROM "StatusPage" sp
                WHERE sp."deletedAt" IS NULL AND {condition}"#
         );
-        let Some(row) = sqlx::query(&sql)
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(key)
             .fetch_optional(&self.pool)
             .await?
@@ -375,7 +375,7 @@ impl PgPlatformStore {
                WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC, "_id""#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(status_page_id)
             .fetch_all(&self.pool)
             .await?
@@ -394,7 +394,7 @@ impl PgPlatformStore {
                WHERE s."deletedAt" IS NULL AND {condition}
                ORDER BY s."createdAt", s."_id""#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(key)
             .fetch_all(&self.pool)
             .await?
@@ -483,7 +483,7 @@ impl PgPlatformStore {
                  AND ($2::uuid IS NULL OR m."_id" = $2)
                ORDER BY m."startsAt", m."_id""#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
             .bind(id)
             .fetch_all(&self.pool)
@@ -532,7 +532,11 @@ impl PgPlatformStore {
                    WHERE n."_id" = $1 AND n."deletedAt" IS NULL"#
             }
         };
-        let Some(row) = sqlx::query(sql).bind(id).fetch_optional(&self.pool).await? else {
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+        else {
             return Ok(None);
         };
         Ok(Some(AttachmentHolder {
@@ -558,7 +562,7 @@ impl PgPlatformStore {
             r#"SELECT {FORM_COLUMNS} FROM "Form" f {FORM_DOMAIN_JOIN}
                WHERE f."deletedAt" IS NULL AND {condition}"#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(key)
             .fetch_optional(&self.pool)
             .await?
@@ -862,7 +866,7 @@ impl PlatformStore for PgPlatformStore {
                WHERE f."deletedAt" IS NULL AND lower(fd."fullDomain") = lower($1)
                ORDER BY fd."createdAt" DESC LIMIT 1"#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             // A Host header's port is not part of the domain.
             .bind(domain.split(':').next().unwrap_or(domain).trim())
             .fetch_optional(&self.pool)

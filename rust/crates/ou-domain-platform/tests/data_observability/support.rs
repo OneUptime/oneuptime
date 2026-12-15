@@ -81,7 +81,7 @@ pub fn id(text: &str) -> Uuid {
 
 /// Runs `sql` with no parameters.
 pub async fn run(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(sql).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
     Ok(())
 }
 

@@ -1057,7 +1057,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                )
                RETURNING {AIRUN_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(project_id)
             .bind(truncate_chars(&run.run_type, 100))
@@ -1118,7 +1118,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
         let sql = format!(
             r#"SELECT {AIRUN_COLUMNS} FROM "AIRun" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(run_uuid)
             .fetch_optional(&self.pool)
             .await
@@ -1161,7 +1161,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                  AND "deletedAt" IS NULL
                RETURNING {AIRUN_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(update.status.as_deref().map(|s| truncate_chars(s, 100)))
             .bind(update.started_at)
             .bind(update.completed_at)
@@ -1579,7 +1579,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                      AND "deletedAt" IS NULL
                )"#
         );
-        let active: bool = sqlx::query_scalar(&sql)
+        let active: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(subject_uuid)
             .fetch_one(&self.pool)
             .await
@@ -1622,7 +1622,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                      AND "deletedAt" IS NULL
                )"#
         );
-        let active: bool = sqlx::query_scalar(&check_sql)
+        let active: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(check_sql.as_str()))
             .bind(subject_uuid)
             .fetch_one(&mut *tx)
             .await
@@ -1640,7 +1640,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                VALUES ($1, 1, $2, 'Investigation', 'Running', CURRENT_TIMESTAMP, $3, $4, $5)
                RETURNING {AIRUN_COLUMNS}"#
         );
-        let row = sqlx::query(&insert_sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
             .bind(id)
             .bind(project_id)
             .bind(incident_id)
@@ -1680,7 +1680,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                  AND "deletedAt" IS NULL
                RETURNING {AIRUN_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(analysis_tldr)
             .bind(task_outcome)
             .bind(run_uuid)
@@ -1794,7 +1794,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                  AND "runType" = 'Investigation'
                  AND "deletedAt" IS NULL"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(run_uuid)
             .fetch_optional(&self.pool)
             .await
@@ -1829,7 +1829,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                ORDER BY "createdAt" DESC
                LIMIT 1"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(subject_uuid)
             .fetch_optional(&self.pool)
             .await
@@ -1961,7 +1961,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                )
                RETURNING {SUGGESTION_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(project_id)
             .bind(incident_id)
@@ -2054,7 +2054,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                WHERE "AutoRemediationSuggestion"."deletedAt" IS NULL
                RETURNING {SUGGESTION_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(project_id)
             .bind(incident_id)
@@ -2109,7 +2109,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                WHERE "_id" = $1
                  AND "deletedAt" IS NULL"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -2149,7 +2149,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                  AND "deletedAt" IS NULL
                RETURNING {SUGGESTION_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(update.status.as_deref().map(|s| truncate_chars(s, 100)))
             .bind(update.rationale_markdown)
             .bind(update.command_plan)
@@ -2245,7 +2245,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                ORDER BY "createdAt" DESC
                LIMIT 1"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(subject_uuid)
             .fetch_optional(&self.pool)
             .await
@@ -2815,7 +2815,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                )
                RETURNING {PR_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(project_id)
             .bind(ai_agent_id)
@@ -2939,7 +2939,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                )
                RETURNING {PR_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(pr_id)
             .bind(project_id)
             .bind(ai_agent_id)
@@ -3240,7 +3240,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                )
                RETURNING {INSIGHT_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(project_id)
             .bind(truncate_chars(&insight.insight_type, 100))
@@ -3291,7 +3291,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
         let sql = format!(
             r#"SELECT {INSIGHT_COLUMNS} FROM "AIInsight" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -3322,7 +3322,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                          AND "deletedAt" IS NULL
                        RETURNING {INSIGHT_COLUMNS}"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(truncate_chars(&verdict, 100))
                     .bind(user_uuid)
                     .bind(id)
@@ -3340,7 +3340,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                          AND "deletedAt" IS NULL
                        RETURNING {INSIGHT_COLUMNS}"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(id)
                     .fetch_optional(&self.pool)
                     .await
@@ -3356,7 +3356,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                          AND "deletedAt" IS NULL
                        RETURNING {INSIGHT_COLUMNS}"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(id)
                     .fetch_optional(&self.pool)
                     .await
@@ -3374,7 +3374,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                          AND "deletedAt" IS NULL
                        RETURNING {INSIGHT_COLUMNS}"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(patch)
                     .bind(id)
                     .fetch_optional(&self.pool)
@@ -3397,7 +3397,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                          AND "deletedAt" IS NULL
                        RETURNING {INSIGHT_COLUMNS}"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(run_uuid)
                     .bind(summary_markdown)
                     .bind(id)
@@ -3675,7 +3675,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                )
                RETURNING {SECURITY_ACTION_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(project_id)
             .bind(case_id)
@@ -3734,7 +3734,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                  AND "deletedAt" IS NULL
                RETURNING {SECURITY_ACTION_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(status)
             .bind(reason)
             .bind(user_uuid)

@@ -176,7 +176,7 @@ async fn fail(
     from: &str,
     before: DateTime<Utc>,
 ) -> Result<u64, sqlx::Error> {
-    let rows = sqlx::query(sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(status::FAILED)
         .bind(reason)
         .bind(from)

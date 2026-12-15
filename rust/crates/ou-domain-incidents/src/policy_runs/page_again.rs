@@ -610,7 +610,7 @@ async fn count_pages_again(
              AND "{col}" = $2
              AND COALESCE("pageAgainNumber", 0) > 0"#
     );
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(policy_id)
         .bind(record_id)
         .fetch_one(pool)
@@ -634,7 +634,7 @@ async fn has_active_paging_run(
                  AND "status" IN ('Scheduled', 'Started', 'Executing')
            )"#
     );
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(policy_id)
         .bind(record_id)
         .fetch_one(pool)
@@ -670,7 +670,7 @@ async fn insert_page_again_run(
                1, 'System', $7, $7, $8
            )"#
     );
-    sqlx::query(&sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(new_run_id)
         .bind(orig.project_id)
         .bind(policy_id)
@@ -738,7 +738,7 @@ async fn find_matching_page_again_run(
              AND "createdAt" >= $4
            ORDER BY "createdAt" DESC LIMIT 1"#
     );
-    sqlx::query_scalar(&sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(policy_id)
         .bind(record_id)
         .bind(page_num)

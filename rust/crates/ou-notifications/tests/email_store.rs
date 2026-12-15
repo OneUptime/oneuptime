@@ -45,13 +45,17 @@ fn service(pool: &PgPool) -> Arc<PgService> {
 
 async fn execute(pool: &PgPool, statements: &[String]) -> Result<(), sqlx::Error> {
     for sql in statements {
-        sqlx::query(sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
 
 async fn text(pool: &PgPool, sql: &str) -> Result<Option<String>, sqlx::Error> {
-    let (value,): (Option<String>,) = sqlx::query_as(sql).fetch_one(pool).await?;
+    let (value,): (Option<String>,) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await?;
     Ok(value)
 }
 

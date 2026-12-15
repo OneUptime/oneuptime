@@ -190,7 +190,7 @@ async fn the_tables_say_which_names_are_verified_custom_domains() -> TestResult 
              VALUES (1, $1, $2, $3, 'x', $4, 'token', $5, CASE WHEN $6 THEN now() END)",
             kind.table()
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
             .bind(Uuid::new_v4())
             .bind(Uuid::new_v4())

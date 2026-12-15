@@ -195,7 +195,7 @@ pub async fn is_about_private_record(
         checks = checks.join(" OR "),
         table = table.table_name,
     );
-    let is_private: Option<bool> = sqlx::query_scalar(&sql)
+    let is_private: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .fetch_optional(pool)
         .await?;

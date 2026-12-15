@@ -74,7 +74,7 @@ async fn clear(pool: &PgPool) -> TestResult {
         .execute(&mut *tx)
         .await?;
     for table in WRITTEN_TABLES {
-        sqlx::query(&format!(r#"DELETE FROM "{table}""#))
+        sqlx::query(sqlx::AssertSqlSafe(format!(r#"DELETE FROM "{table}""#)))
             .execute(&mut *tx)
             .await?;
     }
@@ -208,13 +208,13 @@ async fn node_field(
     copies: Option<&str>,
     (created, deleted): (&str, bool),
 ) -> TestResult {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" ("_id", "projectId", "name", "customFieldType",
            "mapFromResourceType", "mapFromCustomFieldName", "version", "createdAt", "deletedAt")
            VALUES (COALESCE($1, gen_random_uuid()), $2, $3, $4,
            CASE WHEN $5::text IS NOT NULL THEN 'Monitor' END, $5, 1, $6,
            CASE WHEN $7 THEN now() END)"#
-    ))
+    )))
     .bind(field.map(id).transpose()?)
     .bind(id(project)?)
     .bind(name)
@@ -233,10 +233,10 @@ const AT: &str = "2026-01-01T00:00:00Z";
 async fn node_incident(pool: &PgPool, incident: &str, fields: Value, deleted: bool) -> TestResult {
     let mut made = Vec::new();
     for table in ["IncidentState", "IncidentSeverity"] {
-        let row: Uuid = sqlx::query_scalar(&format!(
+        let row: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{table}" ("projectId", "name", "slug", "color", "order", "version")
                VALUES ($1, 'Identified', $2, '#e74c3c', 1, 1) RETURNING "_id""#
-        ))
+        )))
         .bind(id(PROJECT)?)
         .bind(format!("{table}-{incident}"))
         .fetch_one(pool)

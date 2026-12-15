@@ -20,10 +20,10 @@ const ZERO: &str = "00000000-0000-0000-0000-000000000000";
 /// Lists the credential in `table`'s `column` of the row `id` as still to
 /// hash again, as a rotation's start does.
 async fn list(pool: &PgPool, table: &str, column: &str, id: &str) -> TestResult {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{PENDING_REHASH_TABLE}" ("version", "credentialTable", "credentialColumn", "credentialId")
            VALUES (1, $1, $2, $3::uuid)"#
-    ))
+    )))
     .bind(table)
     .bind(column)
     .bind(id)
@@ -34,10 +34,10 @@ async fn list(pool: &PgPool, table: &str, column: &str, id: &str) -> TestResult 
 
 /// The credentials still to hash again, in order.
 async fn listed(pool: &PgPool) -> Result<Vec<(String, String, String)>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT "credentialTable", "credentialColumn", "credentialId"::text
            FROM "{PENDING_REHASH_TABLE}" ORDER BY 1, 2, 3"#
-    ))
+    )))
     .fetch_all(pool)
     .await
 }
@@ -126,13 +126,19 @@ async fn a_credential_that_could_not_be_taken_off_is_taken_off_next_time() -> Te
     let rehash = RehashOnUse::new(pool.clone(), SECRET, Some(PREVIOUS));
     list(&pool, "User", "password", USER).await?;
     let away = |from: &str, to: &str| format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
-    sqlx::query(&away(PENDING_REHASH_TABLE, "PendingRehashAway"))
-        .execute(&pool)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(away(
+        PENDING_REHASH_TABLE,
+        "PendingRehashAway",
+    )))
+    .execute(&pool)
+    .await?;
     rehash.mark_presented("User", "password", USER).await;
-    sqlx::query(&away("PendingRehashAway", PENDING_REHASH_TABLE))
-        .execute(&pool)
-        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(away(
+        "PendingRehashAway",
+        PENDING_REHASH_TABLE,
+    )))
+    .execute(&pool)
+    .await?;
     assert_eq!(listed(&pool).await?, vec![entry("User", "password", USER)]);
 
     rehash.mark_presented("User", "password", USER).await;

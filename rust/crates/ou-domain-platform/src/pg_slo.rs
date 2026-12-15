@@ -282,7 +282,7 @@ impl PgPlatformStore {
                FROM "ServiceLevelObjective"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#
         );
-        let Some(row) = sqlx::query(&sql)
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(slo_uuid)
             .bind(project_uuid)
             .fetch_optional(self.pool())
@@ -304,7 +304,7 @@ impl PgPlatformStore {
                WHERE "projectId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC, "_id" ASC"#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_uuid)
             .fetch_all(self.pool())
             .await

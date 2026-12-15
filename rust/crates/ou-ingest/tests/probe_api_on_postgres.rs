@@ -513,10 +513,10 @@ async fn refuse_updates(pool: &PgPool, table: &str) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"CREATE TRIGGER "refuseUpdate" BEFORE UPDATE ON "{table}"
            FOR EACH ROW EXECUTE FUNCTION "refuseUpdate"()"#
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())
