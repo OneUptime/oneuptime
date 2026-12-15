@@ -6,6 +6,7 @@ use crate::common::{AnyError, TestResult};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::policy_runs::ai_holds::REVIEW_AI_FIRST_RESPONDER_HOLDS;
 use ou_domain_incidents::policy_runs::execute_pending::EXECUTE_PENDING_EXECUTIONS;
+use ou_domain_incidents::policy_runs::jobs::REFRESH_HOLIDAY_CALENDARS;
 use ou_domain_incidents::policy_runs::page_again::PAGE_AGAIN_AFTER_ACK_TIMEOUT;
 use ou_domain_incidents::policy_runs::register_executors;
 use ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS;
@@ -90,6 +91,7 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     let mut expected = vec![
         EXECUTE_PENDING_EXECUTIONS,
         PAGE_AGAIN_AFTER_ACK_TIMEOUT,
+        REFRESH_HOLIDAY_CALENDARS,
         REVIEW_AI_FIRST_RESPONDER_HOLDS,
         TIMEOUT_STUCK_EXECUTIONS,
         USER_ON_CALL_EXECUTE_PENDING,

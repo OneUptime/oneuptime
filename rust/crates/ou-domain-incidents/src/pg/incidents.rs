@@ -923,6 +923,8 @@ fn episode_select(kind: EpisodeKind, filter: &str) -> String {
     format!(
         r#"SELECT jsonb_build_object(
             'id', e."_id", 'projectId', e."projectId", 'kind', '{kind_name}', 'title', e."title",
+            'description', e."description", 'titleTemplate', e."titleTemplate",
+            'descriptionTemplate', e."descriptionTemplate",
             'currentStateId', e."{state}", 'groupingRuleId', e."{rule}",
             'groupingKey', e."groupingKey", 'episodeNumber', COALESCE(e."episodeNumber", 0),
             'episodeNumberWithPrefix', COALESCE(e."episodeNumberWithPrefix", ''),
@@ -1655,13 +1657,13 @@ impl IncidentsStore for PgIncidentsStore {
         let (columns, values, updates) = match episode.kind {
             EpisodeKind::Incident => (
                 r#", "postmortemNote", "isVisibleOnStatusPage""#,
-                ", $13, $14",
+                ", $16, $17",
                 r#", "postmortemNote" = EXCLUDED."postmortemNote",
                    "isVisibleOnStatusPage" = EXCLUDED."isVisibleOnStatusPage""#,
             ),
             EpisodeKind::Alert => (
                 r#", "isFlapping", "reopenCount", "flappingDetectedAt""#,
-                ", $13, $14, CASE WHEN $13 THEN now() END",
+                ", $16, $17, CASE WHEN $16 THEN now() END",
                 r#", "isFlapping" = EXCLUDED."isFlapping", "reopenCount" = EXCLUDED."reopenCount",
                    "flappingDetectedAt" = CASE WHEN EXCLUDED."isFlapping"
                        THEN COALESCE("AlertEpisode"."flappingDetectedAt", now()) END"#,
@@ -1669,13 +1671,17 @@ impl IncidentsStore for PgIncidentsStore {
         };
         let mut tx = self.begin().await?;
         let sql = format!(
-            r#"INSERT INTO "{table}" ("_id", "projectId", "title", "{state}", "{rule}",
+            r#"INSERT INTO "{table}" ("_id", "projectId", "title", "description",
+                   "titleTemplate", "descriptionTemplate", "{state}", "{rule}",
                    "groupingKey", "episodeNumber", "episodeNumberWithPrefix", "createdAt",
                    "{last}", "resolvedAt", "isPrivate", "version", "createdByActorType",
                    "updatedAt"{columns})
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, '{SYSTEM_ACTOR}',
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 1, '{SYSTEM_ACTOR}',
                    now(){values})
                ON CONFLICT ("_id") DO UPDATE SET "title" = EXCLUDED."title",
+                   "description" = EXCLUDED."description",
+                   "titleTemplate" = EXCLUDED."titleTemplate",
+                   "descriptionTemplate" = EXCLUDED."descriptionTemplate",
                    "{state}" = EXCLUDED."{state}", "{rule}" = EXCLUDED."{rule}",
                    "groupingKey" = EXCLUDED."groupingKey",
                    "episodeNumber" = EXCLUDED."episodeNumber",
@@ -1692,6 +1698,9 @@ impl IncidentsStore for PgIncidentsStore {
             .bind(id)
             .bind(project_id)
             .bind(fit(&episode.title, 500))
+            .bind(&episode.description)
+            .bind(&episode.title_template)
+            .bind(&episode.description_template)
             .bind(id_to_write(&episode.current_state_id)?)
             .bind(optional_id(episode.grouping_rule_id.as_deref())?)
             .bind(&episode.grouping_key)

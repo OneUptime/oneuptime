@@ -10,14 +10,31 @@ use crate::executors::status_page_subscribers::{
     run_subscriber_notification_job, SubscriberNotificationJobKind,
 };
 use crate::executors::support::{failed, ExecutorDeps};
+use crate::user_notifications::{
+    NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
+    UserNotificationService, EVENT_POSTMORTEM_MENTION,
+};
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_notifications::email_templates::EmailEnvelope;
+use ou_realtime::postmortem::{
+    PgPostmortemDocumentStore, PostmortemDocumentStore, PostmortemMentionDispatch,
+    PostmortemMentionNotifier, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+    POSTMORTEM_EDITING_SESSION_IDLE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
+};
+use serde_json::{Map, Value};
 use sqlx::Row;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
-const POSTMORTEM_SETTLE_MINUTES: i64 = 2;
+const EPISODE_PAGE_SIZE: i64 = 200;
+const POSTMORTEM_COMMENT_MENTION_BATCH: i64 = 200;
+const POSTMORTEM_EXCERPT_MAX_CHARS: usize = 280;
+const EPISODE_LOCK_TTL: StdDuration = StdDuration::from_secs(30);
 
 /// Registers executors for [`JobDomain::Incident`], [`JobDomain::Alert`],
 /// [`JobDomain::AlertEpisode`], [`JobDomain::IncidentEpisode`],
@@ -255,7 +272,108 @@ async fn delete_resolved_alerts(
     Ok(res.rows_affected())
 }
 
-/// Resolves open `AlertEpisode` rows whose member alerts all resolved and delay elapsed.
+/// Counts total, unresolved, and unacknowledged active members per episode.
+#[derive(Debug, Default, Clone, Copy)]
+struct EpisodeMemberCounts {
+    member_count: i64,
+    unresolved_count: i64,
+    unacknowledged_count: i64,
+}
+
+async fn fetch_alert_episode_member_counts(
+    pool: &sqlx::PgPool,
+    episode_ids: &[Uuid],
+) -> Result<HashMap<Uuid, EpisodeMemberCounts>, HandlerError> {
+    if episode_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        r#"SELECT m."alertEpisodeId" AS "episodeId",
+                  COUNT(*)::bigint AS "memberCount",
+                  COUNT(*) FILTER (WHERE COALESCE(st."isResolvedState", FALSE) = FALSE)::bigint AS "unresolvedCount",
+                  COUNT(*) FILTER (
+                      WHERE COALESCE(st."isAcknowledgedState", FALSE) = FALSE
+                        AND COALESCE(st."isResolvedState", FALSE) = FALSE
+                  )::bigint AS "unacknowledgedCount"
+           FROM "AlertEpisodeMember" AS m
+           INNER JOIN "Alert" AS a
+             ON a."_id" = m."alertId" AND a."deletedAt" IS NULL
+           LEFT JOIN "AlertState" AS st
+             ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
+           WHERE m."deletedAt" IS NULL
+             AND m."alertEpisodeId" = ANY($1::uuid[])
+           GROUP BY m."alertEpisodeId""#,
+    )
+    .bind(episode_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+
+    let mut out = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let ep_id: Uuid = row.try_get("episodeId").map_err(failed)?;
+        out.insert(
+            ep_id,
+            EpisodeMemberCounts {
+                member_count: row.try_get("memberCount").unwrap_or(0),
+                unresolved_count: row.try_get("unresolvedCount").unwrap_or(0),
+                unacknowledged_count: row.try_get("unacknowledgedCount").unwrap_or(0),
+            },
+        );
+    }
+    Ok(out)
+}
+
+async fn fetch_incident_episode_member_counts(
+    pool: &sqlx::PgPool,
+    episode_ids: &[Uuid],
+) -> Result<HashMap<Uuid, EpisodeMemberCounts>, HandlerError> {
+    if episode_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        r#"SELECT m."incidentEpisodeId" AS "episodeId",
+                  COUNT(*)::bigint AS "memberCount",
+                  COUNT(*) FILTER (WHERE COALESCE(st."isResolvedState", FALSE) = FALSE)::bigint AS "unresolvedCount",
+                  COUNT(*) FILTER (
+                      WHERE COALESCE(st."isAcknowledgedState", FALSE) = FALSE
+                        AND COALESCE(st."isResolvedState", FALSE) = FALSE
+                  )::bigint AS "unacknowledgedCount"
+           FROM "IncidentEpisodeMember" AS m
+           INNER JOIN "Incident" AS i
+             ON i."_id" = m."incidentId" AND i."deletedAt" IS NULL
+           LEFT JOIN "IncidentState" AS st
+             ON st."_id" = i."currentIncidentStateId" AND st."deletedAt" IS NULL
+           WHERE m."deletedAt" IS NULL
+             AND m."incidentEpisodeId" = ANY($1::uuid[])
+           GROUP BY m."incidentEpisodeId""#,
+    )
+    .bind(episode_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+
+    let mut out = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let ep_id: Uuid = row.try_get("episodeId").map_err(failed)?;
+        out.insert(
+            ep_id,
+            EpisodeMemberCounts {
+                member_count: row.try_get("memberCount").unwrap_or(0),
+                unresolved_count: row.try_get("unresolvedCount").unwrap_or(0),
+                unacknowledged_count: row.try_get("unacknowledgedCount").unwrap_or(0),
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Evaluates open `AlertEpisode` rows via keyset pagination:
+/// - never resolves empty episodes (`memberCount == 0`);
+/// - stamps or clears `allAlertsResolvedAt` from live member state counts;
+/// - auto-acknowledges when every member alert is acknowledged (#13511);
+/// - honors resolve delay + flapping cooldown (`max(baseDelay, flappingCooldownMinutes)`);
+/// - double-checks member counts under a per-episode lock before resolving.
 async fn auto_resolve_alert_episodes(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -264,37 +382,167 @@ async fn auto_resolve_alert_episodes(
         return Ok(0);
     }
     let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT ep."_id", ep."projectId"
-           FROM "AlertEpisode" AS ep
-           INNER JOIN "AlertState" AS st
-             ON st."_id" = ep."currentAlertStateId" AND st."deletedAt" IS NULL
-           LEFT JOIN "AlertGroupingRule" AS rule
-             ON rule."_id" = ep."alertGroupingRuleId" AND rule."deletedAt" IS NULL
-           WHERE ep."deletedAt" IS NULL
-             AND st."isResolvedState" = FALSE
-             AND ep."allAlertsResolvedAt" IS NOT NULL
-             AND ep."allAlertsResolvedAt"
-                 + make_interval(
-                     mins => CASE
-                         WHEN COALESCE(rule."enableResolveDelay", FALSE)
-                         THEN COALESCE(rule."resolveDelayMinutes", 0)
-                         ELSE 0
-                     END
-                 ) <= $1
-           ORDER BY ep."_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
+    let mut after_id: Option<Uuid> = None;
+    let mut resolved = 0u64;
 
-    resolve_alert_episode_rows(deps, deadline, rows, now).await
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let rows = sqlx::query(
+            r#"SELECT ep."_id", ep."projectId", ep."allAlertsResolvedAt",
+                      COALESCE(ep."isFlapping", FALSE) AS "isFlapping",
+                      COALESCE(st."isAcknowledgedState", FALSE) AS "isAcknowledged",
+                      COALESCE(rule."enableResolveDelay", FALSE) AS "enableResolveDelay",
+                      COALESCE(rule."resolveDelayMinutes", 0) AS "resolveDelayMinutes",
+                      COALESCE(rule."enableFlappingDetection", FALSE) AS "enableFlappingDetection",
+                      COALESCE(rule."flappingCooldownMinutes", 0) AS "flappingCooldownMinutes"
+               FROM "AlertEpisode" AS ep
+               INNER JOIN "AlertState" AS st
+                 ON st."_id" = ep."currentAlertStateId" AND st."deletedAt" IS NULL
+               LEFT JOIN "AlertGroupingRule" AS rule
+                 ON rule."_id" = ep."alertGroupingRuleId" AND rule."deletedAt" IS NULL
+               WHERE ep."deletedAt" IS NULL
+                 AND st."isResolvedState" = FALSE
+                 AND ($1::uuid IS NULL OR ep."_id" > $1)
+               ORDER BY ep."_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(after_id)
+        .bind(EPISODE_PAGE_SIZE)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if rows.is_empty() {
+            break;
+        }
+
+        let mut episode_ids = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: Uuid = row.try_get("_id").map_err(failed)?;
+            episode_ids.push(id);
+            after_id = Some(id);
+        }
+        let counts_by_ep = fetch_alert_episode_member_counts(&deps.pool, &episode_ids).await?;
+
+        for row in &rows {
+            if deadline.has_passed() {
+                break;
+            }
+            let episode_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            let all_resolved_at: Option<DateTime<Utc>> =
+                row.try_get("allAlertsResolvedAt").ok().flatten();
+            let is_flapping: bool = row.try_get("isFlapping").unwrap_or(false);
+            let is_acknowledged: bool = row.try_get("isAcknowledged").unwrap_or(false);
+            let enable_resolve_delay: bool = row.try_get("enableResolveDelay").unwrap_or(false);
+            let resolve_delay_mins: i32 = row.try_get("resolveDelayMinutes").unwrap_or(0);
+            let enable_flapping: bool = row.try_get("enableFlappingDetection").unwrap_or(false);
+            let flapping_cooldown_mins: i32 = row.try_get("flappingCooldownMinutes").unwrap_or(0);
+
+            let counts = counts_by_ep.get(&episode_id).copied().unwrap_or_default();
+
+            // Never auto-resolve an empty episode.
+            if counts.member_count == 0 {
+                if all_resolved_at.is_some() {
+                    let _ = sqlx::query(
+                        r#"UPDATE "AlertEpisode"
+                           SET "allAlertsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(episode_id)
+                    .bind(now)
+                    .execute(&deps.pool)
+                    .await;
+                }
+                continue;
+            }
+
+            if counts.unresolved_count > 0 {
+                if all_resolved_at.is_some() {
+                    let _ = sqlx::query(
+                        r#"UPDATE "AlertEpisode"
+                           SET "allAlertsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(episode_id)
+                    .bind(now)
+                    .execute(&deps.pool)
+                    .await;
+                }
+                // Auto-acknowledge when every active member alert is acknowledged (#13511).
+                if counts.unacknowledged_count == 0 && !is_acknowledged {
+                    acknowledge_alert_episode(&deps.pool, project_id, episode_id, now).await?;
+                }
+                continue;
+            }
+
+            let resolved_since = match all_resolved_at {
+                Some(ts) => ts,
+                None => {
+                    let _ = sqlx::query(
+                        r#"UPDATE "AlertEpisode"
+                           SET "allAlertsResolvedAt" = $2, "updatedAt" = $2, "version" = "version" + 1
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(episode_id)
+                    .bind(now)
+                    .execute(&deps.pool)
+                    .await;
+                    now
+                }
+            };
+
+            let mut delay_mins = if enable_resolve_delay {
+                i64::from(resolve_delay_mins.max(0))
+            } else {
+                0
+            };
+            if is_flapping && enable_flapping {
+                delay_mins = delay_mins.max(i64::from(flapping_cooldown_mins.max(0)));
+            }
+            if now < resolved_since + ChronoDuration::minutes(delay_mins) {
+                continue;
+            }
+
+            let lock_key = format!("AlertEpisode:membership:{episode_id}");
+            let lock_acquired = match deps.valkey.as_ref() {
+                Some(valkey) => valkey
+                    .set_if_absent(&lock_key, "1".to_string(), EPISODE_LOCK_TTL)
+                    .await
+                    .unwrap_or(true),
+                None => true,
+            };
+            if !lock_acquired {
+                continue;
+            }
+
+            let recheck = fetch_alert_episode_member_counts(&deps.pool, &[episode_id]).await?;
+            let still_ready = recheck
+                .get(&episode_id)
+                .is_some_and(|c| c.member_count > 0 && c.unresolved_count == 0);
+            if still_ready
+                && transition_alert_episode_to_resolved(&deps.pool, project_id, episode_id, now)
+                    .await?
+            {
+                resolved = resolved.saturating_add(1);
+            }
+            if let Some(valkey) = deps.valkey.as_ref() {
+                let _ = valkey.delete(&lock_key).await;
+            }
+        }
+
+        if i64::try_from(rows.len()).unwrap_or(0) < EPISODE_PAGE_SIZE {
+            break;
+        }
+    }
+
+    Ok(resolved)
 }
 
-/// Resolves open `AlertEpisode` rows exceeding their grouping rule's inactivity timeout.
+/// Resolves open `AlertEpisode` rows exceeding their grouping rule's inactivity timeout
+/// and cascades resolution to open member alerts.
 async fn resolve_inactive_alert_episodes(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -303,99 +551,256 @@ async fn resolve_inactive_alert_episodes(
         return Ok(0);
     }
     let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT ep."_id", ep."projectId"
-           FROM "AlertEpisode" AS ep
-           INNER JOIN "AlertState" AS st
-             ON st."_id" = ep."currentAlertStateId" AND st."deletedAt" IS NULL
-           INNER JOIN "AlertGroupingRule" AS rule
-             ON rule."_id" = ep."alertGroupingRuleId" AND rule."deletedAt" IS NULL
-           WHERE ep."deletedAt" IS NULL
-             AND st."isResolvedState" = FALSE
-             AND rule."enableInactivityTimeout" = TRUE
-             AND rule."inactivityTimeoutMinutes" IS NOT NULL
-             AND rule."inactivityTimeoutMinutes" > 0
-             AND COALESCE(ep."lastAlertAddedAt", ep."createdAt")
-                 + make_interval(mins => rule."inactivityTimeoutMinutes") <= $1
-           ORDER BY ep."_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    resolve_alert_episode_rows(deps, deadline, rows, now).await
-}
-
-async fn resolve_alert_episode_rows(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    rows: Vec<sqlx::postgres::PgRow>,
-    now: chrono::DateTime<Utc>,
-) -> Result<u64, HandlerError> {
+    let mut after_id: Option<Uuid> = None;
     let mut resolved = 0u64;
-    for row in rows {
+
+    loop {
         if deadline.has_passed() {
             break;
         }
-        let episode_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let resolved_state: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id"
-               FROM "AlertState"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isResolvedState" = TRUE
-               ORDER BY "order" ASC, "createdAt" ASC
-               LIMIT 1"#,
+        let rows = sqlx::query(
+            r#"SELECT ep."_id", ep."projectId"
+               FROM "AlertEpisode" AS ep
+               INNER JOIN "AlertState" AS st
+                 ON st."_id" = ep."currentAlertStateId" AND st."deletedAt" IS NULL
+               INNER JOIN "AlertGroupingRule" AS rule
+                 ON rule."_id" = ep."alertGroupingRuleId" AND rule."deletedAt" IS NULL
+               WHERE ep."deletedAt" IS NULL
+                 AND st."isResolvedState" = FALSE
+                 AND rule."enableInactivityTimeout" = TRUE
+                 AND rule."inactivityTimeoutMinutes" IS NOT NULL
+                 AND rule."inactivityTimeoutMinutes" > 0
+                 AND COALESCE(ep."lastAlertAddedAt", ep."createdAt")
+                     + make_interval(mins => rule."inactivityTimeoutMinutes") <= $1
+                 AND ($2::uuid IS NULL OR ep."_id" > $2)
+               ORDER BY ep."_id" ASC
+               LIMIT $3"#,
         )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-        let Some(state_id) = resolved_state else {
-            continue;
-        };
-
-        let res = sqlx::query(
-            r#"UPDATE "AlertEpisode"
-               SET "currentAlertStateId" = $2,
-                   "resolvedAt" = $3,
-                   "updatedAt" = $3
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(episode_id)
-        .bind(state_id)
         .bind(now)
-        .execute(&deps.pool)
+        .bind(after_id)
+        .bind(EPISODE_PAGE_SIZE)
+        .fetch_all(&deps.pool)
         .await
         .map_err(failed)?;
 
-        if res.rows_affected() > 0 {
-            let timeline_id = Uuid::new_v4();
-            sqlx::query(
-                r#"INSERT INTO "AlertEpisodeStateTimeline"
-                   ("_id", "version", "projectId", "alertEpisodeId", "alertStateId", "startsAt", "isOwnerNotified")
-                   VALUES ($1, 1, $2, $3, $4, $5, FALSE)"#,
-            )
-            .bind(timeline_id)
-            .bind(project_id)
-            .bind(episode_id)
-            .bind(state_id)
-            .bind(now)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-            resolved = resolved.saturating_add(1);
+        if rows.is_empty() {
+            break;
+        }
+
+        for row in &rows {
+            let episode_id: Uuid = row.try_get("_id").map_err(failed)?;
+            after_id = Some(episode_id);
+            if deadline.has_passed() {
+                break;
+            }
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            if transition_alert_episode_to_resolved(&deps.pool, project_id, episode_id, now).await?
+            {
+                cascade_resolve_alert_episode_members(&deps.pool, project_id, episode_id, now)
+                    .await?;
+                resolved = resolved.saturating_add(1);
+            }
+        }
+
+        if i64::try_from(rows.len()).unwrap_or(0) < EPISODE_PAGE_SIZE {
+            break;
         }
     }
+
     Ok(resolved)
 }
 
-/// Resolves open `IncidentEpisode` rows whose member incidents all resolved and delay elapsed.
+async fn acknowledge_alert_episode(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<bool, HandlerError> {
+    let ack_state: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "AlertState"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isAcknowledgedState" = TRUE
+           ORDER BY "order" ASC, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+
+    let Some(state_id) = ack_state else {
+        return Ok(false);
+    };
+    let res = sqlx::query(
+        r#"UPDATE "AlertEpisode"
+           SET "currentAlertStateId" = $2,
+               "updatedAt" = $3,
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(episode_id)
+    .bind(state_id)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+
+    if res.rows_affected() > 0 {
+        sqlx::query(
+            r#"INSERT INTO "AlertEpisodeStateTimeline"
+               ("_id", "version", "projectId", "alertEpisodeId", "alertStateId", "startsAt", "isOwnerNotified")
+               VALUES ($1, 1, $2, $3, $4, $5, FALSE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(episode_id)
+        .bind(state_id)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn transition_alert_episode_to_resolved(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<bool, HandlerError> {
+    let resolved_state: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "AlertState"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isResolvedState" = TRUE
+           ORDER BY "order" ASC, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+
+    let Some(state_id) = resolved_state else {
+        return Ok(false);
+    };
+
+    let res = sqlx::query(
+        r#"UPDATE "AlertEpisode"
+           SET "currentAlertStateId" = $2,
+               "resolvedAt" = $3,
+               "updatedAt" = $3,
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(episode_id)
+    .bind(state_id)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+
+    if res.rows_affected() > 0 {
+        sqlx::query(
+            r#"INSERT INTO "AlertEpisodeStateTimeline"
+               ("_id", "version", "projectId", "alertEpisodeId", "alertStateId", "startsAt", "isOwnerNotified")
+               VALUES ($1, 1, $2, $3, $4, $5, FALSE)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(episode_id)
+        .bind(state_id)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn cascade_resolve_alert_episode_members(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), HandlerError> {
+    let resolved_state: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "AlertState"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isResolvedState" = TRUE
+           ORDER BY "order" ASC, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+    let Some(state_id) = resolved_state else {
+        return Ok(());
+    };
+
+    let open_alert_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT a."_id"
+           FROM "AlertEpisodeMember" AS m
+           INNER JOIN "Alert" AS a
+             ON a."_id" = m."alertId" AND a."deletedAt" IS NULL
+           INNER JOIN "AlertState" AS st
+             ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
+           WHERE m."deletedAt" IS NULL
+             AND m."alertEpisodeId" = $1
+             AND st."isResolvedState" = FALSE"#,
+    )
+    .bind(episode_id)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+
+    for alert_id in open_alert_ids {
+        let updated = sqlx::query(
+            r#"UPDATE "Alert"
+               SET "currentAlertStateId" = $2,
+                   "updatedAt" = $3,
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(alert_id)
+        .bind(state_id)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+        if updated.rows_affected() > 0 {
+            sqlx::query(
+                r#"INSERT INTO "AlertStateTimeline"
+                   ("_id", "version", "projectId", "alertId", "alertStateId", "startsAt", "isOwnerNotified")
+                   VALUES ($1, 1, $2, $3, $4, $5, FALSE)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(alert_id)
+            .bind(state_id)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
+/// Evaluates open `IncidentEpisode` rows via keyset pagination:
+/// - never resolves empty episodes (`memberCount == 0`);
+/// - stamps or clears `allIncidentsResolvedAt` from live member state counts;
+/// - auto-acknowledges when every member incident is acknowledged (#13511);
+/// - honors resolve delay and double-checks member counts under lock before resolving.
 async fn auto_resolve_incident_episodes(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -404,37 +809,156 @@ async fn auto_resolve_incident_episodes(
         return Ok(0);
     }
     let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT ep."_id", ep."projectId"
-           FROM "IncidentEpisode" AS ep
-           INNER JOIN "IncidentState" AS st
-             ON st."_id" = ep."currentIncidentStateId" AND st."deletedAt" IS NULL
-           LEFT JOIN "IncidentGroupingRule" AS rule
-             ON rule."_id" = ep."incidentGroupingRuleId" AND rule."deletedAt" IS NULL
-           WHERE ep."deletedAt" IS NULL
-             AND st."isResolvedState" = FALSE
-             AND ep."allIncidentsResolvedAt" IS NOT NULL
-             AND ep."allIncidentsResolvedAt"
-                 + make_interval(
-                     mins => CASE
-                         WHEN COALESCE(rule."enableResolveDelay", FALSE)
-                         THEN COALESCE(rule."resolveDelayMinutes", 0)
-                         ELSE 0
-                     END
-                 ) <= $1
-           ORDER BY ep."_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
+    let mut after_id: Option<Uuid> = None;
+    let mut resolved = 0u64;
 
-    resolve_incident_episode_rows(deps, deadline, rows, now).await
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let rows = sqlx::query(
+            r#"SELECT ep."_id", ep."projectId", ep."allIncidentsResolvedAt",
+                      COALESCE(st."isAcknowledgedState", FALSE) AS "isAcknowledged",
+                      COALESCE(rule."enableResolveDelay", FALSE) AS "enableResolveDelay",
+                      COALESCE(rule."resolveDelayMinutes", 0) AS "resolveDelayMinutes"
+               FROM "IncidentEpisode" AS ep
+               INNER JOIN "IncidentState" AS st
+                 ON st."_id" = ep."currentIncidentStateId" AND st."deletedAt" IS NULL
+               LEFT JOIN "IncidentGroupingRule" AS rule
+                 ON rule."_id" = ep."incidentGroupingRuleId" AND rule."deletedAt" IS NULL
+               WHERE ep."deletedAt" IS NULL
+                 AND st."isResolvedState" = FALSE
+                 AND ($1::uuid IS NULL OR ep."_id" > $1)
+               ORDER BY ep."_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(after_id)
+        .bind(EPISODE_PAGE_SIZE)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if rows.is_empty() {
+            break;
+        }
+
+        let mut episode_ids = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: Uuid = row.try_get("_id").map_err(failed)?;
+            episode_ids.push(id);
+            after_id = Some(id);
+        }
+        let counts_by_ep = fetch_incident_episode_member_counts(&deps.pool, &episode_ids).await?;
+
+        for row in &rows {
+            if deadline.has_passed() {
+                break;
+            }
+            let episode_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            let all_resolved_at: Option<DateTime<Utc>> =
+                row.try_get("allIncidentsResolvedAt").ok().flatten();
+            let is_acknowledged: bool = row.try_get("isAcknowledged").unwrap_or(false);
+            let enable_resolve_delay: bool = row.try_get("enableResolveDelay").unwrap_or(false);
+            let resolve_delay_mins: i32 = row.try_get("resolveDelayMinutes").unwrap_or(0);
+
+            let counts = counts_by_ep.get(&episode_id).copied().unwrap_or_default();
+
+            if counts.member_count == 0 {
+                if all_resolved_at.is_some() {
+                    let _ = sqlx::query(
+                        r#"UPDATE "IncidentEpisode"
+                           SET "allIncidentsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(episode_id)
+                    .bind(now)
+                    .execute(&deps.pool)
+                    .await;
+                }
+                continue;
+            }
+
+            if counts.unresolved_count > 0 {
+                if all_resolved_at.is_some() {
+                    let _ = sqlx::query(
+                        r#"UPDATE "IncidentEpisode"
+                           SET "allIncidentsResolvedAt" = NULL, "updatedAt" = $2, "version" = "version" + 1
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(episode_id)
+                    .bind(now)
+                    .execute(&deps.pool)
+                    .await;
+                }
+                if counts.unacknowledged_count == 0 && !is_acknowledged {
+                    acknowledge_incident_episode(&deps.pool, project_id, episode_id, now).await?;
+                }
+                continue;
+            }
+
+            let resolved_since = match all_resolved_at {
+                Some(ts) => ts,
+                None => {
+                    let _ = sqlx::query(
+                        r#"UPDATE "IncidentEpisode"
+                           SET "allIncidentsResolvedAt" = $2, "updatedAt" = $2, "version" = "version" + 1
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(episode_id)
+                    .bind(now)
+                    .execute(&deps.pool)
+                    .await;
+                    now
+                }
+            };
+
+            let delay_mins = if enable_resolve_delay {
+                i64::from(resolve_delay_mins.max(0))
+            } else {
+                0
+            };
+            if now < resolved_since + ChronoDuration::minutes(delay_mins) {
+                continue;
+            }
+
+            let lock_key = format!("IncidentEpisode:membership:{episode_id}");
+            let lock_acquired = match deps.valkey.as_ref() {
+                Some(valkey) => valkey
+                    .set_if_absent(&lock_key, "1".to_string(), EPISODE_LOCK_TTL)
+                    .await
+                    .unwrap_or(true),
+                None => true,
+            };
+            if !lock_acquired {
+                continue;
+            }
+
+            let recheck = fetch_incident_episode_member_counts(&deps.pool, &[episode_id]).await?;
+            let still_ready = recheck
+                .get(&episode_id)
+                .is_some_and(|c| c.member_count > 0 && c.unresolved_count == 0);
+            if still_ready
+                && transition_incident_episode_to_resolved(&deps.pool, project_id, episode_id, now)
+                    .await?
+            {
+                resolved = resolved.saturating_add(1);
+            }
+            if let Some(valkey) = deps.valkey.as_ref() {
+                let _ = valkey.delete(&lock_key).await;
+            }
+        }
+
+        if i64::try_from(rows.len()).unwrap_or(0) < EPISODE_PAGE_SIZE {
+            break;
+        }
+    }
+
+    Ok(resolved)
 }
 
-/// Resolves open `IncidentEpisode` rows exceeding their grouping rule's inactivity timeout.
+/// Resolves open `IncidentEpisode` rows exceeding their grouping rule's inactivity timeout
+/// and cascades resolution to open member incidents.
 async fn resolve_inactive_incident_episodes(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -443,98 +967,256 @@ async fn resolve_inactive_incident_episodes(
         return Ok(0);
     }
     let now = Utc::now();
-    let rows = sqlx::query(
-        r#"SELECT ep."_id", ep."projectId"
-           FROM "IncidentEpisode" AS ep
-           INNER JOIN "IncidentState" AS st
-             ON st."_id" = ep."currentIncidentStateId" AND st."deletedAt" IS NULL
-           INNER JOIN "IncidentGroupingRule" AS rule
-             ON rule."_id" = ep."incidentGroupingRuleId" AND rule."deletedAt" IS NULL
-           WHERE ep."deletedAt" IS NULL
-             AND st."isResolvedState" = FALSE
-             AND rule."enableInactivityTimeout" = TRUE
-             AND rule."inactivityTimeoutMinutes" IS NOT NULL
-             AND rule."inactivityTimeoutMinutes" > 0
-             AND COALESCE(ep."lastIncidentAddedAt", ep."createdAt")
-                 + make_interval(mins => rule."inactivityTimeoutMinutes") <= $1
-           ORDER BY ep."_id" ASC
-           LIMIT $2"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    resolve_incident_episode_rows(deps, deadline, rows, now).await
-}
-
-async fn resolve_incident_episode_rows(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    rows: Vec<sqlx::postgres::PgRow>,
-    now: chrono::DateTime<Utc>,
-) -> Result<u64, HandlerError> {
+    let mut after_id: Option<Uuid> = None;
     let mut resolved = 0u64;
-    for row in rows {
+
+    loop {
         if deadline.has_passed() {
             break;
         }
-        let episode_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let resolved_state: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id"
-               FROM "IncidentState"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND "isResolvedState" = TRUE
-               ORDER BY "order" ASC, "createdAt" ASC
-               LIMIT 1"#,
+        let rows = sqlx::query(
+            r#"SELECT ep."_id", ep."projectId"
+               FROM "IncidentEpisode" AS ep
+               INNER JOIN "IncidentState" AS st
+                 ON st."_id" = ep."currentIncidentStateId" AND st."deletedAt" IS NULL
+               INNER JOIN "IncidentGroupingRule" AS rule
+                 ON rule."_id" = ep."incidentGroupingRuleId" AND rule."deletedAt" IS NULL
+               WHERE ep."deletedAt" IS NULL
+                 AND st."isResolvedState" = FALSE
+                 AND rule."enableInactivityTimeout" = TRUE
+                 AND rule."inactivityTimeoutMinutes" IS NOT NULL
+                 AND rule."inactivityTimeoutMinutes" > 0
+                 AND COALESCE(ep."lastIncidentAddedAt", ep."createdAt")
+                     + make_interval(mins => rule."inactivityTimeoutMinutes") <= $1
+                 AND ($2::uuid IS NULL OR ep."_id" > $2)
+               ORDER BY ep."_id" ASC
+               LIMIT $3"#,
         )
-        .bind(project_id)
-        .fetch_optional(&deps.pool)
+        .bind(now)
+        .bind(after_id)
+        .bind(EPISODE_PAGE_SIZE)
+        .fetch_all(&deps.pool)
         .await
         .map_err(failed)?;
 
-        let Some(state_id) = resolved_state else {
-            continue;
-        };
+        if rows.is_empty() {
+            break;
+        }
 
-        let res = sqlx::query(
-            r#"UPDATE "IncidentEpisode"
-               SET "currentIncidentStateId" = $2,
-                   "resolvedAt" = $3,
-                   "updatedAt" = $3
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        for row in &rows {
+            let episode_id: Uuid = row.try_get("_id").map_err(failed)?;
+            after_id = Some(episode_id);
+            if deadline.has_passed() {
+                break;
+            }
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            if transition_incident_episode_to_resolved(&deps.pool, project_id, episode_id, now)
+                .await?
+            {
+                cascade_resolve_incident_episode_members(&deps.pool, project_id, episode_id, now)
+                    .await?;
+                resolved = resolved.saturating_add(1);
+            }
+        }
+
+        if i64::try_from(rows.len()).unwrap_or(0) < EPISODE_PAGE_SIZE {
+            break;
+        }
+    }
+
+    Ok(resolved)
+}
+
+async fn acknowledge_incident_episode(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<bool, HandlerError> {
+    let ack_state: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "IncidentState"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isAcknowledgedState" = TRUE
+           ORDER BY "order" ASC, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+
+    let Some(state_id) = ack_state else {
+        return Ok(false);
+    };
+    let res = sqlx::query(
+        r#"UPDATE "IncidentEpisode"
+           SET "currentIncidentStateId" = $2,
+               "updatedAt" = $3,
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(episode_id)
+    .bind(state_id)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+
+    if res.rows_affected() > 0 {
+        sqlx::query(
+            r#"INSERT INTO "IncidentEpisodeStateTimeline"
+               ("_id", "version", "projectId", "incidentEpisodeId", "incidentStateId",
+                "startsAt", "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
+                "subscriberNotificationStatus")
+               VALUES ($1, 1, $2, $3, $4, $5, FALSE, FALSE, 'Skipped')"#,
         )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
         .bind(episode_id)
         .bind(state_id)
         .bind(now)
-        .execute(&deps.pool)
+        .execute(pool)
         .await
         .map_err(failed)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
 
-        if res.rows_affected() > 0 {
-            let timeline_id = Uuid::new_v4();
+async fn transition_incident_episode_to_resolved(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<bool, HandlerError> {
+    let resolved_state: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "IncidentState"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isResolvedState" = TRUE
+           ORDER BY "order" ASC, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+
+    let Some(state_id) = resolved_state else {
+        return Ok(false);
+    };
+
+    let res = sqlx::query(
+        r#"UPDATE "IncidentEpisode"
+           SET "currentIncidentStateId" = $2,
+               "resolvedAt" = $3,
+               "updatedAt" = $3,
+               "version" = "version" + 1
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(episode_id)
+    .bind(state_id)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+
+    if res.rows_affected() > 0 {
+        sqlx::query(
+            r#"INSERT INTO "IncidentEpisodeStateTimeline"
+               ("_id", "version", "projectId", "incidentEpisodeId", "incidentStateId",
+                "startsAt", "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
+                "subscriberNotificationStatus")
+               VALUES ($1, 1, $2, $3, $4, $5, FALSE, FALSE, 'Skipped')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(episode_id)
+        .bind(state_id)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn cascade_resolve_incident_episode_members(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    episode_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), HandlerError> {
+    let resolved_state: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "IncidentState"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND "isResolvedState" = TRUE
+           ORDER BY "order" ASC, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+    let Some(state_id) = resolved_state else {
+        return Ok(());
+    };
+
+    let open_incident_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT i."_id"
+           FROM "IncidentEpisodeMember" AS m
+           INNER JOIN "Incident" AS i
+             ON i."_id" = m."incidentId" AND i."deletedAt" IS NULL
+           INNER JOIN "IncidentState" AS st
+             ON st."_id" = i."currentIncidentStateId" AND st."deletedAt" IS NULL
+           WHERE m."deletedAt" IS NULL
+             AND m."incidentEpisodeId" = $1
+             AND st."isResolvedState" = FALSE"#,
+    )
+    .bind(episode_id)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+
+    for incident_id in open_incident_ids {
+        let updated = sqlx::query(
+            r#"UPDATE "Incident"
+               SET "currentIncidentStateId" = $2,
+                   "updatedAt" = $3,
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(incident_id)
+        .bind(state_id)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+        if updated.rows_affected() > 0 {
             sqlx::query(
-                r#"INSERT INTO "IncidentEpisodeStateTimeline"
-                   ("_id", "version", "projectId", "incidentEpisodeId", "incidentStateId",
+                r#"INSERT INTO "IncidentStateTimeline"
+                   ("_id", "version", "projectId", "incidentId", "incidentStateId",
                     "startsAt", "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
                     "subscriberNotificationStatus")
                    VALUES ($1, 1, $2, $3, $4, $5, FALSE, FALSE, 'Skipped')"#,
             )
-            .bind(timeline_id)
+            .bind(Uuid::new_v4())
             .bind(project_id)
-            .bind(episode_id)
+            .bind(incident_id)
             .bind(state_id)
             .bind(now)
-            .execute(&deps.pool)
+            .execute(pool)
             .await
             .map_err(failed)?;
-            resolved = resolved.saturating_add(1);
         }
     }
-    Ok(resolved)
+    Ok(())
 }
 
 /// Evaluates alerts whose alert-to-incident rule wait expired (`nextIncidentRuleCheckAt <= NOW()`).
@@ -762,19 +1444,19 @@ async fn check_sla_breaches(
                     ("Response Breached", Some("response"), response_deadline)
                 } else if current_status == "On Track" {
                     let threshold = f64::from(at_risk_pct.clamp(1, 100)) / 100.0;
-                    let target_dl = if responded_at.is_none() {
-                        response_deadline.or(resolution_deadline)
-                    } else {
-                        resolution_deadline
-                    };
-                    let is_at_risk = match (started_at, target_dl) {
-                        (Some(start), Some(dl)) => {
-                            let total_secs = (dl - start).num_seconds();
-                            let elapsed_secs = (now - start).num_seconds();
-                            total_secs > 0 && (elapsed_secs as f64 / total_secs as f64) >= threshold
+                    let exceeds = |dl: Option<DateTime<Utc>>| -> bool {
+                        match (started_at, dl) {
+                            (Some(start), Some(dl)) => {
+                                let total_secs = (dl - start).num_seconds();
+                                let elapsed_secs = (now - start).num_seconds();
+                                total_secs > 0
+                                    && (elapsed_secs as f64 / total_secs as f64) >= threshold
+                            }
+                            _ => false,
                         }
-                        _ => false,
                     };
+                    let is_at_risk = (responded_at.is_none() && exceeds(response_deadline))
+                        || exceeds(resolution_deadline);
                     if is_at_risk {
                         ("At Risk", None, None)
                     } else {
@@ -961,7 +1643,96 @@ async fn resolve_incident_or_project_owner_ids(
     .unwrap_or_default()
 }
 
-/// Advances internal and public note reminder timestamps on active `IncidentSla` records.
+/// Escapes Markdown control characters in inline strings so untrusted incident
+/// titles cannot break rendered SLA reminder notes.
+fn escape_markdown_inline(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(
+            ch,
+            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '.' | '!' | '|' | '>' | '~'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_human_duration(secs: i64) -> String {
+    let overdue = secs < 0;
+    let abs_secs = secs.unsigned_abs();
+    let days = abs_secs / 86_400;
+    let hours = (abs_secs % 86_400) / 3_600;
+    let mins = (abs_secs % 3_600) / 60;
+    let body = if days > 0 {
+        format!("{days}d {hours}h {mins}m")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else if mins > 0 {
+        format!("{mins}m")
+    } else {
+        format!("{abs_secs}s")
+    };
+    if overdue {
+        format!("overdue by {body}")
+    } else {
+        body
+    }
+}
+
+struct SlaReminderTemplateContext<'a> {
+    template: Option<&'a str>,
+    default_template: &'a str,
+    incident_title: &'a str,
+    incident_number: &'a str,
+    sla_status: &'a str,
+    sla_started_at: DateTime<Utc>,
+    response_deadline: Option<DateTime<Utc>>,
+    resolution_deadline: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+}
+
+fn render_sla_note_template(ctx: &SlaReminderTemplateContext<'_>) -> String {
+    let raw = ctx
+        .template
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ctx.default_template);
+    let escaped_title = escape_markdown_inline(ctx.incident_title);
+    let elapsed = format_human_duration((ctx.now - ctx.sla_started_at).num_seconds().max(0));
+    let resp_str = ctx
+        .response_deadline
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_else(|| "N/A".to_string());
+    let res_str = ctx
+        .resolution_deadline
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_else(|| "N/A".to_string());
+    let time_to_resp = ctx
+        .response_deadline
+        .map(|d| format_human_duration((d - ctx.now).num_seconds()))
+        .unwrap_or_else(|| "N/A".to_string());
+    let time_to_res = ctx
+        .resolution_deadline
+        .map(|d| format_human_duration((d - ctx.now).num_seconds()))
+        .unwrap_or_else(|| "N/A".to_string());
+
+    raw.replace("{{incidentTitle}}", &escaped_title)
+        .replace("{{incidentNumber}}", ctx.incident_number)
+        .replace("{{elapsedTime}}", &elapsed)
+        .replace("{{responseDeadline}}", &resp_str)
+        .replace("{{resolutionDeadline}}", &res_str)
+        .replace("{{slaStatus}}", ctx.sla_status)
+        .replace("{{timeToResponseDeadline}}", &time_to_resp)
+        .replace("{{timeToResolutionDeadline}}", &time_to_res)
+}
+
+/// Posts scheduled internal and public SLA reminder notes on active `IncidentSla`
+/// records via keyset pagination (`IncidentSla:SendNoteReminders`).
+///
+/// Private incidents (`Incident.isPrivate = TRUE`) are skipped on the public
+/// reminder pass without advancing `lastPublicNoteReminderSentAt`.
 async fn send_sla_note_reminders(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -970,55 +1741,540 @@ async fn send_sla_note_reminders(
         return Ok(0);
     }
     let now = Utc::now();
+    let mut processed = 0u64;
 
-    let internal = sqlx::query(
-        r#"UPDATE "IncidentSla" AS sla
-           SET "lastInternalNoteReminderSentAt" = $1,
-               "updatedAt" = $1
-           FROM "IncidentSlaRule" AS rule
-           WHERE sla."incidentSlaRuleId" = rule."_id"
-             AND sla."deletedAt" IS NULL
-             AND rule."deletedAt" IS NULL
-             AND sla."resolvedAt" IS NULL
-             AND rule."internalNoteReminderIntervalInMinutes" IS NOT NULL
-             AND rule."internalNoteReminderIntervalInMinutes" > 0
-             AND COALESCE(sla."lastInternalNoteReminderSentAt", sla."slaStartedAt", sla."createdAt")
-                 + make_interval(mins => rule."internalNoteReminderIntervalInMinutes") <= $1"#,
-    )
-    .bind(now)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
+    // 1. Internal note reminders pass (keyset paginated).
+    let mut after_id: Option<Uuid> = None;
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let rows = sqlx::query(
+            r#"SELECT sla."_id", sla."projectId", sla."incidentId", sla."status",
+                      sla."slaStartedAt", sla."responseDeadline", sla."resolutionDeadline",
+                      rule."internalNoteReminderTemplate" AS "template",
+                      i."title" AS "incidentTitle",
+                      i."incidentNumber",
+                      i."incidentNumberWithPrefix"
+               FROM "IncidentSla" AS sla
+               INNER JOIN "IncidentSlaRule" AS rule
+                 ON rule."_id" = sla."incidentSlaRuleId" AND rule."deletedAt" IS NULL
+               INNER JOIN "Incident" AS i
+                 ON i."_id" = sla."incidentId" AND i."deletedAt" IS NULL
+               WHERE sla."deletedAt" IS NULL
+                 AND sla."resolvedAt" IS NULL
+                 AND rule."internalNoteReminderIntervalInMinutes" IS NOT NULL
+                 AND rule."internalNoteReminderIntervalInMinutes" > 0
+                 AND COALESCE(sla."lastInternalNoteReminderSentAt", sla."slaStartedAt", sla."createdAt")
+                     + make_interval(mins => rule."internalNoteReminderIntervalInMinutes") <= $1
+                 AND ($2::uuid IS NULL OR sla."_id" > $2)
+               ORDER BY sla."_id" ASC
+               LIMIT $3"#,
+        )
+        .bind(now)
+        .bind(after_id)
+        .bind(BATCH_LIMIT)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
 
-    if deadline.has_passed() {
-        return Ok(internal.rows_affected());
+        if rows.is_empty() {
+            break;
+        }
+
+        for row in &rows {
+            let sla_id: Uuid = row.try_get("_id").map_err(failed)?;
+            after_id = Some(sla_id);
+            if deadline.has_passed() {
+                break;
+            }
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
+            let status: String = row.try_get("status").unwrap_or_else(|_| "On Track".to_string());
+            let sla_started_at: DateTime<Utc> = row.try_get("slaStartedAt").unwrap_or(now);
+            let response_deadline: Option<DateTime<Utc>> =
+                row.try_get("responseDeadline").ok().flatten();
+            let resolution_deadline: Option<DateTime<Utc>> =
+                row.try_get("resolutionDeadline").ok().flatten();
+            let template: Option<String> = row.try_get("template").ok().flatten();
+            let incident_title: String = row
+                .try_get::<Option<String>, _>("incidentTitle")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "Incident".to_string());
+            let incident_number: Option<i32> = row.try_get("incidentNumber").ok().flatten();
+            let number_label: String = row
+                .try_get::<Option<String>, _>("incidentNumberWithPrefix")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    incident_number.map_or_else(|| "#".to_string(), |n| format!("#{n}"))
+                });
+
+            let note = render_sla_note_template(&SlaReminderTemplateContext {
+                template: template.as_deref(),
+                default_template: "**SLA Internal Note Reminder**: Incident {{incidentNumber}} ({{incidentTitle}}) is still open. Status: {{slaStatus}}. Elapsed time: {{elapsedTime}}.",
+                incident_title: &incident_title,
+                incident_number: &number_label,
+                sla_status: &status,
+                sla_started_at,
+                response_deadline,
+                resolution_deadline,
+                now,
+            });
+
+            sqlx::query(
+                r#"INSERT INTO "IncidentInternalNote"
+                   ("_id", "version", "projectId", "incidentId", "note",
+                    "isOwnerNotified", "postedAt", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, TRUE, $5, 'System', $5, $5)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(incident_id)
+            .bind(&note)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+
+            let updated = sqlx::query(
+                r#"UPDATE "IncidentSla"
+                   SET "lastInternalNoteReminderSentAt" = $2,
+                       "updatedAt" = $2,
+                       "version" = "version" + 1
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(sla_id)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            processed = processed.saturating_add(updated.rows_affected());
+        }
+
+        if i64::try_from(rows.len()).unwrap_or(0) < BATCH_LIMIT {
+            break;
+        }
     }
 
-    let public = sqlx::query(
-        r#"UPDATE "IncidentSla" AS sla
-           SET "lastPublicNoteReminderSentAt" = $1,
-               "updatedAt" = $1
-           FROM "IncidentSlaRule" AS rule
-           WHERE sla."incidentSlaRuleId" = rule."_id"
-             AND sla."deletedAt" IS NULL
-             AND rule."deletedAt" IS NULL
-             AND sla."resolvedAt" IS NULL
-             AND rule."publicNoteReminderIntervalInMinutes" IS NOT NULL
-             AND rule."publicNoteReminderIntervalInMinutes" > 0
-             AND COALESCE(sla."lastPublicNoteReminderSentAt", sla."slaStartedAt", sla."createdAt")
-                 + make_interval(mins => rule."publicNoteReminderIntervalInMinutes") <= $1"#,
+    // 2. Public note reminders pass (keyset paginated; skips private incidents).
+    after_id = None;
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let rows = sqlx::query(
+            r#"SELECT sla."_id", sla."projectId", sla."incidentId", sla."status",
+                      sla."slaStartedAt", sla."responseDeadline", sla."resolutionDeadline",
+                      rule."publicNoteReminderTemplate" AS "template",
+                      i."title" AS "incidentTitle",
+                      i."incidentNumber",
+                      i."incidentNumberWithPrefix",
+                      COALESCE(i."isPrivate", FALSE) AS "isPrivate"
+               FROM "IncidentSla" AS sla
+               INNER JOIN "IncidentSlaRule" AS rule
+                 ON rule."_id" = sla."incidentSlaRuleId" AND rule."deletedAt" IS NULL
+               INNER JOIN "Incident" AS i
+                 ON i."_id" = sla."incidentId" AND i."deletedAt" IS NULL
+               WHERE sla."deletedAt" IS NULL
+                 AND sla."resolvedAt" IS NULL
+                 AND rule."publicNoteReminderIntervalInMinutes" IS NOT NULL
+                 AND rule."publicNoteReminderIntervalInMinutes" > 0
+                 AND COALESCE(sla."lastPublicNoteReminderSentAt", sla."slaStartedAt", sla."createdAt")
+                     + make_interval(mins => rule."publicNoteReminderIntervalInMinutes") <= $1
+                 AND ($2::uuid IS NULL OR sla."_id" > $2)
+               ORDER BY sla."_id" ASC
+               LIMIT $3"#,
+        )
+        .bind(now)
+        .bind(after_id)
+        .bind(BATCH_LIMIT)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if rows.is_empty() {
+            break;
+        }
+
+        for row in &rows {
+            let sla_id: Uuid = row.try_get("_id").map_err(failed)?;
+            after_id = Some(sla_id);
+            if deadline.has_passed() {
+                break;
+            }
+            let is_private: bool = row.try_get("isPrivate").unwrap_or(false);
+            if is_private {
+                // Private incidents never receive public SLA reminder notes and do not advance the timestamp.
+                continue;
+            }
+            let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+            let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
+            let status: String = row.try_get("status").unwrap_or_else(|_| "On Track".to_string());
+            let sla_started_at: DateTime<Utc> = row.try_get("slaStartedAt").unwrap_or(now);
+            let response_deadline: Option<DateTime<Utc>> =
+                row.try_get("responseDeadline").ok().flatten();
+            let resolution_deadline: Option<DateTime<Utc>> =
+                row.try_get("resolutionDeadline").ok().flatten();
+            let template: Option<String> = row.try_get("template").ok().flatten();
+            let incident_title: String = row
+                .try_get::<Option<String>, _>("incidentTitle")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "Incident".to_string());
+            let incident_number: Option<i32> = row.try_get("incidentNumber").ok().flatten();
+            let number_label: String = row
+                .try_get::<Option<String>, _>("incidentNumberWithPrefix")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    incident_number.map_or_else(|| "#".to_string(), |n| format!("#{n}"))
+                });
+
+            let note = render_sla_note_template(&SlaReminderTemplateContext {
+                template: template.as_deref(),
+                default_template: "We are continuing to investigate incident {{incidentNumber}} ({{incidentTitle}}). Current status: {{slaStatus}}. Elapsed time: {{elapsedTime}}.",
+                incident_title: &incident_title,
+                incident_number: &number_label,
+                sla_status: &status,
+                sla_started_at,
+                response_deadline,
+                resolution_deadline,
+                now,
+            });
+
+            sqlx::query(
+                r#"INSERT INTO "IncidentPublicNote"
+                   ("_id", "version", "projectId", "incidentId", "note",
+                    "isOwnerNotified", "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
+                    "subscriberNotificationStatusOnNoteCreated", "isPublished",
+                    "postedAt", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, 1, $2, $3, $4, TRUE, FALSE, 'Skipped', TRUE, $5, 'System', $5, $5)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(incident_id)
+            .bind(&note)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+
+            let updated = sqlx::query(
+                r#"UPDATE "IncidentSla"
+                   SET "lastPublicNoteReminderSentAt" = $2,
+                       "updatedAt" = $2,
+                       "version" = "version" + 1
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(sla_id)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            processed = processed.saturating_add(updated.rows_affected());
+        }
+
+        if i64::try_from(rows.len()).unwrap_or(0) < BATCH_LIMIT {
+            break;
+        }
+    }
+
+    Ok(processed)
+}
+
+/// Bridges `ou-realtime`'s [`PostmortemMentionNotifier`] hook into `ou-workers`'s
+/// [`UserNotificationService`] so idle postmortem sessions settled by workers
+/// deliver real author-attributed mention notifications (#14085, #14118, #14089).
+#[derive(Debug, Clone)]
+struct WorkerPostmortemMentionNotifier {
+    deps: ExecutorDeps,
+}
+
+impl WorkerPostmortemMentionNotifier {
+    fn new(deps: ExecutorDeps) -> Self {
+        Self { deps }
+    }
+}
+
+#[async_trait]
+impl PostmortemMentionNotifier for WorkerPostmortemMentionNotifier {
+    async fn notify(&self, dispatch: &PostmortemMentionDispatch) -> Result<(), String> {
+        let Ok(project_id) = Uuid::parse_str(&dispatch.project_id) else {
+            return Ok(());
+        };
+        let Ok(incident_id) = Uuid::parse_str(&dispatch.incident_id) else {
+            return Ok(());
+        };
+        let author_id = dispatch
+            .mentioned_by_user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let target_ids: Vec<Uuid> = dispatch
+            .user_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s).ok())
+            .collect();
+        deliver_postmortem_mention_notifications(
+            &self.deps,
+            project_id,
+            incident_id,
+            author_id,
+            &target_ids,
+            &dispatch.context_text,
+        )
+        .await
+        .map_err(|err| err.to_string())
+    }
+}
+
+fn clip_excerpt(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let clipped: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{clipped}...")
+    } else {
+        clipped
+    }
+}
+
+async fn filter_postmortem_mention_recipients(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+    is_private: bool,
+    candidates: &[Uuid],
+    exclude_author: Option<Uuid>,
+) -> Vec<Uuid> {
+    let mut unique: Vec<Uuid> = Vec::new();
+    let mut seen = HashSet::new();
+    for &uid in candidates {
+        if exclude_author == Some(uid) {
+            continue;
+        }
+        if seen.insert(uid) {
+            unique.push(uid);
+        }
+    }
+    if unique.is_empty() {
+        return Vec::new();
+    }
+
+    // Filter to accepted members of the project first.
+    let accepted: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "userId"
+           FROM "TeamMember"
+           WHERE "projectId" = $1
+             AND "userId" = ANY($2::uuid[])
+             AND "hasAcceptedInvitation" = TRUE
+             AND "deletedAt" IS NULL"#,
     )
-    .bind(now)
-    .execute(&deps.pool)
+    .bind(project_id)
+    .bind(&unique)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    if !is_private || accepted.is_empty() {
+        return accepted;
+    }
+
+    // For private incidents, restrict to owners, incident members, owner teams, or ProjectOwner/ProjectAdmin.
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT uid FROM (
+               SELECT "userId" AS uid FROM "IncidentOwnerUser"
+                WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
+               UNION
+               SELECT "userId" AS uid FROM "IncidentMember"
+                WHERE "projectId" = $1 AND "incidentId" = $2 AND "deletedAt" IS NULL
+               UNION
+               SELECT tm."userId" AS uid
+                 FROM "IncidentOwnerTeam" iot
+                 JOIN "TeamMember" tm
+                   ON tm."teamId" = iot."teamId"
+                  AND tm."projectId" = $1
+                  AND tm."hasAcceptedInvitation" = TRUE
+                  AND tm."deletedAt" IS NULL
+                WHERE iot."projectId" = $1 AND iot."incidentId" = $2 AND iot."deletedAt" IS NULL
+               UNION
+               SELECT tm."userId" AS uid
+                 FROM "TeamMember" tm
+                 JOIN "TeamPermission" tp
+                   ON tp."teamId" = tm."teamId"
+                  AND tp."projectId" = $1
+                  AND tp."deletedAt" IS NULL
+                  AND COALESCE(tp."isBlockPermission", FALSE) = FALSE
+                WHERE tm."projectId" = $1
+                  AND tm."hasAcceptedInvitation" = TRUE
+                  AND tm."deletedAt" IS NULL
+                  AND tp."permission" IN ('ProjectOwner', 'ProjectAdmin')
+           ) AS allowed
+           WHERE uid = ANY($3::uuid[])"#,
+    )
+    .bind(project_id)
+    .bind(incident_id)
+    .bind(&accepted)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+}
+
+async fn deliver_postmortem_mention_notifications(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    incident_id: Uuid,
+    author_user_id: Option<Uuid>,
+    mentioned_user_ids: &[Uuid],
+    raw_excerpt: &str,
+) -> Result<(), HandlerError> {
+    if mentioned_user_ids.is_empty() {
+        return Ok(());
+    }
+
+    let incident_row = sqlx::query(
+        r#"SELECT "title", "incidentNumber", "incidentNumberWithPrefix",
+                  COALESCE("isPrivate", FALSE) AS "isPrivate"
+           FROM "Incident"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .fetch_optional(&deps.pool)
     .await
     .map_err(failed)?;
 
-    Ok(internal
-        .rows_affected()
-        .saturating_add(public.rows_affected()))
+    let Some(inc) = incident_row else {
+        return Ok(());
+    };
+    let is_private: bool = inc.try_get("isPrivate").unwrap_or(false);
+    let recipients = filter_postmortem_mention_recipients(
+        &deps.pool,
+        project_id,
+        incident_id,
+        is_private,
+        mentioned_user_ids,
+        author_user_id,
+    )
+    .await;
+    if recipients.is_empty() {
+        return Ok(());
+    }
+
+    let title: String = inc
+        .try_get::<Option<String>, _>("title")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "Incident".to_string());
+    let num: Option<i32> = inc.try_get("incidentNumber").ok().flatten();
+    let num_prefix: Option<String> = inc
+        .try_get::<Option<String>, _>("incidentNumberWithPrefix")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+    let incident_name = match num_prefix {
+        Some(prefix) => format!("{prefix} ({title})"),
+        None => match num {
+            Some(n) => format!("#{n} ({title})"),
+            None => title,
+        },
+    };
+
+    let author_name = if let Some(uid) = author_user_id {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(uid)
+        .fetch_optional(&deps.pool)
+        .await
+        .ok()
+        .flatten();
+        row.and_then(|(n, e)| {
+            n.filter(|s| !s.trim().is_empty())
+                .or_else(|| e.filter(|s| !s.trim().is_empty()))
+        })
+        .unwrap_or_else(|| "Someone".to_string())
+    } else {
+        "Someone".to_string()
+    };
+
+    let excerpt = clip_excerpt(raw_excerpt, POSTMORTEM_EXCERPT_MAX_CHARS);
+    let base_url = deps.public_base_url();
+    let postmortem_url = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}/postmortem");
+    let subject = format!("{author_name} mentioned you in the postmortem of {incident_name}");
+    let body_msg = if excerpt.is_empty() {
+        format!("{author_name} mentioned you in the postmortem of {incident_name}. View it at {postmortem_url}")
+    } else {
+        format!("{author_name} mentioned you in the postmortem of {incident_name}:\n\n\"{excerpt}\"\n\nView it at {postmortem_url}")
+    };
+
+    let notif_service = UserNotificationService::from_executor_deps(deps);
+    for uid in recipients {
+        let _ = UserNotificationService::ensure_postmortem_mention_setting(
+            &deps.pool,
+            project_id,
+            uid,
+        )
+        .await;
+
+        let mut vars = Map::new();
+        vars.insert("subject".to_string(), Value::String(subject.clone()));
+        vars.insert("message".to_string(), Value::String(body_msg.clone()));
+        vars.insert("body".to_string(), Value::String(body_msg.clone()));
+        vars.insert("ctaText".to_string(), Value::String("View Postmortem".to_string()));
+        vars.insert("ctaUrl".to_string(), Value::String(postmortem_url.clone()));
+
+        let req = SendUserNotificationRequest {
+            project_id,
+            user_id: uid,
+            event_type: EVENT_POSTMORTEM_MENTION.to_string(),
+            channels: NotificationChannelsScope::All,
+            email_envelope: EmailEnvelope {
+                subject: subject.clone(),
+                is_subject_literal: true,
+                template_type: Some("SimpleMessage.hbs".to_string()),
+                vars,
+                body: None,
+                language: None,
+            },
+            sms_message: format!("OneUptime: {subject}. {postmortem_url}"),
+            call_message: format!("This is a notification from OneUptime. {subject}."),
+            push_title: subject.clone(),
+            push_body: if excerpt.is_empty() {
+                format!("Open the postmortem for {incident_name}.")
+            } else {
+                excerpt.clone()
+            },
+            push_url: Some(postmortem_url.clone()),
+            whatsapp: None,
+            telegram_html: None,
+            workspace_markdown: Some(body_msg.clone()),
+            about: NotificationAbout {
+                project_id: Some(project_id),
+                user_id: Some(uid),
+                incident_id: Some(incident_id),
+                ..NotificationAbout::default()
+            },
+        };
+        if let Err(err) = notif_service.send_user_notification(&req).await {
+            tracing::warn!(
+                incident_id = %incident_id,
+                user_id = %uid,
+                "Failed to deliver postmortem mention notification: {err}"
+            );
+        }
+    }
+    Ok(())
 }
 
-/// Settles collaborative `IncidentPostmortemDocument` records whose write-back window elapsed.
+/// Settles collaborative `IncidentPostmortemDocument` records via `ou-realtime`'s
+/// Yjs CRDT engine (`PgPostmortemDocumentStore::settle_due_documents`): folds
+/// pending edits into compacted Yjs state, writes Markdown back to
+/// `Incident.postmortemNote`, closes idle editing sessions (2m idle), records
+/// `IncidentPostmortemVersion` + `IncidentFeed`, and dispatches author-attributed
+/// mention notifications (#14085, #14118, #14089).
 async fn settle_postmortem_documents(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1026,32 +2282,41 @@ async fn settle_postmortem_documents(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff = Utc::now() - ChronoDuration::minutes(POSTMORTEM_SETTLE_MINUTES);
-    let res = sqlx::query(
-        r#"UPDATE "IncidentPostmortemDocument"
-           SET "isWriteBackPending" = FALSE,
-               "pendingEditCount" = 0,
-               "pendingEditBytes" = 0,
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "IncidentPostmortemDocument"
-               WHERE "deletedAt" IS NULL
-                 AND "isWriteBackPending" = TRUE
-                 AND COALESCE("lastEditedAt", "updatedAt") <= $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
+    let now = Utc::now();
+    let write_back_before =
+        now - ChronoDuration::milliseconds(i64::try_from(POSTMORTEM_WRITE_BACK_MAX_WAIT_MS).unwrap_or(20_000));
+    let idle_before =
+        now - ChronoDuration::milliseconds(i64::try_from(POSTMORTEM_EDITING_SESSION_IDLE_MS).unwrap_or(120_000));
+    let dashboard_url = format!("{}/dashboard", deps.public_base_url());
+    let store = PgPostmortemDocumentStore::new(deps.pool.clone())
+        .with_dashboard_url(dashboard_url)
+        .with_mention_notifier(Arc::new(WorkerPostmortemMentionNotifier::new(deps.clone())));
+
+    let settled = store
+        .settle_due_documents(
+            write_back_before,
+            idle_before,
+            MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+        )
+        .await
+        .map_err(|err| HandlerError::Failed(format!("PostmortemDocument:Settle failed: {err}")))?;
+
+    Ok(u64::try_from(settled.len()).unwrap_or(0))
 }
 
-/// Marks pending `IncidentPostmortemComment` mentions as notified.
+fn parse_uuid_json_array(value: Option<Value>) -> Vec<Uuid> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|v| v.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok()))
+        .collect()
+}
+
+/// Atomically claims pending `IncidentPostmortemComment` mentions (`FOR UPDATE SKIP LOCKED`),
+/// merges `mentionedUserIds` into `notifiedUserIds`, and notifies newly mentioned project
+/// members (respecting private incident access controls) via [`UserNotificationService`].
 async fn send_postmortem_mention_notifications(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1059,23 +2324,74 @@ async fn send_postmortem_mention_notifications(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let res = sqlx::query(
-        r#"UPDATE "IncidentPostmortemComment"
-           SET "isMentionNotificationPending" = FALSE,
-               "notifiedUserIds" = COALESCE("mentionedUserIds", '[]'::jsonb),
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
+    let rows = sqlx::query(
+        r#"WITH claimed AS (
+               SELECT "_id", COALESCE("notifiedUserIds", '[]'::jsonb) AS "toldBefore"
                FROM "IncidentPostmortemComment"
                WHERE "deletedAt" IS NULL
                  AND "isMentionNotificationPending" = TRUE
                ORDER BY "_id" ASC
                LIMIT $1
-           )"#,
+               FOR UPDATE SKIP LOCKED
+           )
+           UPDATE "IncidentPostmortemComment" AS c
+           SET "isMentionNotificationPending" = FALSE,
+               "notifiedUserIds" = (
+                   SELECT COALESCE(jsonb_agg(DISTINCT elem), '[]'::jsonb)
+                   FROM jsonb_array_elements(
+                       COALESCE(c."notifiedUserIds", '[]'::jsonb)
+                       || COALESCE(c."mentionedUserIds", '[]'::jsonb)
+                   ) AS elem
+               ),
+               "updatedAt" = NOW(),
+               "version" = c."version" + 1
+           FROM claimed
+           WHERE c."_id" = claimed."_id"
+           RETURNING c."_id", c."projectId", c."incidentId", c."createdByUserId",
+                     c."note", c."mentionedUserIds", claimed."toldBefore""#,
     )
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .bind(POSTMORTEM_COMMENT_MENTION_BATCH)
+    .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+
+    let mut processed = 0u64;
+    for row in rows {
+        processed = processed.saturating_add(1);
+        if deadline.has_passed() {
+            continue;
+        }
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
+        let author_id: Option<Uuid> = row.try_get("createdByUserId").ok().flatten();
+        let note: String = row.try_get("note").unwrap_or_default();
+        let mentioned = parse_uuid_json_array(row.try_get("mentionedUserIds").ok().flatten());
+        let told_before: HashSet<Uuid> =
+            parse_uuid_json_array(row.try_get("toldBefore").ok().flatten())
+                .into_iter()
+                .collect();
+
+        let to_tell: Vec<Uuid> = mentioned
+            .into_iter()
+            .filter(|uid| !told_before.contains(uid) && author_id != Some(*uid))
+            .collect();
+        if !to_tell.is_empty() {
+            if let Err(err) = deliver_postmortem_mention_notifications(
+                deps,
+                project_id,
+                incident_id,
+                author_id,
+                &to_tell,
+                &note,
+            )
+            .await
+            {
+                tracing::warn!(
+                    incident_id = %incident_id,
+                    "Failed to send postmortem comment mention notifications: {err}"
+                );
+            }
+        }
+    }
+    Ok(processed)
 }

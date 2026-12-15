@@ -18,9 +18,10 @@ use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
     now_text, object, read, refuse, table, IncidentsHookDeps,
 };
+use crate::grouping::group_record_in_postgres;
 use crate::record_locks::{RecordLockGuard, RecordLocks};
 use crate::state::{
-    is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRecordKind,
+    is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
 };
 use crate::state_timeline::{NumberPrefixUtil, StateMoveState, StateMoveUtil};
 use async_trait::async_trait;
@@ -49,6 +50,7 @@ pub(super) fn register(
         let hooks = RecordHooks {
             record,
             postgres: deps.postgres.clone(),
+            encryption_secret: deps.encryption_secret.clone(),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -582,6 +584,8 @@ struct RecordHooks {
     record: Record,
     /// The database the services' own statements run in.
     postgres: Option<PgPool>,
+    /// Encryption secret used for private-record episode grouping HMAC keys.
+    encryption_secret: String,
 }
 
 #[async_trait]
@@ -650,6 +654,24 @@ impl ModelHooks for RecordHooks {
             &format!("Add owners failed in {}.onCreateSuccess", names.service),
         );
         release_created_notification(self.postgres.as_ref(), names, &created).await;
+        if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&record_id),
+        ) {
+            let kind = match self.record {
+                Record::Incident => EpisodeKind::Incident,
+                Record::Alert => EpisodeKind::Alert,
+            };
+            let grouped =
+                group_record_in_postgres(pool, &self.encryption_secret, kind, proj_uuid, rec_uuid)
+                    .await;
+            or_logged(
+                grouped.map(|_| ()),
+                (),
+                &format!("Episode grouping failed in {}.onCreateSuccess", names.service),
+            );
+        }
         Ok(created)
     }
 }

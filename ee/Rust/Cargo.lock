@@ -3136,6 +3136,7 @@ dependencies = [
  "ou-jobs",
  "ou-markdown",
  "ou-notifications",
+ "ou-realtime",
  "ou-schema-ir",
  "ou-wire",
  "parking_lot",

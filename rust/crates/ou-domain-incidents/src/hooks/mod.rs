@@ -48,6 +48,8 @@ pub struct IncidentsHookDeps {
     /// the "Created" notification a new one holds for its owners, let go once they are in.
     /// Without it, no incident or alert can be created.
     pub postgres: Option<PgPool>,
+    /// Installation encryption secret for private-title episode grouping HMAC keys.
+    pub encryption_secret: String,
 }
 
 impl IncidentsHookDeps {
@@ -56,6 +58,7 @@ impl IncidentsHookDeps {
         Self {
             billing_enabled,
             postgres: None,
+            encryption_secret: String::new(),
         }
     }
 
@@ -64,6 +67,13 @@ impl IncidentsHookDeps {
     #[must_use]
     pub fn with_postgres(mut self, pool: PgPool) -> Self {
         self.postgres = Some(pool);
+        self
+    }
+
+    /// These deps, with `secret` used for private-record episode grouping HMAC keys.
+    #[must_use]
+    pub fn with_encryption_secret(mut self, secret: impl Into<String>) -> Self {
+        self.encryption_secret = secret.into();
         self
     }
 }

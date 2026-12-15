@@ -7,8 +7,8 @@ use crate::common::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_incidents::grouping::{
-    EpisodeGroupingEngine as Engine, EpisodeGroupingKey as Key, FlappingEvaluation,
-    GroupableRecord, GroupingOutcome, GroupingRule, FITTED_KEY_PREFIX,
+    EpisodeGroupingEngine as Engine, EpisodeGroupingKey as Key, EpisodeTemplateVariables,
+    FlappingEvaluation, GroupableRecord, GroupingOutcome, GroupingRule, FITTED_KEY_PREFIX,
 };
 use ou_domain_incidents::state::{
     DomainError, EpisodeKind, IncidentsDomainState, ProjectRecord, StateTimelineRecordKind as Kind,
@@ -127,6 +127,8 @@ fn rule(id: &str, priority: i32) -> GroupingRule {
         resolve_delay_minutes: None,
         flapping_reopen_threshold: None,
         flapping_window_minutes: None,
+        episode_title_template: None,
+        episode_description_template: None,
     }
 }
 
@@ -136,9 +138,12 @@ fn record(id: &str, title: &str, created_at: DateTime<Utc>) -> GroupableRecord {
         project_id: PROJ.to_string(),
         kind: EpisodeKind::Incident,
         title: title.to_string(),
+        description: None,
         is_private: false,
         monitor_id: None,
+        monitor_name: None,
         severity_id: None,
+        severity_name: None,
         label_ids: Vec::new(),
         service_ids: Vec::new(),
         affected_resource_id: None,
@@ -879,6 +884,33 @@ async fn a_record_may_be_in_many_episodes_unless_the_project_says_otherwise() ->
         .await?;
     assert!(store.get_project(PROJ).await?.is_some());
     Ok(())
+}
+
+#[test]
+fn episode_template_variables_interpolate_literally_and_truncate_to_500_chars() {
+    let t0 = Utc::now();
+    let mut rec = record(I1, "Pay $& $1 outage", t0);
+    rec.description = Some("Primary DB error".to_string());
+    rec.severity_name = Some("Critical".to_string());
+    rec.monitor_name = Some("API Health".to_string());
+
+    let prepared = EpisodeTemplateVariables::prepare_template(
+        "[{{incidentSeverity}}] {{monitorName}}: {{incidentTitle}} ({{incidentCount}}) {{unknownVar}}",
+        &rec,
+    );
+    assert_eq!(
+        prepared,
+        "[Critical] API Health: Pay $& $1 outage ({{incidentCount}}) "
+    );
+    assert_eq!(
+        EpisodeTemplateVariables::render_with_count(&prepared, EpisodeKind::Incident, 3),
+        "[Critical] API Health: Pay $& $1 outage (3)"
+    );
+
+    let long_title = "a".repeat(520);
+    let fitted = EpisodeTemplateVariables::fit_episode_title(&long_title);
+    assert_eq!(fitted.chars().count(), 500);
+    assert!(fitted.ends_with('…'));
 }
 
 ou_domain_incidents::twin_tests!(

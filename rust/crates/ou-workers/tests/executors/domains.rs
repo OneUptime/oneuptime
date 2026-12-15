@@ -451,6 +451,18 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .fetch_one(&pool)
     .await?;
 
+    let resolved_member_alert_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Alert"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "updatedAt")
+           VALUES (1, $1, 'Resolved Member Alert', $2, $3, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_resolved)
+    .bind(al_sev)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+
     let alert_ep_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "AlertEpisode"
            (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "allAlertsResolvedAt")
@@ -463,14 +475,31 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .fetch_one(&pool)
     .await?;
 
-    // 4. PostmortemDocument pending settle
+    sqlx::query(
+        r#"INSERT INTO "AlertEpisodeMember"
+           (version, "projectId", "alertEpisodeId", "alertId", "addedAt")
+           VALUES (1, $1, $2, $3, $4)"#,
+    )
+    .bind(project_id)
+    .bind(alert_ep_id)
+    .bind(resolved_member_alert_id)
+    .bind(now - ChronoDuration::minutes(10))
+    .execute(&pool)
+    .await?;
+
+    // 4. PostmortemDocument pending settle (valid base64 Yjs v1 state)
+    let pm_state_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        ou_realtime::postmortem::empty_note_document(),
+    );
     let pm_doc_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "IncidentPostmortemDocument"
            (version, "projectId", "incidentId", state, "isWriteBackPending", "lastEditedAt")
-           VALUES (1, $1, $2, 'doc-state', TRUE, $3) RETURNING _id"#,
+           VALUES (1, $1, $2, $3, TRUE, $4) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(open_inc_id)
+    .bind(&pm_state_b64)
     .bind(now - ChronoDuration::minutes(5))
     .fetch_one(&pool)
     .await?;
@@ -995,5 +1024,471 @@ async fn owner_notifications_dispatch_and_executor_settle_postgres_rows() -> Tes
 
     // Silence unused import warning for json!
     let _ = json!({});
+    Ok(())
+}
+
+#[tokio::test]
+async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallback_work_end_to_end(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, vec![]);
+    let now = Utc::now();
+    let project_id = create_project(&pool, "Wave4-14089-Project").await?;
+    let user_id = create_user(&pool).await?;
+    let private_other_user_id = create_user(&pool).await?;
+
+    // Set up ProjectOwner team + accepted member + verified UserEmail + default settings.
+    let team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Owners', 'owners') RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectOwner', FALSE)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    let member_team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Members', 'members') RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(member_team_id)
+    .bind(private_other_user_id)
+    .execute(&pool)
+    .await?;
+
+    for (uid, email) in [
+        (user_id, "owner@example.com"),
+        (private_other_user_id, "outsider@example.com"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserEmail" (version, "projectId", "userId", email, "isVerified", "verificationCode")
+               VALUES (1, $1, $2, $3, TRUE, '000000')"#,
+        )
+        .bind(project_id)
+        .bind(uid)
+        .bind(email)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Seed Incident/Alert states & severities
+    let inc_created = create_incident_state(&pool, project_id, "Created", 1, true, false).await?;
+    let inc_sev = create_incident_severity(&pool, project_id).await?;
+    let al_created = create_alert_state(&pool, project_id, "Open", 1, true, false).await?;
+    let al_ack: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertState"
+           (version, "projectId", name, color, "order",
+            "isCreatedState", "isAcknowledgedState", "isResolvedState")
+           VALUES (1, $1, 'Acknowledged', '#ffaa00', 2, FALSE, TRUE, FALSE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let al_resolved = create_alert_state(&pool, project_id, "Resolved", 3, false, true).await?;
+    let al_sev = create_alert_severity(&pool, project_id).await?;
+
+    // 1. SLA Note Reminders: public + private incidents; private incident MUST skip public note!
+    let public_inc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Incident"
+           (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId",
+            "isPrivate", "isOwnerNotifiedOfResourceCreation", "createdAt", "incidentNumber",
+            "nextReminderNotificationAt", "enableReminders")
+           VALUES (1, $1, 'DB *Outage*', 'db-outage', $2, $3, FALSE, FALSE, $4, 42, $5, TRUE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(inc_created)
+    .bind(inc_sev)
+    .bind(now - ChronoDuration::minutes(10))
+    .bind(now - ChronoDuration::minutes(5))
+    .fetch_one(&pool)
+    .await?;
+    let private_inc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Incident"
+           (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId",
+            "isPrivate", "isOwnerNotifiedOfResourceCreation", "createdAt", "incidentNumber")
+           VALUES (1, $1, 'Secret Breach', 'secret-breach', $2, $3, TRUE, TRUE, $4, 43) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(inc_created)
+    .bind(inc_sev)
+    .bind(now - ChronoDuration::minutes(10))
+    .fetch_one(&pool)
+    .await?;
+
+    let sla_rule: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentSlaRule"
+           (version, "projectId", name, "order", "isEnabled",
+            "internalNoteReminderIntervalInMinutes", "publicNoteReminderIntervalInMinutes",
+            "internalNoteReminderTemplate", "publicNoteReminderTemplate",
+            "atRiskThresholdInPercentage")
+           VALUES (1, $1, 'SLA Reminders', 1, TRUE, 10, 10,
+                   'Internal check: {{incidentNumber}} {{incidentTitle}} [{{slaStatus}}]',
+                   'Public update: {{incidentNumber}} {{incidentTitle}}',
+                   80) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let public_sla: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentSla"
+           (version, "projectId", "incidentId", "incidentSlaRuleId", status, "slaStartedAt",
+            "responseDeadline", "resolutionDeadline", "respondedAt")
+           VALUES (1, $1, $2, $3, 'On Track', $4, $5, $6, $7) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(public_inc)
+    .bind(sla_rule)
+    .bind(now - ChronoDuration::minutes(90))
+    .bind(now - ChronoDuration::minutes(60))
+    .bind(now + ChronoDuration::minutes(10)) // 90/100 = 90% >= 80% -> At Risk via resolution deadline!
+    .bind(now - ChronoDuration::minutes(70))
+    .fetch_one(&pool)
+    .await?;
+    let private_sla: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentSla"
+           (version, "projectId", "incidentId", "incidentSlaRuleId", status, "slaStartedAt")
+           VALUES (1, $1, $2, $3, 'On Track', $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(private_inc)
+    .bind(sla_rule)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(&deps, "IncidentSla:CheckSlaBreaches", JobDeadline::none())
+            .await?
+            .records_processed,
+        1
+    );
+    let pub_sla_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "IncidentSla" WHERE _id = $1"#)
+            .bind(public_sla)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(pub_sla_status, "At Risk");
+
+    assert_eq!(
+        run_job(&deps, "IncidentSla:SendNoteReminders", JobDeadline::none())
+            .await?
+            .records_processed,
+        3 // 2 internal notes (public + private) + 1 public note (public only!)
+    );
+    let pub_internal_note: String = sqlx::query_scalar(
+        r#"SELECT note FROM "IncidentInternalNote" WHERE "incidentId" = $1 LIMIT 1"#,
+    )
+    .bind(public_inc)
+    .fetch_one(&pool)
+    .await?;
+    assert!(pub_internal_note.contains(r"DB \*Outage\*"));
+    assert!(pub_internal_note.contains("#42"));
+
+    let private_public_notes: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1"#,
+    )
+    .bind(private_inc)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(private_public_notes, 0);
+    let private_pub_ts: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "lastPublicNoteReminderSentAt" FROM "IncidentSla" WHERE _id = $1"#,
+    )
+    .bind(private_sla)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        private_pub_ts.is_none(),
+        "private incident must not advance lastPublicNoteReminderSentAt"
+    );
+
+    // 2. Empty AlertEpisode is NOT auto-resolved; all-acknowledged episode auto-acknowledges (#13511);
+    //    inactive AlertEpisode resolves AND cascades resolution to its open member alert.
+    let empty_ep: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertEpisode"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "allAlertsResolvedAt")
+           VALUES (1, $1, 'Empty Episode', $2, $3, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_created)
+    .bind(al_sev)
+    .bind(now - ChronoDuration::minutes(10))
+    .fetch_one(&pool)
+    .await?;
+
+    let ack_alert: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Alert"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
+           VALUES (1, $1, 'Acked Alert', $2, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_ack)
+    .bind(al_sev)
+    .fetch_one(&pool)
+    .await?;
+    let ack_ep: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertEpisode"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
+           VALUES (1, $1, 'Ack Episode', $2, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_created)
+    .bind(al_sev)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertEpisodeMember" (version, "projectId", "alertEpisodeId", "alertId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(project_id)
+    .bind(ack_ep)
+    .bind(ack_alert)
+    .execute(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(&deps, "AlertEpisode:AutoResolve", JobDeadline::none())
+            .await?
+            .records_processed,
+        0
+    );
+    let empty_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE _id = $1"#)
+            .bind(empty_ep)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(empty_state, al_created, "empty episode must stay open");
+    let ack_ep_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE _id = $1"#)
+            .bind(ack_ep)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        ack_ep_state, al_ack,
+        "episode with all acknowledged members must auto-acknowledge"
+    );
+
+    let inactive_rule: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertGroupingRule"
+           (version, "projectId", name, priority, "isEnabled",
+            "enableInactivityTimeout", "inactivityTimeoutMinutes")
+           VALUES (1, $1, 'Inactive Timeout', 1, TRUE, TRUE, 30) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let open_member_alert: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Alert"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
+           VALUES (1, $1, 'Open Member', $2, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_created)
+    .bind(al_sev)
+    .fetch_one(&pool)
+    .await?;
+    let inactive_ep: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertEpisode"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId",
+            "alertGroupingRuleId", "lastAlertAddedAt")
+           VALUES (1, $1, 'Stale Episode', $2, $3, $4, $5) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_created)
+    .bind(al_sev)
+    .bind(inactive_rule)
+    .bind(now - ChronoDuration::minutes(60))
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertEpisodeMember" (version, "projectId", "alertEpisodeId", "alertId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(project_id)
+    .bind(inactive_ep)
+    .bind(open_member_alert)
+    .execute(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(
+            &deps,
+            "AlertEpisode:ResolveInactiveEpisodes",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    let member_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE _id = $1"#)
+            .bind(open_member_alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        member_state, al_resolved,
+        "ResolveInactiveEpisodes must cascade resolution to open members"
+    );
+
+    // 3. PostmortemComment:SendMentionNotifications atomic merge + private incident filtering.
+    let comment_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentPostmortemComment"
+           (version, "projectId", "incidentId", note, "mentionedUserIds",
+            "notifiedUserIds", "isMentionNotificationPending", "createdByUserId")
+           VALUES (1, $1, $2, 'Please review root cause.', $3::jsonb, '[]'::jsonb, TRUE, $4)
+           RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(private_inc)
+    .bind(json!([user_id.to_string(), private_other_user_id.to_string()]))
+    .bind(Uuid::new_v4())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        run_job(
+            &deps,
+            "PostmortemComment:SendMentionNotifications",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    let pending_after: bool = sqlx::query_scalar(
+        r#"SELECT "isMentionNotificationPending" FROM "IncidentPostmortemComment" WHERE _id = $1"#,
+    )
+    .bind(comment_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!pending_after);
+    // ProjectOwner received mention setting + email attempt; non-owner outsider on private incident did NOT!
+    let owner_mention_setting: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "UserNotificationSetting"
+               WHERE "projectId" = $1 AND "userId" = $2
+                 AND "eventType" = 'Send notification when someone mentions me in a postmortem'
+           )"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(owner_mention_setting);
+    let outsider_mention_setting: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "UserNotificationSetting"
+               WHERE "projectId" = $1 AND "userId" = $2
+                 AND "eventType" = 'Send notification when someone mentions me in a postmortem'
+           )"#,
+    )
+    .bind(project_id)
+    .bind(private_other_user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        !outsider_mention_setting,
+        "private incident must not notify unprivileged project members"
+    );
+
+    // 4. IncidentOwner:SendCreatedResourceEmail falls back to ProjectOwner when unowned,
+    //    records OwnerNotificationDelivery(isProjectOwner=true), and writes IncidentFeed.
+    //    IncidentOwner:SendUnresolvedReminderNotification schedules next reminder from rule.
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting"
+           (version, "projectId", "userId", "eventType", "alertByEmail")
+           VALUES (1, $1, $2, 'Send incident created notification when I am the owner of the incident', TRUE),
+                  (1, $1, $2, 'Send reminder notification when an incident I own is still open', TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentReminderRule"
+           (version, "projectId", name, "order", "isEnabled", "reminderIntervalInMinutes", "stopRemindersOnState")
+           VALUES (1, $1, 'Hourly Reminder', 1, TRUE, 60, 'Resolved')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(
+            &deps,
+            "IncidentOwner:SendCreatedResourceEmail",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    let delivery_is_po: bool = sqlx::query_scalar(
+        r#"SELECT "isProjectOwner" FROM "OwnerNotificationDelivery"
+           WHERE "resourceId" = $1 AND kind = 'IncidentCreated' AND "userId" = $2"#,
+    )
+    .bind(public_inc)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        delivery_is_po,
+        "unowned incident must fall back to ProjectOwner"
+    );
+
+    assert_eq!(
+        run_job(
+            &deps,
+            "IncidentOwner:SendUnresolvedReminderNotification",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    let next_rem: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "nextReminderNotificationAt" FROM "Incident" WHERE _id = $1"#,
+    )
+    .bind(public_inc)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        next_rem.is_some_and(|t| t > now + ChronoDuration::minutes(50)),
+        "recurring reminder rule must schedule nextReminderNotificationAt ~60m ahead"
+    );
+    let email_logs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "EmailLog" WHERE "projectId" = $1 AND "incidentId" = $2"#,
+    )
+    .bind(project_id)
+    .bind(public_inc)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        email_logs >= 2,
+        "expected EmailLog entries for both created owner fallback and unresolved reminder, got {email_logs}"
+    );
     Ok(())
 }

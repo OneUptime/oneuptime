@@ -57,12 +57,37 @@ pub const DEFAULT_EXPO_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/get
 /// Default Slack Web API base URL.
 pub const DEFAULT_SLACK_API_BASE_URL: &str = "https://slack.com/api";
 
-/// Exact `UserNotificationSetting.eventType` string for SLA breach notifications.
-pub const EVENT_INCIDENT_SLA_BREACHED: &str = "Send notification when an incident breaches its SLA";
+/// Exact `UserNotificationSetting.eventType` string for SLA breach notifications
+/// (`NotificationSettingEventType.SEND_INCIDENT_SLA_BREACHED_OWNER_NOTIFICATION`).
+pub const EVENT_INCIDENT_SLA_BREACHED: &str =
+    "Send notification when an incident I own misses an SLA deadline";
 
-/// Exact `UserNotificationSetting.eventType` string for incident created owner notifications.
+/// Exact `UserNotificationSetting.eventType` string for incident created owner notifications
+/// (`NotificationSettingEventType.SEND_INCIDENT_CREATED_OWNER_NOTIFICATION`).
 pub const EVENT_INCIDENT_CREATED_OWNER: &str =
     "Send incident created notification when I am the owner of the incident";
+
+/// Exact `UserNotificationSetting.eventType` string for alert created owner notifications
+/// (`NotificationSettingEventType.SEND_ALERT_CREATED_OWNER_NOTIFICATION`).
+pub const EVENT_ALERT_CREATED_OWNER: &str =
+    "Send alert created notification when I am the owner of the alert";
+
+/// Exact `UserNotificationSetting.eventType` string for postmortem mention notifications
+/// (`NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION`).
+pub const EVENT_POSTMORTEM_MENTION: &str =
+    "Send notification when someone mentions me in a postmortem";
+
+/// Exact `UserNotificationSetting.eventType` string for unresolved incident reminders.
+pub const EVENT_INCIDENT_REMINDER: &str =
+    "Send reminder notification when an incident I own is still open";
+
+/// Exact `UserNotificationSetting.eventType` string for unresolved alert reminders.
+pub const EVENT_ALERT_REMINDER: &str =
+    "Send reminder notification when an alert I own is still open";
+
+/// Exact `UserNotificationSetting.eventType` string for incomplete scheduled maintenance reminders.
+pub const EVENT_SCHEDULED_MAINTENANCE_REMINDER: &str =
+    "Send reminder notification when a scheduled maintenance event I own is still not complete";
 
 /// Per-channel messaging costs in integer US cents parsed from environment variables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2826,6 +2851,44 @@ impl UserNotificationService {
         .bind(teams)
         .bind(mm)
         .bind(custom)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Ensures `user_id` has a `"UserNotificationSetting"` row for
+    /// [`EVENT_POSTMORTEM_MENTION`] defaulting to email + push enabled,
+    /// matching Node's `PostmortemMentionNotification.ensureDefaultSetting`.
+    pub async fn ensure_postmortem_mention_setting(
+        pool: &PgPool,
+        project_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationSetting" (
+                   "_id", "createdAt", "updatedAt", "version",
+                   "projectId", "userId", "eventType",
+                   "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
+                   "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
+                   "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
+                   "alertByCustomChannel"
+               )
+               SELECT $1, NOW(), NOW(), 1,
+                      $2, $3, $4,
+                      TRUE, FALSE, FALSE, TRUE,
+                      FALSE, FALSE, FALSE,
+                      FALSE, FALSE, FALSE,
+                      FALSE
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM "UserNotificationSetting"
+                   WHERE "projectId" = $2 AND "userId" = $3 AND "eventType" = $4
+                     AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(user_id)
+        .bind(EVENT_POSTMORTEM_MENTION)
         .execute(pool)
         .await?;
         Ok(())

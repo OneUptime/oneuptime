@@ -3422,6 +3422,7 @@ version = "18.7.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "flate2",
@@ -3441,6 +3442,7 @@ dependencies = [
  "ou-jobs",
  "ou-markdown",
  "ou-notifications",
+ "ou-realtime",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",

@@ -2,10 +2,11 @@
 //! single-episode membership enforcement `RecordInAnotherEpisode`, waiting buffer,
 //! reopen window, inactivity auto-resolution, and flapping detection).
 
+use crate::pg::PgIncidentsStore;
 use crate::record_locks::RecordLocks;
 use crate::state::{
     DomainClock, DomainError, EpisodeKind, EpisodeMemberRecord, EpisodeRecord, IncidentsStore,
-    NumberKind, PrivacyScope, StateTimelineRecordKind,
+    NumberKind, PrivacyScope, StateTimelineRecordKind, SystemClock,
 };
 use crate::state_timeline::{
     StateTimelineEngine, StateTransitionRequest, StateTransitionSideEffects,
@@ -16,10 +17,14 @@ use ou_db_pg::InteractionProps;
 use parking_lot::Mutex as SyncMutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Maximum episode title length (`ColumnLength.LongText` = 500 characters).
+pub const EPISODE_TITLE_MAX_LENGTH: usize = 500;
 
 /// Label under which the private-title HMAC key is derived from `ENCRYPTION_SECRET`.
 pub const TITLE_HASH_KEY_DERIVATION_LABEL: &str = "oneuptime-episode-grouping-key-title";
@@ -186,6 +191,13 @@ pub struct GroupingRule {
     pub flapping_reopen_threshold: Option<usize>,
     /// Flapping evaluation window in minutes.
     pub flapping_window_minutes: Option<i64>,
+    /// Optional episode title template supporting `{{incidentTitle}}` / `{{alertTitle}}`,
+    /// `{{incidentSeverity}}` / `{{alertSeverity}}`, `{{monitorName}}`, `{{incidentCount}}` / `{{alertCount}}`.
+    #[serde(default)]
+    pub episode_title_template: Option<String>,
+    /// Optional episode description template supporting the same placeholders.
+    #[serde(default)]
+    pub episode_description_template: Option<String>,
 }
 
 /// Normalized input describing an incoming incident or alert for grouping evaluation.
@@ -200,12 +212,21 @@ pub struct GroupableRecord {
     pub kind: EpisodeKind,
     /// Record title.
     pub title: String,
+    /// Optional record description (for `{{incidentDescription}}` / `{{alertDescription}}`).
+    #[serde(default)]
+    pub description: Option<String>,
     /// Whether the record is private (triggers title HMAC).
     pub is_private: bool,
     /// Optional monitor UUID.
     pub monitor_id: Option<String>,
+    /// Optional monitor display name (for `{{monitorName}}`).
+    #[serde(default)]
+    pub monitor_name: Option<String>,
     /// Optional severity UUID.
     pub severity_id: Option<String>,
+    /// Optional severity display name (for `{{incidentSeverity}}` / `{{alertSeverity}}`).
+    #[serde(default)]
+    pub severity_name: Option<String>,
     /// Label UUIDs.
     pub label_ids: Vec<String>,
     /// Connected service UUIDs.
@@ -216,6 +237,109 @@ pub struct GroupableRecord {
     pub series_fingerprint: Option<String>,
     /// Record creation timestamp.
     pub created_at: DateTime<Utc>,
+}
+
+/// Literal template interpolation helpers matching Node's `EpisodeTemplateVariables.ts`
+/// and `GroupingRuleEpisodeTemplate.ts` (`#14332`).
+#[derive(Debug, Default)]
+pub struct EpisodeTemplateVariables;
+
+impl EpisodeTemplateVariables {
+    /// Dynamic count placeholder for `kind` (`"{{incidentCount}}"` or `"{{alertCount}}"`).
+    pub const fn count_placeholder(kind: EpisodeKind) -> &'static str {
+        match kind {
+            EpisodeKind::Incident => "{{incidentCount}}",
+            EpisodeKind::Alert => "{{alertCount}}",
+        }
+    }
+
+    /// Replaces `placeholder` with `replacement` literally (zero `$&`/`$1` meta-expansion).
+    pub fn replace_all_literally(input: &str, placeholder: &str, replacement: &str) -> String {
+        if placeholder.is_empty() {
+            return input.to_string();
+        }
+        input.replace(placeholder, replacement)
+    }
+
+    /// Removes unresolved `{{...}}` placeholders, preserving `keep` if provided.
+    pub fn clear_placeholders_except(input: &str, keep: Option<&str>) -> String {
+        let mut out = String::with_capacity(input.len());
+        let mut rest = input;
+        while let Some(start) = rest.find("{{") {
+            out.push_str(&rest[..start]);
+            let after_open = &rest[start + 2..];
+            if let Some(end) = after_open.find("}}") {
+                let token = &rest[start..start + 2 + end + 2];
+                if keep == Some(token) {
+                    out.push_str(token);
+                }
+                rest = &after_open[end + 2..];
+            } else {
+                out.push_str(&rest[start..]);
+                return out;
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Pre-processes a rule template using static first-record fields while keeping
+    /// the dynamic count placeholder (`{{incidentCount}}` or `{{alertCount}}`) intact.
+    pub fn prepare_template(template: &str, record: &GroupableRecord) -> String {
+        let mut rendered = template.to_string();
+        let title_ph = match record.kind {
+            EpisodeKind::Incident => "{{incidentTitle}}",
+            EpisodeKind::Alert => "{{alertTitle}}",
+        };
+        let desc_ph = match record.kind {
+            EpisodeKind::Incident => "{{incidentDescription}}",
+            EpisodeKind::Alert => "{{alertDescription}}",
+        };
+        let sev_ph = match record.kind {
+            EpisodeKind::Incident => "{{incidentSeverity}}",
+            EpisodeKind::Alert => "{{alertSeverity}}",
+        };
+        rendered = Self::replace_all_literally(&rendered, title_ph, &record.title);
+        rendered = Self::replace_all_literally(
+            &rendered,
+            desc_ph,
+            record.description.as_deref().unwrap_or_default(),
+        );
+        rendered = Self::replace_all_literally(
+            &rendered,
+            sev_ph,
+            record.severity_name.as_deref().unwrap_or_default(),
+        );
+        rendered = Self::replace_all_literally(
+            &rendered,
+            "{{monitorName}}",
+            record.monitor_name.as_deref().unwrap_or_default(),
+        );
+        Self::clear_placeholders_except(&rendered, Some(Self::count_placeholder(record.kind)))
+    }
+
+    /// Renders a stored pre-processed template with the current member `count`.
+    pub fn render_with_count(prepared: &str, kind: EpisodeKind, count: usize) -> String {
+        let count_str = count.to_string();
+        let replaced =
+            Self::replace_all_literally(prepared, Self::count_placeholder(kind), &count_str);
+        Self::clear_placeholders_except(&replaced, None)
+            .trim()
+            .to_string()
+    }
+
+    /// Truncates an episode title to `EPISODE_TITLE_MAX_LENGTH` (500) chars with `"…"`.
+    pub fn fit_episode_title(title: &str) -> String {
+        let count = title.chars().count();
+        if count <= EPISODE_TITLE_MAX_LENGTH {
+            return title.to_string();
+        }
+        let prefix: String = title
+            .chars()
+            .take(EPISODE_TITLE_MAX_LENGTH.saturating_sub(1))
+            .collect();
+        format!("{}…", prefix.trim_end())
+    }
 }
 
 /// Outcome of evaluating grouping rules for an incoming record.
@@ -603,6 +727,27 @@ impl EpisodeGroupingEngine {
                 })
                 .await?;
             active.last_activity_at = now;
+            if active.title_template.is_some() || active.description_template.is_some() {
+                let members = self
+                    .store
+                    .list_members_of_episode(record.kind, &active.id)
+                    .await?;
+                let member_count = members.len().max(1);
+                if let Some(ref tpl) = active.title_template {
+                    let rendered =
+                        EpisodeTemplateVariables::render_with_count(tpl, record.kind, member_count);
+                    if !rendered.is_empty() {
+                        active.title = EpisodeTemplateVariables::fit_episode_title(&rendered);
+                    }
+                }
+                if let Some(ref tpl) = active.description_template {
+                    active.description = Some(EpisodeTemplateVariables::render_with_count(
+                        tpl,
+                        record.kind,
+                        member_count,
+                    ));
+                }
+            }
             self.store.upsert_episode(active.clone()).await?;
             return Ok(GroupingOutcome::AddedToExistingEpisode {
                 episode_id: active.id,
@@ -680,6 +825,35 @@ impl EpisodeGroupingEngine {
                     })
                     .await?;
 
+                if resolved_ep.title_template.is_some()
+                    || resolved_ep.description_template.is_some()
+                {
+                    let members = self
+                        .store
+                        .list_members_of_episode(record.kind, &resolved_ep.id)
+                        .await?;
+                    let member_count = members.len().max(1);
+                    if let Some(ref tpl) = resolved_ep.title_template {
+                        let rendered = EpisodeTemplateVariables::render_with_count(
+                            tpl,
+                            record.kind,
+                            member_count,
+                        );
+                        if !rendered.is_empty() {
+                            resolved_ep.title =
+                                EpisodeTemplateVariables::fit_episode_title(&rendered);
+                        }
+                    }
+                    if let Some(ref tpl) = resolved_ep.description_template {
+                        resolved_ep.description = Some(EpisodeTemplateVariables::render_with_count(
+                            tpl,
+                            record.kind,
+                            member_count,
+                        ));
+                    }
+                    self.store.upsert_episode(resolved_ep.clone()).await?;
+                }
+
                 return Ok(GroupingOutcome::ReopenedEpisode {
                     episode_id: resolved_ep.id,
                     rule_id: rule.id.clone(),
@@ -754,10 +928,46 @@ impl EpisodeGroupingEngine {
             .map(|s| s.id.clone())
             .unwrap_or_default();
 
-        let episode_title = if record.is_private {
-            format!("Episode {}", allocated.number_with_prefix)
+        let member_count = records_to_group.len();
+        let first_rec = records_to_group.first().unwrap_or(&record);
+        let (title_template, episode_title) = if record.is_private {
+            (None, format!("Episode {}", allocated.number_with_prefix))
+        } else if let Some(raw_tpl) = rule
+            .episode_title_template
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let prepared = EpisodeTemplateVariables::prepare_template(raw_tpl, first_rec);
+            let rendered =
+                EpisodeTemplateVariables::render_with_count(&prepared, record.kind, member_count);
+            let final_title = if rendered.is_empty() {
+                EpisodeTemplateVariables::fit_episode_title(&first_rec.title)
+            } else {
+                EpisodeTemplateVariables::fit_episode_title(&rendered)
+            };
+            (Some(prepared), final_title)
         } else {
-            record.title.clone()
+            (
+                None,
+                EpisodeTemplateVariables::fit_episode_title(&first_rec.title),
+            )
+        };
+
+        let (description_template, episode_description) = if record.is_private {
+            (None, None)
+        } else if let Some(raw_tpl) = rule
+            .episode_description_template
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let prepared = EpisodeTemplateVariables::prepare_template(raw_tpl, first_rec);
+            let rendered =
+                EpisodeTemplateVariables::render_with_count(&prepared, record.kind, member_count);
+            (Some(prepared), Some(rendered))
+        } else {
+            (None, first_rec.description.clone())
         };
 
         let ep = EpisodeRecord {
@@ -765,6 +975,9 @@ impl EpisodeGroupingEngine {
             project_id: record.project_id.to_lowercase(),
             kind: record.kind,
             title: episode_title,
+            description: episode_description,
+            title_template,
+            description_template,
             current_state_id: created_state_id.clone(),
             grouping_rule_id: Some(rule.id.to_lowercase()),
             grouping_key: Some(store_key),
@@ -800,7 +1013,6 @@ impl EpisodeGroupingEngine {
                 .await?;
         }
 
-        let member_count = records_to_group.len();
         for rec in records_to_group {
             self.store
                 .add_episode_member(EpisodeMemberRecord {
@@ -819,5 +1031,336 @@ impl EpisodeGroupingEngine {
             rule_id: rule.id.clone(),
             member_count,
         })
+    }
+}
+
+/// Runs [`EpisodeGroupingEngine::process_record`] against PostgreSQL for a newly
+/// created `Incident` or `Alert` (`#14089`), loading the project's enabled grouping
+/// rules and the record's metadata/relations.
+pub async fn group_record_in_postgres(
+    pool: &PgPool,
+    encryption_secret: &str,
+    kind: EpisodeKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<GroupingOutcome, DomainError> {
+    let rules = load_enabled_grouping_rules_from_pg(pool, kind, project_id).await?;
+    if rules.is_empty() {
+        return Ok(GroupingOutcome::NoRuleMatched);
+    }
+    let Some(record) = load_groupable_record_from_pg(pool, kind, project_id, record_id).await?
+    else {
+        return Ok(GroupingOutcome::NoRuleMatched);
+    };
+
+    let store: Arc<dyn IncidentsStore> = Arc::new(PgIncidentsStore::new(pool.clone()));
+    let clock: Arc<dyn DomainClock> = Arc::new(SystemClock);
+    let timeline = Arc::new(StateTimelineEngine::new(
+        Arc::clone(&store),
+        Arc::clone(&clock),
+    ));
+    let engine = EpisodeGroupingEngine::new(store, timeline, encryption_secret.to_string(), clock);
+    engine.process_record(&rules, record).await
+}
+
+async fn load_enabled_grouping_rules_from_pg(
+    pool: &PgPool,
+    kind: EpisodeKind,
+    project_id: Uuid,
+) -> Result<Vec<GroupingRule>, DomainError> {
+    let rows = match kind {
+        EpisodeKind::Incident => sqlx::query(
+            r#"SELECT "_id", "name", "priority", "isEnabled",
+                      "groupByMonitor", "groupBySeverity", "groupByIncidentTitle" AS "groupByTitle",
+                      "groupByIncidentLabels" AS "groupByLabels",
+                      "groupByConnectedServices" AS "groupByServices",
+                      "groupByAffectedResource",
+                      FALSE AS "groupBySeriesFingerprint",
+                      "enableTimeWindow", "timeWindowMinutes",
+                      "enableMinimumIncidentCount" AS "enableMinCount",
+                      "minimumIncidentCount" AS "minCount",
+                      "enableReopenWindow", "reopenWindowMinutes",
+                      "enableInactivityTimeout", "inactivityTimeoutMinutes",
+                      "enableResolveDelay", "resolveDelayMinutes",
+                      FALSE AS "enableFlapping",
+                      NULL::integer AS "flappingThreshold",
+                      NULL::integer AS "flappingWindow",
+                      "episodeTitleTemplate", "episodeDescriptionTemplate"
+               FROM "IncidentGroupingRule"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE
+               ORDER BY "priority" ASC, "_id" ASC"#,
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| DomainError::ServiceUnavailable(err.to_string()))?,
+        EpisodeKind::Alert => sqlx::query(
+            r#"SELECT "_id", "name", "priority", "isEnabled",
+                      "groupByMonitor", "groupBySeverity", "groupByAlertTitle" AS "groupByTitle",
+                      "groupByAlertLabels" AS "groupByLabels",
+                      "groupByConnectedServices" AS "groupByServices",
+                      "groupByAffectedResource",
+                      "groupBySeriesFingerprint",
+                      "enableTimeWindow", "timeWindowMinutes",
+                      "enableMinimumAlertCount" AS "enableMinCount",
+                      "minimumAlertCount" AS "minCount",
+                      "enableReopenWindow", "reopenWindowMinutes",
+                      "enableInactivityTimeout", "inactivityTimeoutMinutes",
+                      "enableResolveDelay", "resolveDelayMinutes",
+                      "enableFlappingDetection" AS "enableFlapping",
+                      "flappingAlertCountThreshold" AS "flappingThreshold",
+                      "flappingWindowMinutes" AS "flappingWindow",
+                      "episodeTitleTemplate", "episodeDescriptionTemplate"
+               FROM "AlertGroupingRule"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE
+               ORDER BY "priority" ASC, "_id" ASC"#,
+        )
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| DomainError::ServiceUnavailable(err.to_string()))?,
+    };
+
+    let mut rules = Vec::with_capacity(rows.len());
+    for row in rows {
+        let rule_id: Uuid = row
+            .try_get("_id")
+            .map_err(|err| DomainError::Internal(err.to_string()))?;
+        let (match_severity_ids, match_monitor_ids) = match kind {
+            EpisodeKind::Incident => {
+                let sevs: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "incidentSeverityId" FROM "IncidentGroupingRuleIncidentSeverity"
+                       WHERE "incidentGroupingRuleId" = $1"#,
+                )
+                .bind(rule_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                let mons: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "monitorId" FROM "IncidentGroupingRuleMonitor"
+                       WHERE "incidentGroupingRuleId" = $1"#,
+                )
+                .bind(rule_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                (
+                    sevs.into_iter().map(|u| u.to_string()).collect(),
+                    mons.into_iter().map(|u| u.to_string()).collect(),
+                )
+            }
+            EpisodeKind::Alert => {
+                let sevs: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "alertSeverityId" FROM "AlertGroupingRuleAlertSeverity"
+                       WHERE "alertGroupingRuleId" = $1"#,
+                )
+                .bind(rule_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                let mons: Vec<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "monitorId" FROM "AlertGroupingRuleMonitor"
+                       WHERE "alertGroupingRuleId" = $1"#,
+                )
+                .bind(rule_id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
+                (
+                    sevs.into_iter().map(|u| u.to_string()).collect(),
+                    mons.into_iter().map(|u| u.to_string()).collect(),
+                )
+            }
+        };
+
+        let enable_time_window: bool = row.try_get("enableTimeWindow").unwrap_or(false);
+        let time_window: i32 = row.try_get("timeWindowMinutes").unwrap_or(60);
+        let enable_min: bool = row.try_get("enableMinCount").unwrap_or(false);
+        let min_count: i32 = row.try_get("minCount").unwrap_or(1);
+        let enable_reopen: bool = row.try_get("enableReopenWindow").unwrap_or(false);
+        let reopen_mins: i32 = row.try_get("reopenWindowMinutes").unwrap_or(0);
+        let enable_inactivity: bool = row.try_get("enableInactivityTimeout").unwrap_or(false);
+        let inactivity_mins: i32 = row.try_get("inactivityTimeoutMinutes").unwrap_or(60);
+        let enable_resolve_delay: bool = row.try_get("enableResolveDelay").unwrap_or(false);
+        let resolve_delay_mins: i32 = row.try_get("resolveDelayMinutes").unwrap_or(0);
+        let enable_flapping: bool = row.try_get("enableFlapping").unwrap_or(false);
+        let flapping_threshold: Option<i32> = row.try_get("flappingThreshold").ok().flatten();
+        let flapping_window: Option<i32> = row.try_get("flappingWindow").ok().flatten();
+
+        rules.push(GroupingRule {
+            id: rule_id.to_string(),
+            project_id: project_id.to_string(),
+            name: row.try_get("name").unwrap_or_default(),
+            priority: row.try_get("priority").unwrap_or(1),
+            is_enabled: row.try_get("isEnabled").unwrap_or(true),
+            match_severity_ids,
+            match_monitor_ids,
+            group_by_monitor: row.try_get("groupByMonitor").unwrap_or(false),
+            group_by_severity: row.try_get("groupBySeverity").unwrap_or(false),
+            group_by_title: row.try_get("groupByTitle").unwrap_or(false),
+            group_by_labels: row.try_get("groupByLabels").unwrap_or(false),
+            group_by_services: row.try_get("groupByServices").unwrap_or(false),
+            group_by_affected_resource: row.try_get("groupByAffectedResource").unwrap_or(false),
+            group_by_series_fingerprint: row.try_get("groupBySeriesFingerprint").unwrap_or(false),
+            time_window_minutes: enable_time_window.then_some(i64::from(time_window.max(1))),
+            minimum_count: if enable_min {
+                usize::try_from(min_count.max(1)).unwrap_or(1)
+            } else {
+                1
+            },
+            reopen_window_minutes: enable_reopen.then_some(i64::from(reopen_mins.max(0))),
+            inactivity_timeout_minutes: enable_inactivity
+                .then_some(i64::from(inactivity_mins.max(0))),
+            resolve_delay_minutes: enable_resolve_delay
+                .then_some(i64::from(resolve_delay_mins.max(0))),
+            flapping_reopen_threshold: if enable_flapping {
+                flapping_threshold.and_then(|v| usize::try_from(v.max(1)).ok())
+            } else {
+                None
+            },
+            flapping_window_minutes: if enable_flapping {
+                flapping_window.map(|v| i64::from(v.max(1)))
+            } else {
+                None
+            },
+            episode_title_template: row.try_get("episodeTitleTemplate").ok().flatten(),
+            episode_description_template: row.try_get("episodeDescriptionTemplate").ok().flatten(),
+        });
+    }
+
+    Ok(rules)
+}
+
+async fn load_groupable_record_from_pg(
+    pool: &PgPool,
+    kind: EpisodeKind,
+    project_id: Uuid,
+    record_id: Uuid,
+) -> Result<Option<GroupableRecord>, DomainError> {
+    match kind {
+        EpisodeKind::Incident => {
+            let row = sqlx::query(
+                r#"SELECT i."title", i."description", COALESCE(i."isPrivate", FALSE) AS "isPrivate",
+                          i."incidentSeverityId", sev."name" AS "severityName",
+                          i."seriesFingerprint", i."createdAt"
+                   FROM "Incident" i
+                   LEFT JOIN "IncidentSeverity" sev
+                     ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
+                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|err| DomainError::ServiceUnavailable(err.to_string()))?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let first_monitor: Option<(Uuid, String)> = sqlx::query_as(
+                r#"SELECT m."_id", m."name"
+                   FROM "IncidentMonitor" im
+                   JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
+                   WHERE im."incidentId" = $1
+                   LIMIT 1"#,
+            )
+            .bind(record_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let labels: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "labelId" FROM "IncidentLabel" WHERE "incidentId" = $1"#,
+            )
+            .bind(record_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+            let services: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "serviceId" FROM "IncidentService" WHERE "incidentId" = $1"#,
+            )
+            .bind(record_id)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+
+            let (monitor_id, monitor_name) = match first_monitor {
+                Some((id, name)) => (Some(id.to_string()), Some(name)),
+                None => (None, None),
+            };
+            Ok(Some(GroupableRecord {
+                id: record_id.to_string(),
+                project_id: project_id.to_string(),
+                kind,
+                title: row.try_get("title").unwrap_or_default(),
+                description: row.try_get("description").ok().flatten(),
+                is_private: row.try_get("isPrivate").unwrap_or(false),
+                monitor_id,
+                monitor_name,
+                severity_id: row
+                    .try_get::<Option<Uuid>, _>("incidentSeverityId")
+                    .ok()
+                    .flatten()
+                    .map(|u| u.to_string()),
+                severity_name: row.try_get("severityName").ok().flatten(),
+                label_ids: labels.into_iter().map(|u| u.to_string()).collect(),
+                service_ids: services.into_iter().map(|u| u.to_string()).collect(),
+                affected_resource_id: None,
+                series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
+                created_at: row.try_get("createdAt").unwrap_or_else(|_| Utc::now()),
+            }))
+        }
+        EpisodeKind::Alert => {
+            let row = sqlx::query(
+                r#"SELECT a."title", a."description", COALESCE(a."isPrivate", FALSE) AS "isPrivate",
+                          a."monitorId", m."name" AS "monitorName",
+                          a."alertSeverityId", sev."name" AS "severityName",
+                          a."seriesFingerprint", a."createdAt"
+                   FROM "Alert" a
+                   LEFT JOIN "Monitor" m
+                     ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
+                   LEFT JOIN "AlertSeverity" sev
+                     ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
+                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|err| DomainError::ServiceUnavailable(err.to_string()))?;
+            let Some(row) = row else {
+                return Ok(None);
+            };
+            let labels: Vec<Uuid> =
+                sqlx::query_scalar(r#"SELECT "labelId" FROM "AlertLabel" WHERE "alertId" = $1"#)
+                    .bind(record_id)
+                    .fetch_all(pool)
+                    .await
+                    .unwrap_or_default();
+            Ok(Some(GroupableRecord {
+                id: record_id.to_string(),
+                project_id: project_id.to_string(),
+                kind,
+                title: row.try_get("title").unwrap_or_default(),
+                description: row.try_get("description").ok().flatten(),
+                is_private: row.try_get("isPrivate").unwrap_or(false),
+                monitor_id: row
+                    .try_get::<Option<Uuid>, _>("monitorId")
+                    .ok()
+                    .flatten()
+                    .map(|u| u.to_string()),
+                monitor_name: row.try_get("monitorName").ok().flatten(),
+                severity_id: row
+                    .try_get::<Option<Uuid>, _>("alertSeverityId")
+                    .ok()
+                    .flatten()
+                    .map(|u| u.to_string()),
+                severity_name: row.try_get("severityName").ok().flatten(),
+                label_ids: labels.into_iter().map(|u| u.to_string()).collect(),
+                service_ids: Vec::new(),
+                affected_resource_id: None,
+                series_fingerprint: row.try_get("seriesFingerprint").ok().flatten(),
+                created_at: row.try_get("createdAt").unwrap_or_else(|_| Utc::now()),
+            }))
+        }
     }
 }
