@@ -2221,16 +2221,27 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     let member_session_id = Uuid::new_v4();
     let outsider_user_id = Uuid::new_v4();
     let outsider_session_id = Uuid::new_v4();
-    for (uid, sid, email) in [
-        (member_user_id, member_session_id, "member@acme.test"),
-        (outsider_user_id, outsider_session_id, "outsider@acme.test"),
+    for (uid, sid, email, slug) in [
+        (
+            member_user_id,
+            member_session_id,
+            "member@acme.test",
+            "member-acme",
+        ),
+        (
+            outsider_user_id,
+            outsider_session_id,
+            "outsider@acme.test",
+            "outsider-acme",
+        ),
     ] {
         sqlx::query(
-            r#"INSERT INTO "User" ("_id", "version", "email", "name", "isMasterAdmin", "isEmailVerified")
-               VALUES ($1, 1, $2, 'Test User', false, true)"#,
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name", "isMasterAdmin", "isEmailVerified")
+               VALUES ($1, 1, $2, $3, 'Test User', false, true)"#,
         )
         .bind(uid)
         .bind(email)
+        .bind(slug)
         .execute(&pool)
         .await?;
         sqlx::query(
