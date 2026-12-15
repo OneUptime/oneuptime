@@ -91,7 +91,10 @@ describe("the Dashboard's calls reach the server's routes", () => {
     );
 
     expect(pgMetadata).toContain('table_name: "NetworkDeviceNamingRule"');
-    expect(pgPerms).toContain('table_name: "NetworkDeviceNamingRule"');
+    expect(pgPerms).toContain(
+      "ir_table_permissions::NETWORK_DEVICE_NAMING_RULE",
+    );
+    expect(pgPerms).toContain("NETWORK_DEVICE_NAMING_RULE,");
   });
 });
 

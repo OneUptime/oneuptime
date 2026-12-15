@@ -89,20 +89,45 @@ describe("the Overview and the topology read one definition", () => {
     );
   });
 
-  test("the Rust topology route gates on SpanItemV3 read permission and defines no ad-hoc span filters", () => {
-    const read: string = repoSource(
+  test("the Rust topology route gates on SpanItemV3 read permission and shares the canonical span definitions", () => {
+    const routeMount: string = repoSource(
       "rust",
       "crates",
       "ou-domain-platform",
       "src",
       "dashboards_integrations.rs",
     );
-    expect(read).toContain('"/telemetry/message-queues/topology"');
-    expect(read).toContain("static MESSAGE_QUEUE_TOPOLOGY");
-    expect(read).toContain('Model::Analytics("SpanItemV3")');
-    // No filter of its own: must never hardcode ad-hoc span kinds or batch attributes.
-    expect(read).not.toMatch(/SPAN_KIND_(PRODUCER|CONSUMER|CLIENT)/);
-    expect(read).not.toContain("messaging.batch.message_count");
+    const topology: string = repoSource(
+      "rust",
+      "crates",
+      "ou-domain-platform",
+      "src",
+      "message_queue_topology.rs",
+    );
+    expect(routeMount).toContain('"/telemetry/message-queues/topology"');
+    expect(routeMount).toContain(
+      "post(crate::message_queue_topology::post_message_queue_topology)",
+    );
+    expect(topology).toContain("pub static MESSAGE_QUEUE_TOPOLOGY_AUTH");
+    expect(topology).toContain('Model::Analytics("SpanItemV3")');
+
+    // Keep the Rust ClickHouse SQL aligned with Common's canonical span constants.
+    for (const token of [
+      Shared.MESSAGE_QUEUE_PUBLISH_SPAN_KIND,
+      Shared.MESSAGE_QUEUE_CLIENT_SPAN_KIND,
+      Shared.MESSAGE_QUEUE_CONSUME_SPAN_KIND,
+      Shared.MESSAGE_QUEUE_OPERATION_TYPE_ATTRIBUTE,
+      Shared.MESSAGE_QUEUE_LEGACY_OPERATION_ATTRIBUTE,
+      Shared.MESSAGE_QUEUE_RPC_METHOD_ATTRIBUTE,
+      Shared.MESSAGE_QUEUE_BATCH_MESSAGE_COUNT_ATTRIBUTE,
+      Shared.MESSAGE_QUEUE_RECEIVE_OPERATION,
+      ...Shared.MESSAGE_QUEUE_SEND_OPERATIONS,
+      ...Shared.MESSAGE_QUEUE_AWS_SEND_RPC_METHODS,
+      ...Shared.MESSAGE_QUEUE_AWS_RPC_SYSTEMS,
+      ...Shared.MESSAGE_QUEUE_POLLED_RECEIVE_SYSTEMS,
+    ]) {
+      expect(topology).toContain(token);
+    }
   });
 
   test("the Overview and Rust topology route never divide to scale p95 to milliseconds", () => {
@@ -115,12 +140,12 @@ describe("the Overview and the topology read one definition", () => {
       "MessageQueue",
       "MessageQueueTelemetryQueries.ts",
     );
-    const read: string = repoSource(
+    const topology: string = repoSource(
       "rust",
       "crates",
       "ou-domain-platform",
       "src",
-      "dashboards_integrations.rs",
+      "message_queue_topology.rs",
     );
     // The cards' p95s, the processing chart's and the tile's.
     for (const use of [
@@ -130,10 +155,14 @@ describe("the Overview and the topology read one definition", () => {
     ]) {
       expect(overview).toMatch(use);
     }
+    expect(topology).toContain("raw * MS_PER_NS");
+    const msPerNsConst: RegExp =
+      /pub const MS_PER_NS: f64 = 1\.0_f64 \/ 1_000_000\.0_f64;/;
+    const topologyBody: string = topology.replace(msPerNsConst, "");
     const divides: RegExp = /\/\s*(1_000_000|1000000|1e6|NANOSECONDS)/;
     for (const [name, text] of [
       ["the Overview", overview],
-      ["the Rust topology route", read],
+      ["the Rust topology route", topologyBody],
     ] as Array<[string, string]>) {
       expect({
         name,

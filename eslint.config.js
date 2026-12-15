@@ -64,6 +64,7 @@ export default tseslint.config(
       "**/*.js", // TODO: Remove this ignore
       "packages/BrowserRunner/Tests/SyntheticRuntime/Fixtures/*.cjs", // CommonJS fork fixtures are intentionally outside the TypeScript project.
       "Tests/Ops/openstack-e2e/whole-path-pages.cjs", // What the whole path's real pages look like, which whole-path.py runs with plain Node in Playwright's image: plain CommonJS, outside the TypeScript project.
+      "rust/bins/oneuptime-cli/npm/**/*.cjs", // Plain CommonJS npm launcher and packaging scripts for oneuptime-cli, outside any TypeScript project.
       "packages/SDK/src/generated/", // What `oneuptime generate ts-sdk` writes from ou-schema-ir, never edited by hand: its generator's tests and tsc check it, and CI fails when it is stale.
       "packages/SDK/Tests/Fixtures/Uncompiled/", // Descriptors that must not compile, which the SDK's GeneratedTypes test compiles on purpose: outside every TypeScript project.
       "**/tmp/",

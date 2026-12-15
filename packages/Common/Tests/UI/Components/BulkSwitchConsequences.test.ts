@@ -370,11 +370,13 @@ describe("BulkSwitchConsequences: what the sentences claim", () => {
   });
 
   test("an unsubscribed subscriber gets nothing more, and stays in the list for its Edit form", () => {
-    const incidentsWorker: string = readRepoSource(
-      "rust/crates/ou-workers/src/executors/incidents.rs",
+    const subscribersWorker: string = readRepoSource(
+      "rust/crates/ou-workers/src/executors/status_page_subscribers.rs",
     );
 
-    expect(incidentsWorker).toContain('AND "isUnsubscribed" = FALSE');
+    expect(subscribersWorker).toContain(
+      'AND COALESCE("isUnsubscribed", FALSE) = FALSE',
+    );
 
     const choices: string = readSource(
       "App/FeatureSet/Dashboard/src/Components/StatusPage/SubscriberFormChoices.ts",

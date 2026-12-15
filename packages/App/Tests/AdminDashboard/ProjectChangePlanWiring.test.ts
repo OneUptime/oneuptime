@@ -63,6 +63,16 @@ const projectApiSource: string = stripComments(
   ),
 );
 
+const billingProjectsSource: string = stripComments(
+  fs.readFileSync(
+    nodePath.join(
+      REPO_ROOT,
+      "rust/crates/ou-domain-core/src/billing_projects.rs",
+    ),
+    "utf8",
+  ),
+);
+
 const LOCALES_DIR: string = nodePath.join(ADMIN_DASHBOARD_SRC, "Locales");
 
 function localeFileNames(): Array<string> {
@@ -160,11 +170,11 @@ describe("Project > Subscription > Change Plan", () => {
     // The route it calls, registered as PUT and gated on assert_master_admin.
     expect(compact(projectApiSource)).toContain(
       compact(
-        '.route("/project/{id}/admin-change-plan", put(admin_change_plan))',
+        '.route("/project/{id}/admin-change-plan", put(billing_projects::admin_change_plan))',
       ),
     );
     const handler: string =
-      projectApiSource
+      billingProjectsSource
         .split("async fn admin_change_plan(")[1]
         ?.split("async fn adjust_balance(")[0] || "";
 
