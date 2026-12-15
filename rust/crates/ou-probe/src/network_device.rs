@@ -134,7 +134,11 @@ pub async fn poll_network_device(
     if device.network_device_id.trim().is_empty() {
         return None;
     }
-    let snmp_cfg = device.snmp_monitor.as_ref().map(SnmpPollConfig::from_json);
+    let snmp_cfg = device.snmp_monitor.as_ref().map(|v| {
+        let mut cfg = SnmpPollConfig::from_json(v);
+        cfg.get_chunk_size = executor.snmp_get_chunk_size();
+        cfg
+    });
     let host = device
         .hostname
         .as_deref()

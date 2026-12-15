@@ -6,7 +6,13 @@
 //!   `Retry-After`, and `Date` clock-skew detection (`> 30s` warning).
 
 use crate::config::ProbeConfig;
-use crate::recent_problems::{ProbeRecentLogLevel, ProbeRecentProblemsTracker};
+use crate::outbound_proxy::ProbeProxy;
+use crate::recent_problems::{
+    run_connectivity_self_test, ProbeRecentLogLevel, ProbeRecentProblemsTracker,
+    STALL_RESPONSE_BODY, STALL_TCP_CONNECT, STALL_TLS_HANDSHAKE, STALL_UNKNOWN,
+    STALL_WAITING_FOR_RESPONSE,
+};
+use crate::trusted_ca::TrustedCas;
 use crate::registration::js_trim;
 use crate::wire::{
     build_probe_key_headers, AuthenticatedPayload, ListData, NetworkFlowRecord, ProbeAuthBody,
@@ -202,6 +208,8 @@ pub struct ProbeApiClient {
     state: Arc<Mutex<ClientRuntimeState>>,
     gzip_refused_for: Duration,
     slow_request_threshold: Duration,
+    trusted_cas: TrustedCas,
+    proxy: ProbeProxy,
     recent_problems: ProbeRecentProblemsTracker,
 }
 
@@ -251,6 +259,8 @@ impl ProbeApiClient {
             })),
             gzip_refused_for: PROBE_UPLOAD_GZIP_REFUSED_FOR,
             slow_request_threshold: Duration::from_millis(config.api_slow_request_threshold_ms),
+            trusted_cas: config.trusted_cas.clone(),
+            proxy: config.proxy.clone(),
             recent_problems: ProbeRecentProblemsTracker::new(
                 config.send_recent_logs,
                 Some(config.probe_key.clone()),
@@ -1067,35 +1077,71 @@ impl ProbeApiClient {
 
         let started_wall = Utc::now();
         let started = Instant::now();
-        let resp = self
+        let resp = match self
             .http
             .post(url)
             .headers(headers)
             .body(payload)
             .send()
             .await
-            .map_err(|e| {
+        {
+            Ok(resp) => resp,
+            Err(e) => {
                 let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);
-                let phase = if e.is_timeout() {
-                    "response"
+                let lower = scrubbed.to_ascii_lowercase();
+                let phase = if lower.contains("tls")
+                    || lower.contains("ssl")
+                    || lower.contains("certificate")
+                    || lower.contains("handshake")
+                {
+                    STALL_TLS_HANDSHAKE
+                } else if e.is_timeout() {
+                    STALL_WAITING_FOR_RESPONSE
                 } else if e.is_connect() {
-                    "connect"
+                    STALL_TCP_CONNECT
                 } else {
-                    "unknown"
+                    STALL_UNKNOWN
                 };
-                self.recent_problems
-                    .record_request_failure(started_wall, phase, Some(&scrubbed));
-                ProbeClientError::Transport(scrubbed)
-            })?;
+                if self
+                    .recent_problems
+                    .record_request_failure(started_wall, phase, Some(&scrubbed))
+                {
+                    let tracker = self.recent_problems.clone();
+                    let target = self.ingest_base_url.clone();
+                    let cas = self.trusted_cas.clone();
+                    let proxy = self.proxy.clone();
+                    tokio::spawn(async move {
+                        let test = run_connectivity_self_test(&target, &cas, &proxy).await;
+                        tracker.record_self_test(&test);
+                    });
+                }
+                return Err(ProbeClientError::Transport(scrubbed));
+            }
+        };
 
         let status = resp.status();
         let resp_headers = resp.headers().clone();
-        let body_bytes = resp.bytes().await.map_err(|e| {
-            let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);
-            self.recent_problems
-                .record_request_failure(started_wall, "response", Some(&scrubbed));
-            ProbeClientError::Transport(scrubbed)
-        })?;
+        let body_bytes = match resp.bytes().await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);
+                if self.recent_problems.record_request_failure(
+                    started_wall,
+                    STALL_RESPONSE_BODY,
+                    Some(&scrubbed),
+                ) {
+                    let tracker = self.recent_problems.clone();
+                    let target = self.ingest_base_url.clone();
+                    let cas = self.trusted_cas.clone();
+                    let proxy = self.proxy.clone();
+                    tokio::spawn(async move {
+                        let test = run_connectivity_self_test(&target, &cas, &proxy).await;
+                        tracker.record_self_test(&test);
+                    });
+                }
+                return Err(ProbeClientError::Transport(scrubbed));
+            }
+        };
         let elapsed = started.elapsed();
         self.recent_problems.record_server_contact(Utc::now());
 
@@ -1106,6 +1152,7 @@ impl ProbeApiClient {
                 "{SLOW_REQUEST_WARNING}: POST {url} took {elapsed_ms}ms (threshold {threshold_ms}ms, HTTP {})",
                 status.as_u16()
             );
+            let seq_before = self.recent_problems.next_seq();
             tracing::warn!(
                 url,
                 elapsed_ms = elapsed_ms as u64,
@@ -1113,8 +1160,12 @@ impl ProbeApiClient {
                 status = status.as_u16(),
                 "{SLOW_REQUEST_WARNING}"
             );
-            self.recent_problems
-                .record_log(ProbeRecentLogLevel::Warn, msg, Utc::now());
+            // If no tracing capture subscriber is installed (e.g. direct client unit test),
+            // record the slow-request warning explicitly so it is never lost.
+            if self.recent_problems.next_seq() == seq_before {
+                self.recent_problems
+                    .record_log(ProbeRecentLogLevel::Warn, msg, Utc::now());
+            }
         }
 
         if !status.is_success() {

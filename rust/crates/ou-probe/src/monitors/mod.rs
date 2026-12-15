@@ -99,6 +99,7 @@ pub struct MonitorExecutor {
     custom_code_timeout: Duration,
     synthetic_timeout: Duration,
     retry_limit: u32,
+    snmp_get_chunk_size: usize,
     browser_runner: BrowserRunnerClient,
     path_monitor: NetworkPathMonitor,
     rdap_base_url: String,
@@ -145,6 +146,7 @@ impl MonitorExecutor {
             custom_code_timeout: Duration::from_millis(config.custom_code_script_timeout_ms),
             synthetic_timeout: Duration::from_millis(config.synthetic_script_timeout_ms),
             retry_limit: config.monitor_retry_limit,
+            snmp_get_chunk_size: config.snmp_get_chunk_size,
             browser_runner: BrowserRunnerClient::new(
                 endpoint,
                 config.synthetic_max_concurrency,
@@ -167,6 +169,11 @@ impl MonitorExecutor {
             ping_program: PingProgram::default(),
             icmp: IcmpCapability::default(),
         }
+    }
+
+    /// Returns the configured maximum OIDs per SNMP GET PDU (`PROBE_SNMP_GET_CHUNK_SIZE`).
+    pub const fn snmp_get_chunk_size(&self) -> usize {
+        self.snmp_get_chunk_size
     }
 
     /// Queries the browser runner's `/healthz` endpoint (if configured) to cap synthetic
@@ -1000,6 +1007,7 @@ impl MonitorExecutor {
                     return Some(resp);
                 };
                 let mut snmp_cfg = SnmpPollConfig::from_json(cfg);
+                snmp_cfg.get_chunk_size = self.snmp_get_chunk_size;
                 if snmp_cfg.hostname.is_empty() {
                     if let Some(dest) = extract_wrapped_str(step.get("monitorDestination")) {
                         snmp_cfg.hostname = dest;

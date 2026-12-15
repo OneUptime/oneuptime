@@ -1349,6 +1349,8 @@ pub struct SnmpPollConfig {
     pub tables: Vec<SnmpPollTable>,
     /// Whether to also read the standard SNMPv2 system group + `snmpEngineID`.
     pub read_system_info: bool,
+    /// Maximum OIDs sent per SNMP GET PDU (`PROBE_SNMP_GET_CHUNK_SIZE`, default `20`, min `1`).
+    pub get_chunk_size: usize,
 }
 
 impl SnmpPollConfig {
@@ -1459,6 +1461,7 @@ impl SnmpPollConfig {
             monitor_interfaces,
             tables,
             read_system_info: true,
+            get_chunk_size: crate::config::DEFAULT_SNMP_GET_CHUNK_SIZE,
         }
     }
 
@@ -1823,6 +1826,7 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
         }
     }
 
+    let chunk_size = config.get_chunk_size.max(1);
     let max_attempts = config.retries.saturating_add(1).max(1);
     let mut attempts: Vec<ProbeAttempt> = Vec::with_capacity(max_attempts as usize);
     let mut last_error: Option<(String, bool)> = None;
@@ -1831,11 +1835,34 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
     for attempt_idx in 1..=max_attempts {
         let attempt_start = Instant::now();
         let attempted_at = Utc::now();
-        match session
-            .exchange(PDU_GET_REQUEST, 0, 0, &query_oids, config.timeout)
-            .await
-        {
-            Ok(msg) if msg.error_status == 0 => {
+        let mut combined_varbinds: Vec<SnmpVarbind> = Vec::with_capacity(query_oids.len());
+        let mut chunk_err: Option<(String, bool, bool)> = None;
+
+        for oid_chunk in query_oids.chunks(chunk_size) {
+            match session
+                .exchange(PDU_GET_REQUEST, 0, 0, oid_chunk, config.timeout)
+                .await
+            {
+                Ok(msg) if msg.error_status == 0 => {
+                    combined_varbinds.extend(msg.varbinds);
+                }
+                Ok(msg) => {
+                    let cause = format!(
+                        "SNMP agent returned error-status {} at index {}",
+                        msg.error_status, msg.error_index
+                    );
+                    chunk_err = Some((cause, false, true));
+                    break;
+                }
+                Err((cause, is_timeout)) => {
+                    chunk_err = Some((cause, is_timeout, false));
+                    break;
+                }
+            }
+        }
+
+        match chunk_err {
+            None => {
                 attempts.push(ProbeAttempt {
                     attempt_number: attempt_idx,
                     attempted_at,
@@ -1845,28 +1872,10 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
                     failure_cause: None,
                     response_code: None,
                 });
-                get_varbinds = Some(msg.varbinds);
+                get_varbinds = Some(combined_varbinds);
                 break;
             }
-            Ok(msg) => {
-                let cause = format!(
-                    "SNMP agent returned error-status {} at index {}",
-                    msg.error_status, msg.error_index
-                );
-                attempts.push(ProbeAttempt {
-                    attempt_number: attempt_idx,
-                    attempted_at,
-                    response_received_at: Utc::now(),
-                    response_time_in_ms: Some(attempt_start.elapsed().as_secs_f64() * 1000.0),
-                    is_online: false,
-                    failure_cause: Some(cause.clone()),
-                    response_code: None,
-                });
-                last_error = Some((cause, false));
-                // Agent protocol errors won't improve on immediate retry.
-                break;
-            }
-            Err((cause, is_timeout)) => {
+            Some((cause, is_timeout, is_protocol_error)) => {
                 attempts.push(ProbeAttempt {
                     attempt_number: attempt_idx,
                     attempted_at,
@@ -1877,6 +1886,10 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
                     response_code: None,
                 });
                 last_error = Some((cause, is_timeout));
+                if is_protocol_error {
+                    // Agent protocol errors won't improve on immediate retry.
+                    break;
+                }
             }
         }
     }
@@ -2454,6 +2467,7 @@ mod tests {
     use super::*;
     use crate::test_support::joined;
     use serde_json::json;
+    use std::sync::Arc;
     use tokio::task::JoinHandle;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -3766,6 +3780,75 @@ mod tests {
         assert_eq!(page2.rows[0].value, json!("9007199254740993"));
         assert_eq!(page2.rows[1].is_hex, Some(true));
         assert_eq!(page2.rows[1].value, json!("00 1A 2B"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snmp_get_chunks_oids_according_to_get_chunk_size(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = sock.local_addr()?;
+        let chunk_sizes = Arc::new(parking_lot::Mutex::new(Vec::<usize>::new()));
+        let seen_chunks = Arc::clone(&chunk_sizes);
+
+        let agent = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            for _ in 0..3 {
+                let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                if let Ok(req) = decode_snmp_message(&buf[..n]) {
+                    seen_chunks.lock().push(req.varbinds.len());
+                    let reply_vbs: Vec<SnmpVarbind> = req
+                        .varbinds
+                        .iter()
+                        .enumerate()
+                        .map(|(i, vb)| SnmpVarbind {
+                            oid: vb.oid.clone(),
+                            value: SnmpValue::Integer(100 + i as i64),
+                        })
+                        .collect();
+                    if let Ok(resp) = encode_snmp_v1_v2c_message(
+                        req.version,
+                        req.community.as_deref().unwrap_or("public"),
+                        PDU_GET_RESPONSE,
+                        req.request_id,
+                        0,
+                        0,
+                        &reply_vbs,
+                    ) {
+                        let _ = sock.send_to(&resp, peer).await;
+                    }
+                }
+            }
+        });
+
+        let mut cfg = SnmpPollConfig::from_json(&json!({
+            "snmpVersion": "2c",
+            "hostname": "127.0.0.1",
+            "port": addr.port(),
+            "communityString": "public",
+            "timeout": 2000,
+            "retries": 0,
+            "oids": [
+                { "oid": "1.3.6.1.4.1.99.1.0", "name": "metricA" },
+                { "oid": "1.3.6.1.4.1.99.2.0", "name": "metricB" },
+                { "oid": "1.3.6.1.4.1.99.3.0", "name": "metricC" },
+                { "oid": "1.3.6.1.4.1.99.4.0", "name": "metricD" },
+                { "oid": "1.3.6.1.4.1.99.5.0", "name": "metricE" }
+            ]
+        }));
+        cfg.read_system_info = false;
+        cfg.get_chunk_size = 2;
+
+        let res = poll_snmp_monitor(&cfg).await;
+        let _ = agent.await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(*chunk_sizes.lock(), vec![2, 2, 1]);
+        assert_eq!(res.oid_responses.len(), 5);
+        assert_eq!(res.oid_responses[0].name.as_deref(), Some("metricA"));
+        assert_eq!(res.oid_responses[4].name.as_deref(), Some("metricE"));
         Ok(())
     }
 }

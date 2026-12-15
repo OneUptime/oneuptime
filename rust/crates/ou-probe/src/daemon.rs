@@ -37,26 +37,30 @@ use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::snmp_trap::SnmpTrapReceiver;
 use crate::receivers::syslog::SyslogReceiver;
 use crate::recent_problems::{
-    ProbeRecentLogLevel, ProbeRecentProblemsTracker, PROBE_RECENT_PROBLEMS_FIELD,
+    ProbeRecentLogLevel, ProbeRecentProblemsTracker, CHECK_IN_LOG_LINES_FIELD,
+    PROBE_RECENT_PROBLEMS_FIELD,
 };
 use crate::registration::{self, ProbeReadiness};
 use crate::server_busy::{
     ServerBusyTracker, WORK_MONITORS, WORK_MONITOR_TESTS, WORK_NETWORK_DEVICES,
     WORK_NETWORK_DEVICE_DIAGNOSTICS, WORK_PENDING_WORK,
 };
+use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
-use http::StatusCode;
-use ou_runtime::{RuntimeState, ShutdownSignal};
+use http::{header, HeaderName, HeaderValue, StatusCode};
+use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
+const OTLP_METRICS_EXPORT_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Native Rust Probe daemon instance.
 #[derive(Debug, Clone)]
@@ -213,6 +217,16 @@ impl ProbeDaemon {
         {
             if let Ok(val) = serde_json::to_value(problems) {
                 check_in[PROBE_RECENT_PROBLEMS_FIELD] = val;
+            }
+        }
+        if self.config.register_probe_key.is_some() {
+            if let Some(fleet_logs) = self
+                .recent_problems
+                .read_fleet_log_lines_for_check_in(&self.config.hostname)
+            {
+                if let Ok(val) = serde_json::to_value(fleet_logs) {
+                    check_in[CHECK_IN_LOG_LINES_FIELD] = val;
+                }
             }
         }
         check_in
@@ -759,6 +773,19 @@ impl ProbeDaemon {
         runtime_state: RuntimeState,
         shutdown: ShutdownSignal,
     ) -> Result<String, String> {
+        let subscriber = self.recent_problems.tee_current_subscriber();
+        Box::pin(
+            self.run_with_shutdown_inner(runtime_state, shutdown)
+                .with_subscriber(subscriber),
+        )
+        .await
+    }
+
+    async fn run_with_shutdown_inner(
+        self,
+        runtime_state: RuntimeState,
+        shutdown: ShutdownSignal,
+    ) -> Result<String, String> {
         // Each setting that fell back to its default is said once at start.
         for warning in &self.config.warnings {
             tracing::warn!("{}: {}", warning.key, warning.message);
@@ -794,11 +821,61 @@ impl ProbeDaemon {
 
         // Spawn control HTTP server
         let control_shutdown = shutdown.clone();
-        bg_tasks.spawn(async move {
-            let _ = axum::serve(control_listener, control_router)
-                .with_graceful_shutdown(control_shutdown.wait())
-                .await;
-        });
+        bg_tasks.spawn(
+            async move {
+                let _ = axum::serve(control_listener, control_router)
+                    .with_graceful_shutdown(control_shutdown.wait())
+                    .await;
+            }
+            .with_current_subscriber(),
+        );
+
+        // Optional dedicated Prometheus scrape listener (`OPENTELEMETRY_PROMETHEUS_PORT`).
+        if !self.config.disable_telemetry {
+            if let Some(prom_port) = self
+                .config
+                .prometheus_port
+                .filter(|&p| p != self.config.port)
+            {
+                let prom_addr = format!("{}:{prom_port}", self.config.bind_host);
+                match TcpListener::bind(&prom_addr).await {
+                    Ok(listener) => {
+                        let prom_state = runtime_state.clone();
+                        let prom_router = axum::Router::new().route(
+                            "/metrics",
+                            axum_get(move || {
+                                let body = prom_state.render_prometheus_metrics();
+                                async move {
+                                    (
+                                        [(
+                                            header::CONTENT_TYPE,
+                                            "text/plain; version=0.0.4; charset=utf-8",
+                                        )],
+                                        body,
+                                    )
+                                }
+                            }),
+                        );
+                        let prom_shutdown = shutdown.clone();
+                        bg_tasks.spawn(
+                            async move {
+                                let _ = axum::serve(listener, prom_router)
+                                    .with_graceful_shutdown(prom_shutdown.wait())
+                                    .await;
+                            }
+                            .with_current_subscriber(),
+                        );
+                        tracing::info!(%prom_addr, "probe Prometheus metrics endpoint listening");
+                    }
+                    Err(err) => {
+                        tracing::warn!(%prom_addr, error = %err, "failed to bind OPENTELEMETRY_PROMETHEUS_PORT");
+                    }
+                }
+            }
+        }
+        if self.config.enable_profiling {
+            tracing::info!("probe profiling requested (ENABLE_PROFILING=true)");
+        }
 
         // Optional IncomingRequestIngress server
         if let Some(ingress_port) = self.config.ingress_port {
@@ -808,11 +885,14 @@ impl ProbeDaemon {
             match TcpListener::bind(&ingress_addr).await {
                 Ok(listener) => {
                     let ing_shutdown = shutdown.clone();
-                    bg_tasks.spawn(async move {
-                        let _ = axum::serve(listener, ingress_router)
-                            .with_graceful_shutdown(ing_shutdown.wait())
-                            .await;
-                    });
+                    bg_tasks.spawn(
+                        async move {
+                            let _ = axum::serve(listener, ingress_router)
+                                .with_graceful_shutdown(ing_shutdown.wait())
+                                .await;
+                        }
+                        .with_current_subscriber(),
+                    );
                     tracing::info!(%ingress_addr, "probe incoming-request ingress listening");
                 }
                 Err(err) => {
@@ -829,6 +909,50 @@ impl ProbeDaemon {
         };
         tracing::info!(%probe_id, "native Rust probe registered");
 
+        // Discover browser-runner concurrency early without blocking startup.
+        let runner_exec = self.executor.clone();
+        bg_tasks.spawn(
+            async move {
+                let _ = runner_exec.sync_browser_runner_concurrency().await;
+            }
+            .with_current_subscriber(),
+        );
+
+        // Optional OTLP HTTP/JSON self-telemetry exporter (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`).
+        if !self.config.disable_telemetry {
+            if let Some(ref endpoint) = self.config.otlp_endpoint {
+                let otlp_cfg = self.config.clone();
+                let otlp_endpoint = endpoint.clone();
+                let otlp_started = self.started_at;
+                let otlp_batcher = self.batcher.clone();
+                let otlp_shutdown = shutdown.clone();
+                bg_tasks.spawn(
+                    async move {
+                        let mut tick = tokio::time::interval(OTLP_METRICS_EXPORT_INTERVAL);
+                        let mut stop = Box::pin(otlp_shutdown.wait());
+                        loop {
+                            tokio::select! {
+                                () = &mut stop => break,
+                                _ = tick.tick() => {
+                                    if let Err(err) = export_otlp_metrics_once(
+                                        &otlp_cfg,
+                                        &otlp_endpoint,
+                                        otlp_started.elapsed().as_secs_f64(),
+                                        otlp_batcher.pending_count(),
+                                    )
+                                    .await
+                                    {
+                                        tracing::debug!(error = %err, "probe OTLP metrics export failed");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .with_current_subscriber(),
+                );
+            }
+        }
+
         // Optional passive receivers (non-fatal bind warnings matching Config.ts)
         if self.start_passive_receivers {
             self.spawn_passive_receivers(&mut bg_tasks, &shutdown).await;
@@ -839,24 +963,30 @@ impl ProbeDaemon {
         // every ten minutes while they are not pinged.
         let icmp_executor = self.executor.clone();
         let icmp_shutdown = shutdown.clone();
-        bg_tasks.spawn(async move {
-            tokio::select! {
-                () = icmp_shutdown.wait() => {}
-                () = icmp_executor.watch_icmp_capability(ICMP_RECHECK_INTERVAL) => {}
+        bg_tasks.spawn(
+            async move {
+                tokio::select! {
+                    () = icmp_shutdown.wait() => {}
+                    () = icmp_executor.watch_icmp_capability(ICMP_RECHECK_INTERVAL) => {}
+                }
             }
-        });
+            .with_current_subscriber(),
+        );
 
         // Whether this probe reaches the internet: asked now and every ten minutes, so one that
         // loses the access it had says so and holds the failed checks of public addresses
         // (`ProbeEgress.start`).
         let egress_executor = self.executor.clone();
         let egress_shutdown = shutdown.clone();
-        bg_tasks.spawn(async move {
-            tokio::select! {
-                () = egress_shutdown.wait() => {}
-                () = egress_executor.watch_egress(PROBE_EGRESS_CHECK_INTERVAL) => {}
+        bg_tasks.spawn(
+            async move {
+                tokio::select! {
+                    () = egress_shutdown.wait() => {}
+                    () = egress_executor.watch_egress(PROBE_EGRESS_CHECK_INTERVAL) => {}
+                }
             }
-        });
+            .with_current_subscriber(),
+        );
 
         tracing::info!(%local_control_addr, "native Rust probe daemon ready");
 
@@ -893,12 +1023,15 @@ impl ProbeDaemon {
                         Err(err) => {
                             let reason = alive_failure_reason(&err);
                             readiness.mark_alive_failure(reason.clone());
-                            self.recent_problems.record_log(
-                                ProbeRecentLogLevel::Warn,
-                                format!("probe /alive heartbeat failed: {reason}"),
-                                Utc::now(),
-                            );
+                            let seq_before = self.recent_problems.next_seq();
                             tracing::warn!(error = %err, "probe /alive heartbeat failed");
+                            if self.recent_problems.next_seq() == seq_before {
+                                self.recent_problems.record_log(
+                                    ProbeRecentLogLevel::Warn,
+                                    format!("probe /alive heartbeat failed: {reason}"),
+                                    Utc::now(),
+                                );
+                            }
                         }
                     }
                 }
@@ -1031,6 +1164,85 @@ fn monitor_label(monitor: &Value, keys: &[&str]) -> String {
         })
         .unwrap_or("undefined")
         .to_string()
+}
+
+/// Exports a single OTLP HTTP/JSON metrics snapshot for probe self-telemetry
+/// (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` + `OPENTELEMETRY_EXPORTER_OTLP_HEADERS`).
+pub async fn export_otlp_metrics_once(
+    config: &ProbeConfig,
+    endpoint: &str,
+    uptime_seconds: f64,
+    batcher_queue_size: usize,
+) -> Result<(), String> {
+    let url = if endpoint.ends_with("/v1/metrics") {
+        endpoint.to_string()
+    } else {
+        format!("{}/v1/metrics", endpoint.trim_end_matches('/'))
+    };
+    let client = config
+        .proxy
+        .for_oneuptime(config.trusted_cas.trusted_by(reqwest::Client::builder()))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    for (k, v) in &config.otlp_headers {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            headers.insert(name, val);
+        }
+    }
+    let now_nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string();
+    let rss_bytes = read_process_rss_bytes();
+    let payload = json!({
+        "resourceMetrics": [{
+            "resource": {
+                "attributes": [
+                    { "key": "service.name", "value": { "stringValue": "oneuptime-probe" } },
+                    { "key": "service.version", "value": { "stringValue": config.probe_version } },
+                    { "key": "host.name", "value": { "stringValue": config.hostname } },
+                ]
+            },
+            "scopeMetrics": [{
+                "scope": { "name": "ou-probe", "version": config.probe_version },
+                "metrics": [
+                    {
+                        "name": "oneuptime.probe.up",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": "1" }] }
+                    },
+                    {
+                        "name": "oneuptime.probe.uptime_seconds",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asDouble": uptime_seconds }] }
+                    },
+                    {
+                        "name": "oneuptime.probe.process_rss_bytes",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": rss_bytes.to_string() }] }
+                    },
+                    {
+                        "name": "oneuptime.probe.monitor_batcher_queue_size",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": batcher_queue_size.to_string() }] }
+                    }
+                ]
+            }]
+        }]
+    });
+    let resp = client
+        .post(&url)
+        .headers(headers)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("OTLP metrics endpoint answered HTTP {}", resp.status()));
+    }
+    Ok(())
 }
 
 /// Convenience entrypoint invoked by `oneuptime --role=probe`.
@@ -2412,6 +2624,80 @@ mod tests {
             .server_busy()
             .is_backing_off(WORK_NETWORK_DEVICE_DIAGNOSTICS));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn global_probe_emits_recent_log_lines_and_otlp_exporter_pushes_metrics() -> TestResult {
+        // 1. Global probe (REGISTER_PROBE_KEY set) emits recentLogLines on check-in; custom probe does not.
+        let global_cfg = daemon_config(
+            "http://127.0.0.1:9",
+            &[("REGISTER_PROBE_KEY", "a-strong-random-register-key")],
+        )?;
+        let global_daemon = ProbeDaemon::new(global_cfg)?;
+        let sub = global_daemon.recent_problems().tee_current_subscriber();
+        tracing::subscriber::with_default(sub, || {
+            tracing::warn!("global warning captured by tracing layer");
+            tracing::error!("global error captured by tracing layer");
+        });
+        let check_in = global_daemon.build_alive_check_in(Utc::now());
+        assert!(check_in[PROBE_RECENT_PROBLEMS_FIELD]["lines"]
+            .as_array()
+            .is_some_and(|a| a.len() == 2));
+        let fleet = &check_in[CHECK_IN_LOG_LINES_FIELD];
+        assert_eq!(fleet["hostname"], global_daemon.config.hostname);
+        assert_eq!(fleet["lines"].as_array().map(Vec::len), Some(2));
+        global_daemon.recent_problems().mark_check_in_answered();
+        let next = global_daemon.build_alive_check_in(Utc::now());
+        assert!(next.get(CHECK_IN_LOG_LINES_FIELD).is_none());
+
+        // Custom probe (no REGISTER_PROBE_KEY) never attaches recentLogLines.
+        let custom_cfg = daemon_config("http://127.0.0.1:9", &[])?;
+        let custom_daemon = ProbeDaemon::new(custom_cfg)?;
+        custom_daemon.recent_problems().record_log(
+            ProbeRecentLogLevel::Error,
+            "custom probe error",
+            Utc::now(),
+        );
+        let custom_check_in = custom_daemon.build_alive_check_in(Utc::now());
+        assert!(custom_check_in.get(CHECK_IN_LOG_LINES_FIELD).is_none());
+
+        // 2. OTLP HTTP/JSON metrics export carries OPENTELEMETRY_EXPORTER_OTLP_HEADERS.
+        let seen_token = Arc::new(Mutex::new(None::<String>));
+        let seen_body = Arc::new(Mutex::new(Value::Null));
+        let tok_ref = Arc::clone(&seen_token);
+        let body_ref = Arc::clone(&seen_body);
+        let otlp_app = Router::new().route(
+            "/v1/metrics",
+            post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                let tok = Arc::clone(&tok_ref);
+                let out = Arc::clone(&body_ref);
+                async move {
+                    *tok.lock() = headers
+                        .get("x-oneuptime-token")
+                        .and_then(|v| v.to_str().ok())
+                        .map(ToString::to_string);
+                    *out.lock() = body;
+                    StatusCode::OK
+                }
+            }),
+        );
+        let otlp_addr = serve(otlp_app).await?;
+        let otlp_endpoint = format!("http://{otlp_addr}");
+        let otlp_cfg = daemon_config(
+            "http://127.0.0.1:9",
+            &[
+                ("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT", otlp_endpoint.as_str()),
+                ("OPENTELEMETRY_EXPORTER_OTLP_HEADERS", "x-oneuptime-token=otlp-secret-123"),
+            ],
+        )?;
+        export_otlp_metrics_once(&otlp_cfg, &otlp_endpoint, 42.5, 3)
+            .await
+            .map_err(|e| format!("otlp export failed: {e}"))?;
+        assert_eq!(seen_token.lock().as_deref(), Some("otlp-secret-123"));
+        assert!(seen_body.lock()["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+            .as_array()
+            .is_some_and(|m| m.len() == 4));
         Ok(())
     }
 }
