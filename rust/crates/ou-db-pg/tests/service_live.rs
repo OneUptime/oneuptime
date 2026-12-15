@@ -2,12 +2,15 @@
 //! schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): every
 //! read and write the service makes, answered as Node's TypeORM service answers it.
 
+use async_trait::async_trait;
 use ou_db_pg::{
     compute_move_in_list, CompiledSql, DbError, InteractionProps, ListChange, ListChanges,
     MoveInListExecRequest, PgExecutor, PgService, PgServiceConfig, PlanType, SqlParam,
-    SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
+    SqlxPgExecutor, UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
+    WorkflowTriggerEvent,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -548,5 +551,177 @@ async fn owners_and_replica_lag_are_read_from_postgres() -> TestResult {
     // A primary standing in as the replica replays no WAL: it reads as far behind, so the
     // router keeps reads on the primary.
     assert_eq!(executor.replica_lag_ms().await?, Some(999_999));
+    Ok(())
+}
+
+/// Fail-closed PostgreSQL-backed emitter mirroring `PgWorkflowTriggerEmitter::start_runs` (#14145):
+/// reads `"isPrivate"` straight from Postgres (including soft-deleted rows) and records only
+/// events for public records; any unreadable or missing row fails closed.
+struct DbPrivacyCheckedWorkflowEmitter {
+    pool: PgPool,
+    started: Mutex<Vec<(String, String, String)>>,
+    received: Mutex<Vec<WorkflowTriggerEvent>>,
+}
+
+impl DbPrivacyCheckedWorkflowEmitter {
+    fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            started: Mutex::new(Vec::new()),
+            received: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl WorkflowTriggerEmitter for DbPrivacyCheckedWorkflowEmitter {
+    async fn emit_workflow(&self, event: WorkflowTriggerEvent) {
+        self.received.lock().push(event.clone());
+        let sql = format!(
+            "SELECT \"isPrivate\" FROM \"{}\" WHERE \"_id\" = $1::uuid",
+            event.table_name
+        );
+        let is_private: Result<Option<bool>, _> = sqlx::query_scalar(&sql)
+            .bind(&event.record_id)
+            .fetch_optional(&self.pool)
+            .await;
+        // Fail closed: only explicitly false starts workflows.
+        if matches!(is_private, Ok(Some(false))) {
+            self.started
+                .lock()
+                .push((event.table_name, event.trigger, event.record_id));
+        }
+    }
+}
+
+#[tokio::test]
+async fn updates_and_soft_deletes_of_private_capable_records_report_workflows_and_emitter_filters_private(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+
+    // Seed states and severities needed for Incident, Alert, IncidentEpisode, and AlertEpisode.
+    let inc_state = Uuid::new_v4();
+    let inc_sev = Uuid::new_v4();
+    let alert_state = Uuid::new_v4();
+    let alert_sev = Uuid::new_v4();
+    for (tbl, id, has_slug) in [
+        ("IncidentState", inc_state, true),
+        ("IncidentSeverity", inc_sev, true),
+        ("AlertState", alert_state, false),
+        ("AlertSeverity", alert_sev, true),
+    ] {
+        if has_slug {
+            sqlx::query(&format!(
+                "INSERT INTO \"{tbl}\" (_id, version, \"projectId\", name, slug, color, \"order\") \
+                 VALUES ($1, 1, '{PROJECT}', $2, $3, '#ff0000', 1)"
+            ))
+            .bind(id)
+            .bind(tbl)
+            .bind(format!("{tbl}-{id}"))
+            .execute(&pool)
+            .await?;
+        } else {
+            sqlx::query(&format!(
+                "INSERT INTO \"{tbl}\" (_id, version, \"projectId\", name, color, \"order\") \
+                 VALUES ($1, 1, '{PROJECT}', $2, '#ff0000', 1)"
+            ))
+            .bind(id)
+            .bind(tbl)
+            .execute(&pool)
+            .await?;
+        }
+    }
+
+    let emitter = Arc::new(DbPrivacyCheckedWorkflowEmitter::new(pool.clone()));
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            workflow_emitter: Some(emitter.clone()),
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+
+    let cases: [(&str, Value); 4] = [
+        (
+            "Incident",
+            json!({
+                "projectId": PROJECT,
+                "title": "API down",
+                "currentIncidentStateId": inc_state.to_string(),
+                "incidentSeverityId": inc_sev.to_string(),
+            }),
+        ),
+        (
+            "Alert",
+            json!({
+                "projectId": PROJECT,
+                "title": "High CPU",
+                "currentAlertStateId": alert_state.to_string(),
+                "alertSeverityId": alert_sev.to_string(),
+            }),
+        ),
+        (
+            "IncidentEpisode",
+            json!({
+                "projectId": PROJECT,
+                "title": "Checkout episode",
+                "currentIncidentStateId": inc_state.to_string(),
+            }),
+        ),
+        (
+            "AlertEpisode",
+            json!({
+                "projectId": PROJECT,
+                "title": "CPU episode",
+                "currentAlertStateId": alert_state.to_string(),
+            }),
+        ),
+    ];
+
+    let mut expected_started: Vec<(String, String, String)> = Vec::new();
+    for (name, base) in cases {
+        let tbl = table(name)?;
+        for is_private in [false, true] {
+            let mut payload = object(base.clone())?;
+            payload.insert("isPrivate".into(), json!(is_private));
+            let created = service.create(tbl, payload, &root, Vec::new()).await?;
+            let id = created
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("created _id")?
+                .to_string();
+            let uuid = Uuid::parse_str(&id)?;
+
+            // Update without `isPrivate` in patch.
+            let updated = service
+                .update_one_by_id(
+                    tbl,
+                    uuid,
+                    object(json!({ "title": "Updated" }))?,
+                    None,
+                    &root,
+                )
+                .await?;
+            assert_eq!(updated, 1);
+
+            // Soft delete.
+            let deleted = service.delete_one_by_id(tbl, uuid, false, &root).await?;
+            assert_eq!(deleted, 1);
+
+            if !is_private {
+                expected_started.push((name.to_string(), "on-create".to_string(), id.clone()));
+                expected_started.push((name.to_string(), "on-update".to_string(), id.clone()));
+                expected_started.push((name.to_string(), "on-delete".to_string(), id));
+            }
+        }
+    }
+
+    // All 4 models x 2 privacy flags x 3 ops = 24 events reached the emitter, and ONLY the 12
+    // public ones started workflows after querying Postgres!
+    assert_eq!(emitter.received.lock().len(), 24);
+    assert_eq!(*emitter.started.lock(), expected_started);
     Ok(())
 }

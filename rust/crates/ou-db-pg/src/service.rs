@@ -1124,9 +1124,13 @@ impl WorkflowTriggerEmitter for RecordingWorkflowEmitter {
     }
 }
 
-/// Fail-closed privacy guard: returns `true` ONLY when it is safe to trigger workflows for `row`.
-/// If `table` declares an `isPrivate` column and `row.isPrivate` is NOT explicitly `false`,
-/// this guard fails closed and returns `false`!
+/// Fail-closed privacy helper for callers that only hold an in-memory row snapshot: returns
+/// `true` ONLY when `table` has no `isPrivate` column or `row.isPrivate` is explicitly `false`.
+///
+/// `PgService::emit_workflow` reports every workflow-enabled create, update, and soft-delete event
+/// directly to its configured [`WorkflowTriggerEmitter`] (such as `PgWorkflowTriggerEmitter`),
+/// which decides privacy fail-closed from PostgreSQL so updates and soft deletes of public
+/// incidents, alerts, and episodes start their workflows as on Node (#14145).
 pub fn can_emit_workflow_for_record(table: &PgTableDescriptor, row: &PgRow) -> bool {
     if find_column(table, "isPrivate").is_none() {
         return true;
@@ -4920,10 +4924,6 @@ impl PgService {
             for id in &ids {
                 let mut snapshot = Map::new();
                 snapshot.insert("_id".to_string(), Value::String(id.to_string()));
-                if find_column(table, "isPrivate").is_some() {
-                    // Fail-closed: unless explicitly fetched as non-private, never trigger delete workflow on private-capable model
-                    snapshot.insert("isPrivate".to_string(), Value::Bool(true));
-                }
                 self.emit_post_write_events(
                     table,
                     (DatabaseRequestType::Delete, table.workflow_delete),
@@ -5583,7 +5583,7 @@ impl PgService {
         tenant_id: Option<String>,
         row: &PgRow,
     ) {
-        if starts_workflows && can_emit_workflow_for_record(table, row) {
+        if starts_workflows {
             if let Some(ref wf) = self.config.workflow_emitter {
                 wf.emit_workflow(WorkflowTriggerEvent {
                     table_name: table.table_name.to_string(),
