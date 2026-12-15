@@ -183,6 +183,9 @@ pub struct UpdateBy {
     /// writes only rows that meet each, and reads only those for the hooks that read the rows
     /// it writes.
     pub narrowed_by: Vec<ScopePredicate>,
+    /// When `true`, an on-update workflow event reaches only workflows that explicitly watch
+    /// a column this update changed (`HEARD_ONLY_WHERE_WATCHED_KEY`, issue `#9019` / `#14146`).
+    pub heard_only_where_watched: bool,
 }
 
 impl UpdateBy {
@@ -197,6 +200,7 @@ impl UpdateBy {
             misc_data_props: Map::new(),
             props,
             narrowed_by: Vec::new(),
+            heard_only_where_watched: false,
         }
     }
 

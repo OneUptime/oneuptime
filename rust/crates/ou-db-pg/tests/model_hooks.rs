@@ -2192,3 +2192,92 @@ async fn on_before_update_runs_before_column_update_permission_check() -> TestRe
     );
     Ok(())
 }
+
+/// #14146: An update performed inside a record's `on_create_success` hook marks
+/// `is_part_of_create = true` on its `WorkflowTriggerEvent`, while an update after create
+/// finishes marks `is_part_of_create = false`.
+#[tokio::test]
+async fn update_inside_on_create_success_sets_is_part_of_create() -> TestResult {
+    struct UpdateOnCreateSuccess;
+
+    #[async_trait]
+    impl ModelHooks for UpdateOnCreateSuccess {
+        async fn on_create_success(
+            &self,
+            ctx: HookContext<'_>,
+            _on_create: &mut OnCreate,
+            record: PgRow,
+        ) -> Result<PgRow, DbError> {
+            let id = record
+                .get("_id")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .ok_or_else(|| DbError::BadData("missing _id".to_string()))?;
+            ctx.service
+                .update_one_by_id(
+                    ctx.table,
+                    id,
+                    row(json!({ "description": "filled by create hook" })),
+                    None,
+                    &root(),
+                )
+                .await?;
+            Ok(record)
+        }
+    }
+
+    let label = table("Label")?;
+    let wf = Arc::new(ou_db_pg::RecordingWorkflowEmitter::default());
+    let mut hooks = PgHookRegistry::default();
+    hooks.register("Label", Arc::new(UpdateOnCreateSuccess))?;
+    let svc = PgService::new(
+        Arc::new(InMemoryPgExecutor::default()),
+        PgServiceConfig {
+            workflow_emitter: Some(Arc::clone(&wf) as Arc<dyn WorkflowTriggerEmitter>),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let created = svc
+        .create(
+            label,
+            row(json!({ "projectId": P1, "name": "Auto", "color": "#123456" })),
+            &root(),
+            Vec::new(),
+        )
+        .await?;
+    let id = id_of(&created.record)?;
+
+    // Subsequent update AFTER create completed must have is_part_of_create = false.
+    svc.update_one_by_id(
+        label,
+        id,
+        row(json!({ "description": "updated later" })),
+        None,
+        &root(),
+    )
+    .await?;
+
+    let events = wf.events();
+    assert_eq!(
+        events.len(),
+        3,
+        "expected hook-update, create, later-update: {events:?}"
+    );
+    assert_eq!(events[0].trigger, "on-update");
+    assert!(events[0].is_part_of_create);
+    assert_eq!(
+        events[0].data.get("description"),
+        Some(&json!("filled by create hook"))
+    );
+    assert_eq!(events[1].trigger, "on-create");
+    assert!(!events[1].is_part_of_create);
+    assert_eq!(events[2].trigger, "on-update");
+    assert!(!events[2].is_part_of_create);
+    assert_eq!(
+        events[2].data.get("description"),
+        Some(&json!("updated later"))
+    );
+    Ok(())
+}
