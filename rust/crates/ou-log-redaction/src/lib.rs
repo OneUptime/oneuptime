@@ -31,6 +31,12 @@ pub const TRUNCATED: &str = "[Truncated]";
 /// How deep a value is walked (`MAX_DEPTH`): an object or array this deep is [`TRUNCATED`].
 pub const MAX_DEPTH: usize = 12;
 
+/// Default character limit for a single-line redacted error summary (`ScheduledJobRuns.ERROR_MAX_LENGTH`).
+pub const DEFAULT_ERROR_SUMMARY_MAX_LENGTH: usize = 300;
+
+/// Default message used when an error has no non-blank text (`ScheduledJobRuns.describeRunError`).
+pub const DEFAULT_EMPTY_ERROR_MESSAGE: &str = "An error with no message";
+
 /// A key is sensitive when its normalized form contains one of these (`SENSITIVE_KEY_FRAGMENTS`).
 const SENSITIVE_KEY_FRAGMENTS: &[&str] = &[
     "password",
@@ -273,6 +279,41 @@ pub fn redact_error_body(body: &str) -> String {
     }
 }
 
+/// Redacts a possibly multi-line error text with all of Node's [`redact_log_string`]
+/// rules BEFORE taking its first non-blank trimmed line and truncating to `max_length`
+/// Unicode scalar values (appending `"..."` when truncated).
+///
+/// Redacting prior to line-splitting ensures multi-line secrets such as PEM private key
+/// blocks are completely stripped instead of leaking their opening header line.
+pub fn redact_error_summary(error: Option<&str>, max_length: usize, fallback: &str) -> String {
+    let Some(raw) = error.filter(|text| !text.trim().is_empty()) else {
+        return fallback.to_string();
+    };
+    let redacted = redact_log_string(raw);
+    let first_line = redacted
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(fallback);
+    if first_line.chars().count() > max_length {
+        let kept: String = first_line.chars().take(max_length).collect();
+        format!("{kept}...")
+    } else {
+        first_line.to_string()
+    }
+}
+
+/// Produces a redacted single-line summary of a scheduled job error matching Node's
+/// `ScheduledJobRuns.describeRunError` (all [`redact_log_string`] rules applied before
+/// extracting the first non-blank line, capped at [`DEFAULT_ERROR_SUMMARY_MAX_LENGTH`]).
+pub fn describe_run_error(error: Option<&str>) -> String {
+    redact_error_summary(
+        error,
+        DEFAULT_ERROR_SUMMARY_MAX_LENGTH,
+        DEFAULT_EMPTY_ERROR_MESSAGE,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +372,70 @@ mod tests {
             expected = json!([expected]);
         }
         assert_eq!(redact_log_value(&value), expected);
+    }
+
+    #[test]
+    fn describe_run_error_strips_multiline_pem_and_all_node_rules() {
+        // Empty / blank fallback.
+        assert_eq!(describe_run_error(None), DEFAULT_EMPTY_ERROR_MESSAGE);
+        assert_eq!(describe_run_error(Some("")), DEFAULT_EMPTY_ERROR_MESSAGE);
+        assert_eq!(
+            describe_run_error(Some(" \n\t\r\n ")),
+            DEFAULT_EMPTY_ERROR_MESSAGE
+        );
+
+        // Multi-line PEM private key block must be stripped BEFORE line-splitting.
+        let pem_begin = concat!("-----BEGIN ", "RSA PRIVATE KEY-----");
+        let pem_end = concat!("-----END ", "RSA PRIVATE KEY-----");
+        let pem_error = format!("bad key:\n{pem_begin}\nMIIEpAIBAAKCAQEAsecret\n{pem_end}");
+        assert_eq!(describe_run_error(Some(&pem_error)), "bad key:");
+
+        let inline_pem =
+            format!("load failed: {pem_begin}\nMIIEpAIBAAKCAQEAsecret\n{pem_end}\nnext");
+        assert_eq!(
+            describe_run_error(Some(&inline_pem)),
+            "load failed: [REDACTED]"
+        );
+
+        let leading_pem =
+            format!("{pem_begin}\nMIIEpAIBAAKCAQEAsecret\n{pem_end}\nconnect refused");
+        assert_eq!(describe_run_error(Some(&leading_pem)), "[REDACTED]");
+
+        // Escaped JSON, quoted internal keys, and JSON "code" members (Node-only rules
+        // missing from the old 14-rule worker subset).
+        let escaped = r#"upstream: {\"password\":\"hunter2\",\"apiKey\":\"secret-value\"}"#;
+        assert_eq!(
+            describe_run_error(Some(escaped)),
+            r#"upstream: {\"password\":\"[REDACTED]\",\"apiKey\":\"[REDACTED]\"}"#
+        );
+
+        let quoted_internal = r#"clusterKey="my secret key" and probeKey='another secret'"#;
+        assert_eq!(
+            describe_run_error(Some(quoted_internal)),
+            "clusterKey=[REDACTED] and probeKey=[REDACTED]"
+        );
+
+        let secret_code = r#"auth failed: {"code": "123456"}"#;
+        assert_eq!(
+            describe_run_error(Some(secret_code)),
+            r#"auth failed: {"code": "[REDACTED]"}"#
+        );
+
+        let error_code = r#"dial failed: {"code": "ECONNREFUSED"}"#;
+        assert_eq!(describe_run_error(Some(error_code)), error_code);
+
+        // Leading blank lines skipped; truncation respects Unicode char boundaries.
+        let exact = "a".repeat(DEFAULT_ERROR_SUMMARY_MAX_LENGTH);
+        assert_eq!(
+            describe_run_error(Some(&format!("\n  {exact}\nignored"))),
+            exact
+        );
+
+        let over = "é".repeat(DEFAULT_ERROR_SUMMARY_MAX_LENGTH + 5);
+        let truncated = describe_run_error(Some(&over));
+        assert_eq!(
+            truncated,
+            format!("{}...", "é".repeat(DEFAULT_ERROR_SUMMARY_MAX_LENGTH))
+        );
     }
 }
