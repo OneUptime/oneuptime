@@ -729,8 +729,7 @@ async fn slack_teams_voice_error_and_fallback_paths() -> TestResult {
                 api_key: "k".to_owned(),
                 api_secret: None,
                 from: "+1555".to_owned(),
-                region_or_plan: None,
-                body_template: None,
+                ..AlternativeProviderConfig::default()
             },
             "+15552223333",
             "hi",

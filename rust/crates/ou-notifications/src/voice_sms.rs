@@ -5,11 +5,17 @@
 
 use crate::email::{sign_aws_sigv4, EmailError};
 use crate::messaging_push::{non_redirecting_client, NeverReachedRetry};
+use crate::smpp_snpp::{
+    send_smpp_sms, send_snpp_page, SmppSendRequest, SnppSendRequest, DEFAULT_SNPP_PORT,
+};
 use aws_lc_rs::hmac;
-use base64::engine::general_purpose::STANDARD;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use http::{HeaderName, StatusCode};
+use md5::Md5;
 use ou_http_kit::{
     is_forbidden_hostname, sign_oneuptime_webhook, trusting_only, trusting_process_roots,
     verify_sha256_signature, PinnedDnsResolver, SsrfPolicy,
@@ -136,6 +142,19 @@ pub enum TwimlStep {
         /// Text to speak.
         message: String,
     },
+    /// Spoken message with optional record number (`INC-42`) and/or verification code
+    /// (`482913`) rendered with SSML `<say-as interpret-as="characters">` + `<break>`
+    /// for SSML-capable voices and spaced-letter fallback otherwise (`CallSpeech.ts`).
+    SaySpoken {
+        /// Text to speak.
+        message: String,
+        /// Optional record number (e.g. `"INC-42"`, `"#42"`) whose prefix is spelled out.
+        #[serde(default)]
+        record_number: Option<String>,
+        /// Optional verification code (e.g. `"482913"`) whose characters are paced out.
+        #[serde(default)]
+        code: Option<String>,
+    },
     /// Silence pause (`<Pause length="N"/>`).
     Pause {
         /// Seconds to pause (`1..=60`).
@@ -174,6 +193,807 @@ pub struct SpokenVoice {
     pub language: String,
     /// True when the requested language had no TTS voice and fell back to English.
     pub fell_back_to_english: bool,
+}
+
+/// Pause between spoken verification code characters (`CALL_CODE_PAUSE`).
+pub const CALL_CODE_PAUSE: &str = "500ms";
+
+/// Separator between verification code characters when no SSML is used (`CALL_CODE_CHARACTER_SEPARATOR`).
+pub const CALL_CODE_CHARACTER_SEPARATOR: &str = "  ";
+
+/// Spoken form of the product name (`ONEUPTIME_SPOKEN_NAME`).
+pub const ONEUPTIME_SPOKEN_NAME: &str = "One Uptime";
+
+/// Default English wording for a bare `#42` record number (`CALL_SPEECH_NUMBER_WORD`).
+pub const CALL_SPEECH_NUMBER_WORD: &str = "number";
+
+/// TTS voice provider (`CallVoiceProvider`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallVoiceProvider {
+    AmazonPolly,
+    Google,
+}
+
+/// TTS voice gender (`CallVoiceGender`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CallVoiceGender {
+    Female,
+    Male,
+}
+
+/// One voice in OneUptime's Twilio Neural voice catalog (`Common/Types/Call/CallVoice.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogCallVoice {
+    /// Twilio `<Say voice="...">` identifier (e.g. `"Polly.Joanna-Neural"`).
+    pub value: &'static str,
+    /// Display name (e.g. `"Joanna"`).
+    pub name: &'static str,
+    /// Provider (`AmazonPolly` or `Google`).
+    pub provider: CallVoiceProvider,
+    /// `<Say language="...">` value (e.g. `"en-US"`, `"de-DE"`, `"cmn-CN"`).
+    pub language: &'static str,
+    /// OneUptime reader language code (`"en"`, `"de"`, `"zh-CN"`, etc.).
+    pub reader_language: &'static str,
+    /// Voice gender.
+    pub gender: CallVoiceGender,
+    /// Whether this voice interprets SSML `<say-as interpret-as="characters">` and `<break>`.
+    pub reads_ssml: bool,
+}
+
+/// Admin-selectable English Neural voices (`CALL_VOICES` in `CallVoice.ts`).
+pub const CALL_VOICES: &[CatalogCallVoice] = &[
+    CatalogCallVoice {
+        value: "Polly.Joanna-Neural",
+        name: "Joanna",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "en-US",
+        reader_language: "en",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Matthew-Neural",
+        name: "Matthew",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "en-US",
+        reader_language: "en",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Amy-Neural",
+        name: "Amy",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "en-GB",
+        reader_language: "en",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Brian-Neural",
+        name: "Brian",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "en-GB",
+        reader_language: "en",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.en-US-Neural2-F",
+        name: "Neural2-F",
+        provider: CallVoiceProvider::Google,
+        language: "en-US",
+        reader_language: "en",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.en-US-Neural2-J",
+        name: "Neural2-J",
+        provider: CallVoiceProvider::Google,
+        language: "en-US",
+        reader_language: "en",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+];
+
+/// Non-English Neural voices mapped by reader language (`CALL_LANGUAGE_VOICES` in `CallVoice.ts`).
+pub const CALL_LANGUAGE_VOICES: &[CatalogCallVoice] = &[
+    CatalogCallVoice {
+        value: "Polly.Vicki-Neural",
+        name: "Vicki",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "de-DE",
+        reader_language: "de",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Daniel-Neural",
+        name: "Daniel",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "de-DE",
+        reader_language: "de",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Lea-Neural",
+        name: "Léa",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "fr-FR",
+        reader_language: "fr",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Remi-Neural",
+        name: "Rémi",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "fr-FR",
+        reader_language: "fr",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Lucia-Neural",
+        name: "Lucia",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "es-ES",
+        reader_language: "es",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Sergio-Neural",
+        name: "Sergio",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "es-ES",
+        reader_language: "es",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Bianca-Neural",
+        name: "Bianca",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "it-IT",
+        reader_language: "it",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Adriano-Neural",
+        name: "Adriano",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "it-IT",
+        reader_language: "it",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Camila-Neural",
+        name: "Camila",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "pt-BR",
+        reader_language: "pt",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Thiago-Neural",
+        name: "Thiago",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "pt-BR",
+        reader_language: "pt",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Laura-Neural",
+        name: "Laura",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "nl-NL",
+        reader_language: "nl",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.nl-NL-Wavenet-G",
+        name: "Wavenet-G",
+        provider: CallVoiceProvider::Google,
+        language: "nl-NL",
+        reader_language: "nl",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Sofie-Neural",
+        name: "Sofie",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "da-DK",
+        reader_language: "da",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.da-DK-Wavenet-G",
+        name: "Wavenet-G",
+        provider: CallVoiceProvider::Google,
+        language: "da-DK",
+        reader_language: "da",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Ida-Neural",
+        name: "Ida",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "nb-NO",
+        reader_language: "no",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.nb-NO-Wavenet-G",
+        name: "Wavenet-G",
+        provider: CallVoiceProvider::Google,
+        language: "nb-NO",
+        reader_language: "no",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Elin-Neural",
+        name: "Elin",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "sv-SE",
+        reader_language: "sv",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.sv-SE-Wavenet-G",
+        name: "Wavenet-G",
+        provider: CallVoiceProvider::Google,
+        language: "sv-SE",
+        reader_language: "sv",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.ru-RU-Wavenet-A",
+        name: "Wavenet-A",
+        provider: CallVoiceProvider::Google,
+        language: "ru-RU",
+        reader_language: "ru",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.ru-RU-Wavenet-B",
+        name: "Wavenet-B",
+        provider: CallVoiceProvider::Google,
+        language: "ru-RU",
+        reader_language: "ru",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Kazuha-Neural",
+        name: "Kazuha",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "ja-JP",
+        reader_language: "ja",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Takumi-Neural",
+        name: "Takumi",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "ja-JP",
+        reader_language: "ja",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Seoyeon-Neural",
+        name: "Seoyeon",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "ko-KR",
+        reader_language: "ko",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.ko-KR-Neural2-C",
+        name: "Neural2-C",
+        provider: CallVoiceProvider::Google,
+        language: "ko-KR",
+        reader_language: "ko",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Zhiyu-Neural",
+        name: "Zhiyu",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "cmn-CN",
+        reader_language: "zh-CN",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.cmn-CN-Wavenet-B",
+        name: "Wavenet-B",
+        provider: CallVoiceProvider::Google,
+        language: "cmn-CN",
+        reader_language: "zh-CN",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.cmn-TW-Wavenet-A",
+        name: "Wavenet-A",
+        provider: CallVoiceProvider::Google,
+        language: "cmn-TW",
+        reader_language: "zh-TW",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.cmn-TW-Wavenet-B",
+        name: "Wavenet-B",
+        provider: CallVoiceProvider::Google,
+        language: "cmn-TW",
+        reader_language: "zh-TW",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Polly.Kajal-Neural",
+        name: "Kajal",
+        provider: CallVoiceProvider::AmazonPolly,
+        language: "hi-IN",
+        reader_language: "hi",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.hi-IN-Neural2-B",
+        name: "Neural2-B",
+        provider: CallVoiceProvider::Google,
+        language: "hi-IN",
+        reader_language: "hi",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.ar-XA-Wavenet-A",
+        name: "Wavenet-A",
+        provider: CallVoiceProvider::Google,
+        language: "ar-XA",
+        reader_language: "ar",
+        gender: CallVoiceGender::Female,
+        reads_ssml: true,
+    },
+    CatalogCallVoice {
+        value: "Google.ar-XA-Wavenet-B",
+        name: "Wavenet-B",
+        provider: CallVoiceProvider::Google,
+        language: "ar-XA",
+        reader_language: "ar",
+        gender: CallVoiceGender::Male,
+        reads_ssml: true,
+    },
+];
+
+/// Looks up an admin-selectable English voice (`CALL_VOICES`).
+pub fn get_call_voice(value: Option<&str>) -> Option<&'static CatalogCallVoice> {
+    let name = value?.trim();
+    CALL_VOICES.iter().find(|v| v.value == name)
+}
+
+/// Looks up any voice a call may speak with across `CALL_VOICES` and `CALL_LANGUAGE_VOICES`
+/// (`CallVoice.getSpokenCallVoice`).
+pub fn get_spoken_call_voice(value: Option<&str>) -> Option<&'static CatalogCallVoice> {
+    let name = value?.trim();
+    CALL_VOICES
+        .iter()
+        .chain(CALL_LANGUAGE_VOICES.iter())
+        .find(|v| v.value == name)
+}
+
+/// Whether `voice` is an SSML-capable voice from OneUptime's catalog (`CallSpeech.isSsmlVoice`).
+/// Returns `false` for `None` (account default voice) and unlisted voices.
+pub fn is_ssml_voice(voice: Option<&str>) -> bool {
+    get_spoken_call_voice(voice).is_some_and(|v| v.reads_ssml)
+}
+
+fn normalize_reader_language(raw: Option<&str>) -> String {
+    let norm = raw
+        .unwrap_or("en")
+        .trim()
+        .to_ascii_lowercase()
+        .replace('_', "-");
+    if norm.is_empty() || norm == "en" || norm.starts_with("en-") {
+        return "en".to_owned();
+    }
+    if norm == "zh-cn" || norm == "zh-hans" || norm == "zh" {
+        return "zh-CN".to_owned();
+    }
+    if norm == "zh-tw" || norm == "zh-hant" || norm == "zh-hk" {
+        return "zh-TW".to_owned();
+    }
+    if norm == "nb" || norm == "nb-no" || norm == "nn" || norm == "no-no" {
+        return "no".to_owned();
+    }
+    norm.split('-').next().unwrap_or("en").to_owned()
+}
+
+/// Resolves the best neural voice for `reader_language` matching the gender & provider
+/// of `chosen` (`CallVoice.getCallVoiceForLanguage`), returning `None` when no voice
+/// was chosen or the language has no catalog voice (e.g. Persian `"fa"`).
+pub fn get_call_voice_for_language(
+    chosen: Option<&CatalogCallVoice>,
+    reader_language: Option<&str>,
+) -> Option<&'static CatalogCallVoice> {
+    let chosen = chosen?;
+    let lang = normalize_reader_language(reader_language);
+    if lang == "en" {
+        return get_spoken_call_voice(Some(chosen.value));
+    }
+    let score = |v: &CatalogCallVoice| -> u8 {
+        (if v.gender == chosen.gender { 2 } else { 0 })
+            + (if v.provider == chosen.provider { 1 } else { 0 })
+    };
+    CALL_LANGUAGE_VOICES
+        .iter()
+        .filter(|v| v.reader_language == lang)
+        .max_by_key(|v| score(v))
+}
+
+/// One piece of spoken call speech (`CallSpeech.SpeechPart`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechPart {
+    /// Text spoken as written.
+    Text(String),
+    /// Characters spelled one at a time; when `is_paced` is true, each character
+    /// is separated by `<break time="500ms"/>` in SSML or double spaces in text.
+    Characters { characters: String, is_paced: bool },
+}
+
+/// Options controlling how a call's TwiML speaks its words (`CallTwimlSpeech.CallSpeechOptions`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSpeechOptions {
+    /// Voice from OneUptime's catalog (`Polly.Joanna-Neural`, etc.); `None` or unlisted
+    /// emits bare `<Say>` (Twilio account default voice).
+    pub voice: Option<String>,
+    /// Project record number prefixes (e.g. `["INC-", "ALT-", "#"]`) spelled wherever found.
+    pub record_number_prefixes: Vec<String>,
+    /// Whether SSML tags may be emitted when `voice` supports SSML (default `true`).
+    pub is_ssml_allowed: bool,
+    /// Optional template for bare `#42` numbers (default `"number {{number}}"`).
+    pub say_number_template: Option<String>,
+}
+
+impl Default for CallSpeechOptions {
+    fn default() -> Self {
+        Self {
+            voice: None,
+            record_number_prefixes: Vec::new(),
+            is_ssml_allowed: true,
+            say_number_template: None,
+        }
+    }
+}
+
+/// Replaces standalone `"OneUptime"` with `"One Uptime"` inside TwiML-safe text
+/// (`CallSpeech.toSpokenText`).
+pub fn to_spoken_text(text: &str) -> String {
+    let safe = to_twiml_text(text);
+    const NEEDLE: &str = "OneUptime";
+    let mut out = String::with_capacity(safe.len() + 8);
+    let bytes = safe.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = safe[start..].find(NEEDLE) {
+        let idx = start + rel;
+        let end = idx + NEEDLE.len();
+        let before_word =
+            idx > 0 && (bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+        let after_word =
+            end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if !before_word && !after_word {
+            out.push_str(&safe[start..idx]);
+            out.push_str(ONEUPTIME_SPOKEN_NAME);
+        } else {
+            out.push_str(&safe[start..end]);
+        }
+        start = end;
+    }
+    out.push_str(&safe[start..]);
+    out
+}
+
+/// Formats a verification code with double spaces for non-SSML voices (`CallSpeech.writeCodeForCall`).
+pub fn write_code_for_call(code: &str) -> String {
+    code.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(CALL_CODE_CHARACTER_SEPARATOR)
+}
+
+/// Breaks a record number (`INC-42`, `#42`, `P1-42`) into speech parts (`CallSpeech.getRecordNumberSpeech`).
+pub fn get_record_number_speech(
+    record_number: &str,
+    say_number_template: Option<&str>,
+) -> Vec<SpeechPart> {
+    let value = record_number.trim();
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let digit_start = value
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_digit())
+        .last()
+        .map(|(i, _)| i);
+    let Some(digit_start) = digit_start else {
+        return vec![SpeechPart::Text(value.to_owned())];
+    };
+    let prefix = &value[..digit_start];
+    let digits = &value[digit_start..];
+    let mut runs: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in prefix.chars() {
+        if ch.is_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            runs.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        runs.push(current);
+    }
+    if runs.is_empty() {
+        let spoken = if prefix.contains('#') {
+            match say_number_template {
+                Some(tpl) => tpl.replace("{{number}}", digits),
+                None => format!("{CALL_SPEECH_NUMBER_WORD} {digits}"),
+            }
+        } else {
+            digits.to_owned()
+        };
+        return vec![SpeechPart::Text(spoken)];
+    }
+    let mut parts = Vec::new();
+    for (idx, run) in runs.iter().enumerate() {
+        if idx > 0 {
+            parts.push(SpeechPart::Text(" ".to_owned()));
+        }
+        parts.push(SpeechPart::Characters {
+            characters: run.to_uppercase(),
+            is_paced: false,
+        });
+    }
+    let ends_with_digit = runs
+        .last()
+        .and_then(|r| r.chars().last())
+        .is_some_and(|c| c.is_numeric());
+    parts.push(SpeechPart::Text(if ends_with_digit {
+        format!(", {digits}")
+    } else {
+        format!(" {digits}")
+    }));
+    parts
+}
+
+enum SentencePiece {
+    Text(String),
+    RecordNumber(String),
+    Code(String),
+}
+
+fn split_piece_on_literal(
+    pieces: Vec<SentencePiece>,
+    needle: &str,
+    make_match: impl Fn(&str) -> SentencePiece,
+) -> Vec<SentencePiece> {
+    if needle.is_empty() {
+        return pieces;
+    }
+    let mut out = Vec::new();
+    for piece in pieces {
+        match piece {
+            SentencePiece::Text(text) => {
+                for (idx, segment) in text.split(needle).enumerate() {
+                    if idx > 0 {
+                        out.push(make_match(needle));
+                    }
+                    out.push(SentencePiece::Text(segment.to_owned()));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn split_piece_on_prefixed_numbers(
+    pieces: Vec<SentencePiece>,
+    prefixes: &[String],
+) -> Vec<SentencePiece> {
+    let mut usable: Vec<&str> = prefixes
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    usable.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    usable.dedup();
+    if usable.is_empty() {
+        return pieces;
+    }
+
+    let mut out = Vec::new();
+    for piece in pieces {
+        let SentencePiece::Text(text) = piece else {
+            out.push(piece);
+            continue;
+        };
+        let mut cursor = 0usize;
+        let mut idx = 0usize;
+        while idx < text.len() {
+            let prev_is_alnum = text[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            let mut matched_len = None;
+            if !prev_is_alnum {
+                for prefix in &usable {
+                    if text[idx..].starts_with(prefix) {
+                        let after_prefix = idx + prefix.len();
+                        let digit_bytes: usize = text[after_prefix..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .map(char::len_utf8)
+                            .sum();
+                        if digit_bytes > 0 {
+                            let end = after_prefix + digit_bytes;
+                            let next_is_alnum = text[end..]
+                                .chars()
+                                .next()
+                                .is_some_and(char::is_alphanumeric);
+                            if !next_is_alnum {
+                                matched_len = Some(end - idx);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(len) = matched_len {
+                if idx > cursor {
+                    out.push(SentencePiece::Text(text[cursor..idx].to_owned()));
+                }
+                out.push(SentencePiece::RecordNumber(text[idx..idx + len].to_owned()));
+                idx += len;
+                cursor = idx;
+            } else if let Some(ch) = text[idx..].chars().next() {
+                idx += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if cursor < text.len() {
+            out.push(SentencePiece::Text(text[cursor..].to_owned()));
+        }
+    }
+    out
+}
+
+/// Splits a spoken sentence into plain-text and spelled-character parts (`CallSpeech.getSpeechParts`).
+pub fn get_speech_parts(
+    text: &str,
+    record_number: Option<&str>,
+    code: Option<&str>,
+    record_number_prefixes: &[String],
+    say_number_template: Option<&str>,
+) -> Vec<SpeechPart> {
+    let mut pieces = vec![SentencePiece::Text(text.to_owned())];
+    if let Some(c) = code.map(str::trim).filter(|c| !c.is_empty()) {
+        pieces = split_piece_on_literal(pieces, c, |s| SentencePiece::Code(s.to_owned()));
+    }
+    if let Some(rn) = record_number.map(str::trim).filter(|r| !r.is_empty()) {
+        pieces = split_piece_on_literal(pieces, rn, |s| SentencePiece::RecordNumber(s.to_owned()));
+    }
+    if !record_number_prefixes.is_empty() {
+        pieces = split_piece_on_prefixed_numbers(pieces, record_number_prefixes);
+    }
+    let mut parts = Vec::new();
+    for piece in pieces {
+        match piece {
+            SentencePiece::Text(t) if !t.is_empty() => parts.push(SpeechPart::Text(t)),
+            SentencePiece::Code(c) => {
+                let compact: String = c.chars().filter(|ch| !ch.is_whitespace()).collect();
+                if !compact.is_empty() {
+                    parts.push(SpeechPart::Characters {
+                        characters: compact,
+                        is_paced: true,
+                    });
+                }
+            }
+            SentencePiece::RecordNumber(rn) => {
+                parts.extend(get_record_number_speech(&rn, say_number_template));
+            }
+            _ => {}
+        }
+    }
+    parts
+}
+
+/// Renders [`SpeechPart`]s as plain text for voices that do not support SSML
+/// (`CallSpeech.renderSpeechAsText`): record prefixes become `"I N C 42"` and paced
+/// verification codes become `"4  8  2  9  1  3"`.
+pub fn render_speech_as_text(parts: &[SpeechPart]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            SpeechPart::Text(t) => out.push_str(t),
+            SpeechPart::Characters {
+                characters,
+                is_paced: true,
+            } => out.push_str(&write_code_for_call(characters)),
+            SpeechPart::Characters {
+                characters,
+                is_paced: false,
+            } => {
+                let spaced: String = characters
+                    .chars()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.push_str(&spaced);
+            }
+        }
+    }
+    out
+}
+
+/// Renders [`SpeechPart`]s as XML-escaped TwiML inner markup using SSML
+/// `<say-as interpret-as="characters">` and `<break time="500ms"/>` (`CallTwimlSpeech.ts`).
+pub fn render_speech_as_twiml_ssml(parts: &[SpeechPart]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        match part {
+            SpeechPart::Text(t) => out.push_str(&escape_twiml_text(t)),
+            SpeechPart::Characters {
+                characters,
+                is_paced: true,
+            } => {
+                for (idx, ch) in characters.chars().enumerate() {
+                    if idx > 0 {
+                        out.push_str(&format!(r#"<break time="{CALL_CODE_PAUSE}"/>"#));
+                    }
+                    out.push_str(r#"<say-as interpret-as="characters">"#);
+                    let mut buf = [0u8; 4];
+                    out.push_str(&escape_twiml_text(ch.encode_utf8(&mut buf)));
+                    out.push_str("</say-as>");
+                }
+            }
+            SpeechPart::Characters {
+                characters,
+                is_paced: false,
+            } => {
+                out.push_str(r#"<say-as interpret-as="characters">"#);
+                out.push_str(&escape_twiml_text(characters));
+                out.push_str("</say-as>");
+            }
+        }
+    }
+    out
 }
 
 /// Resolves a reader language + optional preferred voice with automatic English fallback.
@@ -329,19 +1149,41 @@ fn render_twiml(
         escape_twiml_attribute(&voice.voice),
         escape_twiml_attribute(&voice.language)
     );
-    let mut say_into = |out: &mut String, text: &str| {
-        let text = to_twiml_text(text);
-        if !text.trim().is_empty() {
-            out.push_str(&say_open);
-            out.push_str(&escape_twiml_text(&say(text)));
-            out.push_str("</Say>");
-        }
-    };
+    let ssml_capable = is_ssml_voice(Some(&voice.voice));
+    let mut say_into =
+        |out: &mut String, text: &str, record_number: Option<&str>, code: Option<&str>| {
+            let text = to_twiml_text(text);
+            if !text.trim().is_empty() {
+                let spoken = say(text);
+                out.push_str(&say_open);
+                if record_number.is_some() || code.is_some() {
+                    let parts = get_speech_parts(&spoken, record_number, code, &[], None);
+                    if ssml_capable {
+                        out.push_str(&render_speech_as_twiml_ssml(&parts));
+                    } else {
+                        out.push_str(&escape_twiml_text(&render_speech_as_text(&parts)));
+                    }
+                } else {
+                    out.push_str(&escape_twiml_text(&spoken));
+                }
+                out.push_str("</Say>");
+            }
+        };
     let mut out = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#);
 
     for step in steps {
         match step {
-            TwimlStep::Say { message } => say_into(&mut out, message),
+            TwimlStep::Say { message } => say_into(&mut out, message, None, None),
+            TwimlStep::SaySpoken {
+                message,
+                record_number,
+                code,
+            } => say_into(
+                &mut out,
+                &to_spoken_text(message),
+                record_number.as_deref(),
+                code.as_deref(),
+            ),
             TwimlStep::Pause { seconds } => {
                 let secs = (*seconds).clamp(1, 60);
                 out.push_str(&format!(r#"<Pause length="{secs}"/>"#));
@@ -359,9 +1201,14 @@ fn render_twiml(
                     prompt_timeout_seconds(*timeout_seconds),
                     escape_twiml_attribute(action_url)
                 ));
-                say_into(&mut out, intro_message);
+                say_into(&mut out, intro_message, None, None);
                 out.push_str("</Gather>");
-                say_into(&mut out, no_input_message.as_deref().unwrap_or_default());
+                say_into(
+                    &mut out,
+                    no_input_message.as_deref().unwrap_or_default(),
+                    None,
+                    None,
+                );
             }
             TwimlStep::Dial {
                 phone_number,
@@ -382,6 +1229,143 @@ fn render_twiml(
 
     out.push_str("</Response>");
     out
+}
+
+fn render_twiml_with_speech(
+    steps: &[TwimlStep],
+    speech: &CallSpeechOptions,
+    say: &mut dyn FnMut(String) -> String,
+) -> String {
+    let catalog_voice = get_spoken_call_voice(speech.voice.as_deref());
+    let say_open = match catalog_voice {
+        Some(v) => format!(
+            r#"<Say voice="{}" language="{}">"#,
+            escape_twiml_attribute(v.value),
+            escape_twiml_attribute(v.language)
+        ),
+        None => "<Say>".to_owned(),
+    };
+    let use_ssml = speech.is_ssml_allowed && is_ssml_voice(speech.voice.as_deref());
+    let mut say_into =
+        |out: &mut String, text: &str, record_number: Option<&str>, code: Option<&str>| {
+            let safe = to_spoken_text(text);
+            if !safe.trim().is_empty() {
+                let spoken = say(safe);
+                let parts = get_speech_parts(
+                    &spoken,
+                    record_number,
+                    code,
+                    &speech.record_number_prefixes,
+                    speech.say_number_template.as_deref(),
+                );
+                out.push_str(&say_open);
+                if use_ssml {
+                    out.push_str(&render_speech_as_twiml_ssml(&parts));
+                } else {
+                    out.push_str(&escape_twiml_text(&render_speech_as_text(&parts)));
+                }
+                out.push_str("</Say>");
+            }
+        };
+
+    let mut out = String::from(r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#);
+    for step in steps {
+        match step {
+            TwimlStep::Say { message } => say_into(&mut out, message, None, None),
+            TwimlStep::SaySpoken {
+                message,
+                record_number,
+                code,
+            } => say_into(&mut out, message, record_number.as_deref(), code.as_deref()),
+            TwimlStep::Pause { seconds } => {
+                let secs = (*seconds).clamp(1, 60);
+                out.push_str(&format!(r#"<Pause length="{secs}"/>"#));
+            }
+            TwimlStep::Gather {
+                action_url,
+                num_digits,
+                timeout_seconds,
+                intro_message,
+                no_input_message,
+            } => {
+                out.push_str(&format!(
+                    r#"<Gather input="dtmf" numDigits="{}" timeout="{}" action="{}" method="POST" finishOnKey="{CALL_KEYPAD_FINISH_ON_KEY}">"#,
+                    (*num_digits).max(1),
+                    prompt_timeout_seconds(*timeout_seconds),
+                    escape_twiml_attribute(action_url)
+                ));
+                say_into(&mut out, intro_message, None, None);
+                out.push_str("</Gather>");
+                say_into(
+                    &mut out,
+                    no_input_message.as_deref().unwrap_or_default(),
+                    None,
+                    None,
+                );
+            }
+            TwimlStep::Dial {
+                phone_number,
+                caller_id,
+            } => {
+                out.push_str("<Dial");
+                if let Some(cid) = caller_id.as_deref().filter(|s| !s.is_empty()) {
+                    out.push_str(&format!(r#" callerId="{}""#, escape_twiml_attribute(cid)));
+                }
+                out.push_str(&format!(
+                    "><Number>{}</Number></Dial>",
+                    escape_twiml_text(phone_number)
+                ));
+            }
+            TwimlStep::Hangup => out.push_str("<Hangup/>"),
+        }
+    }
+    out.push_str("</Response>");
+    out
+}
+
+/// Builds TwiML using Node's `CallTwimlSpeech` rules:
+/// - `<Say voice="..." language="...">` only when `speech.voice` is in OneUptime's
+///   `CALL_VOICES`/`CALL_LANGUAGE_VOICES` catalog, else bare `<Say>` (account default);
+/// - SSML `<say-as interpret-as="characters">` + `<break time="500ms"/>` for record
+///   numbers and verification codes when `speech.is_ssml_allowed && is_ssml_voice`,
+///   falling back to spaced letters otherwise;
+/// - `"OneUptime"` spoken as `"One Uptime"`, fitted strictly within 4,000 UTF-16 chars.
+pub fn build_twiml_for_call_with_speech(steps: &[TwimlStep], speech: &CallSpeechOptions) -> String {
+    let mut spoken: Vec<String> = Vec::new();
+    let twiml = render_twiml_with_speech(steps, speech, &mut |text| {
+        spoken.push(text.clone());
+        text
+    });
+    if utf16_len(&twiml) <= MAX_CALL_TWIML_LENGTH {
+        return twiml;
+    }
+    let overhead = utf16_len(&render_twiml_with_speech(steps, speech, &mut |_| {
+        "x".to_owned()
+    }))
+    .saturating_sub(spoken.len());
+    let mut budget = MAX_CALL_TWIML_LENGTH.checked_sub(overhead);
+    let mut fitted_twiml = twiml;
+
+    for _ in 0..MAX_TWIML_FIT_ATTEMPTS {
+        let Some(text_budget) = budget.filter(|b| *b > 0) else {
+            break;
+        };
+        let mut fitted = fit_texts_to_budget(
+            &spoken,
+            text_budget,
+            |text, _| twiml_text_length(text),
+            |_| TRUNCATED_TEXT_NOTE_PLAIN,
+        )
+        .into_iter();
+        fitted_twiml =
+            render_twiml_with_speech(steps, speech, &mut |_| fitted.next().unwrap_or_default());
+        let length = utf16_len(&fitted_twiml);
+        if length <= MAX_CALL_TWIML_LENGTH {
+            return fitted_twiml;
+        }
+        budget = text_budget.checked_sub(length - MAX_CALL_TWIML_LENGTH);
+    }
+    fitted_twiml
 }
 
 /// Builds a complete TwiML XML document fitted within `MAX_CALL_TWIML_LENGTH`
@@ -1054,6 +2038,37 @@ impl TwilioClient {
         })
     }
 
+    /// Lists phone numbers already owned in the Twilio account (`IncomingPhoneNumbers.json`).
+    pub async fn list_owned_numbers(&self) -> Result<Vec<OwnedPhoneNumber>, TelephonyError> {
+        let url = self.account_url("IncomingPhoneNumbers.json");
+        let body = twilio_json(self.send(&|client| client.get(&url)).await?).await?;
+        let nums = body
+            .get("incoming_phone_numbers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        Some(OwnedPhoneNumber {
+                            sid: item.get("sid")?.as_str()?.to_owned(),
+                            phone_number: item.get("phone_number")?.as_str()?.to_owned(),
+                            friendly_name: item
+                                .get("friendly_name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            voice_url: item
+                                .get("voice_url")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(nums)
+    }
+
     /// Idempotently releases a purchased phone number (HTTP `404` counts as already released).
     pub async fn release_number(&self, incoming_number_sid: &str) -> Result<bool, TelephonyError> {
         let url = self.account_url(&format!(
@@ -1078,6 +2093,19 @@ pub struct AvailablePhoneNumber {
     pub friendly_name: String,
     /// ISO-3166 alpha-2 country code.
     pub iso_country: String,
+}
+
+/// Phone number already owned in the provider account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnedPhoneNumber {
+    /// Provider phone number resource SID.
+    pub sid: String,
+    /// E.164 phone number.
+    pub phone_number: String,
+    /// Human-readable display number.
+    pub friendly_name: String,
+    /// Configured incoming voice webhook URL, if any.
+    pub voice_url: Option<String>,
 }
 
 /// Purchased phone number handle.
@@ -1405,18 +2433,22 @@ pub enum TelephonyProviderKind {
     AwsEndUserMessaging,
     /// Amazon SNS SMS (`sns`).
     AmazonSns,
-    /// Telnyx Messaging / Call Control v2.
+    /// Telnyx Messaging / TeXML Call Control v2.
     Telnyx,
-    /// Vonage SMS / Voice API.
+    /// Vonage SMS / Voice API (RS256 Application JWT for Voice).
     Vonage,
     /// Plivo SMS / Voice API.
     Plivo,
     /// Azure Communication Services (ACS).
     AzureAcs,
-    /// Sinch SMS / Voice API.
+    /// Sinch SMS / Voice API (Application HMAC-SHA256 for Voice).
     Sinch,
-    /// SIP Voice Gateway HTTP bridge.
+    /// SIP Voice Gateway HTTP bridge (`X-OneUptime-Signature: sha256=...`).
     SipVoiceGateway,
+    /// Direct SMPP v3.4 SMSC transport over TCP/TLS.
+    Smpp,
+    /// Direct RFC 1861 SNPP paging transport over TCP/TLS.
+    Snpp,
 }
 
 /// Configuration for dispatching through any alternative telephony provider.
@@ -1424,18 +2456,47 @@ pub enum TelephonyProviderKind {
 pub struct AlternativeProviderConfig {
     /// Selected provider kind.
     pub kind: TelephonyProviderKind,
-    /// Provider API base URL (e.g. `https://api.telnyx.com` or local mock URL).
+    /// Provider API base URL (e.g. `https://api.telnyx.com`, `smpp://host:2775`, `snpp://host:444`).
     pub base_url: String,
-    /// Primary credential (API key / Account ID / Access Key ID / Gateway secret).
+    /// Primary credential (API key / Account ID / Application ID / Access Key ID / System ID / Gateway secret).
     pub api_key: String,
-    /// Optional secondary credential (Auth token / Secret Access Key / API Secret).
+    /// Optional secondary credential (Auth token / RSA Private Key PEM / Secret Access Key / API Secret / Application Secret).
     pub api_secret: Option<String>,
     /// Sender number or identifier (`from`).
     pub from: String,
-    /// Optional region (AWS providers) or service plan ID (Sinch).
+    /// Optional region (AWS), service plan ID (Sinch SMS), or TeXML Application ID (Telnyx Voice).
     pub region_or_plan: Option<String>,
     /// Optional custom JSON body template for `HttpTemplate` (`{{to}}`, `{{message}}`, `{{from}}`).
     pub body_template: Option<String>,
+    /// Optional public status callback URL (for delivery/hangup/event callbacks).
+    pub status_callback_url: Option<String>,
+    /// Optional answer XML URL (Plivo outbound calls).
+    pub answer_url: Option<String>,
+    /// Optional voice identifier override (e.g. Polly VoiceId / Telnyx voice / Vonage style).
+    pub voice: Option<String>,
+    /// Optional speech locale (e.g. `"en-US"`, `"de-DE"`).
+    pub locale: Option<String>,
+    /// Whether binary/text TCP transports (SMPP / SNPP) use TLS.
+    pub use_tls: bool,
+}
+
+impl Default for AlternativeProviderConfig {
+    fn default() -> Self {
+        Self {
+            kind: TelephonyProviderKind::Twilio,
+            base_url: String::new(),
+            api_key: String::new(),
+            api_secret: None,
+            from: String::new(),
+            region_or_plan: None,
+            body_template: None,
+            status_callback_url: None,
+            answer_url: None,
+            voice: None,
+            locale: None,
+            use_tls: false,
+        }
+    }
 }
 
 impl std::fmt::Debug for AlternativeProviderConfig {
@@ -1451,8 +2512,238 @@ impl std::fmt::Debug for AlternativeProviderConfig {
             .field("from", &self.from)
             .field("region_or_plan", &self.region_or_plan)
             .field("body_template", &self.body_template)
+            .field("status_callback_url", &self.status_callback_url)
+            .field("answer_url", &self.answer_url)
+            .field("voice", &self.voice)
+            .field("locale", &self.locale)
+            .field("use_tls", &self.use_tls)
             .finish()
     }
+}
+
+/// Strips a leading `+` from an E.164 phone number (`VonageAuth.stripLeadingPlus`).
+pub fn strip_leading_plus(phone: &str) -> String {
+    let trimmed = phone.trim();
+    trimmed.strip_prefix('+').unwrap_or(trimmed).to_owned()
+}
+
+fn decode_rsa_private_key_pem(pem_raw: &str) -> Result<RsaKeyPair, TelephonyError> {
+    let normalized = if pem_raw.contains("\\n") {
+        pem_raw.replace("\\n", "\n")
+    } else {
+        pem_raw.to_owned()
+    };
+    let trimmed = normalized.trim();
+    let (label, is_pkcs1) = if trimmed.contains("BEGIN RSA PRIVATE KEY") {
+        ("RSA PRIVATE KEY", true)
+    } else if trimmed.contains("BEGIN PRIVATE KEY") {
+        ("PRIVATE KEY", false)
+    } else {
+        return Err(TelephonyError::Validation(
+            "Vonage: Private Key must be a PKCS#1 or PKCS#8 RSA PEM block.".to_owned(),
+        ));
+    };
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let start_idx = trimmed
+        .find(&begin)
+        .ok_or_else(|| TelephonyError::Validation("Vonage: missing PEM header.".to_owned()))?
+        + begin.len();
+    let end_idx = trimmed[start_idx..]
+        .find(&end)
+        .ok_or_else(|| TelephonyError::Validation("Vonage: missing PEM footer.".to_owned()))?
+        + start_idx;
+    let b64: String = trimmed[start_idx..end_idx]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let der = STANDARD
+        .decode(&b64)
+        .map_err(|e| TelephonyError::Validation(format!("Vonage: invalid PEM base64: {e}")))?;
+    if is_pkcs1 {
+        RsaKeyPair::from_der(&der)
+    } else {
+        RsaKeyPair::from_pkcs8(&der)
+    }
+    .map_err(|e| TelephonyError::Validation(format!("Vonage: invalid RSA private key: {e}")))
+}
+
+/// Signs a Vonage Voice API v1 RS256 Application JWT (`VonageAuth.signVonageJwt`).
+pub fn sign_vonage_jwt(
+    application_id: &str,
+    private_key_pem: &str,
+    now_epoch_secs: i64,
+    ttl_secs: i64,
+) -> Result<String, TelephonyError> {
+    let app_id = application_id.trim();
+    if app_id.is_empty() || private_key_pem.trim().is_empty() {
+        return Err(TelephonyError::Validation(
+            "Vonage: Application ID and Private Key are required to sign JWT.".to_owned(),
+        ));
+    }
+    let key_pair = decode_rsa_private_key_pem(private_key_pem)?;
+    let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
+    let claims = json!({
+        "application_id": app_id,
+        "iat": now_epoch_secs,
+        "exp": now_epoch_secs + ttl_secs,
+        "jti": Uuid::new_v4().to_string(),
+    });
+    let payload = URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
+    let signing_input = format!("{header}.{payload}");
+    let rng = SystemRandom::new();
+    let mut sig = vec![0u8; key_pair.public_modulus_len()];
+    key_pair
+        .sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig)
+        .map_err(|e| TelephonyError::Validation(format!("Vonage: failed to sign JWT: {e}")))?;
+    let sig_b64 = URL_SAFE_NO_PAD.encode(&sig);
+    Ok(format!("{signing_input}.{sig_b64}"))
+}
+
+/// Computes Sinch Voice Application HMAC-SHA256 authorization header & `x-timestamp`
+/// (`SinchAuth.signSinchVoiceRequest`).
+pub fn sign_sinch_voice_request(
+    method: &str,
+    path: &str,
+    body: &str,
+    content_type: &str,
+    application_key: &str,
+    application_secret: &str,
+    timestamp_iso: &str,
+) -> Result<(String, String), TelephonyError> {
+    let key = application_key.trim();
+    if key.is_empty() || application_secret.trim().is_empty() {
+        return Err(TelephonyError::Validation(
+            "Sinch Voice: Application Key and Base64 Application Secret are required.".to_owned(),
+        ));
+    }
+    let secret_bytes = STANDARD.decode(application_secret.trim()).map_err(|e| {
+        TelephonyError::Validation(format!(
+            "Sinch Voice: Application Secret must be valid base64: {e}"
+        ))
+    })?;
+    let content_md5 = if body.is_empty() {
+        String::new()
+    } else {
+        STANDARD.encode(Md5::digest(body.as_bytes()))
+    };
+    let canonical = format!(
+        "{}\n{}\n{}\nx-timestamp:{}\n{}",
+        method.to_ascii_uppercase(),
+        content_md5,
+        content_type,
+        timestamp_iso,
+        path
+    );
+    let sig = STANDARD.encode(hmac_sha256(&secret_bytes, canonical.as_bytes()));
+    Ok((format!("Application {key}:{sig}"), timestamp_iso.to_owned()))
+}
+
+/// Signs a SIP Voice Gateway JSON payload (`sha256=<hex>`, `SipVoiceGatewayCallProvider.ts`).
+pub fn sign_sip_voice_gateway_payload(raw_body: &str, secret: &str) -> String {
+    format!(
+        "sha256={}",
+        hex::encode(hmac_sha256(secret.as_bytes(), raw_body.as_bytes()))
+    )
+}
+
+/// Verifies a SIP Voice Gateway `X-OneUptime-Signature` header in constant time.
+pub fn verify_sip_voice_gateway_signature(
+    raw_body: &str,
+    signature_header: &str,
+    secret: &str,
+) -> bool {
+    let received = signature_header.trim();
+    if !received.starts_with("sha256=") || secret.is_empty() {
+        return false;
+    }
+    let expected = sign_sip_voice_gateway_payload(raw_body, secret);
+    bool::from(received.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+/// Builds Plivo Voice XML (`<Response><Speak ...>...</Speak><Hangup/></Response>`).
+pub fn build_plivo_voice_xml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
+    let mut speak_open = String::from("<Speak");
+    if let Some(v) = voice.map(str::trim).filter(|s| !s.is_empty()) {
+        speak_open.push_str(&format!(r#" voice="{}""#, escape_twiml_attribute(v)));
+    }
+    if let Some(l) = language.map(str::trim).filter(|s| !s.is_empty()) {
+        speak_open.push_str(&format!(r#" language="{}""#, escape_twiml_attribute(l)));
+    }
+    speak_open.push('>');
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Response>{speak_open}{}</Speak><Hangup/></Response>"#,
+        escape_twiml_text(&to_twiml_text(message))
+    )
+}
+
+/// Builds Telnyx TeXML (`<Response><Say ...>...</Say><Hangup/></Response>`).
+pub fn build_telnyx_texml(message: &str, voice: Option<&str>, language: Option<&str>) -> String {
+    let mut say_open = String::from("<Say");
+    if let Some(v) = voice.map(str::trim).filter(|s| !s.is_empty()) {
+        say_open.push_str(&format!(r#" voice="{}""#, escape_twiml_attribute(v)));
+    }
+    if let Some(l) = language.map(str::trim).filter(|s| !s.is_empty()) {
+        say_open.push_str(&format!(r#" language="{}""#, escape_twiml_attribute(l)));
+    }
+    say_open.push('>');
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Response>{say_open}{}</Say><Hangup/></Response>"#,
+        escape_twiml_text(&to_twiml_text(message))
+    )
+}
+
+/// Resolves an Amazon Polly `VoiceId` for AWS End User Messaging Voice
+/// (`AwsEndUserMessagingCallProvider.resolvePollyVoiceId`).
+pub fn resolve_polly_voice_id(explicit_voice: Option<&str>, language: Option<&str>) -> String {
+    if let Some(v) = explicit_voice.map(str::trim).filter(|s| !s.is_empty()) {
+        return v.to_ascii_uppercase();
+    }
+    let primary = language.unwrap_or("en").trim().to_ascii_lowercase();
+    let code = primary.split(['-', '_']).next().unwrap_or("en");
+    match code {
+        "de" => "VICKI",
+        "fr" => "LEA",
+        "es" => "LUCIA",
+        "pt" => "CAMILA",
+        "it" => "BIANCA",
+        "nl" => "LOTTE",
+        "ja" => "MIZUKI",
+        "zh" => "ZHIYU",
+        "ko" => "SEOYEON",
+        "hi" => "ADITI",
+        "pl" => "EWA",
+        "ru" => "TATYANA",
+        "sv" => "ASTRID",
+        "da" => "NAJA",
+        "nb" | "no" => "LIV",
+        "tr" => "FILIZ",
+        "ar" => "ZEINA",
+        _ => "MATTHEW",
+    }
+    .to_owned()
+}
+
+/// Builds Polly SSML `<speak>...</speak>` for AWS End User Messaging Voice
+/// (`AwsEndUserMessagingCallProvider.buildPollySsml`).
+pub fn build_polly_ssml(message: &str) -> String {
+    let lines: Vec<String> = message
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            escape_twiml_text(&to_twiml_text(l))
+                .replace('"', "&quot;")
+                .replace('\'', "&apos;")
+        })
+        .collect();
+    if lines.is_empty() {
+        return "<speak>OneUptime alert notification.</speak>".to_owned();
+    }
+    format!(
+        r#"<speak>{}</speak>"#,
+        lines.join(r#"<break time="400ms"/>"#)
+    )
 }
 
 /// Result of dispatching an SMS or Voice call via [`AlternativeTelephonyDispatcher`].
@@ -1471,10 +2762,14 @@ pub struct ProviderDispatchResult {
 /// `data.call_control_id`, Plivo `message_uuid[0]` and `request_uuid`, Vonage
 /// `message_uuid`, `messages[0].message-id` and `uuid`, AWS `MessageId`, Azure ACS
 /// `value[0].messageId` and `callConnectionId`, Sinch and SIP voice gateway `callId`.
-const PROVIDER_MESSAGE_ID_POINTERS: [&str; 13] = [
+const PROVIDER_MESSAGE_ID_POINTERS: [&str; 17] = [
     "/id",
     "/data/id",
+    "/data/call_sid",
+    "/data/sid",
     "/data/call_control_id",
+    "/call_sid",
+    "/sid",
     "/message_uuid",
     "/message_uuid/0",
     "/request_uuid",
@@ -1648,6 +2943,64 @@ impl AlternativeTelephonyDispatcher {
                     .dispatch_gateway(cfg, to, fitted, is_call, client)
                     .await;
             }
+            TelephonyProviderKind::Smpp => {
+                if is_call {
+                    return Err(TelephonyError::Validation(
+                        "SMPP supports SMS delivery only, not voice calls.".to_owned(),
+                    ));
+                }
+                let (host, port, scheme_tls) = parse_tcp_endpoint(&cfg.base_url, 2775, "SMPP")?;
+                let msg_id = send_smpp_sms(
+                    &self.ssrf_policy,
+                    &SmppSendRequest {
+                        host,
+                        port,
+                        use_tls: cfg.use_tls || scheme_tls,
+                        system_id: cfg.api_key.clone(),
+                        password: cfg.api_secret.clone().unwrap_or_default(),
+                        system_type: cfg.region_or_plan.clone().unwrap_or_default(),
+                        source_addr: cfg.from.clone(),
+                        dest_addr: to.to_owned(),
+                        message: fitted,
+                        timeout: Duration::from_secs(20),
+                    },
+                )
+                .await?;
+                return Ok(ProviderDispatchResult {
+                    provider: TelephonyProviderKind::Smpp,
+                    external_id: msg_id,
+                    status_code: 200,
+                });
+            }
+            TelephonyProviderKind::Snpp => {
+                if is_call {
+                    return Err(TelephonyError::Validation(
+                        "SNPP supports paging/SMS delivery only, not voice calls.".to_owned(),
+                    ));
+                }
+                let (host, port, scheme_tls) =
+                    parse_tcp_endpoint(&cfg.base_url, DEFAULT_SNPP_PORT, "SNPP")?;
+                let resp = send_snpp_page(
+                    &self.ssrf_policy,
+                    &SnppSendRequest {
+                        host,
+                        port,
+                        use_tls: cfg.use_tls || scheme_tls,
+                        login_id: (!cfg.api_key.trim().is_empty()).then(|| cfg.api_key.clone()),
+                        password: cfg.api_secret.clone(),
+                        pager_id: to.to_owned(),
+                        message: fitted,
+                        use_multi_line_data: false,
+                        timeout: Duration::from_secs(15),
+                    },
+                )
+                .await?;
+                return Ok(ProviderDispatchResult {
+                    provider: TelephonyProviderKind::Snpp,
+                    external_id: (!resp.text.is_empty()).then_some(resp.text),
+                    status_code: resp.code,
+                });
+            }
             _ => {}
         }
 
@@ -1671,7 +3024,10 @@ impl AlternativeTelephonyDispatcher {
         .await?;
 
         let request = match cfg.kind {
-            TelephonyProviderKind::Twilio | TelephonyProviderKind::Gateway => {
+            TelephonyProviderKind::Twilio
+            | TelephonyProviderKind::Gateway
+            | TelephonyProviderKind::Smpp
+            | TelephonyProviderKind::Snpp => {
                 return Err(TelephonyError::Validation(
                     "unexpected telephony provider dispatch branch".to_owned(),
                 ));
@@ -1697,18 +3053,31 @@ impl AlternativeTelephonyDispatcher {
             }
             TelephonyProviderKind::AwsEndUserMessaging => {
                 let region = cfg.region_or_plan.as_deref().unwrap_or("us-east-1");
-                let target = if is_call {
-                    "PinpointSMSVoiceV2.SendVoiceMessage"
+                let (target, payload) = if is_call {
+                    let voice_id =
+                        resolve_polly_voice_id(cfg.voice.as_deref(), cfg.locale.as_deref());
+                    (
+                        "PinpointSMSVoiceV2.SendVoiceMessage",
+                        json!({
+                            "DestinationPhoneNumber": to,
+                            "OriginationIdentity": cfg.from,
+                            "MessageBody": build_polly_ssml(&fitted),
+                            "MessageBodyTextType": "SSML",
+                            "VoiceId": voice_id,
+                        }),
+                    )
                 } else {
-                    "PinpointSMSVoiceV2.SendTextMessage"
+                    (
+                        "PinpointSMSVoiceV2.SendTextMessage",
+                        json!({
+                            "DestinationPhoneNumber": to,
+                            "OriginationIdentity": cfg.from,
+                            "MessageBody": fitted,
+                            "MessageType": "TRANSACTIONAL",
+                        }),
+                    )
                 };
-                let body = json!({
-                    "DestinationPhoneNumber": to,
-                    "OriginationIdentity": cfg.from,
-                    "MessageBody": fitted,
-                })
-                .to_string()
-                .into_bytes();
+                let body = payload.to_string().into_bytes();
                 let url = format!("{base}/");
                 let signed = sign_aws_sigv4(
                     "POST",
@@ -1760,50 +3129,174 @@ impl AlternativeTelephonyDispatcher {
                     .body(body)
             }
             TelephonyProviderKind::Telnyx => {
-                let path = if is_call { "/v2/calls" } else { "/v2/messages" };
-                let body = if is_call {
-                    json!({ "to": to, "from": cfg.from, "connection_id": cfg.region_or_plan.as_deref().unwrap_or("default"), "answering_machine_detection": "detect", "client_state": STANDARD.encode(fitted.as_bytes()) })
+                if is_call {
+                    let app_id = cfg
+                        .region_or_plan
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            TelephonyError::Validation(
+                                "Telnyx: TeXML Application ID (or Connection ID) is required for voice calls.".to_owned(),
+                            )
+                        })?;
+                    let texml =
+                        build_telnyx_texml(&fitted, cfg.voice.as_deref(), cfg.locale.as_deref());
+                    let mut body = Map::new();
+                    body.insert("To".to_owned(), json!(to));
+                    body.insert("From".to_owned(), json!(cfg.from));
+                    body.insert("Texml".to_owned(), json!(texml));
+                    if let Some(cb) = cfg
+                        .status_callback_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        body.insert("StatusCallback".to_owned(), json!(cb));
+                        body.insert(
+                            "StatusCallbackEvent".to_owned(),
+                            json!("initiated ringing answered completed"),
+                        );
+                        body.insert("StatusCallbackMethod".to_owned(), json!("POST"));
+                    }
+                    client
+                        .post(format!("{base}/v2/texml/calls/{}", path_segment(app_id)))
+                        .bearer_auth(&cfg.api_key)
+                        .json(&Value::Object(body))
                 } else {
-                    json!({ "to": to, "from": cfg.from, "text": fitted })
-                };
-                client
-                    .post(format!("{base}{path}"))
-                    .bearer_auth(&cfg.api_key)
-                    .json(&body)
+                    let mut body = Map::new();
+                    body.insert("to".to_owned(), json!(to));
+                    body.insert("from".to_owned(), json!(cfg.from));
+                    body.insert("text".to_owned(), json!(fitted));
+                    if let Some(cb) = cfg
+                        .status_callback_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        body.insert("webhook_url".to_owned(), json!(cb));
+                    }
+                    client
+                        .post(format!("{base}/v2/messages"))
+                        .bearer_auth(&cfg.api_key)
+                        .json(&Value::Object(body))
+                }
             }
             TelephonyProviderKind::Vonage => {
                 if is_call {
-                    let body = json!({
-                        "to": [{ "type": "phone", "number": to }],
-                        "from": { "type": "phone", "number": cfg.from },
-                        "ncco": [{ "action": "talk", "text": fitted }]
-                    });
+                    let private_key_pem = cfg.api_secret.as_deref().unwrap_or("");
+                    let jwt = sign_vonage_jwt(
+                        &cfg.api_key,
+                        private_key_pem,
+                        Utc::now().timestamp(),
+                        900,
+                    )?;
+                    let mut talk = Map::new();
+                    talk.insert("action".to_owned(), json!("talk"));
+                    talk.insert("text".to_owned(), json!(fitted));
+                    talk.insert("bargeIn".to_owned(), json!(false));
+                    if let Some(lang) = cfg
+                        .locale
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        talk.insert("language".to_owned(), json!(lang));
+                    }
+                    let mut body = Map::new();
+                    body.insert(
+                        "to".to_owned(),
+                        json!([{ "type": "phone", "number": strip_leading_plus(to) }]),
+                    );
+                    body.insert(
+                        "from".to_owned(),
+                        json!({ "type": "phone", "number": strip_leading_plus(&cfg.from) }),
+                    );
+                    body.insert("ncco".to_owned(), Value::Array(vec![Value::Object(talk)]));
+                    if let Some(cb) = cfg
+                        .status_callback_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        body.insert("event_url".to_owned(), json!([cb]));
+                        body.insert("event_method".to_owned(), json!("POST"));
+                    }
                     client
                         .post(format!("{base}/v1/calls"))
-                        .bearer_auth(&cfg.api_key)
-                        .json(&body)
+                        .bearer_auth(&jwt)
+                        .json(&Value::Object(body))
                 } else {
-                    let body = json!({
-                        "api_key": cfg.api_key,
-                        "api_secret": cfg.api_secret.as_deref().unwrap_or(""),
-                        "to": to,
-                        "from": cfg.from,
-                        "text": fitted
-                    });
-                    client.post(format!("{base}/sms/json")).json(&body)
+                    let mut body = Map::new();
+                    body.insert("api_key".to_owned(), json!(cfg.api_key));
+                    body.insert(
+                        "api_secret".to_owned(),
+                        json!(cfg.api_secret.as_deref().unwrap_or("")),
+                    );
+                    body.insert("to".to_owned(), json!(strip_leading_plus(to)));
+                    body.insert("from".to_owned(), json!(strip_leading_plus(&cfg.from)));
+                    body.insert("text".to_owned(), json!(fitted));
+                    if let Some(cb) = cfg
+                        .status_callback_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        body.insert("callback".to_owned(), json!(cb));
+                    }
+                    client
+                        .post(format!("{base}/sms/json"))
+                        .json(&Value::Object(body))
                 }
             }
             TelephonyProviderKind::Plivo => {
                 let account = path_segment(&cfg.api_key);
                 let (path, body) = if is_call {
+                    let answer_url = cfg
+                        .answer_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            TelephonyError::Validation(
+                                "Plivo: answer_url is required to serve Plivo answer XML for outbound calls.".to_owned(),
+                            )
+                        })?;
+                    let mut payload = Map::new();
+                    payload.insert("from".to_owned(), json!(cfg.from));
+                    payload.insert("to".to_owned(), json!(to));
+                    payload.insert("answer_url".to_owned(), json!(answer_url));
+                    payload.insert("answer_method".to_owned(), json!("POST"));
+                    if let Some(cb) = cfg
+                        .status_callback_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        payload.insert("hangup_url".to_owned(), json!(cb));
+                        payload.insert("hangup_method".to_owned(), json!("POST"));
+                    }
                     (
                         format!("/v1/Account/{account}/Call/"),
-                        json!({ "to": to, "from": cfg.from, "answer_url": format!("{base}/answer"), "text": fitted }),
+                        Value::Object(payload),
                     )
                 } else {
+                    let mut payload = Map::new();
+                    payload.insert("src".to_owned(), json!(cfg.from));
+                    payload.insert("dst".to_owned(), json!(to));
+                    payload.insert("text".to_owned(), json!(fitted));
+                    if let Some(cb) = cfg
+                        .status_callback_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        payload.insert("url".to_owned(), json!(cb));
+                        payload.insert("method".to_owned(), json!("POST"));
+                    }
                     (
                         format!("/v1/Account/{account}/Message/"),
-                        json!({ "dst": to, "src": cfg.from, "text": fitted }),
+                        Value::Object(payload),
                     )
                 };
                 client
@@ -1812,15 +3305,44 @@ impl AlternativeTelephonyDispatcher {
                     .json(&body)
             }
             TelephonyProviderKind::AzureAcs => {
-                let path = if is_call {
-                    "/calling/callConnections?api-version=2024-04-15"
+                let (path, body) = if is_call {
+                    let callback_uri = cfg
+                        .status_callback_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            TelephonyError::Validation(
+                                "Azure Communication Services: status_callback_url (callbackUri) is required for Call Automation outbound calls.".to_owned(),
+                            )
+                        })?;
+                    (
+                        "/calling/callConnections?api-version=2024-04-15",
+                        json!({
+                            "targets": [{
+                                "kind": "phoneNumber",
+                                "phoneNumber": { "value": to }
+                            }],
+                            "sourceCallerIdNumber": { "value": cfg.from },
+                            "callbackUri": callback_uri
+                        }),
+                    )
                 } else {
-                    "/sms?api-version=2021-03-07"
-                };
-                let body = if is_call {
-                    json!({ "targets": [{ "phoneNumber": { "value": to } }], "sourceCallerIdNumber": { "value": cfg.from }, "message": fitted })
-                } else {
-                    json!({ "from": cfg.from, "smsRecipients": [{ "to": to }], "message": fitted })
+                    (
+                        "/sms?api-version=2021-03-07",
+                        json!({
+                            "from": cfg.from,
+                            "smsRecipients": [{
+                                "to": to,
+                                "repeatabilityRequestId": Uuid::new_v4().to_string(),
+                                "repeatabilityFirstSent": Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string(),
+                            }],
+                            "message": fitted,
+                            "smsSendOptions": {
+                                "enableDeliveryReport": true
+                            }
+                        }),
+                    )
                 };
                 Self::azure_acs_request(
                     &client,
@@ -1830,29 +3352,98 @@ impl AlternativeTelephonyDispatcher {
                 )?
             }
             TelephonyProviderKind::Sinch => {
-                let plan = path_segment(cfg.region_or_plan.as_deref().unwrap_or("plan"));
-                let (path, body) = if is_call {
-                    (
-                        "/calling/v1/callouts".to_owned(),
-                        json!({ "method": "ttsCallout", "ttsCallout": { "cli": cfg.from, "destination": { "type": "number", "endpoint": to }, "text": fitted } }),
-                    )
+                if is_call {
+                    let path = "/calling/v1/callouts";
+                    let locale = cfg.locale.as_deref().unwrap_or("en-US");
+                    let body_json = json!({
+                        "method": "ttsCallout",
+                        "ttsCallout": {
+                            "cli": cfg.from,
+                            "destination": { "type": "number", "endpoint": to },
+                            "locale": locale,
+                            "text": fitted,
+                            "enableAce": false,
+                            "enableDice": true,
+                            "enablePie": false
+                        }
+                    });
+                    let body_str = body_json.to_string();
+                    let content_type = "application/json; charset=UTF-8";
+                    let ts = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+                    let (auth_header, x_timestamp) = sign_sinch_voice_request(
+                        "POST",
+                        path,
+                        &body_str,
+                        content_type,
+                        &cfg.api_key,
+                        cfg.api_secret.as_deref().unwrap_or(""),
+                        &ts,
+                    )?;
+                    client
+                        .post(format!("{base}{path}"))
+                        .header(http::header::AUTHORIZATION, auth_header)
+                        .header(HeaderName::from_static("x-timestamp"), x_timestamp)
+                        .header(http::header::CONTENT_TYPE, content_type)
+                        .body(body_str)
                 } else {
-                    (
-                        format!("/xms/v1/{plan}/batches"),
-                        json!({ "from": cfg.from, "to": [to], "body": fitted }),
-                    )
-                };
-                client
-                    .post(format!("{base}{path}"))
-                    .bearer_auth(&cfg.api_key)
-                    .json(&body)
+                    let plan = path_segment(cfg.region_or_plan.as_deref().unwrap_or("plan"));
+                    let mut payload = Map::new();
+                    payload.insert("from".to_owned(), json!(cfg.from));
+                    payload.insert("to".to_owned(), json!([to]));
+                    payload.insert("body".to_owned(), json!(fitted));
+                    if let Some(cb) = cfg
+                        .status_callback_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        payload.insert("delivery_report".to_owned(), json!("summary"));
+                        payload.insert("callback_url".to_owned(), json!(cb));
+                    }
+                    client
+                        .post(format!("{base}/xms/v1/{plan}/batches"))
+                        .bearer_auth(&cfg.api_key)
+                        .json(&Value::Object(payload))
+                }
             }
             TelephonyProviderKind::SipVoiceGateway => {
-                let body = json!({ "to": to, "from": cfg.from, "text": fitted, "mode": if is_call { "call" } else { "sms" } });
-                client
+                let call_id = Uuid::new_v4().to_string();
+                let mut payload = Map::new();
+                payload.insert("callId".to_owned(), json!(call_id));
+                payload.insert("to".to_owned(), json!(to));
+                if !cfg.from.trim().is_empty() {
+                    payload.insert("from".to_owned(), json!(cfg.from));
+                }
+                payload.insert("message".to_owned(), json!(fitted));
+                if let Some(lang) = cfg
+                    .locale
+                    .as_deref()
+                    .or(cfg.voice.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    payload.insert("language".to_owned(), json!(lang));
+                }
+                if let Some(cb) = cfg
+                    .status_callback_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    payload.insert("statusCallbackUrl".to_owned(), json!(cb));
+                }
+                let raw_body = Value::Object(payload).to_string();
+                let mut req = client
                     .post(format!("{base}/v1/calls"))
-                    .bearer_auth(&cfg.api_key)
-                    .json(&body)
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(raw_body.clone());
+                if !cfg.api_key.is_empty() {
+                    let sig = sign_sip_voice_gateway_payload(&raw_body, &cfg.api_key);
+                    req = req
+                        .bearer_auth(&cfg.api_key)
+                        .header(HeaderName::from_static("x-oneuptime-signature"), sig);
+                }
+                req
             }
         };
 
@@ -1998,6 +3589,36 @@ impl AlternativeTelephonyDispatcher {
             }),
         }
     }
+}
+
+fn parse_tcp_endpoint(
+    raw: &str,
+    default_port: u16,
+    label: &str,
+) -> Result<(String, u16, bool), TelephonyError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(TelephonyError::Validation(format!(
+            "{label}: host/endpoint URL is required."
+        )));
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("tcp://{trimmed}")
+    };
+    let parsed = Url::parse(&with_scheme)
+        .map_err(|e| TelephonyError::Validation(format!("{label}: invalid endpoint URL: {e}")))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| TelephonyError::Validation(format!("{label}: endpoint missing host.")))?
+        .to_owned();
+    let port = parsed.port().unwrap_or(default_port);
+    let scheme_tls = matches!(
+        parsed.scheme().to_ascii_lowercase().as_str(),
+        "smpps" | "snpps" | "tls" | "https"
+    );
+    Ok((host, port, scheme_tls))
 }
 
 fn json_escape_inner(s: &str) -> String {
@@ -2425,6 +4046,7 @@ mod tests {
             from: "+15550000000".into(),
             region_or_plan: None,
             body_template: None,
+            ..AlternativeProviderConfig::default()
         };
         let alt_dbg = format!("{alt:?}");
         assert!(alt_dbg.contains("[REDACTED]"));

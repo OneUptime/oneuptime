@@ -1,3 +1,5 @@
+use aws_lc_rs::encoding::AsDer as _;
+use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{any, delete, get, post};
@@ -473,23 +475,38 @@ async fn call_and_sms_gateway_retries_signing_and_all_ten_alternative_providers(
             true,
         ),
     ];
+    let vonage_rsa = PrivateDecryptingKey::generate(KeySize::Rsa2048)?;
+    let vonage_pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
+        STANDARD.encode(vonage_rsa.as_der()?.as_ref())
+    );
+    let b64_secret = STANDARD.encode("azure-secret-bytes-32bytes-padded");
     for (kind, url, is_call) in providers {
         let cfg = AlternativeProviderConfig {
             kind,
             base_url: url,
             api_key: if kind == TelephonyProviderKind::AzureAcs {
-                STANDARD.encode("azure-secret-bytes-32bytes-padded")
+                b64_secret.clone()
             } else if kind == TelephonyProviderKind::Gateway {
                 secret.to_owned()
             } else {
                 "api-key-123".to_owned()
             },
-            api_secret: Some("api-secret-456".to_owned()),
+            api_secret: Some(if kind == TelephonyProviderKind::Vonage && is_call {
+                vonage_pem.clone()
+            } else if kind == TelephonyProviderKind::Sinch && is_call {
+                b64_secret.clone()
+            } else {
+                "api-secret-456".to_owned()
+            }),
             from: "+15550001111".to_owned(),
             region_or_plan: Some("us-east-1".to_owned()),
             body_template: Some(
                 r#"{"recipient":"{{to}}","text":"{{message}}","sender":"{{from}}"}"#.to_owned(),
             ),
+            status_callback_url: Some("https://oneuptime.example/cb".to_owned()),
+            answer_url: Some("https://oneuptime.example/answer".to_owned()),
+            ..AlternativeProviderConfig::default()
         };
         let res = dispatcher
             .dispatch(&cfg, "+15552223333", "Incident triggered", is_call)
@@ -508,8 +525,7 @@ async fn call_and_sms_gateway_retries_signing_and_all_ten_alternative_providers(
                     api_key: "AC123".to_owned(),
                     api_secret: Some("tok".to_owned()),
                     from: "+15550001111".to_owned(),
-                    region_or_plan: None,
-                    body_template: None,
+                    ..AlternativeProviderConfig::default()
                 },
                 "+15552223333",
                 "hi",
@@ -529,8 +545,7 @@ async fn call_and_sms_gateway_retries_signing_and_all_ten_alternative_providers(
                 api_key: "AC123".to_owned(),
                 api_secret: Some("tok".to_owned()),
                 from: "+15550001111".to_owned(),
-                region_or_plan: None,
-                body_template: None,
+                ..AlternativeProviderConfig::default()
             },
             "+15552223333",
             "hi",
