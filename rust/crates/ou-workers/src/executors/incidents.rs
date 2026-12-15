@@ -218,7 +218,7 @@ async fn delete_resolved_incidents(
                  AND st."isResolvedState" = TRUE
                  AND p."incidentRetentionInDays" IS NOT NULL
                  AND p."incidentRetentionInDays" > 0
-                 AND i."updatedAt" < $1 - make_interval(days => p."incidentRetentionInDays")
+                 AND i."updatedAt" < $1 - make_interval(days => p."incidentRetentionInDays"::int)
                  AND (
                      COALESCE(p."keepIncidentsWithCompletedPostmortem", FALSE) = FALSE
                      OR i."postmortemPostedAt" IS NULL
@@ -259,7 +259,7 @@ async fn delete_resolved_alerts(
                  AND st."isResolvedState" = TRUE
                  AND p."alertRetentionInDays" IS NOT NULL
                  AND p."alertRetentionInDays" > 0
-                 AND a."updatedAt" < $1 - make_interval(days => p."alertRetentionInDays")
+                 AND a."updatedAt" < $1 - make_interval(days => p."alertRetentionInDays"::int)
                ORDER BY a."_id" ASC
                LIMIT $2
            )"#,
@@ -571,7 +571,7 @@ async fn resolve_inactive_alert_episodes(
                  AND rule."inactivityTimeoutMinutes" IS NOT NULL
                  AND rule."inactivityTimeoutMinutes" > 0
                  AND COALESCE(ep."lastAlertAddedAt", ep."createdAt")
-                     + make_interval(mins => rule."inactivityTimeoutMinutes") <= $1
+                     + make_interval(mins => rule."inactivityTimeoutMinutes"::int) <= $1
                  AND ($2::uuid IS NULL OR ep."_id" > $2)
                ORDER BY ep."_id" ASC
                LIMIT $3"#,
@@ -987,7 +987,7 @@ async fn resolve_inactive_incident_episodes(
                  AND rule."inactivityTimeoutMinutes" IS NOT NULL
                  AND rule."inactivityTimeoutMinutes" > 0
                  AND COALESCE(ep."lastIncidentAddedAt", ep."createdAt")
-                     + make_interval(mins => rule."inactivityTimeoutMinutes") <= $1
+                     + make_interval(mins => rule."inactivityTimeoutMinutes"::int) <= $1
                  AND ($2::uuid IS NULL OR ep."_id" > $2)
                ORDER BY ep."_id" ASC
                LIMIT $3"#,
@@ -1782,7 +1782,7 @@ async fn send_sla_note_reminders(
                  AND rule."internalNoteReminderIntervalInMinutes" IS NOT NULL
                  AND rule."internalNoteReminderIntervalInMinutes" > 0
                  AND COALESCE(sla."lastInternalNoteReminderSentAt", sla."slaStartedAt", sla."createdAt")
-                     + make_interval(mins => rule."internalNoteReminderIntervalInMinutes") <= $1
+                     + make_interval(mins => rule."internalNoteReminderIntervalInMinutes"::int) <= $1
                  AND ($2::uuid IS NULL OR sla."_id" > $2)
                ORDER BY sla."_id" ASC
                LIMIT $3"#,
@@ -1901,7 +1901,7 @@ async fn send_sla_note_reminders(
                  AND rule."publicNoteReminderIntervalInMinutes" IS NOT NULL
                  AND rule."publicNoteReminderIntervalInMinutes" > 0
                  AND COALESCE(sla."lastPublicNoteReminderSentAt", sla."slaStartedAt", sla."createdAt")
-                     + make_interval(mins => rule."publicNoteReminderIntervalInMinutes") <= $1
+                     + make_interval(mins => rule."publicNoteReminderIntervalInMinutes"::int) <= $1
                  AND ($2::uuid IS NULL OR sla."_id" > $2)
                ORDER BY sla."_id" ASC
                LIMIT $3"#,

@@ -1100,7 +1100,7 @@ pub async fn run_external_address(
         return 0;
     }
 
-    let client = match reqwest::Client::builder()
+    let client = match ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .danger_accept_invalid_certs(true)
         .timeout(Duration::from_secs(10))
         .build()

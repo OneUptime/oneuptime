@@ -1335,7 +1335,7 @@ pub async fn evaluate_detection_rules(
            WHERE "deletedAt" IS NULL
              AND "isEnabled" = TRUE
              AND ("lastEvaluatedAt" IS NULL
-                  OR "lastEvaluatedAt" + make_interval(mins => GREATEST(COALESCE("evaluationIntervalInMinutes", 5), 1)) <= $1)
+                  OR "lastEvaluatedAt" + make_interval(mins => GREATEST(COALESCE("evaluationIntervalInMinutes", 5), 1)::int) <= $1)
            ORDER BY "_id" ASC
            LIMIT $2"#,
     )
@@ -1523,7 +1523,7 @@ pub async fn run_security_events_job(
                        WHERE "deletedAt" IS NULL
                          AND "isEnabled" = TRUE
                          AND ("lastPolledAt" IS NULL
-                              OR "lastPolledAt" + make_interval(mins => GREATEST(COALESCE("pollIntervalInMinutes", 5), 1)) <= $1)
+                              OR "lastPolledAt" + make_interval(mins => GREATEST(COALESCE("pollIntervalInMinutes", 5), 1)::int) <= $1)
                        ORDER BY "_id" ASC
                        LIMIT $2
                    )
@@ -1968,7 +1968,7 @@ pub async fn run_threat_intel_job(
                    WHERE "deletedAt" IS NULL
                      AND "isEnabled" = TRUE
                      AND ("lastPolledAt" IS NULL
-                          OR "lastPolledAt" + make_interval(mins => GREATEST(COALESCE("pollIntervalInMinutes", 60), 5)) <= $1)
+                          OR "lastPolledAt" + make_interval(mins => GREATEST(COALESCE("pollIntervalInMinutes", 60), 5)::int) <= $1)
                    ORDER BY "_id" ASC
                    LIMIT $2
                )"#,

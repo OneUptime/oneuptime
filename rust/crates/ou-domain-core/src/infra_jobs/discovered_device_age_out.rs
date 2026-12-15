@@ -83,8 +83,8 @@ WHERE {filters}
     FROM "NetworkEndpoint" e
     WHERE e."projectId" = p."_id"
       AND e."deletedAt" IS NULL
-      AND e."coarseLastSeenAt" < $1::timestamptz - make_interval(days => p."discoveredDeviceRetentionInDays")
-      AND e."lastSeenAt" < $1::timestamptz - make_interval(days => p."discoveredDeviceRetentionInDays")
+      AND e."coarseLastSeenAt" < $1::timestamptz - make_interval(days => p."discoveredDeviceRetentionInDays"::int)
+      AND e."lastSeenAt" < $1::timestamptz - make_interval(days => p."discoveredDeviceRetentionInDays"::int)
   )
 ORDER BY p."_id" ASC
 LIMIT {limit}"#,

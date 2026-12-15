@@ -130,6 +130,7 @@ services:
     build:
       context: .
       dockerfile: ./rust/Dockerfile.app
+      target: enterprise
 
   probe-1:
     extends:

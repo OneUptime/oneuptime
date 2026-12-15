@@ -1948,7 +1948,7 @@ pub async fn handle_github_webhook(
 #[derive(Clone)]
 pub struct LiveGitHubClient {
     config: GitHubAppConfig,
-    http: reqwest::Client,
+    http: Result<reqwest::Client, String>,
     api_base: String,
     oauth_base: String,
 }
@@ -1965,17 +1965,23 @@ impl std::fmt::Debug for LiveGitHubClient {
 impl LiveGitHubClient {
     /// Creates a `LiveGitHubClient` targeting `https://api.github.com` and `https://github.com`.
     pub fn new(config: GitHubAppConfig) -> Self {
-        let http = reqwest::Client::builder()
+        let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .timeout(Duration::from_secs(15))
             .user_agent("OneUptime-GitHub-App")
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .map_err(|e| format!("GitHub HTTP client initialization failed: {e}"));
         Self {
             config,
             http,
             api_base: "https://api.github.com".to_string(),
             oauth_base: "https://github.com".to_string(),
         }
+    }
+
+    fn http_client(&self) -> Result<&reqwest::Client, DomainError> {
+        self.http
+            .as_ref()
+            .map_err(|e| DomainError::Internal(e.clone()))
     }
 
     /// Parses PEM or base64-encoded PEM into DER bytes and builds an `RsaKeyPair`.
@@ -2053,7 +2059,7 @@ impl LiveGitHubClient {
             encode_uri_component(installation_id)
         );
         let resp = self
-            .http
+            .http_client()?
             .post(&url)
             .bearer_auth(&jwt)
             .header("Accept", "application/vnd.github+json")
@@ -2087,7 +2093,7 @@ impl LiveGitHubClient {
             .ok_or_else(|| DomainError::BadData("GITHUB_APP_CLIENT_SECRET is not set.".into()))?;
         let url = format!("{}/login/oauth/access_token", self.oauth_base);
         let resp = self
-            .http
+            .http_client()?
             .post(&url)
             .header("Accept", "application/json")
             .json(&json!({
@@ -2122,7 +2128,7 @@ impl GitHubClient for LiveGitHubClient {
         let access_token = self.exchange_oauth_code(oauth_code).await?;
         let url = format!("{}/user/installations?per_page=100", self.api_base);
         let resp = self
-            .http
+            .http_client()?
             .get(&url)
             .bearer_auth(&access_token)
             .header("Accept", "application/vnd.github+json")
@@ -2182,7 +2188,7 @@ impl GitHubClient for LiveGitHubClient {
         let token = self.mint_installation_token(installation_id).await?;
         let url = format!("{}/installation/repositories?per_page=100", self.api_base);
         let resp = self
-            .http
+            .http_client()?
             .get(&url)
             .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json")
@@ -2217,7 +2223,7 @@ impl GitHubClient for LiveGitHubClient {
             encode_uri_component(username)
         );
         let resp = self
-            .http
+            .http_client()?
             .get(&url)
             .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json")
@@ -2248,7 +2254,7 @@ impl GitHubClient for LiveGitHubClient {
             encode_uri_component(repo),
         );
         let _ = self
-            .http
+            .http_client()?
             .post(&url)
             .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json")
@@ -2274,7 +2280,7 @@ impl GitHubClient for LiveGitHubClient {
             encode_uri_component(repo),
         );
         let _ = self
-            .http
+            .http_client()?
             .post(&url)
             .bearer_auth(&token)
             .header("Accept", "application/vnd.github+json")

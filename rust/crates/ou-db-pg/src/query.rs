@@ -2409,7 +2409,7 @@ pub fn bind_column_value(
             })?;
             Ok(binder.push(SqlParam::I64(n)))
         }
-        "decimal" => {
+        "decimal" | "numeric" => {
             let n = match &val {
                 Value::Number(num) => num.as_f64(),
                 Value::String(s) => s.trim().parse::<f64>().ok(),
@@ -2419,7 +2419,13 @@ pub fn bind_column_value(
             .ok_or_else(|| {
                 DbError::BadData(format!("Invalid numeric value for column '{}'.", col.name))
             })?;
-            Ok(binder.push(SqlParam::F64(n)))
+            // Bind as text cast to `numeric` rather than `float8`, so Postgres preserves all
+            // significant digits of IEEE-754 f64 (matching Node's `pg` driver) instead of
+            // rounding to 15 digits during `float8 -> numeric` conversion.
+            Ok(format!(
+                "{}::numeric",
+                binder.push(SqlParam::Text(n.to_string()))
+            ))
         }
         "timestamptz" => {
             let s = val.as_str().ok_or_else(|| {
@@ -4134,18 +4140,26 @@ mod tests {
         let integer = column_of("integer").ok_or("integer")?;
         let jsonb = column_of("jsonb").ok_or("jsonb")?;
         let mut b = ParamBinder::new();
-        assert_eq!(bind_column_value(decimal, &json!(2.5), &mut b)?, "$1");
+        assert_eq!(
+            bind_column_value(decimal, &json!(2.5), &mut b)?,
+            "$1::numeric"
+        );
         assert_eq!(bind_column_value(jsonb, &json!({"a": [1]}), &mut b)?, "$2");
         assert_eq!(bind_column_value(integer, &json!(null), &mut b)?, "$3");
         let wrapped_null = json!({"_type": "PositiveNumber", "value": null});
         assert_eq!(bind_column_value(decimal, &wrapped_null, &mut b)?, "$4");
         assert_eq!(
+            bind_column_value(decimal, &json!(99.93055555555556), &mut b)?,
+            "$5::numeric"
+        );
+        assert_eq!(
             b.into_params(),
             vec![
-                SqlParam::F64(2.5),
+                SqlParam::Text("2.5".to_string()),
                 SqlParam::Json(json!({"a": [1]})),
                 SqlParam::Null,
-                SqlParam::Null
+                SqlParam::Null,
+                SqlParam::Text("99.93055555555556".to_string()),
             ]
         );
         let mut b = ParamBinder::new();

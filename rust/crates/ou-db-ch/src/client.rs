@@ -109,17 +109,61 @@ impl std::fmt::Debug for ClickHouseConfig {
 
 impl ClickHouseConfig {
     /// Creates a `ClickHouseConfig` with default `oneuptime` database and 58s timeout.
+    ///
+    /// If `url` embeds HTTP basic userinfo (`http://user:pass@host:8123`), extracts
+    /// `username` and `password` and strips userinfo from `url` so `reqwest` never
+    /// sends an `Authorization: Basic` header alongside `X-ClickHouse-User` /
+    /// `X-ClickHouse-Key` (which ClickHouse 26+ rejects with HTTP 403 code 516).
     pub fn new(url: impl Into<String>) -> Self {
+        let raw = url.into();
+        let mut clean_url = raw.trim().trim_end_matches('/').to_string();
+        let mut username = "default".to_string();
+        let mut password = String::new();
+        if let Ok(mut parsed) = reqwest::Url::parse(&clean_url) {
+            let has_user = !parsed.username().is_empty();
+            let has_pass = parsed.password().is_some();
+            if has_user || has_pass {
+                if has_user {
+                    username = percent_decode_userinfo(parsed.username());
+                }
+                if let Some(pass) = parsed.password() {
+                    password = percent_decode_userinfo(pass);
+                }
+                let _ = parsed.set_username("");
+                let _ = parsed.set_password(None);
+                clean_url = parsed.to_string().trim_end_matches('/').to_string();
+            }
+        }
         Self {
-            url: url.into().trim_end_matches('/').to_string(),
+            url: clean_url,
             database: "oneuptime".to_string(),
-            username: "default".to_string(),
-            password: String::new(),
+            username,
+            password,
             request_timeout: Duration::from_secs(58),
             tls_ca_pem: None,
             tls_client_pem: None,
         }
     }
+}
+
+fn percent_decode_userinfo(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(decoded) = u8::from_str_radix(hex_str, 16) {
+                    out.push(decoded);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
 }
 
 /// Result of verifying a ClickHouse table's columns against expected Schema-IR columns.
@@ -703,5 +747,18 @@ mod tests {
         ] {
             assert_eq!(clickhouse_error_code_and_type(body), node, "{body}");
         }
+    }
+
+    #[test]
+    fn config_strips_url_userinfo_into_username_and_password() {
+        let cfg = ClickHouseConfig::new("http://default:my%20pass@127.0.0.1:8123/");
+        assert_eq!(cfg.url, "http://127.0.0.1:8123");
+        assert_eq!(cfg.username, "default");
+        assert_eq!(cfg.password, "my pass");
+
+        let plain = ClickHouseConfig::new("http://127.0.0.1:8123/");
+        assert_eq!(plain.url, "http://127.0.0.1:8123");
+        assert_eq!(plain.username, "default");
+        assert_eq!(plain.password, "");
     }
 }
