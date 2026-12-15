@@ -7,6 +7,7 @@ use crate::governance::{
     GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
+use crate::variables::RunbookVariableRecord;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -923,6 +924,8 @@ pub struct RunbookExecutionEngine {
     linked_record_projects: RwLock<HashMap<Uuid, Uuid>>,
     /// Project-scoped secret variables (`(project_id, var_name) -> plaintext value`).
     project_secrets: RwLock<HashMap<(Uuid, String), String>>,
+    /// Stored `RunbookVariable` records (`variable_id -> record`) with scope & per-Runner ACLs.
+    runbook_variables: RwLock<HashMap<Uuid, RunbookVariableRecord>>,
     /// Audit log entries.
     audit_logs: RwLock<Vec<RunbookAuditEntry>>,
     /// Runner liveness tracking for `Runner:UpdateLiveStatus`.
@@ -948,8 +951,15 @@ impl std::fmt::Debug for RunbookExecutionEngine {
             .field("execution_count", &self.executions.read().len())
             .field("job_count", &self.jobs.read().len())
             .field("project_secret_count", &self.project_secrets.read().len())
+            .field(
+                "runbook_variable_count",
+                &self.runbook_variables.read().len(),
+            )
             .field("audit_log_count", &self.audit_logs.read().len())
-            .field("runner_heartbeat_count", &self.runner_heartbeats.read().len())
+            .field(
+                "runner_heartbeat_count",
+                &self.runner_heartbeats.read().len(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -966,6 +976,7 @@ impl RunbookExecutionEngine {
             jobs: RwLock::new(HashMap::new()),
             linked_record_projects: RwLock::new(HashMap::new()),
             project_secrets: RwLock::new(HashMap::new()),
+            runbook_variables: RwLock::new(HashMap::new()),
             audit_logs: RwLock::new(Vec::new()),
             runner_heartbeats: RwLock::new(HashMap::new()),
             job_claimers: RwLock::new(HashMap::new()),
@@ -1013,6 +1024,42 @@ impl RunbookExecutionEngine {
         self.project_secrets
             .write()
             .insert((project_id, name.into()), value.into());
+    }
+
+    /// Registers or updates a `RunbookVariable` record (global or runbook-scoped, plain or secret,
+    /// with per-Runner ACLs) in the in-memory store.
+    pub fn upsert_runbook_variable(&self, variable: RunbookVariableRecord) {
+        self.runbook_variables.write().insert(variable.id, variable);
+    }
+
+    /// Returns all `RunbookVariable` records belonging to `project_id`.
+    pub fn get_runbook_variables_for_project(
+        &self,
+        project_id: Uuid,
+    ) -> Vec<RunbookVariableRecord> {
+        self.runbook_variables
+            .read()
+            .values()
+            .filter(|v| v.project_id == project_id)
+            .cloned()
+            .collect()
+    }
+
+    /// Resolves the `runbook_id` of `execution_id` when it belongs to `project_id`.
+    pub fn get_execution_runbook_id(&self, execution_id: Uuid, project_id: Uuid) -> Option<Uuid> {
+        self.executions
+            .read()
+            .get(&execution_id)
+            .filter(|exec| exec.project_id == project_id)
+            .map(|exec| exec.runbook_id)
+    }
+
+    /// Replaces the ephemeral secret values recorded on an in-flight job for server-side
+    /// output double-redaction.
+    pub fn set_job_resolved_secrets(&self, job_id: Uuid, secret_values: Vec<String>) {
+        if let Some(job) = self.jobs.write().get_mut(&job_id) {
+            job.resolved_secret_values = secret_values;
+        }
     }
 
     /// Records a runner heartbeat timestamp for `Runner:UpdateLiveStatus`.

@@ -5,11 +5,13 @@
 use chrono::Utc;
 use ou_config::EnvSource;
 use ou_runbook::{
-    ClaimedRunnerJob, CodeFixBackendClient, ExternalMcpServerConfig, RegisteredKubernetesAiAgent,
-    RegisteredResourceAiAgent, RegisteredRunner, ResolvedJobSecrets, Runbook,
-    RunbookExecutionEngine, RunbookServerState, RunbookStepType, RunnerCapabilitySet, RunnerConfig,
-    RunnerConnectionStatus, RunnerIngestClient, RunnerJob, RunnerJobOrigin, RunnerJobStatus,
-    RunnerStepExecutor, SecretRedactor, TelemetryIngestKeyRecord,
+    ClaimedRunnerJob, CodeFixBackendClient, ExternalMcpServerConfig, PreparedJobVariables,
+    RegisteredKubernetesAiAgent, RegisteredResourceAiAgent, RegisteredRunner, ResolvedJobSecrets,
+    ResolvedRunbookVariable, Runbook, RunbookExecutionEngine, RunbookServerState, RunbookStepType,
+    RunbookVariableRecord, RunbookVariableReference, RunbookVariableResolution,
+    RunbookVariableScope, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
+    RunnerIngestClient, RunnerJob, RunnerJobOrigin, RunnerJobStatus, RunnerStepExecutor,
+    SecretRedactor, TelemetryIngestKeyRecord,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
@@ -190,10 +192,43 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         secret_values: vec![resolved_secret.clone()],
     };
 
+    let variable_secret = format!("var-secret-{}", Uuid::new_v4());
+    let variable_record = RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id,
+        runbook_id: Some(runbook_id),
+        name: "SSH_KEY".to_string(),
+        value: None,
+        secret_value: Some(variable_secret.clone()),
+        is_secret: true,
+        is_available_to_global_runners: false,
+        runner_ids: vec![runner_id],
+    };
+    let resolved_var = ResolvedRunbookVariable {
+        reference: RunbookVariableReference {
+            scope: RunbookVariableScope::Local,
+            name: "SSH_KEY".to_string(),
+        },
+        is_secret: true,
+        value: variable_secret.clone(),
+    };
+    let mut resolution = RunbookVariableResolution::default();
+    resolution
+        .variables
+        .insert(resolved_var.reference.key(), resolved_var.clone());
+    resolution.secret_values.push(variable_secret.clone());
+    let prepared = PreparedJobVariables::Ready {
+        script: format!("echo {variable_secret}"),
+        payload: json!({ "script": format!("echo {variable_secret}") }),
+        credential: Some(json!({ "privateKey": variable_secret })),
+        secret_values: vec![variable_secret.clone()],
+    };
+
     let (engine, _queue) = RunbookExecutionEngine::in_memory();
     let engine = Arc::new(engine);
     engine.upsert_runbook(runbook.clone());
     engine.set_project_secret(project_id, "DB_PASSWORD", project_secret.clone());
+    engine.upsert_runbook_variable(variable_record.clone());
     engine.upsert_job(runner_job.clone(), Some(runner_id));
 
     let server_state = RunbookServerState::new(Arc::clone(&engine));
@@ -212,10 +247,15 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         webhook_secret.as_str(),
         resolved_secret.as_str(),
         project_secret.as_str(),
+        variable_secret.as_str(),
     ];
 
     let outputs = [
-        ("RegisteredRunner", format!("{runner:?}"), format!("{runner:#?}")),
+        (
+            "RegisteredRunner",
+            format!("{runner:?}"),
+            format!("{runner:#?}"),
+        ),
         (
             "RegisteredKubernetesAiAgent",
             format!("{k8s_agent:?}"),
@@ -257,6 +297,26 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
             format!("{server_state:?}"),
             format!("{server_state:#?}"),
         ),
+        (
+            "RunbookVariableRecord",
+            format!("{variable_record:?}"),
+            format!("{variable_record:#?}"),
+        ),
+        (
+            "ResolvedRunbookVariable",
+            format!("{resolved_var:?}"),
+            format!("{resolved_var:#?}"),
+        ),
+        (
+            "RunbookVariableResolution",
+            format!("{resolution:?}"),
+            format!("{resolution:#?}"),
+        ),
+        (
+            "PreparedJobVariables",
+            format!("{prepared:?}"),
+            format!("{prepared:#?}"),
+        ),
     ];
 
     for (label, compact, pretty) in &outputs {
@@ -273,13 +333,23 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
     }
 
     // Identifying metadata and presence/count flags stay visible for diagnostics.
-    assert!(outputs[0].1.contains(&runner_id.to_string()) && outputs[0].1.contains("key_set: true"));
+    assert!(
+        outputs[0].1.contains(&runner_id.to_string()) && outputs[0].1.contains("key_set: true")
+    );
     assert!(outputs[1].1.contains("prod-us-east") && outputs[1].1.contains("key_set: true"));
     assert!(outputs[2].1.contains("docker-01") && outputs[2].1.contains("key_set: true"));
     assert!(outputs[3].1.contains("Authorization") && outputs[3].1.contains("header_count: 1"));
-    assert!(outputs[4].1.contains(&project_id.to_string()) && outputs[4].1.contains("key_set: true"));
-    assert!(outputs[5].1.contains("Restart API") && outputs[5].1.contains("webhook_secret_key_set: true"));
-    assert!(outputs[6].1.contains(&job_id.to_string()) && outputs[6].1.contains("resolved_secret_count: 1"));
+    assert!(
+        outputs[4].1.contains(&project_id.to_string()) && outputs[4].1.contains("key_set: true")
+    );
+    assert!(
+        outputs[5].1.contains("Restart API")
+            && outputs[5].1.contains("webhook_secret_key_set: true")
+    );
+    assert!(
+        outputs[6].1.contains(&job_id.to_string())
+            && outputs[6].1.contains("resolved_secret_count: 1")
+    );
     assert!(outputs[7].1.contains("secret_count: 1"));
     assert!(outputs[8].1.contains("project_secret_count: 1"));
     Ok(())

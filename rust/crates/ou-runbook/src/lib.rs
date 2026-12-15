@@ -19,6 +19,7 @@ pub mod runner_runtime;
 pub mod server_api;
 pub mod ssh_step;
 mod step_dirs;
+pub mod variables;
 pub mod worker_executor;
 
 pub use code_agent::{
@@ -88,5 +89,19 @@ pub use ssh_step::{
     host_key_mismatch_message, host_key_type_mismatch_message, read_pinned_ssh_host_keys,
     ssh_host_key_algorithms, ssh_host_key_fingerprint, unchecked_host_key_note, SshFailure,
     SshHostKey, SshRun, SshSignIn, SshTransport, SystemSshTransport,
+};
+pub use variables::{
+    describe_runbook_variable_problems, find_runbook_variable_references,
+    find_runbook_variable_references_in, get_pinned_ssh_host_keys, get_runbook_job_secret_fields,
+    get_runbook_job_variable_references, get_runbook_job_variable_texts, get_ssh_host_key_problem,
+    is_ssh_private_key, is_valid_runbook_variable_name, job_uses_runbook_variables,
+    parse_single_runbook_variable_reference, prepare_job_variables,
+    read_runbook_variable_reference, replace_runbook_variable_references,
+    resolve_runbook_variables, PreparedJobVariables, ResolvedRunbookVariable,
+    RunbookVariableAccess, RunbookVariableProblem, RunbookVariableProblemReason,
+    RunbookVariableRecord, RunbookVariableReference, RunbookVariableResolution,
+    RunbookVariableScope, KUBECONFIG_CREDENTIAL_TYPE, LEGACY_RUNBOOK_SECRET_PREFIX,
+    REMOVED_CREDENTIAL_COMMAND_REFUSAL, REMOVED_CREDENTIAL_STEP_REFUSAL,
+    RUNBOOK_VARIABLE_NAME_MAX_LENGTH, SSH_CREDENTIAL_TYPE,
 };
 pub use worker_executor::{RunbookJobExecutor, DEFAULT_RUNBOOK_JOB_TIMEOUT_MS};
