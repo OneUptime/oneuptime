@@ -410,7 +410,10 @@ pub fn normalize_metric_token_counts(usage: &LLMUsage) -> (u64, u64, u64, u64) {
 /// Normalizes a metric's model label matching `AIService.recordGenAiMetrics`
 /// (trimmed, `"unknown"` when empty, truncated to 64 chars).
 pub fn normalize_metric_model(model: Option<&str>) -> String {
-    let trimmed = model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or("unknown");
+    let trimmed = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("unknown");
     if trimmed.chars().count() > MAX_GEN_AI_METRIC_MODEL_LENGTH {
         trimmed
             .chars()
@@ -550,7 +553,9 @@ impl LlmCallTelemetry {
         if let Some(usage) = input.usage {
             attrs.insert(
                 "gen_ai.usage.input_tokens".to_string(),
-                TelemetryAttributeValue::Int(i64::try_from(usage.prompt_tokens).unwrap_or(i64::MAX)),
+                TelemetryAttributeValue::Int(
+                    i64::try_from(usage.prompt_tokens).unwrap_or(i64::MAX),
+                ),
             );
             attrs.insert(
                 "gen_ai.usage.output_tokens".to_string(),
@@ -571,9 +576,7 @@ impl LlmCallTelemetry {
             if let Some(cache_creation) = usage.cache_creation_tokens.filter(|&n| n > 0) {
                 attrs.insert(
                     "gen_ai.usage.cache_creation.input_tokens".to_string(),
-                    TelemetryAttributeValue::Int(
-                        i64::try_from(cache_creation).unwrap_or(i64::MAX),
-                    ),
+                    TelemetryAttributeValue::Int(i64::try_from(cache_creation).unwrap_or(i64::MAX)),
                 );
             }
         }
@@ -697,12 +700,7 @@ impl LlmCallTelemetry {
     /// Serializes `messages` to JSON bounded to `max_json_length` UTF-16 code units
     /// (`LLMCallTelemetry.toBoundedMessagesJson`).
     pub fn to_bounded_messages_json(messages: &[GenAiMessage], max_json_length: usize) -> String {
-        to_bounded_json(
-            messages,
-            max_json_length,
-            message_text_length,
-            cut_message,
-        )
+        to_bounded_json(messages, max_json_length, message_text_length, cut_message)
     }
 
     /// Serializes `parts` to JSON bounded to `max_json_length` UTF-16 code units
@@ -805,7 +803,10 @@ pub fn cut_text(text: &str, max_length: usize) -> String {
         byte_end = idx + ch.len_utf8();
     }
     let omitted = total_units.saturating_sub(kept_units);
-    format!("{}… [{omitted} more characters not recorded]", &text[..byte_end])
+    format!(
+        "{}… [{omitted} more characters not recorded]",
+        &text[..byte_end]
+    )
 }
 
 fn tool_call_arguments_json(part: &GenAiToolCallPart) -> String {
@@ -824,7 +825,12 @@ fn part_text_length(part: &GenAiPart) -> usize {
 }
 
 fn message_text_length(message: &GenAiMessage) -> usize {
-    message.parts.iter().map(part_text_length).max().unwrap_or(0)
+    message
+        .parts
+        .iter()
+        .map(part_text_length)
+        .max()
+        .unwrap_or(0)
 }
 
 fn cut_part(part: &GenAiPart, max_text_length: usize) -> GenAiPart {
@@ -833,13 +839,11 @@ fn cut_part(part: &GenAiPart, max_text_length: usize) -> GenAiPart {
             kind: p.kind.clone(),
             content: cut_text(&p.content, max_text_length),
         }),
-        GenAiPart::ToolCallResponse(p) => {
-            GenAiPart::ToolCallResponse(GenAiToolCallResponsePart {
-                kind: p.kind.clone(),
-                id: p.id.clone(),
-                response: cut_text(&p.response, max_text_length),
-            })
-        }
+        GenAiPart::ToolCallResponse(p) => GenAiPart::ToolCallResponse(GenAiToolCallResponsePart {
+            kind: p.kind.clone(),
+            id: p.id.clone(),
+            response: cut_text(&p.response, max_text_length),
+        }),
         GenAiPart::ToolCall(p) => {
             let args_json = tool_call_arguments_json(p);
             let arguments = if utf16_len(&args_json) <= max_text_length {

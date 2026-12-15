@@ -64,7 +64,14 @@ fn content_recording_switch_and_cut_text_match_node() {
     ] {
         assert!(LlmCallTelemetry::is_content_recording_on(Some(on)), "{on}");
     }
-    for off in [None, Some(""), Some("false"), Some("0"), Some("NO_CONTENT"), Some("typo")] {
+    for off in [
+        None,
+        Some(""),
+        Some("false"),
+        Some("0"),
+        Some("NO_CONTENT"),
+        Some("typo"),
+    ] {
         assert!(!LlmCallTelemetry::is_content_recording_on(off), "{off:?}");
     }
 
@@ -246,7 +253,10 @@ fn request_response_failure_attributes_and_bounded_json_match_node() -> TestResu
         other => return Err(format!("expected output.messages, got {other:?}").into()),
     };
     assert_eq!(out_json[0]["finish_reason"], "tool_call");
-    assert_eq!(out_json[0]["parts"][0]["content"], "Payments DB refused connections.");
+    assert_eq!(
+        out_json[0]["parts"][0]["content"],
+        "Payments DB refused connections."
+    );
 
     // Failure attributes: HTTP status code vs error class names
     assert_eq!(
@@ -382,7 +392,11 @@ async fn ai_service_emits_gen_ai_spans_and_metrics_for_all_four_outcomes() -> Te
         hint: None,
     }));
     let run_id = Uuid::new_v4();
-    let mut err_req = AiLogRequest::new(PROJECT, "Incident Postmortem", vec![LLMMessage::user("secret")]);
+    let mut err_req = AiLogRequest::new(
+        PROJECT,
+        "Incident Postmortem",
+        vec![LLMMessage::user("secret")],
+    );
     err_req.ai_run_id = Some(run_id);
     err_req.record_content_in_telemetry = Some(false);
     assert!(service.execute_with_logging(err_req).await.is_err());

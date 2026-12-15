@@ -149,7 +149,10 @@ fn an_llm_error_becomes_the_api_error_node_throws() {
             provider: Some("OpenAI".to_string()),
             max_bytes: 10,
         },
-        LlmError::Transport("OpenAI API request failed: the LLM provider closed the connection before responding.".into()),
+        LlmError::Transport(
+            "OpenAI API request failed: the LLM provider closed the connection before responding."
+                .into(),
+        ),
     ] {
         let message = error.to_string();
         assert_eq!(mapped(error), (ExceptionCode::ServerException, message));

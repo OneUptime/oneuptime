@@ -78,10 +78,7 @@ fn answer_too_large_matches_node_response_too_large_wording() {
 #[test]
 fn egress_refusal_matches_node_address_free_wording() {
     assert_eq!(
-        format_egress_refusal(
-            LlmType::OpenAI,
-            &SsrfError::InvalidUrl("bad".to_string())
-        ),
+        format_egress_refusal(LlmType::OpenAI, &SsrfError::InvalidUrl("bad".to_string())),
         "OpenAI API request failed: the LLM provider base URL is not a valid http or https URL."
     );
     assert_eq!(
@@ -150,7 +147,10 @@ fn transport_failure_matches_node_describe_transport_failure() {
         "the LLM provider closed the connection before responding"
     );
     assert_eq!(
-        describe_transport_failure("failed to lookup address information: Name or service not known", None),
+        describe_transport_failure(
+            "failed to lookup address information: Name or service not known",
+            None
+        ),
         "the LLM provider's host name could not be resolved"
     );
     assert_eq!(
@@ -178,7 +178,8 @@ fn context_window_overflow_matches_node_ollama_and_openai_compatible_guidance() 
     let prompt_too_long = br#"{"error":"the prompt is longer than the context length currently available to the model"}"#;
 
     // 1. Ollama without num_ctx
-    let msg = describe_context_window_overflow(LlmType::Ollama, &conversation, None, ollama_no_user);
+    let msg =
+        describe_context_window_overflow(LlmType::Ollama, &conversation, None, ollama_no_user);
     assert_eq!(
         msg.as_deref(),
         Some(
@@ -242,7 +243,12 @@ fn context_window_overflow_matches_node_ollama_and_openai_compatible_guidance() 
         LLMMessage::user("<tool_response>{\"ok\":true}</tool_response>"),
     ];
     assert_eq!(
-        describe_context_window_overflow(LlmType::Ollama, &only_tool_response, None, ollama_no_user),
+        describe_context_window_overflow(
+            LlmType::Ollama,
+            &only_tool_response,
+            None,
+            ollama_no_user
+        ),
         None
     );
 }
@@ -382,9 +388,7 @@ fn azure_anthropic_and_empty_model_name_hints_match_node() {
             true,
             Some(&hint)
         ),
-        format!(
-            "OpenAICompatible API error: {hint} Details: {{\"error\":\"unauthorized\"}}"
-        )
+        format!("OpenAICompatible API error: {hint} Details: {{\"error\":\"unauthorized\"}}")
     );
     assert_eq!(
         describe_provider_http_error_with_hint(
@@ -416,7 +420,8 @@ fn azure_anthropic_and_empty_model_name_hints_match_node() {
 }
 
 #[tokio::test]
-async fn live_http_client_emits_node_wordings_for_overflow_azure_oversized_and_models_list() -> TestResult {
+async fn live_http_client_emits_node_wordings_for_overflow_azure_oversized_and_models_list(
+) -> TestResult {
     let app = Router::new()
         .route(
             "/ollama/api/chat",
@@ -483,7 +488,9 @@ async fn live_http_client_emits_node_wordings_for_overflow_azure_oversized_and_m
         .err()
         .ok_or("expected overflow")?;
     assert!(matches!(overflow_err, LlmError::Unanswered(_)));
-    assert!(overflow_err.to_string().contains(CONTEXT_WINDOW_OVERFLOW_ERROR));
+    assert!(overflow_err
+        .to_string()
+        .contains(CONTEXT_WINDOW_OVERFLOW_ERROR));
     assert!(overflow_err.to_string().contains("OLLAMA_CONTEXT_LENGTH"));
 
     // 2. Azure OpenAI 401 hint via real HTTP
@@ -509,8 +516,12 @@ async fn live_http_client_emits_node_wordings_for_overflow_azure_oversized_and_m
             ..
         } => {
             assert_eq!(*status, 401);
-            assert!(hint.as_deref().is_some_and(|h| h.contains("KEY 1 or KEY 2")));
-            assert!(message.starts_with("Azure OpenAI API error: Azure did not accept the API key."));
+            assert!(hint
+                .as_deref()
+                .is_some_and(|h| h.contains("KEY 1 or KEY 2")));
+            assert!(
+                message.starts_with("Azure OpenAI API error: Azure did not accept the API key.")
+            );
         }
         other => return Err(format!("expected ProviderHttp, got {other:?}").into()),
     }

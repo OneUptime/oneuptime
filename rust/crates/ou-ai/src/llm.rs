@@ -2240,14 +2240,16 @@ impl LLMClient {
             )));
         }
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
-        let resolved_ips = self.dns.resolve(&host, port).await.map_err(|err| match err {
-            LlmError::Transport(raw) => LlmError::Transport(format_provider_transport_error(
-                cfg.llm_type,
-                &raw,
-                Some(timeout),
-            )),
-            other => other,
-        })?;
+        let resolved_ips =
+            self.dns
+                .resolve(&host, port)
+                .await
+                .map_err(|err| match err {
+                    LlmError::Transport(raw) => LlmError::Transport(
+                        format_provider_transport_error(cfg.llm_type, &raw, Some(timeout)),
+                    ),
+                    other => other,
+                })?;
         let retries = request
             .request_retries
             .unwrap_or(DEFAULT_REQUEST_ATTEMPTS - 1);
@@ -2422,7 +2424,9 @@ impl LLMClient {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                LlmError::InvalidConfig("Base URL is required for OpenAI-compatible LLM".to_string())
+                LlmError::InvalidConfig(
+                    "Base URL is required for OpenAI-compatible LLM".to_string(),
+                )
             })?;
         let models_url = build_openai_compatible_models_url(base);
         let parsed_url = Url::parse(&models_url)
@@ -2444,14 +2448,16 @@ impl LLMClient {
             )));
         }
         let timeout = Duration::from_secs(30);
-        let resolved_ips = self.dns.resolve(&host, port).await.map_err(|err| match err {
-            LlmError::Transport(raw) => LlmError::Transport(format_provider_transport_error(
-                config.llm_type,
-                &raw,
-                Some(timeout),
-            )),
-            other => other,
-        })?;
+        let resolved_ips =
+            self.dns
+                .resolve(&host, port)
+                .await
+                .map_err(|err| match err {
+                    LlmError::Transport(raw) => LlmError::Transport(
+                        format_provider_transport_error(config.llm_type, &raw, Some(timeout)),
+                    ),
+                    other => other,
+                })?;
         let mut headers = HeaderMap::new();
         headers.insert(
             http::header::ACCEPT,
@@ -2473,32 +2479,33 @@ impl LLMClient {
             base_delay: Duration::ZERO,
             max_delay: Duration::ZERO,
             request_timeout: timeout,
-            max_response_bytes: self.max_answer_bytes.min(LLM_PROVIDER_MAX_MODELS_LIST_BYTES),
+            max_response_bytes: self
+                .max_answer_bytes
+                .min(LLM_PROVIDER_MAX_MODELS_LIST_BYTES),
         };
-        let response = send_pinned_request(
-            &policy,
-            &attempt_cfg,
-            Method::GET,
-            &models_url,
-            resolved_ips,
-            headers,
-            None,
-        )
-        .await
-        .map_err(|err| match err {
-            HttpClientError::Ssrf(e) => {
-                LlmError::SsrfBlocked(format_egress_refusal(config.llm_type, &e))
-            }
-            HttpClientError::ResponseTooLarge { max_bytes } => LlmError::AnswerTooLarge {
-                provider: Some(provider_name(config.llm_type)),
-                max_bytes,
-            },
-            HttpClientError::Transport(e) => LlmError::Transport(format_provider_transport_error(
-                config.llm_type,
-                &e,
-                Some(timeout),
-            )),
-        })?;
+        let response =
+            send_pinned_request(
+                &policy,
+                &attempt_cfg,
+                Method::GET,
+                &models_url,
+                resolved_ips,
+                headers,
+                None,
+            )
+            .await
+            .map_err(|err| match err {
+                HttpClientError::Ssrf(e) => {
+                    LlmError::SsrfBlocked(format_egress_refusal(config.llm_type, &e))
+                }
+                HttpClientError::ResponseTooLarge { max_bytes } => LlmError::AnswerTooLarge {
+                    provider: Some(provider_name(config.llm_type)),
+                    max_bytes,
+                },
+                HttpClientError::Transport(e) => LlmError::Transport(
+                    format_provider_transport_error(config.llm_type, &e, Some(timeout)),
+                ),
+            })?;
         if response.status.is_redirection() {
             return Err(LlmError::RedirectRefused(response.status.as_u16()));
         }
@@ -3438,10 +3445,7 @@ pub fn build_openai_compatible_models_url(base_url: &str) -> String {
             .find('/')
             .is_some_and(|slash| slash > 0 && slash + 1 < base.len() - scheme.len());
     let path = if ends_with_ignore_case(base, "/chat/completions") {
-        format!(
-            "{}/models",
-            &base[..base.len() - "/chat/completions".len()]
-        )
+        format!("{}/models", &base[..base.len() - "/chat/completions".len()])
     } else if ends_with_ignore_case(base, "/models") {
         base.to_string()
     } else if has_path_after_host {
@@ -3560,7 +3564,10 @@ pub fn format_egress_refusal(llm_type: LlmType, err: &SsrfError) -> String {
         }
         SsrfError::ResolutionFailed(_) => "the LLM provider's host name could not be resolved",
     };
-    format!("{} API request failed: {description}.", provider_name(llm_type))
+    format!(
+        "{} API request failed: {description}.",
+        provider_name(llm_type)
+    )
 }
 
 /// Formats a timeout duration matching Node's `LLMService.formatTimeoutDuration`.
@@ -3942,11 +3949,7 @@ fn is_anthropic_admin_key(key: &str) -> bool {
 
 /// Node's `LLMService.describeAnthropicFailure`: actionable hint when `api.anthropic.com`
 /// rejects a Claude subscription OAuth token or Admin API key with HTTP 401/403.
-pub fn describe_anthropic_failure(
-    status: u16,
-    api_key: &str,
-    request_url: &str,
-) -> Option<String> {
+pub fn describe_anthropic_failure(status: u16, api_key: &str, request_url: &str) -> Option<String> {
     if status != 401 && status != 403 {
         return None;
     }

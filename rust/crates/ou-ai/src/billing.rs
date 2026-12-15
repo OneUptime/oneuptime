@@ -18,7 +18,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::{
-    CacheBackend, DistributedLock, LockLease, RenewableLockGuard, RenewableLockOptions,
+    AtomicCacheBackend, CacheBackend, DistributedLock, LockLease, RenewableLockGuard,
+    RenewableLockOptions,
 };
 use ou_db_pg::DbError;
 use rand::Rng;
@@ -26,7 +27,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::daily_limits::to_iso_string;
-use crate::store::{ProjectAiRow, ProjectAiStore};
+use crate::notifications::{
+    should_send_ai_credit_recharge_failed_notice, AiAutoRechargeFailedOwnerNotice,
+    AiBalanceRechargeOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
+    OperatorSlackMessage, OperatorSlackNotice, OwnerEmailMessage,
+};
+use crate::store::{ProjectAiRow, ProjectAiStore, ProjectBillingDetails};
 
 /// The recharge lock's namespace (`AI_RECHARGE_LOCK_NAMESPACE`).
 pub const AI_RECHARGE_LOCK_NAMESPACE: &str = "AIBillingService.recharge";
@@ -261,6 +267,11 @@ impl RechargeGuard {
         self
     }
 
+    /// Returns the underlying cache backend when connected (for failure-notice throttling).
+    pub(crate) fn cache(&self) -> Option<&Arc<dyn CacheBackend>> {
+        self.cache.as_ref()
+    }
+
     /// The lock's key, as redis-semaphore's `Mutex` names it.
     pub fn lock_key(project_id: Uuid) -> String {
         format!("mutex:{AI_RECHARGE_LOCK_NAMESPACE}-{project_id}")
@@ -414,12 +425,30 @@ pub fn parse_email_list(value: Option<&str>) -> Vec<String> {
 }
 
 /// AI credits (`AIBillingService`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AiBilling {
     projects: Arc<dyn ProjectAiStore>,
     guard: RechargeGuard,
     is_billing_enabled: bool,
     charger: Option<Arc<dyn AiCreditCharger>>,
+    notifier: Arc<dyn AiNotificationSender>,
+    operator_slack_webhook: Option<String>,
+    atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
+}
+
+impl std::fmt::Debug for AiBilling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiBilling")
+            .field("guard", &self.guard)
+            .field("is_billing_enabled", &self.is_billing_enabled)
+            .field("has_charger", &self.charger.is_some())
+            .field(
+                "has_operator_slack_webhook",
+                &self.operator_slack_webhook.is_some(),
+            )
+            .field("has_atomic_cache", &self.atomic_cache.is_some())
+            .finish()
+    }
 }
 
 impl AiBilling {
@@ -436,7 +465,34 @@ impl AiBilling {
             guard,
             is_billing_enabled,
             charger,
+            notifier: Arc::new(NoopAiNotificationSender),
+            operator_slack_webhook: None,
+            atomic_cache: None,
         }
+    }
+
+    /// Installs an [`AiNotificationSender`] for owner recharge/failure emails and operator
+    /// Slack notices (`NotificationSlackWebhookOnSubscriptionUpdate`).
+    pub fn with_notifier(mut self, notifier: Arc<dyn AiNotificationSender>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    /// Configures the operator Slack webhook URL (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`)
+    /// posted after every AI credit refill (manual or automatic).
+    pub fn with_operator_slack_webhook(mut self, webhook_url: Option<String>) -> Self {
+        self.operator_slack_webhook = webhook_url
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty());
+        self
+    }
+
+    /// Installs an [`AtomicCacheBackend`] used by the 24-hour billing failure notice throttle
+    /// (`BillingFailureNoticeThrottle`). When unset, Valkey is detected automatically from
+    /// [`RechargeGuard`], failing open if unavailable.
+    pub fn with_atomic_cache(mut self, atomic_cache: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.atomic_cache = Some(atomic_cache);
+        self
     }
 
     /// Whether AI is billed where this server runs.
@@ -471,7 +527,7 @@ impl AiBilling {
         }
         let lock_guard = self.guard.take_renewable_lock(project_id).await;
         let charged = self
-            .charge_and_credit(project_id, amount_in_usd, false)
+            .charge_and_credit(project_id, amount_in_usd, false, true)
             .await;
         self.guard.release_renewable_lock(lock_guard).await;
         charged
@@ -535,8 +591,64 @@ impl AiBilling {
             return Ok(balance);
         }
         let amount_in_usd = auto_recharge_settings(&project, change).recharge_by_in_usd;
-        self.charge_and_credit(project_id, amount_in_usd as f64, change.is_none())
+        self.charge_and_credit(project_id, amount_in_usd as f64, change.is_none(), false)
             .await
+    }
+
+    /// Tells project owners that Auto Recharge could not charge AI credits (at most once per
+    /// 24h per project, failing open when the shared cache is unavailable), and sets
+    /// `failedAiBalanceChargeNotificationSentToOwners = true` only when emailing.
+    async fn tell_owners_auto_recharge_failed(
+        &self,
+        project_id: Uuid,
+        project: &ProjectBillingDetails,
+        body: String,
+    ) {
+        let should_tell = should_send_ai_credit_recharge_failed_notice(
+            project_id,
+            self.atomic_cache.as_ref(),
+            self.guard.cache(),
+        )
+        .await;
+        if !should_tell {
+            return;
+        }
+        if let Err(error) = self
+            .projects
+            .mark_failed_ai_balance_charge_notified(project_id)
+            .await
+        {
+            tracing::error!(
+                %project_id,
+                %error,
+                "AI credits: could not set failedAiBalanceChargeNotificationSentToOwners."
+            );
+        }
+        let recipients = match self.projects.project_owner_recipients(project_id).await {
+            Ok(recipients) => recipients,
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "AI credits: could not read project owners for failed auto-recharge email."
+                );
+                Vec::new()
+            }
+        };
+        let email = OwnerEmailMessage {
+            project_id,
+            recipients,
+            subject: AiAutoRechargeFailedOwnerNotice::subject(project.name.as_deref()),
+            body,
+            is_html: false,
+        };
+        if let Err(error) = self.notifier.send_owner_email(email).await {
+            tracing::error!(
+                %project_id,
+                %error,
+                "AI credits: could not send failed auto-recharge owner email."
+            );
+        }
     }
 
     /// Charges the project's payment method and adds the credits (`chargeAndCredit`); the
@@ -546,6 +658,7 @@ impl AiBilling {
         project_id: Uuid,
         amount_in_usd: f64,
         is_automatic: bool,
+        send_owner_confirmation_email: bool,
     ) -> Result<i64, DbError> {
         let Some(project) = self.projects.project_billing_details(project_id).await? else {
             return Ok(0);
@@ -555,15 +668,36 @@ impl AiBilling {
                 NO_PAYMENT_PROVIDER_MESSAGE.to_string(),
             ));
         };
+        let mut owners_already_told_about_this_failure = false;
         let charged = match project
             .billing_marketplace
             .as_deref()
             .filter(|marketplace| !marketplace.is_empty())
         {
             Some(_) => {
-                charger
+                let res = charger
                     .record_marketplace_recharge(project_id, amount_in_usd, is_automatic)
-                    .await
+                    .await;
+                if let Err(ref err) = res {
+                    owners_already_told_about_this_failure = true;
+                    if is_automatic {
+                        let bad_data = match err {
+                            ChargeError::Failed(DbError::BadData(msg))
+                            | ChargeError::Refused(msg) => Some(msg.as_str()),
+                            _ => None,
+                        };
+                        self.tell_owners_auto_recharge_failed(
+                            project_id,
+                            &project,
+                            AiAutoRechargeFailedOwnerNotice::marketplace_failure_body(
+                                project.name.as_deref(),
+                                bad_data,
+                            ),
+                        )
+                        .await;
+                    }
+                }
+                res
             }
             None => {
                 let customer_id = project.payment_provider_customer_id.as_deref();
@@ -581,9 +715,22 @@ impl AiBilling {
                         };
                         charger.charge_customer(&charge).await
                     }
-                    Ok(false) => Err(ChargeError::Failed(DbError::BadData(
-                        NO_PAYMENT_METHODS_MESSAGE.to_string(),
-                    ))),
+                    Ok(false) => {
+                        owners_already_told_about_this_failure = true;
+                        if is_automatic {
+                            self.tell_owners_auto_recharge_failed(
+                                project_id,
+                                &project,
+                                AiAutoRechargeFailedOwnerNotice::no_payment_methods_body(
+                                    project.name.as_deref(),
+                                ),
+                            )
+                            .await;
+                        }
+                        Err(ChargeError::Failed(DbError::BadData(
+                            NO_PAYMENT_METHODS_MESSAGE.to_string(),
+                        )))
+                    }
                     Err(error) => Err(error),
                 }
             }
@@ -592,6 +739,16 @@ impl AiBilling {
             if is_automatic {
                 // Auto Recharge waits before it tries the card again.
                 self.guard.remember_failure(project_id).await;
+                if !owners_already_told_about_this_failure {
+                    self.tell_owners_auto_recharge_failed(
+                        project_id,
+                        &project,
+                        AiAutoRechargeFailedOwnerNotice::charge_failed_body(
+                            project.name.as_deref(),
+                        ),
+                    )
+                    .await;
+                }
             }
             tracing::error!(%project_id, %error, "AI credits: the recharge was not charged.");
             return Err(if is_automatic {
@@ -606,10 +763,76 @@ impl AiBilling {
             return Err(error);
         }
         self.guard.forget_failure(project_id).await;
-        Ok(self
+        let updated_amount = self
             .projects
             .project_ai_row(project_id)
             .await?
-            .map_or(0, |project| project.ai_current_balance_in_usd_cents))
+            .map_or(0, |project| project.ai_current_balance_in_usd_cents);
+
+        // Confirmation email is sent for manual recharges only (suppressed for Auto Recharge).
+        if send_owner_confirmation_email {
+            let recipients = match self.projects.project_owner_recipients(project_id).await {
+                Ok(recipients) => recipients,
+                Err(error) => {
+                    tracing::error!(
+                        %project_id,
+                        %error,
+                        "AI credits: could not read project owners for recharge confirmation email."
+                    );
+                    Vec::new()
+                }
+            };
+            let email = OwnerEmailMessage {
+                project_id,
+                recipients,
+                subject: AiBalanceRechargeOwnerNotice::subject(project.name.as_deref()),
+                body: AiBalanceRechargeOwnerNotice::body(
+                    project.name.as_deref(),
+                    amount_in_usd,
+                    updated_amount,
+                    project.billing_marketplace.as_deref(),
+                ),
+                is_html: false,
+            };
+            if let Err(error) = self.notifier.send_owner_email(email).await {
+                tracing::error!(
+                    %project_id,
+                    %error,
+                    "AI credits: could not send recharge confirmation owner email."
+                );
+            }
+        }
+
+        // Tell the operator's Slack channel after every refill (manual or automatic), in the
+        // background so a Slack outage never fails a completed recharge.
+        if let Some(webhook_url) = self.operator_slack_webhook.clone() {
+            let notifier = Arc::clone(&self.notifier);
+            let text = OperatorSlackNotice::ai_balance_refilled_text(
+                project_id,
+                &project,
+                amount_in_usd,
+                updated_amount as f64 / 100.0,
+                is_automatic,
+            );
+            tokio::spawn(async move {
+                if let Err(error) = notifier
+                    .post_operator_slack(OperatorSlackMessage {
+                        webhook_url,
+                        text,
+                        about: "AI balance refill".to_string(),
+                        project_id: Some(project_id),
+                    })
+                    .await
+                {
+                    tracing::error!(
+                        %project_id,
+                        %error,
+                        "Error sending slack message for AI balance refill"
+                    );
+                }
+            });
+        }
+
+        Ok(updated_amount)
     }
 }

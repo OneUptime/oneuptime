@@ -316,7 +316,9 @@ async fn ai_billing_service_renews_lock_while_charging() -> TestResult {
     assert!(handle.await??);
     assert_eq!(*card.calls.lock(), 1);
     assert_eq!(
-        service.get_project("slow-renew").map(|p| p.balance_usd_cents),
+        service
+            .get_project("slow-renew")
+            .map(|p| p.balance_usd_cents),
         Some(2_100)
     );
     Ok(())

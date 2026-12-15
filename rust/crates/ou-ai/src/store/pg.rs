@@ -16,10 +16,11 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::{
-    AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord, LlmProviderStore, ProjectAiRow,
-    ProjectAiStore, ProjectBillingDetails, TokensUsedQuery,
+    provider_for_project, AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord,
+    LlmProviderStore, ProjectAiRow, ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient,
+    TokensUsedQuery,
 };
-use crate::daily_limits::to_iso_string;
+use crate::daily_limits::{day_start, to_iso_string, ProjectAiDailyLimit};
 use crate::tokens::AiTokenUsageSum;
 
 /// Every AI store on PostgreSQL.
@@ -50,7 +51,7 @@ fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
 
 const PROJECT_AI_ROW: &str = r#"SELECT "enableAi", "aiCurrentBalanceInUSDCents", "enableAutoRechargeAiBalance", "autoAiRechargeByBalanceInUSD", "autoRechargeAiWhenCurrentBalanceFallsInUSD", "lowAiBalanceNotificationSentToOwners", "aiDailyTokenLimit", "aiDailySpendLimitInUSD", "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt", "incidentAiDailyAutonomousTokenLimit", "alertAiDailyAutonomousTokenLimit" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
-const PROJECT_BILLING_DETAILS: &str = r#"SELECT "name", "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+const PROJECT_BILLING_DETAILS: &str = r#"SELECT "name", "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
 
 /// TypeORM's `decrement`, as `atomicDecrementColumnValueBy` runs it: the update's version and
 /// time are moved on with it.
@@ -58,6 +59,54 @@ const DEDUCT_AI_BALANCE: &str = r#"UPDATE "Project" SET "aiCurrentBalanceInUSDCe
 
 /// `atomicAddToColumnsByIdWithoutHooks`, as `AIBillingService.chargeAndCredit` asks it.
 const CREDIT_AI_BALANCE: &str = r#"UPDATE "Project" SET "aiCurrentBalanceInUSDCents" = COALESCE("aiCurrentBalanceInUSDCents", 0) + $1, "failedAiBalanceChargeNotificationSentToOwners" = $2, "lowAiBalanceNotificationSentToOwners" = $3, "notEnabledAiNotificationSentToOwners" = $4, "updatedAt" = CURRENT_TIMESTAMP WHERE "_id" = $5"#;
+
+/// Atomic single-winner claim for `lowAiBalanceNotificationSentToOwners`
+/// (`ProjectService.claimAiCreditsUsedUpNotice`).
+const CLAIM_AI_CREDITS_USED_UP_NOTICE: &str = r#"WITH "updated" AS (UPDATE "Project" SET "lowAiBalanceNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL AND "lowAiBalanceNotificationSentToOwners" = false RETURNING "_id") SELECT "_id" FROM "updated""#;
+
+/// Atomic single-winner claim for `notEnabledAiNotificationSentToOwners`.
+const CLAIM_NOT_ENABLED_AI_NOTICE: &str = r#"WITH "updated" AS (UPDATE "Project" SET "notEnabledAiNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL AND "notEnabledAiNotificationSentToOwners" = false RETURNING "_id") SELECT "_id" FROM "updated""#;
+
+/// Atomic single-winner daily claim for `aiDailyTokenLimitReachedAt`
+/// (`ProjectService.markAiDailyLimitReached`).
+const MARK_AI_DAILY_TOKEN_LIMIT_REACHED: &str = r#"WITH "updated" AS (UPDATE "Project" SET "aiDailyTokenLimitReachedAt" = $1 WHERE "_id" = $2 AND "deletedAt" IS NULL AND ("aiDailyTokenLimitReachedAt" IS NULL OR "aiDailyTokenLimitReachedAt" < $3) RETURNING "_id") SELECT "_id" FROM "updated""#;
+
+/// Atomic single-winner daily claim for `aiDailySpendLimitReachedAt`
+/// (`ProjectService.markAiDailyLimitReached`).
+const MARK_AI_DAILY_SPEND_LIMIT_REACHED: &str = r#"WITH "updated" AS (UPDATE "Project" SET "aiDailySpendLimitReachedAt" = $1 WHERE "_id" = $2 AND "deletedAt" IS NULL AND ("aiDailySpendLimitReachedAt" IS NULL OR "aiDailySpendLimitReachedAt" < $3) RETURNING "_id") SELECT "_id" FROM "updated""#;
+
+/// Marks `failedAiBalanceChargeNotificationSentToOwners = true` when the 24h throttle lets an
+/// auto-recharge failure email through (`AIBillingService.tellOwnersAutoRechargeFailed`).
+const MARK_FAILED_AI_BALANCE_CHARGE_NOTIFIED: &str = r#"UPDATE "Project" SET "failedAiBalanceChargeNotificationSentToOwners" = true WHERE "_id" = $1 AND "deletedAt" IS NULL"#;
+
+/// Accepted `ProjectOwner` members not blocked by any accepted team's block permission
+/// (`ProjectService.getOwners`).
+const PROJECT_OWNER_RECIPIENTS: &str = r#"SELECT DISTINCT u."_id", u."email", u."name"
+FROM "User" u
+INNER JOIN "TeamMember" tm ON tm."userId" = u."_id"
+INNER JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId" AND tp."projectId" = tm."projectId"
+WHERE tm."projectId" = $1
+  AND tm."hasAcceptedInvitation" = true
+  AND tm."deletedAt" IS NULL
+  AND tp."deletedAt" IS NULL
+  AND tp."permission" = 'ProjectOwner'
+  AND tp."isBlockPermission" = false
+  AND u."deletedAt" IS NULL
+  AND u."email" IS NOT NULL
+  AND btrim(u."email") <> ''
+  AND NOT EXISTS (
+    SELECT 1
+    FROM "TeamMember" btm
+    INNER JOIN "TeamPermission" btp ON btp."teamId" = btm."teamId" AND btp."projectId" = btm."projectId"
+    WHERE btm."projectId" = $1
+      AND btm."userId" = u."_id"
+      AND btm."hasAcceptedInvitation" = true
+      AND btm."deletedAt" IS NULL
+      AND btp."deletedAt" IS NULL
+      AND btp."permission" = 'ProjectOwner'
+      AND btp."isBlockPermission" = true
+  )
+ORDER BY u."email" ASC"#;
 
 #[async_trait]
 impl ProjectAiStore for PgAiStore {
@@ -119,6 +168,8 @@ impl ProjectAiStore for PgAiStore {
                 billing_marketplace: row.try_get("billingMarketplace")?,
                 send_invoices_by_email: row.try_get("sendInvoicesByEmail")?,
                 finance_accounting_email: row.try_get("financeAccountingEmail")?,
+                created_owner_name: row.try_get("createdOwnerName")?,
+                created_owner_email: row.try_get("createdOwnerEmail")?,
             })
         };
         read().map(Some).map_err(failed("Project"))
@@ -153,6 +204,90 @@ impl ProjectAiStore for PgAiStore {
             .await
             .map_err(failed("Project"))?;
         Ok(())
+    }
+
+    async fn claim_ai_credits_used_up_notice(&self, project_id: Uuid) -> Result<bool, DbError> {
+        let claimed = sqlx::query(CLAIM_AI_CREDITS_USED_UP_NOTICE)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("Project"))?;
+        Ok(claimed.is_some())
+    }
+
+    async fn mark_ai_daily_limit_reached(
+        &self,
+        project_id: Uuid,
+        limit: ProjectAiDailyLimit,
+        now: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        let sql = match limit {
+            ProjectAiDailyLimit::Tokens => MARK_AI_DAILY_TOKEN_LIMIT_REACHED,
+            ProjectAiDailyLimit::Spend => MARK_AI_DAILY_SPEND_LIMIT_REACHED,
+        };
+        let claimed = sqlx::query(sql)
+            .bind(now)
+            .bind(project_id)
+            .bind(day_start(now))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("Project"))?;
+        Ok(claimed.is_some())
+    }
+
+    async fn mark_failed_ai_balance_charge_notified(
+        &self,
+        project_id: Uuid,
+    ) -> Result<(), DbError> {
+        sqlx::query(MARK_FAILED_AI_BALANCE_CHARGE_NOTIFIED)
+            .bind(project_id)
+            .execute(&self.pool)
+            .await
+            .map_err(failed("Project"))?;
+        Ok(())
+    }
+
+    async fn claim_not_enabled_ai_notice(&self, project_id: Uuid) -> Result<bool, DbError> {
+        let claimed = sqlx::query(CLAIM_NOT_ENABLED_AI_NOTICE)
+            .bind(project_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("Project"))?;
+        Ok(claimed.is_some())
+    }
+
+    async fn project_owner_recipients(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<ProjectOwnerRecipient>, DbError> {
+        let rows = sqlx::query(PROJECT_OWNER_RECIPIENTS)
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed("User"))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let user_id: Uuid = row.try_get("_id").map_err(failed("User"))?;
+            let email: String = row.try_get("email").map_err(failed("User"))?;
+            let name: Option<String> = row.try_get("name").map_err(failed("User"))?;
+            out.push(ProjectOwnerRecipient {
+                user_id,
+                email,
+                name,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn resolve_pipeline_provider(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<LlmProviderRecord>, DbError> {
+        provider_for_project(self, project_id).await
+    }
+
+    async fn record_pipeline_llm_log(&self, log: LlmLogRecord) -> Result<Option<Uuid>, DbError> {
+        self.create_log(log).await.map(Some)
     }
 }
 

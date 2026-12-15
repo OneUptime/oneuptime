@@ -85,6 +85,7 @@ pub fn project(balance: i64, auto: bool) -> InMemoryProject {
             billing_marketplace: None,
             send_invoices_by_email: true,
             finance_accounting_email: Some("AP@acme.test; books@acme.test".to_string()),
+            ..ProjectBillingDetails::default()
         },
         ..InMemoryProject::default()
     }
@@ -495,12 +496,16 @@ async fn the_lock_and_the_failure_are_nodes_in_valkey() -> TestResult {
     assert!(!held_guard.is_lost());
     // A competing replica still cannot take the lock while the first holds it.
     assert!(renewable_guard.take_renewable_lock(project).await.is_none());
-    renewable_guard.release_renewable_lock(Some(held_guard)).await;
+    renewable_guard
+        .release_renewable_lock(Some(held_guard))
+        .await;
     let reacquired = renewable_guard
         .take_renewable_lock(project)
         .await
         .ok_or("lock not released")?;
-    renewable_guard.release_renewable_lock(Some(reacquired)).await;
+    renewable_guard
+        .release_renewable_lock(Some(reacquired))
+        .await;
     Ok(())
 }
 
@@ -523,7 +528,10 @@ async fn slow_recharge_renews_lock_so_competing_recharge_cannot_overlap() -> Tes
             Ok(())
         }
 
-        async fn has_payment_methods(&self, _customer_id: Option<&str>) -> Result<bool, ChargeError> {
+        async fn has_payment_methods(
+            &self,
+            _customer_id: Option<&str>,
+        ) -> Result<bool, ChargeError> {
             Ok(true)
         }
 

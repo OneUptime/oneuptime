@@ -24,14 +24,19 @@ use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
     LLMMessage, LLMProviderConfig, LlmType, SystemDnsLookup,
 };
+use crate::notifications::{
+    AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
+};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::store::{
-    split_repository, AiAgentRecord, AiInsightAction, AiPipelineStore, AiRunRecord,
-    ApprovalDecisionInput, AutoRemediationSuggestionRecord, BeginInvestigationInput,
-    CompleteInvestigationInput, CreateConversationMessageInput, InMemoryAiPipelinesStore,
+    is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
+    AiPipelineStore, AiRunRecord, ApprovalDecisionInput, AutoRemediationSuggestionRecord,
+    BeginInvestigationInput, CompleteInvestigationInput, CreateConversationMessageInput,
+    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus,
     OpenPullRequestInput, ProjectAiStore, PullRequestRecord, UpsertConversationInput,
     UpsertExternalMcpServerInput,
 };
+use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::AiError;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -604,6 +609,12 @@ pub struct AiState {
     live_billing: Option<AiBilling>,
     /// Optional PostgreSQL-backed project AI configuration store wired in production.
     project_store: Option<Arc<dyn ProjectAiStore>>,
+    /// Optional explicit `LlmLog` store for persisting pipeline LLM logs.
+    log_store: Option<Arc<dyn AiLogStore>>,
+    /// Owner email and operator Slack sender for AI credits/billing notices.
+    notifier: Arc<dyn AiNotificationSender>,
+    /// Base dashboard URL for AI settings links in owner notifications.
+    dashboard_url: Option<String>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -667,6 +678,9 @@ impl AiState {
             dns_lookup: Arc::new(SystemDnsLookup),
             live_billing: None,
             project_store: None,
+            log_store: None,
+            notifier: Arc::new(NoopAiNotificationSender),
+            dashboard_url: None,
         }
     }
 
@@ -699,6 +713,24 @@ impl AiState {
     ) -> Self {
         self.live_billing = Some(live_billing);
         self.project_store = Some(project_store);
+        self
+    }
+
+    /// Attaches an explicit [`AiLogStore`] for persisting pipeline `LlmLog` rows.
+    pub fn with_log_store(mut self, log_store: Arc<dyn AiLogStore>) -> Self {
+        self.log_store = Some(log_store);
+        self
+    }
+
+    /// Attaches an [`AiNotificationSender`] for owner notices emitted by live pipeline billing.
+    pub fn with_notifier(mut self, notifier: Arc<dyn AiNotificationSender>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    /// Sets the base dashboard URL used in owner notification settings links.
+    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
+        self.dashboard_url = Some(dashboard_url.into());
         self
     }
 
@@ -738,6 +770,15 @@ impl AiState {
                     .await
                     .unwrap_or(row.ai_current_balance_in_usd_cents);
                 if balance <= 0 {
+                    let _ = AiCreditsUsedUpOwnerNotice::notify_if_first(
+                        project_store.as_ref(),
+                        self.notifier.as_ref(),
+                        self.dashboard_url.as_deref(),
+                        project_uuid,
+                        row.enable_auto_recharge_ai_balance,
+                        row.low_ai_balance_notification_sent_to_owners,
+                    )
+                    .await;
                     return Err(AiError::PaymentRequired(
                         AI_BALANCE_INSUFFICIENT_MESSAGE.to_string(),
                     ));
@@ -751,7 +792,11 @@ impl AiState {
         Ok(())
     }
 
-    fn record_usage_and_log(
+    /// Records token usage in the in-memory ledger and, when a PostgreSQL-backed
+    /// [`ProjectAiStore`] / [`AiBilling`] is attached, persists an `LlmLog` row, atomically
+    /// deducts billable global-provider cost from `Project.aiCurrentBalanceInUSDCents`, and runs
+    /// post-call Auto Recharge + once-per-refill owner notices.
+    pub async fn record_usage_and_log(
         &self,
         project_id: &str,
         feature: &str,
@@ -760,8 +805,35 @@ impl AiState {
         incident_id: Option<&str>,
         alert_id: Option<&str>,
     ) {
+        self.record_usage_and_log_with_timing(
+            project_id,
+            feature,
+            model_name,
+            usage,
+            incident_id,
+            alert_id,
+            Utc::now(),
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_usage_and_log_with_timing(
+        &self,
+        project_id: &str,
+        feature: &str,
+        model_name: &str,
+        usage: &crate::llm::LLMUsage,
+        incident_id: Option<&str>,
+        alert_id: Option<&str>,
+        started_at: DateTime<Utc>,
+    ) {
         let now = Utc::now();
-        let total = usage.prompt_tokens.saturating_add(usage.completion_tokens);
+        let total = if usage.total_tokens > 0 {
+            usage.total_tokens
+        } else {
+            usage.prompt_tokens.saturating_add(usage.completion_tokens)
+        };
         let lanes = get_daily_usage_lanes(feature, incident_id, alert_id);
         self.daily_usage.record(project_id, &lanes, total, now);
         self.llm_logs.record(LlmLogEntry {
@@ -779,6 +851,132 @@ impl AiState {
             status: LlmLogStatus::Success,
             created_at: now,
         });
+
+        let Some(project_store) = &self.project_store else {
+            return;
+        };
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return;
+        };
+
+        let provider = match project_store.resolve_pipeline_provider(project_uuid).await {
+            Ok(provider) => provider,
+            Err(error) => {
+                tracing::error!(
+                    %project_uuid,
+                    error = %error,
+                    "Failed to resolve LLM provider for pipeline usage persistence"
+                );
+                None
+            }
+        };
+
+        let is_global_provider = provider
+            .as_ref()
+            .map(is_unowned_global_provider)
+            .unwrap_or(self.default_provider.is_global_provider);
+        let cost_per_million_tokens = provider
+            .as_ref()
+            .and_then(|p| p.cost_per_million_tokens_in_usd_cents)
+            .unwrap_or(0);
+        let billing_enabled = self
+            .live_billing
+            .as_ref()
+            .is_some_and(AiBilling::is_billing_enabled);
+
+        let mut cost_in_usd_cents = 0i64;
+        let mut was_billed = false;
+        if billing_enabled && is_global_provider && cost_per_million_tokens > 0 {
+            let counted = count_ai_tokens(&AiTokenUsageSum {
+                model_name: Some(model_name.to_string()),
+                total_tokens: total,
+                cached_input_tokens: usage.cached_input_tokens.unwrap_or(0),
+                cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0),
+            });
+            cost_in_usd_cents =
+                ((counted as f64 / 1_000_000.0) * cost_per_million_tokens as f64).ceil() as i64;
+            was_billed = true;
+            if cost_in_usd_cents > 0 {
+                if let Err(error) = project_store
+                    .deduct_ai_balance(project_uuid, cost_in_usd_cents)
+                    .await
+                {
+                    tracing::error!(
+                        %project_uuid,
+                        cost_in_usd_cents,
+                        error = %error,
+                        "Failed to deduct pipeline AI balance in PostgreSQL"
+                    );
+                } else if let Some(live_billing) = &self.live_billing {
+                    let balance_after = match live_billing
+                        .recharge_if_balance_is_low(project_uuid, None)
+                        .await
+                    {
+                        Ok(balance) => Some(balance),
+                        Err(error) => {
+                            tracing::error!(
+                                %project_uuid,
+                                error = %error,
+                                "Error during post-pipeline AI balance auto-recharge check"
+                            );
+                            None
+                        }
+                    };
+                    if balance_after.is_none_or(|balance| balance <= 0) {
+                        let _ = AiCreditsUsedUpOwnerNotice::notify_if_used_up(
+                            project_store.as_ref(),
+                            self.notifier.as_ref(),
+                            self.dashboard_url.as_deref(),
+                            project_uuid,
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+
+        let record = LlmLogRecord {
+            project_id: project_uuid,
+            llm_provider_id: provider.as_ref().map(|p| p.id),
+            llm_provider_name: provider.as_ref().and_then(|p| p.name.clone()),
+            llm_type: provider
+                .as_ref()
+                .and_then(|p| p.llm_type.clone())
+                .or_else(|| Some(format!("{:?}", self.default_provider.llm_type))),
+            model_name: Some(model_name.to_string()),
+            is_global_provider,
+            total_tokens: i64::try_from(total).unwrap_or(i64::MAX),
+            completion_tokens: i64::try_from(usage.completion_tokens).unwrap_or(i64::MAX),
+            cached_input_tokens: i64::try_from(usage.cached_input_tokens.unwrap_or(0))
+                .unwrap_or(i64::MAX),
+            cache_creation_tokens: i64::try_from(usage.cache_creation_tokens.unwrap_or(0))
+                .unwrap_or(i64::MAX),
+            cost_in_usd_cents,
+            cost_per_million_tokens_in_usd_cents: (was_billed && cost_per_million_tokens > 0)
+                .then_some(cost_per_million_tokens),
+            was_billed,
+            status: StoreLlmLogStatus::Success,
+            feature: Some(feature.to_string()),
+            incident_id: incident_id.and_then(|s| Uuid::parse_str(s.trim()).ok()),
+            alert_id: alert_id.and_then(|s| Uuid::parse_str(s.trim()).ok()),
+            request_started_at: Some(started_at),
+            request_completed_at: Some(now),
+            duration_ms: Some((now - started_at).num_milliseconds().max(0)),
+            ..LlmLogRecord::new(project_uuid, StoreLlmLogStatus::Success)
+        };
+
+        let persist_result = if let Some(log_store) = &self.log_store {
+            log_store.create_log(record).await.map(Some)
+        } else {
+            project_store.record_pipeline_llm_log(record).await
+        };
+        if let Err(error) = persist_result {
+            tracing::error!(
+                %project_uuid,
+                error = %error,
+                "Failed to persist pipeline LlmLog row"
+            );
+        }
     }
 
     /// Runs a single prompt completion through the configured backend with redaction and logging.
@@ -792,6 +990,7 @@ impl AiState {
     ) -> Result<String, AiError> {
         self.gate_ai_call(project_id, feature, incident_id, alert_id)
             .await?;
+        let started_at = Utc::now();
         let safe_prompt = ToolResultSerializer::redact_and_omit_embedded_data(
             prompt,
             RedactionOptions::default(),
@@ -816,7 +1015,7 @@ impl AiState {
         .into_interactive();
         let resp = self.llm_backend.complete(&req).await?;
         let usage = resp.usage.unwrap_or_default();
-        self.record_usage_and_log(
+        self.record_usage_and_log_with_timing(
             project_id,
             feature,
             resp.model_name
@@ -825,7 +1024,9 @@ impl AiState {
             &usage,
             incident_id,
             alert_id,
-        );
+            started_at,
+        )
+        .await;
         Ok(resp.content)
     }
 

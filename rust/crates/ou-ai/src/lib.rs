@@ -38,6 +38,7 @@ pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
 pub mod llm;
+pub mod notifications;
 pub mod pipelines;
 pub mod prompt_text;
 pub mod redaction;
@@ -118,12 +119,26 @@ pub use llm::{
     MessageRole, ModelReasoning, ModelReasoningReading, RequestAdaptation, RequestAdaptationCache,
     RetryClock, StaticDnsLookup, StopReason, SystemDnsLookup, SystemRetryClock, TokenLimitParam,
     ADAPTATION_CACHE_TTL, CONTEXT_WINDOW_OVERFLOW_ERROR, DEFAULT_REQUEST_ATTEMPTS,
-    DEFAULT_RETRY_DEADLINE, DROPPABLE_UNSUPPORTED_PARAMETERS,
-    INTERACTIVE_AI_GENERATION_TIMEOUT_MS, LLM_PROVIDER_DEFAULT_TIMEOUT_SECS,
-    LLM_PROVIDER_MAX_ANSWER_BYTES, LLM_PROVIDER_MAX_MODELS_LIST_BYTES, MAX_ADAPTATION_CACHE_ENTRIES,
+    DEFAULT_RETRY_DEADLINE, DROPPABLE_UNSUPPORTED_PARAMETERS, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES,
+    LLM_PROVIDER_MAX_MODELS_LIST_BYTES, MAX_ADAPTATION_CACHE_ENTRIES,
     MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_REQUEST_ADAPTATION_ATTEMPTS,
     MAX_RETRY_BACKOFF, MAX_STREAMED_TOOL_CALLS, MIN_PROVIDER_TIMEOUT_SECS,
     OLLAMA_DEFAULT_TIMEOUT_SECS, RECOMMENDED_OLLAMA_NUM_CTX, THINKING_ROOM_TOKENS,
+};
+pub use notifications::{
+    billing_failure_notice_throttle_key, cloud_marketplace_display_name, escape_html,
+    format_reset_timestamp_utc, should_send_ai_credit_recharge_failed_notice,
+    AiAutoRechargeFailedOwnerNotice, AiBalanceRechargeOwnerNotice, AiCreditsUsedUpNoticeOutcome,
+    AiCreditsUsedUpOwnerNotice, AiNotificationSender, DailyLimitNoticeTracker,
+    HttpOperatorSlackSender, NoopAiNotificationSender, OperatorSlackMessage, OperatorSlackNotice,
+    OwnerEmailMessage, ProjectAiDailyLimitNoticeOutcome, ProjectAiDailyLimitOwnerNotice,
+    RecordingAiNotificationSender, AI_CREDIT_RECHARGE_FAILED_KIND,
+    BILLING_FAILURE_NOTICE_NAMESPACE, BILLING_FAILURE_NOTICE_WINDOW,
+    PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE, PROJECT_AI_BALANCE_OWNER_SENTENCE,
+    PROJECT_AI_CREDITS_SETTINGS_PAGE, PROJECT_AI_CREDITS_SETTINGS_PATH,
+    PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE, PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE,
+    PROJECT_AI_DAILY_LIMITS_SETTINGS_PATH, PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE,
 };
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
@@ -135,15 +150,6 @@ pub use pipelines::{
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
-pub use telemetry::{
-    build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,
-    GenAiAttributes, GenAiMessage, GenAiMetricOutcome, GenAiMetricRecord, GenAiPart,
-    GenAiRequestAttributesInput, GenAiResponseAttributesInput, GenAiTelemetrySink, GenAiTextPart,
-    GenAiToolCallPart, GenAiToolCallResponsePart, InMemoryGenAiTelemetrySink, LlmCallContentLimits,
-    LlmCallTelemetry, RecordedOperationDuration, RecordedTokenUsage, TelemetryAttributeValue,
-    TracingGenAiTelemetrySink, CAPTURE_MESSAGE_CONTENT_ENV_VAR, LLM_CALL_CONTENT_LIMITS,
-    MAX_GEN_AI_METRIC_MODEL_LENGTH,
-};
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
     AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput, ApprovalDecisionRecord,
@@ -153,6 +159,15 @@ pub use store::{
     InMemoryAiPipelinesStore, OpenPullRequestInput, PgAiPipelinesStore, PullRequestRecord,
     SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
     UpsertExternalMcpServerInput,
+};
+pub use telemetry::{
+    build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,
+    GenAiAttributes, GenAiMessage, GenAiMetricOutcome, GenAiMetricRecord, GenAiPart,
+    GenAiRequestAttributesInput, GenAiResponseAttributesInput, GenAiTelemetrySink, GenAiTextPart,
+    GenAiToolCallPart, GenAiToolCallResponsePart, InMemoryGenAiTelemetrySink, LlmCallContentLimits,
+    LlmCallTelemetry, RecordedOperationDuration, RecordedTokenUsage, TelemetryAttributeValue,
+    TracingGenAiTelemetrySink, CAPTURE_MESSAGE_CONTENT_ENV_VAR, LLM_CALL_CONTENT_LIMITS,
+    MAX_GEN_AI_METRIC_MODEL_LENGTH,
 };
 
 /// Wire-compliant HTTP error type for `ou-ai` routes.
