@@ -14,8 +14,10 @@ use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::time::{Duration, Instant};
+
+const DEBUG_REDACTED: &str = "[REDACTED]";
 
 /// Maximum `{{#each}}` blocks expanded per template rendering pass (`VMAPI.ts`).
 pub const MAX_EACH_BLOCKS_PER_EXPANSION: usize = 100;
@@ -33,7 +35,7 @@ pub const OAUTH2_REFRESH_LEEWAY_SECS: i64 = 60;
 
 /// Storage map structure mirrored from `RunWorkflow.ts`:
 /// `{ local: { variables, components: { <id>: { returnValues } } }, global: { variables } }`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct StorageMap {
     /// Local workflow variables (`local.variables.<name>`).
     pub local_variables: BTreeMap<String, Value>,
@@ -47,6 +49,21 @@ pub struct StorageMap {
     /// once it was fetched at or after the run started. The store does not
     /// load the column, so a run starts knowing of none.
     pub oauth_token_refreshed_at: BTreeMap<String, DateTime<Utc>>,
+}
+
+impl fmt::Debug for StorageMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let local_keys: Vec<&String> = self.local_variables.keys().collect();
+        let component_keys: Vec<&String> = self.components.keys().collect();
+        let global_keys: Vec<&String> = self.global_variables.keys().collect();
+        f.debug_struct("StorageMap")
+            .field("local_variable_keys", &local_keys)
+            .field("component_keys", &component_keys)
+            .field("global_variable_keys", &global_keys)
+            .field("values", &DEBUG_REDACTED)
+            .field("oauth_token_refreshed_at", &self.oauth_token_refreshed_at)
+            .finish()
+    }
 }
 
 impl StorageMap {
@@ -101,12 +118,21 @@ impl EmptyValueOptions {
 
 /// A JSON, Query or Select argument whose text does not read as JSON: why,
 /// and the text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UnreadableJsonArgument {
     /// What the JSON reader said.
     pub reason: String,
     /// The text, once its placeholders were filled in.
     pub text: String,
+}
+
+impl fmt::Debug for UnreadableJsonArgument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnreadableJsonArgument")
+            .field("reason", &self.reason)
+            .field("text", &DEBUG_REDACTED)
+            .finish()
+    }
 }
 
 /// Single-pass non-recursive template interpolation engine.
@@ -1217,7 +1243,7 @@ fn variable_reference(inner: &str) -> Option<WorkflowVariableReference> {
 /// What `WorkflowVariableOAuthToken.getAccessToken` gives back
 /// (`WorkflowVariableAccessToken`): the variable's access token, fresh from
 /// the identity provider or the one another run fetched moments ago.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OAuth2TokenUpdate {
     /// The access token.
@@ -1229,6 +1255,17 @@ pub struct OAuth2TokenUpdate {
     /// Whether this call fetched it, rather than finding one another run
     /// fetched.
     pub did_refresh: bool,
+}
+
+impl fmt::Debug for OAuth2TokenUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuth2TokenUpdate")
+            .field("access_token", &DEBUG_REDACTED)
+            .field("expires_at", &self.expires_at)
+            .field("refreshed_at", &self.refreshed_at)
+            .field("did_refresh", &self.did_refresh)
+            .finish()
+    }
 }
 
 /// Gets an OAuth 2.0 variable's access token
@@ -1251,7 +1288,7 @@ pub trait OAuth2TokenRefresher: Send + Sync + Debug {
 }
 
 /// What [`refresh_referenced_oauth_variables`] did, for the run to note.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct OAuth2RefreshOutcome {
     /// Lines for the run's log, in order.
     pub logs: Vec<String>,
@@ -1260,6 +1297,17 @@ pub struct OAuth2RefreshOutcome {
     pub warnings: Vec<String>,
     /// The tokens fetched, to be kept out of logs.
     pub new_secrets: Vec<String>,
+}
+
+impl fmt::Debug for OAuth2RefreshOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuth2RefreshOutcome")
+            .field("logs", &self.logs)
+            .field("warnings", &self.warnings)
+            .field("new_secrets_count", &self.new_secrets.len())
+            .field("new_secrets", &DEBUG_REDACTED)
+            .finish()
+    }
 }
 
 /// `refreshOAuthVariablesUsedByComponent`: before a step runs, each OAuth

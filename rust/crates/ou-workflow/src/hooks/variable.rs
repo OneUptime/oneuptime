@@ -9,6 +9,8 @@
 //! - The live schedules that name a variable move when its name or value changes, and an OAuth
 //!   2.0 variable whose settings change forgets the token it fetched.
 
+use std::fmt;
+
 use async_trait::async_trait;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
@@ -634,10 +636,25 @@ fn apply_oauth_update_rules(data: &mut PgRow, items: &[PgRow]) -> Result<Vec<Str
 /// A setting as an update is compared with what a variable holds
 /// (`normalizeSettingForComparison`): its text, trimmed; its additional parameters as Node
 /// sends them.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Setting {
     Text(String),
     Parameters(Map<String, Value>),
+}
+
+impl fmt::Debug for Setting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Text(_) => f.debug_tuple("Text").field(&"[REDACTED]").finish(),
+            Self::Parameters(map) => {
+                let keys: Vec<&String> = map.keys().collect();
+                f.debug_struct("Parameters")
+                    .field("keys", &keys)
+                    .field("values", &"[REDACTED]")
+                    .finish()
+            }
+        }
+    }
 }
 
 fn setting(column: &str, value: Option<&Value>) -> Setting {

@@ -5,7 +5,58 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use thiserror::Error;
+
+/// Marker rendered in [`fmt::Debug`] output wherever a secret or sensitive
+/// credential field is omitted.
+const DEBUG_REDACTED: &str = "[REDACTED]";
+
+fn is_sensitive_debug_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    [
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "key",
+        "authorization",
+        "cookie",
+        "credential",
+        "webhook",
+        "header",
+        "private",
+        "cert",
+        "auth",
+        "bearer",
+        "oauth",
+        "signature",
+        "signing",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn redact_debug_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(redact_debug_map(map)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_debug_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn redact_debug_map(map: &Map<String, Value>) -> Map<String, Value> {
+    map.iter()
+        .map(|(k, v)| {
+            let safe_v = if is_sensitive_debug_key(k) {
+                Value::String(DEBUG_REDACTED.to_string())
+            } else {
+                redact_debug_value(v)
+            };
+            (k.clone(), safe_v)
+        })
+        .collect()
+}
 
 /// Default maximum workflow execution timeout (`120_000 ms` = 2 minutes).
 pub const DEFAULT_WORKFLOW_TIMEOUT_MS: u64 = 120_000;
@@ -196,7 +247,7 @@ pub enum WorkflowVariableType {
 }
 
 /// Workflow variable (local to one workflow when `workflow_id.is_some()`, or global to project).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowVariable {
     /// Variable identifier.
@@ -222,6 +273,39 @@ pub struct WorkflowVariable {
     pub oauth_refresh_token: Option<String>,
     /// OAuth 2.0 access token expiry timestamp.
     pub oauth_token_expires_at: Option<DateTime<Utc>>,
+}
+
+impl fmt::Debug for WorkflowVariable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let content_display: &str =
+            if self.is_secret || self.variable_type == WorkflowVariableType::OAuth2 {
+                DEBUG_REDACTED
+            } else {
+                &self.content
+            };
+        f.debug_struct("WorkflowVariable")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("workflow_id", &self.workflow_id)
+            .field("name", &self.name)
+            .field("content", &content_display)
+            .field("is_secret", &self.is_secret)
+            .field("variable_type", &self.variable_type)
+            .field(
+                "oauth_access_token",
+                &self.oauth_access_token.as_ref().map(|_| DEBUG_REDACTED),
+            )
+            .field(
+                "oauth_client_secret",
+                &self.oauth_client_secret.as_ref().map(|_| DEBUG_REDACTED),
+            )
+            .field(
+                "oauth_refresh_token",
+                &self.oauth_refresh_token.as_ref().map(|_| DEBUG_REDACTED),
+            )
+            .field("oauth_token_expires_at", &self.oauth_token_expires_at)
+            .finish()
+    }
 }
 
 impl WorkflowVariable {
@@ -265,7 +349,7 @@ impl WorkflowVariable {
 }
 
 /// One node in a workflow DAG.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowNode {
     /// Unique node instance ID inside this workflow (e.g. `"webhook-1"`, `"if-else-2"`).
@@ -280,6 +364,18 @@ pub struct WorkflowNode {
     pub arguments: Map<String, Value>,
     /// Optional human-readable title shown in traces and logs.
     pub title: Option<String>,
+}
+
+impl fmt::Debug for WorkflowNode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkflowNode")
+            .field("id", &self.id)
+            .field("component_id", &self.component_id)
+            .field("is_trigger", &self.is_trigger)
+            .field("arguments", &redact_debug_map(&self.arguments))
+            .field("title", &self.title)
+            .finish()
+    }
 }
 
 /// Directed edge connecting a source node's output port to a target node.
@@ -329,7 +425,7 @@ impl WorkflowGraph {
 }
 
 /// Stored workflow definition record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowDefinition {
     /// Workflow UUID.
@@ -358,6 +454,40 @@ pub struct WorkflowDefinition {
     pub run_as: WorkflowRunAs,
     /// Workflow DAG graph.
     pub graph: WorkflowGraph,
+}
+
+impl fmt::Debug for WorkflowDefinition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkflowDefinition")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("name", &self.name)
+            .field("is_enabled", &self.is_enabled)
+            .field("is_archived", &self.is_archived)
+            .field("trigger_id", &self.trigger_id)
+            .field(
+                "trigger_arguments",
+                &redact_debug_map(&self.trigger_arguments),
+            )
+            .field(
+                "webhook_secret_key",
+                &self.webhook_secret_key.as_ref().map(|_| DEBUG_REDACTED),
+            )
+            .field(
+                "webhook_signing_secret",
+                &self.webhook_signing_secret.as_ref().map(|_| DEBUG_REDACTED),
+            )
+            .field(
+                "incoming_email_secret_key",
+                &self
+                    .incoming_email_secret_key
+                    .as_ref()
+                    .map(|_| DEBUG_REDACTED),
+            )
+            .field("run_as", &self.run_as)
+            .field("graph", &self.graph)
+            .finish()
+    }
 }
 
 /// Webhook delivery state recorded on a workflow row (`lastWebhookRequestAt`,

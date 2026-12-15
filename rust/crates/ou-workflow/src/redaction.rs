@@ -7,6 +7,7 @@ use crate::types::{WorkflowVariable, WorkflowVariableType};
 use serde_json::{Map, Value};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::fmt;
 
 /// Replacement marker substituted in place of redacted secrets and sensitive values.
 pub const WORKFLOW_LOG_REDACTED_VALUE: &str = "[REDACTED]";
@@ -230,7 +231,7 @@ pub fn redact_sensitive_fields(values: &Value, sensitive_field_ids: &[&str]) -> 
 }
 
 /// What one sensitive value leaves to be redacted downstream (`CarriedValue`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CarriedValue {
     /// The value as JSON: what tells two carried values apart.
     json: String,
@@ -238,6 +239,16 @@ struct CarriedValue {
     whole_forms: Vec<String>,
     /// Every text to take out of logs: the whole forms, then long pieces.
     texts: Vec<String>,
+}
+
+impl fmt::Debug for CarriedValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CarriedValue")
+            .field("json", &WORKFLOW_LOG_REDACTED_VALUE)
+            .field("whole_forms_count", &self.whole_forms.len())
+            .field("texts_count", &self.texts.len())
+            .finish()
+    }
 }
 
 /// `carryValue`: text of 8 or more characters, or an object or list holding
@@ -283,12 +294,22 @@ fn carried_value(value: &Value) -> Option<CarriedValue> {
 
 /// Tracks sensitive outputs produced by upstream steps so downstream arguments,
 /// traces, logs, warnings, and errors redact them everywhere (`SensitiveValues.ts`).
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct SensitiveValues {
     /// In the order they were carried.
     carried: Vec<CarriedValue>,
     carried_json: BTreeSet<String>,
     whole_forms: BTreeSet<String>,
+}
+
+impl fmt::Debug for SensitiveValues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SensitiveValues")
+            .field("carried_count", &self.carried.len())
+            .field("whole_forms_count", &self.whole_forms.len())
+            .field("values", &WORKFLOW_LOG_REDACTED_VALUE)
+            .finish()
+    }
 }
 
 impl SensitiveValues {
