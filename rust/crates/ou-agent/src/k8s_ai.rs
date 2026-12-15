@@ -14,7 +14,8 @@ use crate::framework::{
     MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
 };
 use crate::kubectl_guard::{
-    KubectlArgvGuard, KubectlCommandTier, KubectlPolicy, KubectlWriteScope, WriteScopeInput,
+    reword_scope_refusal_for_agent, KubectlArgvGuard, KubectlCommandTier, KubectlPolicy,
+    KubectlWriteScope, WriteScopeInput, WriteScopeRefusalCode,
 };
 use crate::otlp::gzip_bytes;
 use async_trait::async_trait;
@@ -597,7 +598,25 @@ impl KubectlExecutor {
             allow_node_operations: self.allow_node_operations,
             uses_credential: false,
         }) {
-            return Err(format!("{REFUSED_PREFIX}: {}", scope_err.reason));
+            if scope_err.code == WriteScopeRefusalCode::NodeOperations {
+                let what = match scope_err.uncertainty.as_deref() {
+                    None => format!(
+                        "\"{}\" is a node operation (cordon, uncordon, drain, taint, or a change to a Node object)",
+                        policy.display_command
+                    ),
+                    Some(uncertainty) => format!(
+                        "this agent cannot tell for certain whether \"{}\" changes a node ({uncertainty})",
+                        policy.display_command
+                    ),
+                };
+                return Err(format!(
+                    "{REFUSED_PREFIX}: {what}, and node operations are off for this agent. To allow them, upgrade the Kubernetes agent chart with --set aiAgent.remediation.nodeOperations=true; other fixes are unaffected."
+                ));
+            }
+            return Err(format!(
+                "{REFUSED_PREFIX}: {}",
+                reword_scope_refusal_for_agent(&scope_err.reason)
+            ));
         }
         let job_cluster = [
             "clusterIdentifier",
@@ -2181,12 +2200,77 @@ mod tests {
             ))
             .is_err());
         exec.allow_writes = true;
-        assert!(exec
+        let staging_refusal = exec
             .validate_job(&make(
                 "AiRemediation",
-                json!({"args": ["delete", "pod", "p1", "-n", "staging"], "clusterName": "prod-k8s"})
+                json!({"args": ["delete", "pod", "p1", "-n", "staging"], "clusterName": "prod-k8s"}),
             ))
-            .is_err());
+            .err()
+            .unwrap_or_default();
+        assert!(
+            staging_refusal.contains("Refused by the Kubernetes AI agent:"),
+            "unexpected refusal: {staging_refusal}"
+        );
+        assert!(
+            !staging_refusal.contains("this Runner") && !staging_refusal.contains("This Runner"),
+            "agent scope refusal should be reworded from Runner: {staging_refusal}"
+        );
+        // Probe SSRF via httpGet.host and wholesale --type=merge containers patch are refused by shared ou-runbook policy.
+        let ssrf_refusal = exec
+            .validate_job(&make(
+                "AiRemediation",
+                json!({
+                    "args": [
+                        "patch",
+                        "deployment/api",
+                        "-n",
+                        "app",
+                        "-p",
+                        r#"{"spec":{"template":{"spec":{"containers":[{"name":"api","livenessProbe":{"httpGet":{"host":"169.254.169.254","port":80}}}]}}}}"#
+                    ],
+                    "clusterName": "prod-k8s"
+                }),
+            ))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            ssrf_refusal.contains("Refused by the Kubernetes AI agent:"),
+            "expected probe SSRF refusal: {ssrf_refusal}"
+        );
+        let merge_containers_refusal = exec
+            .validate_job(&make(
+                "AiRemediation",
+                json!({
+                    "args": [
+                        "patch",
+                        "deployment/api",
+                        "-n",
+                        "app",
+                        "--type=merge",
+                        "-p",
+                        r#"{"spec":{"template":{"spec":{"containers":[{"name":"api","image":"nginx:1.25"}]}}}}"#
+                    ],
+                    "clusterName": "prod-k8s"
+                }),
+            ))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            merge_containers_refusal.contains("Refused by the Kubernetes AI agent:"),
+            "expected merge containers refusal: {merge_containers_refusal}"
+        );
+        // Node operation refusal uses agent wording and points at aiAgent.remediation.nodeOperations.
+        let node_refusal = exec
+            .validate_job(&make(
+                "AiRemediation",
+                json!({"args": ["cordon", "node-1"], "clusterName": "prod-k8s"}),
+            ))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            node_refusal.contains("aiAgent.remediation.nodeOperations=true"),
+            "unexpected node refusal: {node_refusal}"
+        );
         assert!(exec
             .validate_job(&make(
                 "AiInvestigation",

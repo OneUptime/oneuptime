@@ -19,6 +19,7 @@ hex.workspace = true
 http.workspace = true
 ou-config.workspace = true
 ou-db-ch.workspace = true
+ou-runbook.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true

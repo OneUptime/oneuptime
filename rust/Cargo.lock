@@ -2034,6 +2034,7 @@ dependencies = [
  "http-body-util",
  "ou-config",
  "ou-db-ch",
+ "ou-runbook",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
