@@ -28,6 +28,9 @@ fn manual_step() -> RunbookStep {
         claim_timeout_ms: None,
         timeout_in_ms: 0,
         continue_on_error: false,
+        order: None,
+        require_approval_before_running: false,
+        require_approval: false,
     }
 }
 
@@ -195,10 +198,16 @@ async fn a_runner_that_went_quiet_is_disconnected() -> TestResult {
     let (engine, _queue) = RunbookExecutionEngine::in_memory();
     let now = Utc::now();
     let quiet = Uuid::new_v4();
+    let still_alive = Uuid::new_v4();
     let alive = Uuid::new_v4();
     let gone = Uuid::new_v4();
-    let long_ago = now - ChronoDuration::minutes(3);
+    let long_ago = now - ChronoDuration::minutes(6);
     engine.record_runner_heartbeat(quiet, long_ago, RunnerConnectionStatus::Connected);
+    engine.record_runner_heartbeat(
+        still_alive,
+        now - ChronoDuration::minutes(4),
+        RunnerConnectionStatus::Connected,
+    );
     engine.record_runner_heartbeat(
         alive,
         now - ChronoDuration::seconds(30),
@@ -211,6 +220,10 @@ async fn a_runner_that_went_quiet_is_disconnected() -> TestResult {
     assert_eq!(
         engine.get_runner_status(quiet),
         Some(RunnerConnectionStatus::Disconnected)
+    );
+    assert_eq!(
+        engine.get_runner_status(still_alive),
+        Some(RunnerConnectionStatus::Connected)
     );
     assert_eq!(
         engine.get_runner_status(alive),

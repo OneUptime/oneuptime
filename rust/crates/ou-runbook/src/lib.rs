@@ -46,13 +46,18 @@ pub use code_fix_git::{
     AI_COMMIT_AUTHOR_NAME, GITHUB_TOKEN_USERNAME, NO_HOOKS_OPTION, SUPPORTED_CODE_HOSTS,
 };
 pub use engine::{
-    clamp_claim_timeout_ms, DefaultWorkerStepExecutor, EngineError, InMemoryRunbookQueue,
-    ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, ResolvedJobSecrets, Runbook,
-    RunbookAuditEntry, RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus,
-    RunbookQueueDispatcher, RunbookStep, RunbookStepExecutionState, RunbookStepExecutionStatus,
-    RunbookTriggerType, RunnerConnectionStatus, StartRunbookRequest, SweeperSummary,
-    WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS,
-    RUNBOOK_EXECUTION_JOB_NAME, RUNBOOK_QUEUE_NAME,
+    can_step_type_require_approval, clamp_claim_timeout_ms, get_approval_after_last_step_id,
+    get_runbook_step_wait, has_approval_after_step, is_approval_needed_before_running,
+    is_step_a_stop_for_a_person, move_approvals_before_their_steps,
+    step_requires_approval_before_running, DefaultWorkerStepExecutor, EngineError,
+    InMemoryRunbookQueue, ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob,
+    ResolvedJobSecrets, Runbook, RunbookAuditEntry, RunbookExecution, RunbookExecutionEngine,
+    RunbookExecutionStatus, RunbookQueueDispatcher, RunbookStep, RunbookStepExecutionState,
+    RunbookStepExecutionStatus, RunbookStepWait, RunbookTriggerType, RunnerConnectionStatus,
+    StartRunbookRequest, SweeperSummary, WorkerStepExecutor, APPROVAL_AFTER_LAST_STEP_DESCRIPTION,
+    APPROVAL_AFTER_LAST_STEP_FALLBACK_ID, APPROVAL_AFTER_LAST_STEP_ID_SUFFIX,
+    APPROVAL_AFTER_LAST_STEP_TITLE, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS,
+    MIN_CLAIM_TIMEOUT_MS, RUNBOOK_EXECUTION_JOB_NAME, RUNBOOK_QUEUE_NAME, RUNNER_ALIVE_WINDOW_MS,
 };
 pub use governance::{
     build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key, glob_match,

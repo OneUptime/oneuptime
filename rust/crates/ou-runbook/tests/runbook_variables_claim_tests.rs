@@ -449,6 +449,9 @@ async fn claim_next_job_fills_variables_builds_credentials_and_refuses_acl_viola
         claim_timeout_ms: None,
         timeout_in_ms: 30_000,
         continue_on_error: false,
+        order: None,
+        require_approval_before_running: false,
+        require_approval: false,
     };
     engine.upsert_runbook(Runbook {
         id: runbook_id,
