@@ -18,7 +18,8 @@ use ou_domain_platform::security_data::{
 use ou_domain_platform::state::{
     BlocklistFeedEntry, DashboardRecord, DataSourceRecord, InMemoryPlatformStore,
     PlatformDomainState, PlatformStore, PlaybookRunStatus, PlaybookStepResult, PlaybookStepTarget,
-    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord,
+    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, SliType,
+    SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -2463,5 +2464,126 @@ async fn a_blocklist_feed_answers_through_a_store_that_fails() -> TestResult {
     store.fail("get_blocklist_feed");
     let unavailable = send(&router, Method::GET, &uri, &[], None).await?;
     assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
+    Ok(())
+}
+
+/// `#14332`: `/api/dashboard/resource-list/:id/:type` rejects unsupported types and returns
+/// `{ data, count, items }`; `/api/dashboard/home-overview` validates requested
+/// `parts`/`totals`/`signals` and returns only the requested keys.
+#[tokio::test]
+async fn dashboard_resource_list_and_home_overview_contract() -> TestResult {
+    let (state, store) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let dash_id = Uuid::new_v4().to_string();
+    store.seed_dashboard(DashboardRecord {
+        id: dash_id.clone(),
+        project_id: project_id.clone(),
+        name: "Public Board".to_string(),
+        description: "Shared metrics".to_string(),
+        custom_domain: None,
+        is_public: true,
+        is_archived: false,
+        master_password: None,
+        stored_promql_queries: BTreeMap::new(),
+        view_config: json!({}),
+        assets: BTreeMap::new(),
+    });
+    store.seed_slo(SloRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: project_id.clone(),
+        name: "Checkout API 99.9%".to_string(),
+        sli_type: SliType::MonitorUptime,
+        target_percentage: 99.9,
+        window_type: SloWindowType::Rolling,
+        window_days: Some(30),
+        timezone: None,
+        multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+        monitor_ids: Vec::new(),
+        monitor_names: BTreeMap::new(),
+        downtime_status_ids: Vec::new(),
+        monitor_timelines: Vec::new(),
+        monitor_first_measured_at: BTreeMap::new(),
+        event_buckets: Vec::new(),
+        metric_query_config: None,
+        status: SloStatus::AtRisk,
+        at_risk_threshold_percentage: 25.0,
+        active_policy_tier_id: None,
+        active_policy_tier_name: None,
+        deployments_allowed: true,
+        deployments_frozen_at: None,
+    });
+    let router = common::router(Arc::clone(&state));
+    let auth = user_headers("user-1", &project_id);
+
+    // Unsupported resource type is refused with Node's exact error.
+    let bad_type = send(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/resource-list/{dash_id}/not_a_resource"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(bad_type.status, StatusCode::BAD_REQUEST);
+    let bad_json = bad_type.json()?;
+    assert_eq!(
+        bad_json["message"],
+        "Unsupported dashboard resource type: not_a_resource"
+    );
+
+    // Supported resource type returns `{ data, count, items }`.
+    let good_type = send(
+        &router,
+        Method::POST,
+        &format!("/api/dashboard/resource-list/{dash_id}/monitor"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(good_type.status, StatusCode::OK);
+    let good_json = good_type.json()?;
+    assert!(good_json["data"].is_array());
+    assert!(good_json["items"].is_array());
+    assert!(good_json["count"].is_number());
+
+    // home-overview returns ONLY requested keys across parts, totals, and signals.
+    let overview = send_json(
+        &router,
+        Method::POST,
+        "/api/dashboard/home-overview",
+        &auth,
+        &json!({
+            "parts": ["slosNeedingAttention", "ongoingMaintenance"],
+            "totals": ["totalSlos"],
+            "signals": ["openSecurityCases"]
+        }),
+    )
+    .await?;
+    assert_eq!(overview.status, StatusCode::OK);
+    let overview_obj = overview
+        .json()?
+        .as_object()
+        .cloned()
+        .ok_or("expected JSON object from home-overview")?;
+    assert_eq!(
+        overview_obj.len(),
+        4,
+        "must return only requested keys: {overview_obj:?}"
+    );
+    assert_eq!(overview_obj["slosNeedingAttention"]["count"], 1);
+    assert_eq!(overview_obj["totalSlos"], 1);
+    assert_eq!(overview_obj["ongoingMaintenance"]["count"], 0);
+    assert_eq!(overview_obj["openSecurityCases"]["count"], 0);
+
+    // Unknown part/total/signal keys are rejected with 400.
+    let bad_part = send_json(
+        &router,
+        Method::POST,
+        "/api/dashboard/home-overview",
+        &auth,
+        &json!({ "parts": ["totallyUnknownPart"] }),
+    )
+    .await?;
+    assert_eq!(bad_part.status, StatusCode::BAD_REQUEST);
     Ok(())
 }

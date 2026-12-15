@@ -5780,7 +5780,17 @@ async fn finish_private_saml_acs(
         now,
     )
     .await?;
-    issue_private_sso_login_code_redirect(state, res_kind, resource_id, &verified.email).await
+    issue_private_sso_login_code_redirect(
+        state,
+        res_kind,
+        resource_id,
+        &verified.email,
+        PrivateSsoBinding {
+            method: PrivateSsoMethod::Saml,
+            provider_id: provider.id.clone(),
+        },
+    )
+    .await
 }
 
 /// What a project, global or status page SAML sign-in answers when the
@@ -6401,7 +6411,17 @@ async fn sign_in_with_private_oidc(
         .filter(|p| p.owner_id.as_deref() == Some(resource_id) && p.is_enabled)
         .ok_or_else(|| AuthError::BadData(scope.provider_not_found_message().to_string()))?;
     let outcome = exchange_oidc_code(state, scope, &provider, redirect_uri, query, stored).await?;
-    issue_private_sso_login_code_redirect(state, kind, resource_id, &outcome.email).await
+    issue_private_sso_login_code_redirect(
+        state,
+        kind,
+        resource_id,
+        &outcome.email,
+        PrivateSsoBinding {
+            method: PrivateSsoMethod::Oidc,
+            provider_id: provider.id.clone(),
+        },
+    )
+    .await
 }
 
 async fn handle_dashboard_oidc_start(
@@ -6972,6 +6992,7 @@ async fn issue_private_sso_login_code_redirect(
     kind: PrivateResourceKind,
     resource_id: &str,
     email: &str,
+    sso_binding: PrivateSsoBinding,
 ) -> Result<Response, AuthError> {
     let res = state
         .store
@@ -7004,11 +7025,16 @@ async fn issue_private_sso_login_code_redirect(
         }
     };
     let code = generate_opaque_token();
+    let payload = json!({
+        "userId": user.id,
+        "ssoBinding": sso_binding,
+    })
+    .to_string();
     state
         .challenges
         .set(
             &format!("private-login-code-{kind:?}-{resource_id}-{code}"),
-            user.id,
+            payload,
             Duration::from_secs(300),
         )
         .await?;
@@ -7188,7 +7214,8 @@ async fn private_login_common(
         })
         .await;
     }
-    issue_private_session_response(state, kind, resource_id, &user, true, cookie_protocol).await
+    issue_private_session_response(state, kind, resource_id, &user, None, true, cookie_protocol)
+        .await
 }
 
 /// Signs `user` in to `kind`'s `resource_id`: a new session, its cookies,
@@ -7199,12 +7226,13 @@ async fn issue_private_session_response(
     kind: PrivateResourceKind,
     resource_id: &str,
     user: &PrivateUserRecord,
+    sso_binding: Option<PrivateSsoBinding>,
     answers_token: bool,
     cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
     let session = state
         .store
-        .create_private_session(kind, resource_id, &user.id)
+        .create_private_session_with_sso(kind, resource_id, &user.id, sso_binding)
         .await?;
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);
     let (access_token, cookies) = build_private_tokens_and_cookies(
@@ -7799,19 +7827,41 @@ async fn private_exchange_code_common(
         "Login Code",
         None,
     )?;
-    let user_id = state
+    let stored_payload = state
         .challenges
         .take(&format!("private-login-code-{kind:?}-{resource_id}-{code}"))
         .await?
         .ok_or_else(|| {
             AuthError::BadData("This sign-in link is not valid or has expired.".to_string())
         })?;
+    let (user_id, sso_binding) = if let Ok(parsed) = serde_json::from_str::<Value>(&stored_payload)
+    {
+        if let Some(uid) = parsed.get("userId").and_then(Value::as_str) {
+            let binding = parsed
+                .get("ssoBinding")
+                .and_then(|value| serde_json::from_value::<PrivateSsoBinding>(value.clone()).ok());
+            (uid.to_string(), binding)
+        } else {
+            (stored_payload, None)
+        }
+    } else {
+        (stored_payload, None)
+    };
     let user = state
         .store
         .find_private_user_by_id(kind, &user_id)
         .await?
         .ok_or_else(|| AuthError::NotFound("Private user not found.".to_string()))?;
-    issue_private_session_response(state, kind, resource_id, &user, false, cookie_protocol).await
+    issue_private_session_response(
+        state,
+        kind,
+        resource_id,
+        &user,
+        sso_binding,
+        false,
+        cookie_protocol,
+    )
+    .await
 }
 
 async fn private_sign_in_methods_common(
@@ -8015,7 +8065,16 @@ async fn handle_sp_login_magic_link(
         .consume_private_user_magic_link(kind, &sp_id, &token_hash, Utc::now())
         .await?
         .ok_or_else(invalid)?;
-    issue_private_session_response(&state, kind, &sp_id, &user, false, meta.cookie_protocol).await
+    issue_private_session_response(
+        &state,
+        kind,
+        &sp_id,
+        &user,
+        None,
+        false,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 async fn handle_sp_exchange_code(

@@ -36,10 +36,10 @@ use crate::server_sending::{
 use crate::store::{
     CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
     GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
-    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
-    SignUpInvitationDetails, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
-    UserSsoProject,
+    PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord, PrivateSsoBinding,
+    PrivateSsoMethod, PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig,
+    SamlSessionSignIn, SessionRenewal, SignUpInvitationDetails, TotpAuthenticatorRecord,
+    UserRecord, UserSessionRecord, UserSsoProject,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
 use async_trait::async_trait;
@@ -706,6 +706,67 @@ impl PgIdentityStore {
         }
         Ok(found)
     }
+
+    async fn is_pg_private_session_sso_valid(
+        &self,
+        kind: PrivateResourceKind,
+        session: &PrivateSessionRecord,
+    ) -> Result<bool, AuthError> {
+        let tables = private_tables(kind);
+        let Some(resource_uuid) = id_of(&session.resource_id) else {
+            return Ok(false);
+        };
+        match session.sso_binding.as_ref() {
+            Some(binding) => {
+                let Some(provider_uuid) = id_of(&binding.provider_id) else {
+                    return Ok(false);
+                };
+                let provider_table = match binding.method {
+                    PrivateSsoMethod::Saml => tables.sso_table,
+                    PrivateSsoMethod::Oidc => tables.oidc_table,
+                };
+                let sql = format!(
+                    r#"SELECT "isEnabled", "signInsEndedAt"
+                       FROM "{provider_table}"
+                       WHERE "_id" = $1 AND "{owner}" = $2 AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                    owner = tables.owner,
+                );
+                let row: Option<(bool, Option<DateTime<Utc>>)> = sqlx::query_as(&sql)
+                    .bind(provider_uuid)
+                    .bind(resource_uuid)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(failed)?;
+                let Some((is_enabled, sign_ins_ended_at)) = row else {
+                    return Ok(false);
+                };
+                if !is_enabled {
+                    return Ok(false);
+                }
+                if sign_ins_ended_at.is_some_and(|ended| ended > session.created_at) {
+                    return Ok(false);
+                }
+                Ok(true)
+            }
+            None => {
+                if let Some(details) = <Self as IdentityStore>::find_private_resource_details(
+                    self,
+                    kind,
+                    &session.resource_id,
+                )
+                .await?
+                {
+                    if !details.config.allow_password_sign_in
+                        && !details.config.allow_magic_link_sign_in
+                    {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
 }
 
 fn scoped(tables: &[ProviderTable; 5]) -> Vec<&ProviderTable> {
@@ -727,6 +788,14 @@ struct PrivateTables {
     users: &'static str,
     sessions: &'static str,
     session_user: &'static str,
+    /// SAML provider FK column on `sessions` (`statusPageSsoId` / `dashboardSsoId` / `formSsoId`).
+    sso_col: &'static str,
+    /// OIDC provider FK column on `sessions` (`statusPageOidcId` / `dashboardOidcId` / `formOidcId`).
+    oidc_col: &'static str,
+    /// SAML provider table (`StatusPageSSO` / `DashboardSSO` / `FormSSO`).
+    sso_table: &'static str,
+    /// OIDC provider table (`StatusPageOIDC` / `DashboardOIDC` / `FormOIDC`).
+    oidc_table: &'static str,
     /// Its users sign in with emailed links (`magicLinkToken`): status pages only.
     has_magic_links: bool,
     /// Where a session's `additionalInfo` marks it as a sign-in's one-time
@@ -742,6 +811,10 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             users: "StatusPagePrivateUser",
             sessions: "StatusPagePrivateUserSession",
             session_user: "statusPagePrivateUserId",
+            sso_col: "statusPageSsoId",
+            oidc_col: "statusPageOidcId",
+            sso_table: "StatusPageSSO",
+            oidc_table: "StatusPageOIDC",
             has_magic_links: true,
             login_code_key: "oneuptimeStatusPageSessionPurpose",
         },
@@ -751,6 +824,10 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             users: "DashboardPrivateUser",
             sessions: "DashboardPrivateUserSession",
             session_user: "dashboardPrivateUserId",
+            sso_col: "dashboardSsoId",
+            oidc_col: "dashboardOidcId",
+            sso_table: "DashboardSSO",
+            oidc_table: "DashboardOIDC",
             has_magic_links: false,
             login_code_key: "oneuptimePrivateUserSessionPurpose",
         },
@@ -760,6 +837,10 @@ fn private_tables(kind: PrivateResourceKind) -> PrivateTables {
             users: "FormPrivateUser",
             sessions: "FormPrivateUserSession",
             session_user: "formPrivateUserId",
+            sso_col: "formSsoId",
+            oidc_col: "formOidcId",
+            sso_table: "FormSSO",
+            oidc_table: "FormOIDC",
             has_magic_links: false,
             login_code_key: "oneuptimePrivateUserSessionPurpose",
         },
@@ -811,14 +892,29 @@ fn private_session_of(
     row: &PgRow,
     refresh_token: String,
 ) -> Result<PrivateSessionRecord, sqlx::Error> {
+    let sso_id: Option<Uuid> = row.try_get("ssoId")?;
+    let oidc_id: Option<Uuid> = row.try_get("oidcId")?;
+    let sso_binding = if let Some(pid) = sso_id {
+        Some(PrivateSsoBinding {
+            method: PrivateSsoMethod::Saml,
+            provider_id: pid.to_string(),
+        })
+    } else {
+        oidc_id.map(|pid| PrivateSsoBinding {
+            method: PrivateSsoMethod::Oidc,
+            provider_id: pid.to_string(),
+        })
+    };
     Ok(PrivateSessionRecord {
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         kind,
         resource_id: row.try_get::<Uuid, _>("resourceId")?.to_string(),
         user_id: row.try_get::<Uuid, _>("userId")?.to_string(),
         refresh_token,
+        created_at: row.try_get("createdAt")?,
         expires_at: row.try_get("refreshTokenExpiresAt")?,
         is_revoked: row.try_get("isRevoked")?,
+        sso_binding,
     })
 }
 
@@ -2892,24 +2988,50 @@ impl IdentityStore for PgIdentityStore {
         resource_id: &str,
         user_id: &str,
     ) -> Result<PrivateSessionRecord, AuthError> {
+        self.create_private_session_with_sso(kind, resource_id, user_id, None)
+            .await
+    }
+
+    async fn create_private_session_with_sso(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+        sso_binding: Option<PrivateSsoBinding>,
+    ) -> Result<PrivateSessionRecord, AuthError> {
         let (Some(resource), Some(user)) = (id_of(resource_id), id_of(user_id)) else {
             return Err(AuthError::BadData(
                 "A private session's IDs must be UUIDs.".to_string(),
             ));
         };
+        let (sso_uuid, oidc_uuid) = match sso_binding.as_ref() {
+            Some(PrivateSsoBinding {
+                method: PrivateSsoMethod::Saml,
+                provider_id,
+            }) => (id_of(provider_id), None),
+            Some(PrivateSsoBinding {
+                method: PrivateSsoMethod::Oidc,
+                provider_id,
+            }) => (None, id_of(provider_id)),
+            None => (None, None),
+        };
         let tables = private_tables(kind);
         let refresh_token = Uuid::new_v4().to_string();
         let sql = format!(
             r#"INSERT INTO "{sessions}" ("_id", "projectId", "{owner}", "{session_user}",
-               "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "isRevoked", "version",
+               "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "isRevoked",
+               "{sso_col}", "{oidc_col}", "version",
                "createdByActorType", "createdAt", "updatedAt")
-               SELECT $1, r."projectId", r."_id", $3, $4, $5, now(), false, 1, $6, now(), now()
+               SELECT $1, r."projectId", r."_id", $3, $4, $5, now(), false, $7, $8, 1, $6, now(), now()
                FROM "{resource}" r WHERE r."_id" = $2
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
-               "refreshTokenExpiresAt", "isRevoked""#,
+               "createdAt", "refreshTokenExpiresAt", "isRevoked",
+               "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId""#,
             sessions = tables.sessions,
             owner = tables.owner,
             session_user = tables.session_user,
+            sso_col = tables.sso_col,
+            oidc_col = tables.oidc_col,
             resource = tables.resource,
         );
         let row = sqlx::query(&sql)
@@ -2919,6 +3041,8 @@ impl IdentityStore for PgIdentityStore {
             .bind(self.hash(&refresh_token))
             .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
             .bind(SYSTEM_ACTOR)
+            .bind(sso_uuid)
+            .bind(oidc_uuid)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?
@@ -2936,13 +3060,17 @@ impl IdentityStore for PgIdentityStore {
         let tables = private_tables(kind);
         let sql = format!(
             r#"SELECT "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
-               "refreshTokenExpiresAt", "isRevoked" FROM "{sessions}"
+               "createdAt", "refreshTokenExpiresAt", "isRevoked",
+               "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId"
+               FROM "{sessions}"
                WHERE "refreshToken" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL
                AND ("additionalInfo" ->> '{login_code_key}') IS DISTINCT FROM 'login-code'
                LIMIT 1"#,
             sessions = tables.sessions,
             owner = tables.owner,
             session_user = tables.session_user,
+            sso_col = tables.sso_col,
+            oidc_col = tables.oidc_col,
             login_code_key = tables.login_code_key,
         );
         let row = sqlx::query(&sql)
@@ -2950,9 +3078,23 @@ impl IdentityStore for PgIdentityStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
-        row.map(|row| private_session_of(kind, &row, refresh_token.to_string()))
+        let Some(session) = row
+            .map(|row| private_session_of(kind, &row, refresh_token.to_string()))
             .transpose()
-            .map_err(failed)
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        if !self.is_pg_private_session_sso_valid(kind, &session).await? {
+            self.end_private_session(
+                kind,
+                &session.id,
+                "SSO provider disabled, ended, or SSO required",
+            )
+            .await?;
+            return Ok(None);
+        }
+        Ok(Some(session))
     }
 
     async fn renew_private_session(
@@ -2961,16 +3103,57 @@ impl IdentityStore for PgIdentityStore {
         session_id: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let tables = private_tables(kind);
+        let check_sql = format!(
+            r#"SELECT "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
+               "createdAt", "refreshTokenExpiresAt", "isRevoked",
+               "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId"
+               FROM "{sessions}"
+               WHERE "_id" = $1::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               LIMIT 1"#,
+            sessions = tables.sessions,
+            owner = tables.owner,
+            session_user = tables.session_user,
+            sso_col = tables.sso_col,
+            oidc_col = tables.oidc_col,
+        );
+        let existing_row = sqlx::query(&check_sql)
+            .bind(session_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
+        let Some(existing) = existing_row
+            .map(|r| private_session_of(kind, &r, String::new()))
+            .transpose()
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        if !self
+            .is_pg_private_session_sso_valid(kind, &existing)
+            .await?
+        {
+            self.end_private_session(
+                kind,
+                &existing.id,
+                "SSO provider disabled, ended, or SSO required",
+            )
+            .await?;
+            return Ok(None);
+        }
+
         let renewed = Uuid::new_v4().to_string();
         let sql = format!(
             r#"UPDATE "{sessions}" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
                "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
                WHERE "_id" = $3::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
-               "refreshTokenExpiresAt", "isRevoked""#,
+               "createdAt", "refreshTokenExpiresAt", "isRevoked",
+               "{sso_col}" AS "ssoId", "{oidc_col}" AS "oidcId""#,
             sessions = tables.sessions,
             owner = tables.owner,
             session_user = tables.session_user,
+            sso_col = tables.sso_col,
+            oidc_col = tables.oidc_col,
         );
         let row = sqlx::query(&sql)
             .bind(self.hash(&renewed))

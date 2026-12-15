@@ -2658,3 +2658,51 @@ async fn a_feed_answers_through_a_store_that_fails() -> TestResult {
     assert_eq!(unreachable.status, StatusCode::SERVICE_UNAVAILABLE);
     Ok(())
 }
+
+/// `#14332`: ToolImportAPI input validation emits Node's exact human-readable messages.
+#[tokio::test]
+async fn tool_import_validation_error_messages_match_node() -> TestResult {
+    let (state, _) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let router = common::router(state);
+    let auth = user_headers("user-1", &project_id);
+
+    let cases = [
+        (
+            "/api/tool-import/read",
+            json!({ "source": "UptimeKuma", "apiKey": "k" }),
+            "Uptime Kuma is read from a file. Choose the file to read.",
+        ),
+        (
+            "/api/tool-import/read",
+            json!({ "source": "OpsGenie", "apiKey": " " }),
+            "Paste your Opsgenie API key.",
+        ),
+        (
+            "/api/tool-import/read",
+            json!({ "source": "SplunkOnCall", "apiKey": "k" }),
+            "Paste your Splunk On-Call API ID.",
+        ),
+        (
+            "/api/tool-import/read",
+            json!({ "source": "GrafanaOnCall", "apiKey": "k" }),
+            "Paste your Grafana OnCall API URL.",
+        ),
+        (
+            "/api/tool-import/upload",
+            json!({ "source": "PagerDuty", "fileName": "a.json", "content": "{}" }),
+            "PagerDuty is read over its API, not from a file.",
+        ),
+    ];
+
+    for (path, body, expected_msg) in cases {
+        let resp = send_json(&router, Method::POST, path, &auth, &body).await?;
+        assert_eq!(resp.status, StatusCode::BAD_REQUEST, "{path} {body}");
+        let payload = resp.json()?;
+        assert_eq!(
+            payload["message"], expected_msg,
+            "unexpected ToolImport validation message for {path} {body}"
+        );
+    }
+    Ok(())
+}

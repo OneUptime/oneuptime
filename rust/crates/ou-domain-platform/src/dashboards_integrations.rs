@@ -6,7 +6,7 @@
 use crate::oauth_state;
 use crate::state::{
     verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest,
-    PlatformDomainState,
+    PlatformDomainState, SloStatus,
 };
 use crate::status_pages_forms::{
     llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
@@ -28,9 +28,10 @@ use axum::{Json, Router};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::PlanType;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 // ============================================================================
@@ -666,6 +667,37 @@ async fn dashboard_master_password(
     ))
 }
 
+/// Supported resource types for `POST /api/dashboard/resource-list/:dashboardId/:resourceType`
+/// (`PUBLIC_DASHBOARD_RESOURCES` in `DashboardAPI.ts`).
+const PUBLIC_DASHBOARD_RESOURCES: &[(&str, &str)] = &[
+    ("incident", "Incident"),
+    ("alert", "Alert"),
+    ("monitor", "Monitor"),
+    ("network-site", "NetworkSite"),
+    ("host", "Host"),
+    ("kubernetes-resource", "KubernetesResource"),
+    ("docker-host", "DockerHost"),
+    ("docker-container", "DockerContainer"),
+    ("podman-host", "PodmanHost"),
+    ("podman-container", "PodmanContainer"),
+    ("service-level-objective", "ServiceLevelObjective"),
+    ("slo", "ServiceLevelObjective"),
+    ("scheduled-maintenance", "ScheduledMaintenance"),
+    ("status-page", "StatusPage"),
+    ("service", "Service"),
+    ("network-device", "NetworkDevice"),
+    ("cloud-resource", "CloudResource"),
+    ("storage-array-resource", "StorageArrayResource"),
+    ("monitors", "Monitor"),
+];
+
+fn resolve_public_dashboard_resource_table(resource_type: &str) -> Option<&'static str> {
+    PUBLIC_DASHBOARD_RESOURCES
+        .iter()
+        .find(|(slug, _)| *slug == resource_type)
+        .map(|(_, table)| *table)
+}
+
 async fn dashboard_resource_list(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -678,11 +710,71 @@ async fn dashboard_resource_list(
         &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
     )
     .await?;
+    let Some(table_name) = resolve_public_dashboard_resource_table(&resource_type) else {
+        return Err(PlatformError::BadData(format!(
+            "Unsupported dashboard resource type: {resource_type}"
+        )));
+    };
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
+
+    let mut rows: Vec<Value> = Vec::new();
+    let mut total_count: i64 = 0;
+
+    if let (Some(pool), Ok(project_uuid)) =
+        (state.store.pg_pool(), Uuid::parse_str(&dash.project_id))
+    {
+        let count_sql = format!(
+            r#"SELECT COUNT(*)::bigint FROM "{table_name}"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+        );
+        total_count = sqlx::query_scalar::<_, i64>(&count_sql)
+            .bind(project_uuid)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+
+        let rows_sql = format!(
+            r#"SELECT row_to_json(t)::jsonb
+               FROM (
+                   SELECT "_id", "projectId", "createdAt", "updatedAt"
+                   FROM "{table_name}"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" DESC
+                   LIMIT 100
+               ) t"#
+        );
+        rows = sqlx::query_scalar::<_, Value>(&rows_sql)
+            .bind(project_uuid)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+    } else if table_name == "ServiceLevelObjective" {
+        let slos = state.store.list_slos(&dash.project_id).await?;
+        total_count = slos.len() as i64;
+        rows = slos
+            .into_iter()
+            .take(100)
+            .map(|s| json!({ "_id": s.id, "name": s.name, "projectId": s.project_id }))
+            .collect();
+    } else if table_name == "ScheduledMaintenance" {
+        let items = state
+            .store
+            .list_scheduled_maintenances(&dash.project_id)
+            .await?;
+        total_count = items.len() as i64;
+        rows = items
+            .into_iter()
+            .take(100)
+            .map(|m| json!({ "_id": m.id, "title": m.title, "projectId": m.project_id }))
+            .collect();
+    }
+
     Ok(Json(json!({
         "dashboardId": dash.id,
         "resourceType": resource_type,
-        "items": [],
+        "data": rows,
+        "count": total_count,
+        "items": rows,
     })))
 }
 
@@ -702,19 +794,265 @@ async fn dashboard_header_counts(
     })))
 }
 
+const HOME_ATTENTION_LIST_LIMIT: usize = 5;
+const HOME_OVERVIEW_SIGNAL_GRACE_MS: u64 = 250;
+const HOME_OVERVIEW_PARTS: &[&str] = &[
+    "activeIncidents",
+    "activeAlerts",
+    "notOperationalMonitors",
+    "ongoingMaintenance",
+    "slosNeedingAttention",
+];
+const HOME_OVERVIEW_TOTALS: &[&str] = &["totalMonitors", "totalSlos"];
+const HOME_OVERVIEW_SIGNALS: &[&str] = &[
+    "openSecurityCases",
+    "pendingSecurityApprovals",
+    "openDataSecurityIssues",
+    "openDataObservabilityIssues",
+    "unresolvedExceptions",
+    "newAiInsights",
+];
+
+fn read_home_overview_string_list(
+    obj: &Map<String, Value>,
+    field: &str,
+    allowed: &[&str],
+) -> Result<Vec<String>, PlatformError> {
+    let Some(raw) = obj.get(field) else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = raw.as_array() else {
+        return Err(PlatformError::BadData(format!("{field} must be an array.")));
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(name) = entry.as_str() else {
+            return Err(PlatformError::BadData(format!(
+                "Invalid {field} entry: must be a string."
+            )));
+        };
+        if !allowed.contains(&name) {
+            return Err(PlatformError::BadData(format!(
+                "Unknown home overview {field} key: {name}"
+            )));
+        }
+        if !out.iter().any(|existing| existing == name) {
+            out.push(name.to_string());
+        }
+    }
+    Ok(out)
+}
+
+async fn query_home_overview_table_part(
+    pool: &sqlx::PgPool,
+    table_name: &str,
+    project_uuid: Uuid,
+    extra_where: &str,
+) -> (Vec<Value>, i64) {
+    let count_sql = format!(
+        r#"SELECT COUNT(*)::bigint FROM "{table_name}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL {extra_where}"#
+    );
+    let count = sqlx::query_scalar::<_, i64>(&count_sql)
+        .bind(project_uuid)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+    let list_sql = format!(
+        r#"SELECT row_to_json(t)::jsonb FROM (
+               SELECT "_id", "projectId", "createdAt"
+               FROM "{table_name}"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL {extra_where}
+               ORDER BY "createdAt" DESC
+               LIMIT {HOME_ATTENTION_LIST_LIMIT}
+           ) t"#
+    );
+    let items = sqlx::query_scalar::<_, Value>(&list_sql)
+        .bind(project_uuid)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    (items, count)
+}
+
 async fn dashboard_home_overview(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
+    body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let slos = state.store.list_slos(&project_id).await?;
-    let security_cases = state.store.list_security_cases(&project_id).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "sloCount": slos.len(),
-        "securityCaseCount": security_cases.len(),
-        "summary": "ok",
-    })))
+
+    let parsed: Option<Map<String, Value>> = if body.iter().all(|b| b.is_ascii_whitespace()) {
+        None
+    } else {
+        let val: Value = serde_json::from_slice(&body)
+            .map_err(|_| PlatformError::BadData("Invalid JSON request body.".to_string()))?;
+        let obj = val.as_object().ok_or_else(|| {
+            PlatformError::BadData("Request body must be a JSON object.".to_string())
+        })?;
+        Some(obj.clone())
+    };
+
+    let Some(req_obj) = parsed.filter(|m| {
+        m.contains_key("parts") || m.contains_key("totals") || m.contains_key("signals")
+    }) else {
+        let slos = state.store.list_slos(&project_id).await?;
+        let security_cases = state.store.list_security_cases(&project_id).await?;
+        return Ok(Json(json!({
+            "projectId": project_id,
+            "sloCount": slos.len(),
+            "securityCaseCount": security_cases.len(),
+            "summary": "ok",
+        })));
+    };
+
+    let parts = read_home_overview_string_list(&req_obj, "parts", HOME_OVERVIEW_PARTS)?;
+    let totals = read_home_overview_string_list(&req_obj, "totals", HOME_OVERVIEW_TOTALS)?;
+    let signals = read_home_overview_string_list(&req_obj, "signals", HOME_OVERVIEW_SIGNALS)?;
+
+    let mut out = Map::new();
+    let pool_and_pid = state
+        .store
+        .pg_pool()
+        .and_then(|p| Uuid::parse_str(&project_id).ok().map(|pid| (p, pid)));
+
+    for part in parts {
+        let (items, count) = match part.as_str() {
+            "activeIncidents" => match pool_and_pid {
+                Some((pool, pid)) => {
+                    query_home_overview_table_part(
+                        pool,
+                        "Incident",
+                        pid,
+                        r#"AND COALESCE("currentIncidentStateId", '00000000-0000-0000-0000-000000000000'::uuid) NOT IN (
+                               SELECT "_id" FROM "IncidentState"
+                               WHERE "projectId" = $1 AND "isResolvedState" = TRUE AND "deletedAt" IS NULL
+                           )"#,
+                    )
+                    .await
+                }
+                None => (Vec::new(), 0),
+            },
+            "activeAlerts" => match pool_and_pid {
+                Some((pool, pid)) => {
+                    query_home_overview_table_part(
+                        pool,
+                        "Alert",
+                        pid,
+                        r#"AND COALESCE("currentAlertStateId", '00000000-0000-0000-0000-000000000000'::uuid) NOT IN (
+                               SELECT "_id" FROM "AlertState"
+                               WHERE "projectId" = $1 AND "isResolvedState" = TRUE AND "deletedAt" IS NULL
+                           )"#,
+                    )
+                    .await
+                }
+                None => (Vec::new(), 0),
+            },
+            "notOperationalMonitors" => match pool_and_pid {
+                Some((pool, pid)) => {
+                    query_home_overview_table_part(
+                        pool,
+                        "Monitor",
+                        pid,
+                        r#"AND COALESCE("isArchived", FALSE) = FALSE
+                           AND COALESCE("disableActiveMonitoring", FALSE) = FALSE
+                           AND COALESCE("currentMonitorStatusId", '00000000-0000-0000-0000-000000000000'::uuid) NOT IN (
+                               SELECT "_id" FROM "MonitorStatus"
+                               WHERE "projectId" = $1 AND "isOperationalState" = TRUE AND "deletedAt" IS NULL
+                           )"#,
+                    )
+                    .await
+                }
+                None => (Vec::new(), 0),
+            },
+            "ongoingMaintenance" => {
+                let items = state.store.list_scheduled_maintenances(&project_id).await?;
+                let count = items.len() as i64;
+                let list: Vec<Value> = items
+                    .into_iter()
+                    .take(HOME_ATTENTION_LIST_LIMIT)
+                    .map(|m| json!({ "_id": m.id, "title": m.title }))
+                    .collect();
+                (list, count)
+            }
+            "slosNeedingAttention" => {
+                let slos = state.store.list_slos(&project_id).await?;
+                let matching: Vec<_> = slos
+                    .into_iter()
+                    .filter(|s| {
+                        matches!(
+                            s.status,
+                            SloStatus::AtRisk | SloStatus::BudgetExhausted | SloStatus::Misconfigured
+                        )
+                    })
+                    .collect();
+                let count = matching.len() as i64;
+                let items: Vec<Value> = matching
+                    .into_iter()
+                    .take(HOME_ATTENTION_LIST_LIMIT)
+                    .map(|s| json!({ "_id": s.id, "name": s.name, "status": s.status }))
+                    .collect();
+                (items, count)
+            }
+            _ => (Vec::new(), 0),
+        };
+        out.insert(part, json!({ "items": items, "count": count }));
+    }
+
+    for total in totals {
+        let count: i64 = match total.as_str() {
+            "totalMonitors" => match pool_and_pid {
+                Some((pool, pid)) => sqlx::query_scalar::<_, i64>(
+                    r#"SELECT COUNT(*)::bigint FROM "Monitor"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND COALESCE("isArchived", FALSE) = FALSE"#,
+                )
+                .bind(pid)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0),
+                None => 0,
+            },
+            "totalSlos" => state.store.list_slos(&project_id).await?.len() as i64,
+            _ => 0,
+        };
+        out.insert(total, json!(count));
+    }
+
+    for signal in signals {
+        let fut = async {
+            match signal.as_str() {
+                "openSecurityCases" => {
+                    let cases = state
+                        .store
+                        .list_security_cases(&project_id)
+                        .await
+                        .unwrap_or_default();
+                    let count = cases.len() as i64;
+                    let items: Vec<Value> = cases
+                        .into_iter()
+                        .take(HOME_ATTENTION_LIST_LIMIT)
+                        .map(|c| json!({ "_id": c.id, "title": c.title }))
+                        .collect();
+                    json!({ "items": items, "count": count })
+                }
+                _ => json!({ "items": [], "count": 0 }),
+            }
+        };
+        let val =
+            match tokio::time::timeout(Duration::from_millis(HOME_OVERVIEW_SIGNAL_GRACE_MS), fut)
+                .await
+            {
+                Ok(v) => v,
+                Err(_) => json!({ "late": true }),
+            };
+        out.insert(signal, val);
+    }
+
+    Ok(Json(Value::Object(out)))
 }
 
 // ============================================================================

@@ -586,7 +586,9 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
 
         Ok(JobExecutionResult {
             records_processed: processed,
-            summary: format!("{REFRESH_HOLIDAY_CALENDARS}: refreshed {processed} holiday calendar(s)"),
+            summary: format!(
+                "{REFRESH_HOLIDAY_CALENDARS}: refreshed {processed} holiday calendar(s)"
+            ),
         })
     }
 }

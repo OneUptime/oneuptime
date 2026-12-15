@@ -845,11 +845,12 @@ impl EpisodeGroupingEngine {
                         }
                     }
                     if let Some(ref tpl) = resolved_ep.description_template {
-                        resolved_ep.description = Some(EpisodeTemplateVariables::render_with_count(
-                            tpl,
-                            record.kind,
-                            member_count,
-                        ));
+                        resolved_ep.description =
+                            Some(EpisodeTemplateVariables::render_with_count(
+                                tpl,
+                                record.kind,
+                                member_count,
+                            ));
                     }
                     self.store.upsert_episode(resolved_ep.clone()).await?;
                 }
