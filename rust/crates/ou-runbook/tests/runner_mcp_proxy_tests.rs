@@ -1041,16 +1041,6 @@ async fn a_streamable_http_server_is_spoken_to_and_answered_for_as_node_does() -
         };
         let (payload, credential) = http_scenario(name, port);
         let result = executor.execute(&job(payload, credential)).await;
-        // The legacy HTTP+SSE transport is one this Runner does not speak
-        // (Node's continues with it).
-        if *name == "legacySse" {
-            assert_eq!(
-                result.error_message.as_deref(),
-                Some("The server speaks only MCP's older HTTP+SSE transport, which this Runner does not use yet. Use the server's Streamable HTTP endpoint.")
-            );
-            assert_eq!(heard.requests.lock().len(), 2);
-            continue;
-        }
         let (got_output, _, _, got_error) = recorded(&result);
         if (got_output.as_str(), got_error.as_deref()) != (*output, *error) {
             differences.push(format!("{name}: {got_output} {got_error:?}"));
@@ -1070,6 +1060,343 @@ async fn a_streamable_http_server_is_spoken_to_and_answered_for_as_node_does() -
         }
     }
     assert!(differences.is_empty(), "{differences:#?}");
+    Ok(())
+}
+
+/// Starts a full mock HTTP+SSE MCP server (protocol 2024-11-05):
+/// - `POST /mcp` returns 405 Method Not Allowed (triggering SSE fallback)
+/// - `GET /mcp` opens a `text/event-stream` and emits `event: endpoint`
+/// - `POST /messages?session=sse-1` accepts JSON-RPC messages with 202 Accepted
+///   and pushes correlated responses (and optional server-initiated requests)
+///   onto the open SSE stream.
+async fn spawn_legacy_sse_server(
+    endpoint_event_data: String,
+    mode: &'static str,
+) -> Result<(u16, Arc<Mutex<Vec<String>>>), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sse_tx: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>> =
+        Arc::new(Mutex::new(None));
+
+    let seen_clone = Arc::clone(&seen);
+    let sse_tx_clone = Arc::clone(&sse_tx);
+    let endpoint_data = Arc::new(endpoint_event_data);
+
+    let app = Router::new().fallback(move |req: Request| {
+        let seen = Arc::clone(&seen_clone);
+        let sse_tx = Arc::clone(&sse_tx_clone);
+        let endpoint_data = Arc::clone(&endpoint_data);
+        async move {
+            let method = req.method().as_str().to_string();
+            let path = req
+                .uri()
+                .path_and_query()
+                .map(|pq| pq.as_str().to_string())
+                .unwrap_or_default();
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let body_bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+                .await
+                .unwrap_or_default();
+            let body_text = String::from_utf8_lossy(&body_bytes).to_string();
+            seen.lock()
+                .push(format!("{method} {path} [{auth}] {body_text}"));
+
+            if method == "POST" && path == "/mcp" {
+                return answer(405, &[], Body::empty());
+            }
+
+            if method == "GET" && path == "/mcp" {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let _ = tx.send(format!("event: endpoint\ndata: {}\n\n", endpoint_data));
+                *sse_tx.lock() = Some(tx);
+                let stream = futures::stream::unfold(rx, |mut rx| async move {
+                    let chunk = rx.recv().await?;
+                    Some((Ok::<_, std::io::Error>(bytes::Bytes::from(chunk)), rx))
+                });
+                return answer(
+                    200,
+                    &[("content-type", "text/event-stream")],
+                    Body::from_stream(stream),
+                );
+            }
+
+            if method == "POST" && path == "/messages?session=sse-1" {
+                let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                let rpc_method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+                let rpc_id = parsed.get("id").cloned();
+
+                if rpc_method == "initialize" {
+                    if let Some(tx) = sse_tx.lock().as_ref() {
+                        let resp = json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": {
+                                "protocolVersion": "2024-11-05",
+                                "serverInfo": { "name": "legacy-sse-srv", "version": "1.2.3" },
+                                "capabilities": { "tools": {} },
+                            }
+                        });
+                        let _ = tx.send(format!("event: message\ndata: {resp}\n\n"));
+                    }
+                    return answer(202, &[], Body::empty());
+                }
+
+                if rpc_method == "notifications/initialized" {
+                    return answer(202, &[], Body::empty());
+                }
+
+                if rpc_method == "ping" {
+                    if let Some(tx) = sse_tx.lock().as_ref() {
+                        let resp = json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": {}
+                        });
+                        let _ = tx.send(format!("event: message\ndata: {resp}\n\n"));
+                    }
+                    return answer(202, &[], Body::empty());
+                }
+
+                if rpc_method == "tools/list" {
+                    let cursor = parsed
+                        .get("params")
+                        .and_then(|p| p.get("cursor"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if let Some(tx) = sse_tx.lock().as_ref() {
+                        let resp = json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": {
+                                "tools": [{ "name": "restart_service", "cursorEcho": cursor }],
+                                "nextCursor": "page-2"
+                            }
+                        });
+                        let _ = tx.send(format!("event: message\ndata: {resp}\n\n"));
+                    }
+                    return answer(202, &[], Body::empty());
+                }
+
+                if rpc_method == "tools/call" {
+                    if mode == "close_mid_call" {
+                        // Drop the SSE sender so the GET event stream closes immediately.
+                        *sse_tx.lock() = None;
+                        return answer(202, &[], Body::empty());
+                    }
+                    if mode == "oversized_event" {
+                        if let Some(tx) = sse_tx.lock().as_ref() {
+                            let huge = "a".repeat(4096);
+                            let _ = tx.send(format!("event: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"text\":\"{huge}\"}}}}\n\n"));
+                        }
+                        return answer(202, &[], Body::empty());
+                    }
+                    if let Some(tx) = sse_tx.lock().as_ref() {
+                        // Send a server-initiated ping + unknown method before the real answer.
+                        let _ = tx.send(
+                            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":77,\"method\":\"ping\"}\n\n"
+                                .to_string(),
+                        );
+                        let _ = tx.send(
+                            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":78,\"method\":\"sampling/createMessage\"}\n\n"
+                                .to_string(),
+                        );
+                        let resp = json!({
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": {
+                                "content": [{ "type": "text", "text": "ok tok-sse-secret" }],
+                                "isError": false
+                            }
+                        });
+                        let _ = tx.send(format!("event: message\ndata: {resp}\n\n"));
+                    }
+                    return answer(202, &[], Body::empty());
+                }
+
+                // Server-initiated reply from the Runner (has no `method`).
+                return answer(202, &[], Body::empty());
+            }
+
+            answer(404, &[], Body::empty())
+        }
+    });
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((port, seen))
+}
+
+#[tokio::test]
+async fn legacy_http_sse_transport_supports_full_session_and_guards() -> TestResult {
+    let tmp = TempDir::new()?;
+    let executor = runner(tmp.path(), &[])?;
+    let sse_cred = Some(json!({
+        "credentialType": "McpProxyHeaders",
+        "headers": {
+            "Authorization": "Bearer tok-sse-secret",
+            "X-Env": "staging",
+        }
+    }));
+
+    // 1. Full session: Initialize, Ping, ListTools (with cursor), CallTool (with server-initiated
+    //    ping + unknown method replies and secret redaction).
+    let (port, seen) = spawn_legacy_sse_server("/messages?session=sse-1".to_string(), "ok").await?;
+    let base_http = || {
+        http_with(json!({
+            "http": { "url": format!("http://127.0.0.1:{port}/mcp"), "allowPrivateNetwork": true }
+        }))
+    };
+
+    // Initialize
+    let res = executor.execute(&job(base_http(), sse_cred.clone())).await;
+    assert!(res.success, "Initialize failed: {:?}", res.error_message);
+    let env: Value = serde_json::from_str(&res.output)?;
+    assert_eq!(env["resolvedHttpTransport"], json!("Sse"));
+    assert_eq!(env["result"]["protocolVersion"], json!("2024-11-05"));
+    assert_eq!(env["result"]["serverInfo"]["name"], json!("legacy-sse-srv"));
+
+    // Ping
+    let mut ping_payload = base_http();
+    ping_payload["operation"] = json!("Ping");
+    let res = executor.execute(&job(ping_payload, sse_cred.clone())).await;
+    assert!(res.success, "Ping failed: {:?}", res.error_message);
+    let env: Value = serde_json::from_str(&res.output)?;
+    assert_eq!(env["resolvedHttpTransport"], json!("Sse"));
+    assert_eq!(env["result"], json!({}));
+
+    // ListTools with cursor
+    let mut list_payload = base_http();
+    list_payload["operation"] = json!("ListTools");
+    list_payload["params"] = json!({ "cursor": "page-1" });
+    let res = executor.execute(&job(list_payload, sse_cred.clone())).await;
+    assert!(res.success, "ListTools failed: {:?}", res.error_message);
+    let env: Value = serde_json::from_str(&res.output)?;
+    assert_eq!(env["resolvedHttpTransport"], json!("Sse"));
+    assert_eq!(env["result"]["tools"][0]["name"], json!("restart_service"));
+    assert_eq!(env["result"]["tools"][0]["cursorEcho"], json!("page-1"));
+    assert_eq!(env["result"]["nextCursor"], json!("page-2"));
+
+    // CallTool: verifies server-initiated ping/unknown method replies AND secret redaction.
+    seen.lock().clear();
+    let mut call_payload = base_http();
+    call_payload["operation"] = json!("CallTool");
+    call_payload["params"] = json!({ "name": "restart_service", "arguments": { "svc": "api" } });
+    let res = executor.execute(&job(call_payload, sse_cred.clone())).await;
+    assert!(res.success, "CallTool failed: {:?}", res.error_message);
+    let env: Value = serde_json::from_str(&res.output)?;
+    assert_eq!(env["resolvedHttpTransport"], json!("Sse"));
+    assert_eq!(env["result"]["content"][0]["text"], json!("ok [REDACTED]"));
+    assert!(!res.output.contains("tok-sse-secret"));
+
+    let recorded_reqs = seen.lock().clone();
+    assert!(
+        recorded_reqs
+            .iter()
+            .any(|r| r.starts_with("GET /mcp [Bearer tok-sse-secret]")),
+        "expected auth header on SSE GET: {recorded_reqs:#?}"
+    );
+    assert!(
+        recorded_reqs
+            .iter()
+            .any(|r| r.contains(r#"{"jsonrpc":"2.0","id":77,"result":{}}"#)),
+        "expected Runner reply to server-initiated ping over SSE: {recorded_reqs:#?}"
+    );
+    assert!(
+        recorded_reqs.iter().any(|r| {
+            r.contains(
+                r#"{"jsonrpc":"2.0","id":78,"error":{"code":-32601,"message":"Method not found"}}"#,
+            )
+        }),
+        "expected Runner -32601 reply to unknown server request over SSE: {recorded_reqs:#?}"
+    );
+    assert!(
+        !recorded_reqs.iter().any(|r| r.starts_with("DELETE ")),
+        "HTTP+SSE close must not send Streamable HTTP DELETE: {recorded_reqs:#?}"
+    );
+
+    // 2. Same-origin enforcement: cross-host, cross-port, and opaque-origin endpoints are refused.
+    for bad_origin in [
+        "https://evil.example/messages",
+        "http://127.0.0.1:9/messages",
+        "//evil.example/messages",
+        "javascript:alert(1)",
+    ] {
+        let (bad_port, bad_seen) = spawn_legacy_sse_server(bad_origin.to_string(), "ok").await?;
+        let payload = http_with(json!({
+            "http": { "url": format!("http://127.0.0.1:{bad_port}/mcp"), "allowPrivateNetwork": true }
+        }));
+        let res = executor.execute(&job(payload, sse_cred.clone())).await;
+        assert!(!res.success, "{bad_origin} must be refused");
+        assert_eq!(
+            res.error_message.as_deref(),
+            Some("The server asked OneUptime to send its messages to another host. OneUptime only sends them to the host of the URL you gave."),
+            "wrong error for {bad_origin}"
+        );
+        // Only the initial POST /mcp and GET /mcp occurred; no POST to the foreign endpoint.
+        assert_eq!(
+            bad_seen.lock().len(),
+            2,
+            "{bad_origin}: {:?}",
+            *bad_seen.lock()
+        );
+    }
+
+    // 3. Invalid URL in `event: endpoint` is refused with exact Node message.
+    let (invalid_port, _) = spawn_legacy_sse_server("http://[invalid".to_string(), "ok").await?;
+    let payload = http_with(json!({
+        "http": { "url": format!("http://127.0.0.1:{invalid_port}/mcp"), "allowPrivateNetwork": true }
+    }));
+    let res = executor.execute(&job(payload, sse_cred.clone())).await;
+    assert!(!res.success);
+    assert_eq!(
+        res.error_message.as_deref(),
+        Some("The server's event stream gave an address for its messages that is not a URL.")
+    );
+
+    // 4. SSE stream closed mid-call returns Unreachable.
+    let (close_port, _) =
+        spawn_legacy_sse_server("/messages?session=sse-1".to_string(), "close_mid_call").await?;
+    let mut close_payload = http_with(json!({
+        "http": { "url": format!("http://127.0.0.1:{close_port}/mcp"), "allowPrivateNetwork": true }
+    }));
+    close_payload["operation"] = json!("CallTool");
+    close_payload["params"] = json!({ "name": "restart_service", "arguments": {} });
+    let res = executor
+        .execute(&job(close_payload, sse_cred.clone()))
+        .await;
+    assert!(!res.success);
+    let env: Value = serde_json::from_str(&res.output)?;
+    assert_eq!(env["error"]["kind"], json!("Unreachable"));
+    assert_eq!(
+        res.error_message.as_deref(),
+        Some("The server closed its event stream.")
+    );
+
+    // 5. SSE event exceeding `maxResponseBytes` is refused as TooLarge.
+    let (big_port, _) =
+        spawn_legacy_sse_server("/messages?session=sse-1".to_string(), "oversized_event").await?;
+    let mut big_payload = http_with(json!({
+        "http": { "url": format!("http://127.0.0.1:{big_port}/mcp"), "allowPrivateNetwork": true }
+    }));
+    big_payload["operation"] = json!("CallTool");
+    big_payload["maxResponseBytes"] = json!(1024);
+    big_payload["params"] = json!({ "name": "restart_service", "arguments": {} });
+    let res = executor.execute(&job(big_payload, sse_cred)).await;
+    assert!(!res.success);
+    let env: Value = serde_json::from_str(&res.output)?;
+    assert_eq!(env["error"]["kind"], json!("TooLarge"));
+    assert_eq!(
+        res.error_message.as_deref(),
+        Some("The server sent an event larger than 1024 characters, more than OneUptime reads.")
+    );
+
     Ok(())
 }
 
