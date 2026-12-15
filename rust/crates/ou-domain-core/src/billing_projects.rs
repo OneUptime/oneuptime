@@ -342,7 +342,9 @@ async fn perform_change_plan(
             ))
         })?;
 
-    if project.payment_provider_plan_id.as_deref() == Some(payment_provider_plan_id) {
+    if project.payment_provider_plan_id.as_deref() == Some(payment_provider_plan_id)
+        || (project.plan == PlanType::Free && new_plan_type == PlanType::Free)
+    {
         return Err(DomainError::BadData(
             "This project is already on that plan.".to_string(),
         ));
@@ -742,7 +744,6 @@ pub(crate) async fn adjust_balance(
         .ok_or_else(|| {
             DomainError::BadData("A reason is required to adjust the balance".to_string())
         })?;
-    let _ = reason;
 
     let amount_cents = (amount_usd * 100.0).round() as i64;
     if amount_cents < 0 {
@@ -803,6 +804,17 @@ pub(crate) async fn adjust_balance(
         .store
         .set_project_balance_and_reset_flags(&project_id, balance_type, new_balance, reset_flags)
         .await?;
+
+    tracing::info!(
+        project_id = %project_id,
+        admin_user_id = ?props.user_id,
+        balance_type,
+        adjustment_type,
+        previous_balance_cents = previous_balance,
+        new_balance_cents = new_balance,
+        reason,
+        "Master admin adjusted project balance"
+    );
 
     Ok(Json(json!({
         "previousBalanceInUSDCents": previous_balance,

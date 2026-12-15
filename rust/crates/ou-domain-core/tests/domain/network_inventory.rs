@@ -1159,7 +1159,20 @@ async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResu
         .by_member()
         .send()
         .await?;
-    assert_eq!(summary.json, json!({ "total": 3, "up": 1, "down": 1 }));
+    assert_eq!(
+        summary.json,
+        json!({
+            "devicesUp": 1,
+            "devicesDown": 1,
+            "devicesPending": 1,
+            "interfacesDown": 0,
+            "totalDevices": 3,
+            "devicesWithoutSite": 1,
+            "total": 3,
+            "up": 1,
+            "down": 1,
+        })
+    );
     let overview = fx
         .post("/api/network-device/overview")
         .by_member()
@@ -1183,7 +1196,17 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
         ),
         (
             "/api/network-device/summary",
-            json!({ "total": 0, "up": 0, "down": 0 }),
+            json!({
+                "devicesUp": 0,
+                "devicesDown": 0,
+                "devicesPending": 0,
+                "interfacesDown": 0,
+                "totalDevices": 0,
+                "devicesWithoutSite": 0,
+                "total": 0,
+                "up": 0,
+                "down": 0,
+            }),
         ),
         (
             "/api/network-device/overview",
@@ -2449,7 +2472,25 @@ async fn the_inventory_overview_counts_hosts_devices_and_sites() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "projectId": PROJECT, "hosts": 2, "networkDevices": 3, "networkSites": 3 })
+        json!({
+            "counts": {
+                "total": 8,
+                "discovered": 0,
+                "mirrored": 0,
+                "manual": 0,
+                "stale": 0,
+            },
+            "countsByType": {
+                "Host": 2,
+                "NetworkDevice": 3,
+                "NetworkSite": 3,
+            },
+            "recentlyAdded": [],
+            "projectId": PROJECT,
+            "hosts": 2,
+            "networkDevices": 3,
+            "networkSites": 3,
+        })
     );
     Ok(())
 }
@@ -3013,10 +3054,34 @@ async fn the_inventory_summaries_count_nothing_yet() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "projectId": PROJECT, "kind": kind, "scopeId": SCOPE, "totalResources": 0 })
-        );
+        if kind == "storage-array" {
+            assert_eq!(
+                reply.json,
+                json!({
+                    "countsByKind": {},
+                    "volumeCount": 0,
+                    "hostCount": 0,
+                    "podCount": 0,
+                    "hardwareCount": 0,
+                    "driveCount": 0,
+                    "controllerCount": 0,
+                    "networkInterfaceCount": 0,
+                    "directoryCount": 0,
+                    "fileSystemCount": 0,
+                    "bucketCount": 0,
+                    "unhealthyHardwareCount": 0,
+                    "projectId": PROJECT,
+                    "kind": kind,
+                    "scopeId": SCOPE,
+                    "totalResources": 0,
+                })
+            );
+        } else {
+            assert_eq!(
+                reply.json,
+                json!({ "projectId": PROJECT, "kind": kind, "scopeId": SCOPE, "totalResources": 0 })
+            );
+        }
     }
     Ok(())
 }

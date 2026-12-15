@@ -438,6 +438,28 @@ async fn an_administrator_reads_a_users_authentication_status() -> TestResult {
         .send()
         .await?
         .assert_error(StatusCode::NOT_FOUND, "User not found.");
+
+    // Server-wide SSO uses PascalCase "Server", and isTwoFactorAuthEnabled reflects
+    // user.enable_two_factor_auth independently of admin-required twoFactorAuthStatus.
+    let mut cfg = fx.store.get_global_config().await?;
+    cfg.require_sso_for_login = true;
+    fx.store.set_global_config(cfg).await?;
+    let mut u = user(&fx, OWNER).await?;
+    u.enable_two_factor_auth = false;
+    u.is_two_factor_auth_required = true;
+    fx.store.upsert_user(u).await?;
+    let reply = fx
+        .get(&format!("/api/user/{OWNER}/authentication-status"))
+        .by_master()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["signInManagedBy"], json!("Server"));
+    assert_eq!(reply.json["isTwoFactorAuthEnabled"], json!(false));
+    assert_eq!(
+        reply.json["twoFactorAuthStatus"],
+        json!("EnabledConfigured")
+    );
     Ok(())
 }
 
