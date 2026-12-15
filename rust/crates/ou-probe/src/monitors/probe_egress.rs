@@ -12,6 +12,7 @@
 use crate::monitors::network::{HostResolver, SystemResolver};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_http_kit::ssrf::{classify_ip, AddressTier};
+use ou_log_redaction::redact_log_string;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::Value;
@@ -256,13 +257,13 @@ impl ProbeEgress {
             known.held_monitor_ids.clear();
             return;
         }
-        known.error.clone_from(&verdict.error);
+        let redacted_error = verdict.error.as_deref().map(redact_log_string);
+        known.error.clone_from(&redacted_error);
         if !known.has_reached || known.lost_at.is_some() {
             return;
         }
         known.lost_at = Some(now);
-        let error = verdict
-            .error
+        let error = redacted_error
             .as_deref()
             .filter(|error| !error.is_empty())
             .unwrap_or("no answer");
@@ -359,7 +360,7 @@ impl ProbeEgress {
             reachable: known.reachable,
             has_reached: known.has_reached,
             lost_at: known.lost_at.map(iso),
-            error: known.error.clone(),
+            error: known.error.as_deref().map(redact_log_string),
             holds_results: self.holds_results,
             held_monitor_count: known.held_monitor_ids.len(),
             checked_at: iso(checked_at),
@@ -650,5 +651,45 @@ mod tests {
         .await;
         assert!(reported);
         assert_eq!(asked.load(Ordering::SeqCst), 5);
+    }
+
+    #[test]
+    fn egress_errors_are_redacted_before_logging_and_reporting() {
+        let probe = egress(true, FakeResolver::answering(&[]));
+        probe.record(&ReferenceSitesVerdict::ONLINE, at(1));
+
+        let (logs, _guard) = capture_logs();
+        let secret_err = "proxy http://alice:supersecret@proxy.internal:3128 failed with Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig";
+        probe.record(
+            &ReferenceSitesVerdict {
+                is_online: false,
+                error: Some(secret_err.to_string()),
+            },
+            at(2),
+        );
+
+        let report_err = probe.report().and_then(|r| r.error).unwrap_or_default();
+        assert!(
+            !report_err.contains("supersecret"),
+            "report leaked password: {report_err}"
+        );
+        assert!(
+            !report_err.contains("eyJhbGciOiJIUzI1NiJ9"),
+            "report leaked bearer token: {report_err}"
+        );
+        assert!(
+            report_err.contains("[REDACTED]"),
+            "expected redacted placeholder in report: {report_err}"
+        );
+        assert_eq!(logs.count("supersecret"), 0, "logs leaked password");
+        assert_eq!(
+            logs.count("eyJhbGciOiJIUzI1NiJ9"),
+            0,
+            "logs leaked bearer token"
+        );
+        assert!(
+            logs.count("[REDACTED]") >= 1,
+            "expected redacted placeholder in logs"
+        );
     }
 }

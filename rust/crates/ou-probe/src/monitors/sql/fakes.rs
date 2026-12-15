@@ -3,11 +3,16 @@
 //! connect and run statements, answering every statement as a test's script says.
 
 use parking_lot::Mutex;
+use rustls::ServerConfig;
+use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
 
 /// What a fake answers a statement with.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,12 +90,25 @@ impl Drop for FakeServer {
     }
 }
 
+/// How the fake SQL Server answers TDS PRELOGIN encryption negotiation.
+#[derive(Clone)]
+pub(crate) enum TdsPreloginConfig {
+    /// Advertise a single PRELOGIN `ENCRYPTION` byte (`0x00`=Off, `0x01`=On, `0x02`=NotSupported, `0x03`=Required) with no TLS handshake.
+    Plain(u8),
+    /// Advertise two `ENCRYPTION` options in the PRELOGIN response.
+    DuplicateEncryption,
+    /// Advertise an `ENCRYPTION` option with zero length / out-of-bounds offset.
+    MalformedEncryption,
+    /// Advertise `ENCRYPTION=ON (0x01)` and perform a real TDS-framed TLS handshake using `ServerConfig`.
+    Tls(Arc<ServerConfig>),
+}
+
 /// The wire protocols the fakes speak.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 enum Protocol {
     Postgres,
     MySql,
-    Tds,
+    Tds(TdsPreloginConfig),
 }
 
 /// Starts a fake PostgreSQL server answering with `script`.
@@ -103,9 +121,17 @@ pub(crate) async fn mysql(script: Script) -> std::io::Result<FakeServer> {
     start(Protocol::MySql, script).await
 }
 
-/// Starts a fake SQL Server answering with `script`.
+/// Starts a fake SQL Server answering with `script` (no encryption advertised).
 pub(crate) async fn sql_server(script: Script) -> std::io::Result<FakeServer> {
-    start(Protocol::Tds, script).await
+    sql_server_with_prelogin(TdsPreloginConfig::Plain(0x02), script).await
+}
+
+/// Starts a fake SQL Server with custom PRELOGIN encryption / TLS behavior.
+pub(crate) async fn sql_server_with_prelogin(
+    prelogin: TdsPreloginConfig,
+    script: Script,
+) -> std::io::Result<FakeServer> {
+    start(Protocol::Tds(prelogin), script).await
 }
 
 async fn start(protocol: Protocol, script: Script) -> std::io::Result<FakeServer> {
@@ -117,13 +143,13 @@ async fn start(protocol: Protocol, script: Script) -> std::io::Result<FakeServer
     let task = tokio::spawn(async move {
         loop {
             let accepted = listener.accept().await;
-            let (script, log) = (Arc::clone(&script), Arc::clone(&log));
+            let (script, log, protocol) = (Arc::clone(&script), Arc::clone(&log), protocol.clone());
             tokio::spawn(async move {
                 let (socket, _) = accepted?;
                 match protocol {
                     Protocol::Postgres => serve_postgres(socket, script, log).await,
                     Protocol::MySql => serve_mysql(socket, script, log).await,
-                    Protocol::Tds => serve_tds(socket, script, log).await,
+                    Protocol::Tds(prelogin) => serve_tds(socket, prelogin, script, log).await,
                 }
             });
         }
@@ -147,7 +173,7 @@ pub(crate) fn script(rules: Vec<(&'static str, Answer)>) -> Script {
 }
 
 /// Keeps the connection open without a word until the client leaves.
-async fn hang(socket: &mut TcpStream) -> std::io::Result<()> {
+async fn hang<S: AsyncRead + Unpin>(socket: &mut S) -> std::io::Result<()> {
     let mut sink = [0u8; 1024];
     while socket.read(&mut sink).await? > 0 {}
     Ok(())
@@ -467,22 +493,157 @@ async fn serve_mysql(
 
 // --- SQL Server (TDS) ---------------------------------------------------------------------
 
-/// Reads a message: the client's are all short enough to fit one packet.
-async fn tds_read(socket: &mut TcpStream) -> std::io::Result<Vec<u8>> {
-    let mut header = [0u8; 8];
-    socket.read_exact(&mut header).await?;
-    let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
-    let mut payload = vec![0u8; length.saturating_sub(8)];
-    socket.read_exact(&mut payload).await?;
-    Ok(payload)
+/// Reads a TDS message (concatenating multi-packet messages if needed).
+async fn tds_read<S: AsyncRead + Unpin>(socket: &mut S) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let mut header = [0u8; 8];
+        socket.read_exact(&mut header).await?;
+        let status = header[1];
+        let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
+        let mut payload = vec![0u8; length.saturating_sub(8)];
+        socket.read_exact(&mut payload).await?;
+        out.extend_from_slice(&payload);
+        if (status & 0x01) != 0 {
+            return Ok(out);
+        }
+    }
 }
 
-async fn tds_write(socket: &mut TcpStream, payload: &[u8]) -> std::io::Result<()> {
+async fn tds_write<S: AsyncWrite + Unpin>(socket: &mut S, payload: &[u8]) -> std::io::Result<()> {
     let mut packet = vec![0x04, 0x01];
     packet.extend_from_slice(&((payload.len() + 8) as u16).to_be_bytes());
     packet.extend_from_slice(&[0, 0, 1, 0]);
     packet.extend_from_slice(payload);
-    socket.write_all(&packet).await
+    socket.write_all(&packet).await?;
+    socket.flush().await
+}
+
+/// Server-side TDS PRELOGIN TLS wrapper: unwraps/wraps TLS handshake records inside TDS `0x12`
+/// packets during `TlsAcceptor::accept`, then passes raw TLS stream bytes straight through.
+struct ServerTlsPreloginStream {
+    inner: TcpStream,
+    handshake: bool,
+    read_hdr: [u8; 8],
+    read_hdr_pos: usize,
+    read_rem: usize,
+    write_buf: Vec<u8>,
+    write_pos: usize,
+}
+
+impl ServerTlsPreloginStream {
+    fn new(inner: TcpStream) -> Self {
+        Self {
+            inner,
+            handshake: true,
+            read_hdr: [0u8; 8],
+            read_hdr_pos: 0,
+            read_rem: 0,
+            write_buf: Vec::new(),
+            write_pos: 0,
+        }
+    }
+
+    fn handshake_complete(&mut self) {
+        self.handshake = false;
+    }
+}
+
+impl AsyncRead for ServerTlsPreloginStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if !this.handshake {
+            return Pin::new(&mut this.inner).poll_read(cx, buf);
+        }
+        while this.read_rem == 0 {
+            let pos = this.read_hdr_pos;
+            let mut hdr_buf = ReadBuf::new(&mut this.read_hdr[pos..]);
+            match Pin::new(&mut this.inner).poll_read(cx, &mut hdr_buf) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(())) => {
+                    let n = hdr_buf.filled().len();
+                    if n == 0 {
+                        return Poll::Ready(Ok(()));
+                    }
+                    this.read_hdr_pos += n;
+                    if this.read_hdr_pos == 8 {
+                        let total =
+                            usize::from(u16::from_be_bytes([this.read_hdr[2], this.read_hdr[3]]));
+                        this.read_rem = total.saturating_sub(8);
+                        this.read_hdr_pos = 0;
+                    }
+                }
+            }
+        }
+        let max_len = buf.remaining().min(this.read_rem);
+        let mut sub = buf.take(max_len);
+        match Pin::new(&mut this.inner).poll_read(cx, &mut sub) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(Ok(())) => {
+                let n = sub.filled().len();
+                this.read_rem = this.read_rem.saturating_sub(n);
+                buf.advance(n);
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+}
+
+impl AsyncWrite for ServerTlsPreloginStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if !this.handshake {
+            return Pin::new(&mut this.inner).poll_write(cx, data);
+        }
+        if this.write_buf.is_empty() {
+            let chunk = data.len().min(4088);
+            let mut pkt = Vec::with_capacity(8 + chunk);
+            pkt.extend_from_slice(&[0x12, 0x01]);
+            pkt.extend_from_slice(&((chunk + 8) as u16).to_be_bytes());
+            pkt.extend_from_slice(&[0, 0, 0, 0]);
+            pkt.extend_from_slice(&data[..chunk]);
+            this.write_buf = pkt;
+            this.write_pos = 0;
+        }
+        while this.write_pos < this.write_buf.len() {
+            let pos = this.write_pos;
+            match Pin::new(&mut this.inner).poll_write(cx, &this.write_buf[pos..]) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "write zero during TDS TLS handshake",
+                    )));
+                }
+                Poll::Ready(Ok(n)) => {
+                    this.write_pos += n;
+                }
+            }
+        }
+        let payload_written = this.write_buf.len().saturating_sub(8);
+        this.write_buf.clear();
+        this.write_pos = 0;
+        Poll::Ready(Ok(payload_written))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 fn utf16(text: &str) -> Vec<u8> {
@@ -549,11 +710,56 @@ fn tds_result_set(columns: &[FakeColumn], rows: &[Vec<Option<Vec<u8>>>]) -> Vec<
 
 async fn serve_tds(
     mut socket: TcpStream,
+    prelogin_cfg: TdsPreloginConfig,
     script: Script,
     log: Arc<Mutex<Vec<String>>>,
 ) -> std::io::Result<()> {
-    // PRELOGIN: version 15.0, no encryption, no instance, no MARS.
     tds_read(&mut socket).await?;
+    match prelogin_cfg {
+        TdsPreloginConfig::Plain(enc_byte) => {
+            let prelogin = build_prelogin_response(enc_byte);
+            tds_write(&mut socket, &prelogin).await?;
+            serve_tds_session(socket, script, log).await
+        }
+        TdsPreloginConfig::DuplicateEncryption => {
+            let mut prelogin = Vec::new();
+            for (token, offset, length) in [(0u8, 21u16, 6u16), (1, 27, 1), (1, 28, 1), (2, 29, 1)]
+            {
+                prelogin.push(token);
+                prelogin.extend_from_slice(&offset.to_be_bytes());
+                prelogin.extend_from_slice(&length.to_be_bytes());
+            }
+            prelogin.push(0xff);
+            prelogin.extend_from_slice(&[15, 0, 0x07, 0xd0, 0, 0, 0x01, 0x01, 0x00]);
+            tds_write(&mut socket, &prelogin).await?;
+            hang(&mut socket).await
+        }
+        TdsPreloginConfig::MalformedEncryption => {
+            let mut prelogin = Vec::new();
+            for (token, offset, length) in [(0u8, 16u16, 6u16), (1, 22, 0), (2, 22, 1)] {
+                prelogin.push(token);
+                prelogin.extend_from_slice(&offset.to_be_bytes());
+                prelogin.extend_from_slice(&length.to_be_bytes());
+            }
+            prelogin.push(0xff);
+            prelogin.extend_from_slice(&[15, 0, 0x07, 0xd0, 0, 0, 0x00]);
+            tds_write(&mut socket, &prelogin).await?;
+            hang(&mut socket).await
+        }
+        TdsPreloginConfig::Tls(server_cfg) => {
+            // Advertise ENCRYPTION=ON (0x01), perform TDS-wrapped TLS handshake, then serve TDS over TLS.
+            let prelogin = build_prelogin_response(0x01);
+            tds_write(&mut socket, &prelogin).await?;
+            let acceptor = TlsAcceptor::from(server_cfg);
+            let wrapped = ServerTlsPreloginStream::new(socket);
+            let mut tls_stream = acceptor.accept(wrapped).await?;
+            tls_stream.get_mut().0.handshake_complete();
+            serve_tds_session(tls_stream, script, log).await
+        }
+    }
+}
+
+fn build_prelogin_response(enc_byte: u8) -> Vec<u8> {
     let mut prelogin = Vec::new();
     for (token, offset, length) in [(0u8, 16u16, 6u16), (1, 22, 1), (2, 23, 1)] {
         prelogin.push(token);
@@ -561,8 +767,15 @@ async fn serve_tds(
         prelogin.extend_from_slice(&length.to_be_bytes());
     }
     prelogin.push(0xff);
-    prelogin.extend_from_slice(&[15, 0, 0x07, 0xd0, 0, 0, 0x02, 0x00]);
-    tds_write(&mut socket, &prelogin).await?;
+    prelogin.extend_from_slice(&[15, 0, 0x07, 0xd0, 0, 0, enc_byte, 0x00]);
+    prelogin
+}
+
+async fn serve_tds_session<S: AsyncRead + AsyncWrite + Unpin>(
+    mut socket: S,
+    script: Script,
+    log: Arc<Mutex<Vec<String>>>,
+) -> std::io::Result<()> {
     let login = tds_read(&mut socket).await?;
     log.lock().push(format!("<connect> {} bytes", login.len()));
     match script("<connect>") {

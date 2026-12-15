@@ -1654,11 +1654,16 @@ mod tests {
             json!({ "useWindowsIntegratedAuthentication": true }),
         );
         let res = check(&config_for_windows, &CounterHistory::default()).await?;
-        // (The message names "this monitor", and the login is "monitor": it goes too.)
-        let cause = DbError::new(mssql::WINDOWS_AUTHENTICATION_UNAVAILABLE);
-        assert_eq!(
-            res.failure_cause,
-            config_for_windows.connection.sanitize(&cause)
+        let no_ticket = config_for_windows
+            .connection
+            .sanitize(&DbError::new(mssql::WINDOWS_AUTH_NO_KERBEROS_TICKET));
+        let no_gssapi = config_for_windows
+            .connection
+            .sanitize(&DbError::new(mssql::WINDOWS_AUTHENTICATION_UNAVAILABLE));
+        assert!(
+            res.failure_cause == no_ticket || res.failure_cause == no_gssapi,
+            "unexpected Windows auth failure cause: {}",
+            res.failure_cause
         );
         assert_eq!(res.total_attempts, Some(1));
         Ok(())

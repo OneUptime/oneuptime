@@ -7,7 +7,11 @@ use crate::trusted_ca::TrustedCas;
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use url::Url;
+
+/// Default maximum OIDs packed into a single SNMP GET PDU (`PROBE_SNMP_GET_CHUNK_SIZE`).
+pub const DEFAULT_SNMP_GET_CHUNK_SIZE: usize = 20;
 
 /// Placeholder fallback string shipped in the repository.
 pub const SHIPPED_SECRET_FALLBACK: &str = "secret";
@@ -84,7 +88,7 @@ pub struct ProbeHelmDeployment {
 }
 
 /// Complete validated probe configuration matching `packages/Probe/Config.ts`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProbeConfig {
     /// Base OneUptime URL (`ONEUPTIME_URL` or `PROBE_INGEST_URL` stripped of `/probe-ingest`).
     pub oneuptime_base_url: String,
@@ -140,6 +144,9 @@ pub struct ProbeConfig {
     /// Whether recent WARN/ERROR logs, disconnections, and startup settings are sent in `/alive`
     /// (`PROBE_SEND_RECENT_LOGS`, default `true`, `#14223`).
     pub send_recent_logs: bool,
+    /// Whether SSL checks verify certificate revocation via OCSP/CRL
+    /// (`PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`, default `true`).
+    pub certificate_revocation_check_enabled: bool,
     /// Operator-configured host IP addresses for containerized probes without host networking
     /// (`PROBE_HOST_IP_ADDRESSES`, `#10633`, `#14222`).
     pub host_ip_addresses: Vec<String>,
@@ -154,6 +161,24 @@ pub struct ProbeConfig {
     pub network_device_ingest_flush_interval_ms: u64,
     /// Network device ingest max queue size (`PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE`, default `1000`).
     pub network_device_ingest_max_queue_size: usize,
+    /// Hard wall-clock deadline for one network discovery sweep in ms
+    /// (`PROBE_DISCOVERY_SCAN_TIMEOUT_IN_MS`, default `5_400_000` = 90 minutes, min `1000`).
+    pub discovery_scan_timeout_ms: u64,
+    /// Independent network discovery scans allowed to run concurrently on this probe
+    /// (`PROBE_DISCOVERY_MAX_CONCURRENT_SCANS`, default `4`, range `1..=16`).
+    pub discovery_max_concurrent_scans: usize,
+    /// Minimum interval between incremental discovery progress uploads in ms
+    /// (`PROBE_DISCOVERY_PROGRESS_INTERVAL_IN_MS`, default `30_000`, min `5_000`).
+    pub discovery_progress_interval_ms: u64,
+    /// Explicit host-probe worker concurrency override within one discovery sweep
+    /// (`PROBE_DISCOVERY_SCAN_CONCURRENCY`, default `0` = auto-sized, range `0..=1024`).
+    pub discovery_scan_concurrency: usize,
+    /// Optional fixed wall-clock budget for post-sweep reverse DNS lookups in ms
+    /// (`PROBE_DISCOVERY_REVERSE_DNS_BUDGET_IN_MS`, default `0` = auto-sized, override `1_000..=1_200_000`).
+    pub discovery_reverse_dns_budget_ms: u64,
+    /// Optional host cap override for post-sweep NetBIOS NBSTAT lookups
+    /// (`PROBE_DISCOVERY_NETBIOS_MAX_HOSTS`, default `0` = default 2000, override `1..=4_000`).
+    pub discovery_netbios_max_hosts: usize,
     /// Whether on-demand packet captures are enabled (`PROBE_PACKET_CAPTURE_ENABLED`, default `false`).
     pub packet_capture_enabled: bool,
     /// Maximum duration of a single packet capture in seconds (`PROBE_PACKET_CAPTURE_MAX_DURATION_IN_SECONDS`, default `300`).
@@ -185,6 +210,8 @@ pub struct ProbeConfig {
     pub ingress_forward_retry_limit: u32,
     /// Enable SNMP trap receiver (`PROBE_SNMP_TRAP_RECEIVER_ENABLED`, default `true`).
     pub snmp_trap_receiver_enabled: bool,
+    /// Maximum OIDs per SNMP GET PDU (`PROBE_SNMP_GET_CHUNK_SIZE`, default `20`, min `1`).
+    pub snmp_get_chunk_size: usize,
     /// UDP port for SNMP trap receiver (`PROBE_SNMP_TRAP_RECEIVER_PORT`, default `162`).
     pub snmp_trap_receiver_port: u16,
     /// Rate limit for SNMP traps per minute (`PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE`, default `300`).
@@ -219,6 +246,23 @@ pub struct ProbeConfig {
     pub probe_version: String,
     /// Whether structured JSON logs are enabled (`LOG_FORMAT=json`).
     pub json_logs: bool,
+    /// Disables probe self-telemetry exports (`DISABLE_TELEMETRY`, default `false`).
+    pub disable_telemetry: bool,
+    /// Enables continuous profiling flag (`ENABLE_PROFILING`, default `false`).
+    pub enable_profiling: bool,
+    /// Optional OTLP HTTP exporter endpoint (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`).
+    pub otlp_endpoint: Option<String>,
+    /// Optional OTLP HTTP exporter headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS`, parsed `k=v,...`).
+    #[serde(skip)]
+    pub otlp_headers: BTreeMap<String, String>,
+    /// Optional OTLP metrics temporality preference (`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`).
+    pub otlp_metrics_temporality: Option<String>,
+    /// Optional OTLP traces sample ratio (`OPENTELEMETRY_TRACES_SAMPLE_RATIO`, `0.0..=1.0`).
+    pub otlp_traces_sample_ratio: Option<f64>,
+    /// Optional OTLP ingest traces sample ratio (`OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO`, `0.0..=1.0`).
+    pub otlp_ingest_traces_sample_ratio: Option<f64>,
+    /// Optional dedicated Prometheus scrape port (`OPENTELEMETRY_PROMETHEUS_PORT`).
+    pub prometheus_port: Option<u16>,
     /// The certificate authorities of your own in the file `NODE_EXTRA_CA_CERTS` names,
     /// trusted beside the public ones in every TLS connection the probe makes.
     #[serde(skip)]
@@ -408,6 +452,12 @@ impl ProbeConfig {
         .unwrap_or(10_000);
 
         let send_recent_logs = env.parse_bool("PROBE_SEND_RECENT_LOGS", true, false, &mut warnings);
+        let certificate_revocation_check_enabled = env.parse_bool(
+            "PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED",
+            true,
+            false,
+            &mut warnings,
+        );
 
         let parsed_host_ips =
             read_host_addresses_setting(env.get_non_empty("PROBE_HOST_IP_ADDRESSES").as_deref());
@@ -453,6 +503,60 @@ impl ProbeConfig {
             &mut warnings,
         ))
         .unwrap_or(1000);
+
+        let discovery_scan_timeout_ms = u64::try_from(env.parse_int(
+            "PROBE_DISCOVERY_SCAN_TIMEOUT_IN_MS",
+            90 * 60 * 1_000,
+            Some(1_000),
+            Some(i64::try_from(MAX_TIMER_DELAY_MS).unwrap_or(i64::MAX)),
+            &mut warnings,
+        ))
+        .unwrap_or(90 * 60 * 1_000);
+
+        let discovery_max_concurrent_scans = usize::try_from(env.parse_int(
+            "PROBE_DISCOVERY_MAX_CONCURRENT_SCANS",
+            4,
+            Some(1),
+            Some(16),
+            &mut warnings,
+        ))
+        .unwrap_or(4);
+
+        let discovery_progress_interval_ms = u64::try_from(env.parse_int(
+            "PROBE_DISCOVERY_PROGRESS_INTERVAL_IN_MS",
+            30_000,
+            Some(5_000),
+            Some(i64::try_from(MAX_TIMER_DELAY_MS).unwrap_or(i64::MAX)),
+            &mut warnings,
+        ))
+        .unwrap_or(30_000);
+
+        let discovery_scan_concurrency = usize::try_from(env.parse_int(
+            "PROBE_DISCOVERY_SCAN_CONCURRENCY",
+            0,
+            Some(0),
+            Some(1_024),
+            &mut warnings,
+        ))
+        .unwrap_or(0);
+
+        let discovery_reverse_dns_budget_ms = u64::try_from(env.parse_int(
+            "PROBE_DISCOVERY_REVERSE_DNS_BUDGET_IN_MS",
+            0,
+            Some(1_000),
+            Some(20 * 60 * 1_000),
+            &mut warnings,
+        ))
+        .unwrap_or(0);
+
+        let discovery_netbios_max_hosts = usize::try_from(env.parse_int(
+            "PROBE_DISCOVERY_NETBIOS_MAX_HOSTS",
+            0,
+            Some(1),
+            Some(4_000),
+            &mut warnings,
+        ))
+        .unwrap_or(0);
 
         let packet_capture_enabled =
             env.parse_bool("PROBE_PACKET_CAPTURE_ENABLED", false, false, &mut warnings);
@@ -614,6 +718,37 @@ impl ProbeConfig {
         ))
         .unwrap_or(6000);
 
+        let snmp_get_chunk_size = usize::try_from(env.parse_int(
+            "PROBE_SNMP_GET_CHUNK_SIZE",
+            DEFAULT_SNMP_GET_CHUNK_SIZE as i64,
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_SNMP_GET_CHUNK_SIZE);
+
+        let disable_telemetry = env.parse_bool("DISABLE_TELEMETRY", false, false, &mut warnings);
+        let enable_profiling = env.parse_bool("ENABLE_PROFILING", false, false, &mut warnings);
+        let otlp_endpoint = env
+            .get_non_empty("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT")
+            .map(|s| s.trim_end_matches('/').to_string());
+        let otlp_headers = env
+            .get_non_empty("OPENTELEMETRY_EXPORTER_OTLP_HEADERS")
+            .map(|raw| parse_otlp_headers(&raw))
+            .unwrap_or_default();
+        let otlp_metrics_temporality =
+            env.get_non_empty("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE");
+        let otlp_traces_sample_ratio =
+            parse_optional_ratio(env, "OPENTELEMETRY_TRACES_SAMPLE_RATIO", &mut warnings);
+        let otlp_ingest_traces_sample_ratio = parse_optional_ratio(
+            env,
+            "OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO",
+            &mut warnings,
+        );
+        let prometheus_port = env
+            .get_non_empty("OPENTELEMETRY_PROMETHEUS_PORT")
+            .map(|_| env.parse_port("OPENTELEMETRY_PROMETHEUS_PORT", 9464, &mut warnings));
+
         let log_format = env.parse_enum("LOG_FORMAT", &["text", "json"], "text", &mut warnings);
         let trusted_cas = TrustedCas::from_env(env, &mut warnings);
         let proxy = ProbeProxy::from_env(env, &mut warnings)?;
@@ -648,12 +783,19 @@ impl ProbeConfig {
             api_request_timeout_ms,
             api_slow_request_threshold_ms,
             send_recent_logs,
+            certificate_revocation_check_enabled,
             host_ip_addresses,
             config_env_prefix,
             helm_deployment,
             network_device_ingest_batch_size,
             network_device_ingest_flush_interval_ms,
             network_device_ingest_max_queue_size,
+            discovery_scan_timeout_ms,
+            discovery_max_concurrent_scans,
+            discovery_progress_interval_ms,
+            discovery_scan_concurrency,
+            discovery_reverse_dns_budget_ms,
+            discovery_netbios_max_hosts,
             packet_capture_enabled,
             packet_capture_max_duration_seconds,
             packet_capture_max_file_size_mb,
@@ -666,6 +808,7 @@ impl ProbeConfig {
             ingress_forward_timeout_ms,
             ingress_forward_retry_limit,
             snmp_trap_receiver_enabled,
+            snmp_get_chunk_size,
             snmp_trap_receiver_port,
             snmp_trap_rate_limit_per_minute,
             snmp_engine_id: env.get_non_empty("PROBE_SNMP_ENGINE_ID"),
@@ -684,6 +827,14 @@ impl ProbeConfig {
                 .get_non_empty("APP_VERSION")
                 .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string()),
             json_logs: log_format == "json",
+            disable_telemetry,
+            enable_profiling,
+            otlp_endpoint,
+            otlp_headers,
+            otlp_metrics_temporality,
+            otlp_traces_sample_ratio,
+            otlp_ingest_traces_sample_ratio,
+            prometheus_port,
             trusted_cas,
             proxy,
             warnings,
@@ -741,10 +892,22 @@ impl ProbeConfig {
         }
     }
 
+    /// Returns `true` when this probe is registered as a global probe via `REGISTER_PROBE_KEY`.
+    pub fn is_global_probe(&self) -> bool {
+        self.register_probe_key.is_some()
+    }
+
     /// Returns `true` when this probe is an auto-registered global probe on a
     /// billing-enabled multi-tenant cloud instance.
     pub fn is_multi_tenant_global_probe(&self) -> bool {
         self.register_probe_key.is_some() && self.billing_enabled
+    }
+
+    /// Returns the refusal hint appended when a monitor targets a private network
+    /// address while `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` is false, matching
+    /// `PrivateNetworkMonitorPolicy.getRefusalHint` byte-for-byte.
+    pub fn private_network_refusal_hint(&self) -> &'static str {
+        private_network_refusal_hint(self.register_probe_key.is_some(), self.billing_enabled)
     }
 
     /// Returns a safe, secret-free startup settings JSON object for `recentProblems.startupSettings`.
@@ -768,6 +931,17 @@ impl ProbeConfig {
             "helmDeployment": self.helm_deployment,
             "packetCaptureEnabled": self.packet_capture_enabled,
             "proxyConfigured": self.proxy.is_configured(),
+            "snmpGetChunkSize": self.snmp_get_chunk_size,
+            "discoveryScanTimeoutMs": self.discovery_scan_timeout_ms,
+            "discoveryMaxConcurrentScans": self.discovery_max_concurrent_scans,
+            "discoveryProgressIntervalMs": self.discovery_progress_interval_ms,
+            "discoveryScanConcurrency": self.discovery_scan_concurrency,
+            "discoveryReverseDnsBudgetMs": self.discovery_reverse_dns_budget_ms,
+            "discoveryNetbiosMaxHosts": self.discovery_netbios_max_hosts,
+            "disableTelemetry": self.disable_telemetry,
+            "enableProfiling": self.enable_profiling,
+            "otlpEndpointConfigured": self.otlp_endpoint.is_some(),
+            "prometheusPort": self.prometheus_port,
         })
     }
 
@@ -784,6 +958,57 @@ impl ProbeConfig {
             }
         }
         ports
+    }
+}
+
+/// Computes the exact refusal hint for a blocked private-network address matching
+/// `PrivateNetworkMonitorPolicy.getRefusalHint` across all three probe modes:
+/// 1. Hosted multi-tenant global probe (`REGISTER_PROBE_KEY` set + billing enabled),
+/// 2. Self-hosted auto-registered global probe (`REGISTER_PROBE_KEY` set, billing off),
+/// 3. Custom/private probe (`REGISTER_PROBE_KEY` unset).
+pub const fn private_network_refusal_hint(
+    is_auto_registered_global_probe: bool,
+    billing_enabled: bool,
+) -> &'static str {
+    if is_auto_registered_global_probe && billing_enabled {
+        " Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."
+    } else if is_auto_registered_global_probe {
+        " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."
+    } else {
+        " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."
+    }
+}
+
+fn parse_otlp_headers(raw: &str) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::new();
+    for entry in raw.split(',') {
+        let Some((k, v)) = entry.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        if !key.is_empty() && !val.is_empty() {
+            headers.insert(key.to_string(), val.to_string());
+        }
+    }
+    headers
+}
+
+fn parse_optional_ratio(
+    env: &EnvSource,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<f64> {
+    let raw = env.get_non_empty(key)?;
+    match raw.trim().parse::<f64>() {
+        Ok(v) if v.is_finite() => Some(v.clamp(0.0, 1.0)),
+        _ => {
+            warnings.push(ConfigWarning {
+                key: key.to_string(),
+                message: format!("invalid ratio '{raw}' for {key}, ignoring"),
+            });
+            None
+        }
     }
 }
 
@@ -1226,6 +1451,114 @@ mod tests {
         let cfg2 = ProbeConfig::from_env(&invalid_meta, None)?;
         assert_eq!(cfg2.config_env_prefix, None);
         assert_eq!(cfg2.helm_deployment, None);
+        Ok(())
+    }
+
+    #[test]
+    fn parses_snmp_chunk_size_and_self_telemetry_settings() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("PROBE_ID", "probe-tel-1"),
+            ("PROBE_KEY", "a-strong-random-key-for-telemetry"),
+            ("PROBE_SNMP_GET_CHUNK_SIZE", "8"),
+            ("DISABLE_TELEMETRY", "true"),
+            ("ENABLE_PROFILING", "true"),
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+                "https://otel.example.com/",
+            ),
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+                "x-oneuptime-token=secret-tok,x-env=prod",
+            ),
+            ("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta"),
+            ("OPENTELEMETRY_TRACES_SAMPLE_RATIO", "0.25"),
+            ("OPENTELEMETRY_INGEST_TRACES_SAMPLE_RATIO", "0.5"),
+            ("OPENTELEMETRY_PROMETHEUS_PORT", "9464"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        assert_eq!(cfg.snmp_get_chunk_size, 8);
+        assert!(cfg.disable_telemetry);
+        assert!(cfg.enable_profiling);
+        assert_eq!(
+            cfg.otlp_endpoint.as_deref(),
+            Some("https://otel.example.com")
+        );
+        assert_eq!(
+            cfg.otlp_headers
+                .get("x-oneuptime-token")
+                .map(String::as_str),
+            Some("secret-tok")
+        );
+        assert_eq!(
+            cfg.otlp_headers.get("x-env").map(String::as_str),
+            Some("prod")
+        );
+        assert_eq!(cfg.otlp_metrics_temporality.as_deref(), Some("delta"));
+        assert_eq!(cfg.otlp_traces_sample_ratio, Some(0.25));
+        assert_eq!(cfg.otlp_ingest_traces_sample_ratio, Some(0.5));
+        assert_eq!(cfg.prometheus_port, Some(9464));
+        // OTLP header secrets must not leak into startup_settings_json.
+        let startup = cfg.startup_settings_json().to_string();
+        assert!(!startup.contains("secret-tok"));
+        assert!(startup.contains("\"snmpGetChunkSize\":8"));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_discovery_scan_settings_with_node_defaults_and_bounds(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let default_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("PROBE_ID", "probe-disc-1"),
+            ("PROBE_KEY", "a-strong-random-key-for-discovery"),
+        ]);
+        let defaults = ProbeConfig::from_env(&default_env, None)?;
+        assert_eq!(defaults.discovery_scan_timeout_ms, 90 * 60 * 1_000);
+        assert_eq!(defaults.discovery_max_concurrent_scans, 4);
+        assert_eq!(defaults.discovery_progress_interval_ms, 30_000);
+        assert_eq!(defaults.discovery_scan_concurrency, 0);
+        assert_eq!(defaults.discovery_reverse_dns_budget_ms, 0);
+        assert_eq!(defaults.discovery_netbios_max_hosts, 0);
+        assert!(!defaults.is_global_probe());
+
+        let custom_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("PROBE_ID", "probe-disc-2"),
+            ("PROBE_KEY", "a-strong-random-key-for-discovery"),
+            ("REGISTER_PROBE_KEY", "a-strong-global-registration-key"),
+            ("PROBE_DISCOVERY_SCAN_TIMEOUT_IN_MS", "600000"),
+            ("PROBE_DISCOVERY_MAX_CONCURRENT_SCANS", "8"),
+            ("PROBE_DISCOVERY_PROGRESS_INTERVAL_IN_MS", "10000"),
+            ("PROBE_DISCOVERY_SCAN_CONCURRENCY", "64"),
+            ("PROBE_DISCOVERY_REVERSE_DNS_BUDGET_IN_MS", "120000"),
+            ("PROBE_DISCOVERY_NETBIOS_MAX_HOSTS", "3500"),
+        ]);
+        let custom = ProbeConfig::from_env(&custom_env, None)?;
+        assert_eq!(custom.discovery_scan_timeout_ms, 600_000);
+        assert_eq!(custom.discovery_max_concurrent_scans, 8);
+        assert_eq!(custom.discovery_progress_interval_ms, 10_000);
+        assert_eq!(custom.discovery_scan_concurrency, 64);
+        assert_eq!(custom.discovery_reverse_dns_budget_ms, 120_000);
+        assert_eq!(custom.discovery_netbios_max_hosts, 3_500);
+        assert!(custom.is_global_probe());
+
+        // Out-of-bounds overrides fall back to automatic (0) / defaults just like Node's Config.ts.
+        let oob_env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("PROBE_ID", "probe-disc-3"),
+            ("PROBE_KEY", "a-strong-random-key-for-discovery"),
+            ("PROBE_DISCOVERY_MAX_CONCURRENT_SCANS", "99"),
+            ("PROBE_DISCOVERY_PROGRESS_INTERVAL_IN_MS", "100"),
+            ("PROBE_DISCOVERY_REVERSE_DNS_BUDGET_IN_MS", "9999999"),
+            ("PROBE_DISCOVERY_NETBIOS_MAX_HOSTS", "5000"),
+        ]);
+        let oob = ProbeConfig::from_env(&oob_env, None)?;
+        assert_eq!(oob.discovery_max_concurrent_scans, 4);
+        assert_eq!(oob.discovery_progress_interval_ms, 30_000);
+        assert_eq!(oob.discovery_reverse_dns_budget_ms, 0);
+        assert_eq!(oob.discovery_netbios_max_hosts, 0);
         Ok(())
     }
 }
