@@ -269,9 +269,153 @@ fn reads_check(check_value: Option<&str>, secret: &str) -> bool {
         .is_some_and(|plain| plain == ENCRYPTION_KEY_CHECK_TEXT)
 }
 
-/// Discovers encrypted tables/columns declared in `ou_schema_ir::PG_TABLES` that
-/// actually exist in the connected PostgreSQL database.
-async fn discover_encrypted_tables(pool: &PgPool) -> Result<Vec<EncryptedTableSpec>, String> {
+/// The exact encrypted columns whose sibling lookup hash column is keyed by
+/// `ENCRYPTION_SECRET` (`TableColumnMetadata.lookupHashColumn` / `PresentedKey.hash`).
+///
+/// Unkeyed SHA-256 hash columns (such as the four Calendar Feed tables'
+/// `token`/`tokenHash`) are intentionally excluded so rotation never overwrites
+/// calendar subscription links with keyed hashes (`#14269`).
+pub const KEYED_LOOKUP_HASH_COLUMNS: &[(&str, &str, &str)] = &[
+    (
+        "Monitor",
+        "serverMonitorSecretKey",
+        "serverMonitorSecretKeyHash",
+    ),
+    (
+        "Monitor",
+        "incomingRequestSecretKey",
+        "incomingRequestSecretKeyHash",
+    ),
+    (
+        "Monitor",
+        "incomingEmailSecretKey",
+        "incomingEmailSecretKeyHash",
+    ),
+    ("TelemetryIngestionKey", "secretKey", "secretKeyHash"),
+    ("Workflow", "webhookSecretKey", "webhookSecretKeyHash"),
+    (
+        "Workflow",
+        "incomingEmailSecretKey",
+        "incomingEmailSecretKeyHash",
+    ),
+];
+
+/// Table tracking credentials kept only as hashes keyed by the previous secret
+/// that have not been presented and rehashed yet.
+pub const PENDING_REHASH_TABLE: &str = "EncryptionSecretPendingRehash";
+
+/// Maximum rows listed per credential column on dry-run (matching Node's `MOST_LISTED`).
+const MOST_LISTED_REHASH: i64 = 50;
+
+/// Returns the keyed lookup hash column name for `(table, column)`, if any.
+pub fn keyed_lookup_hash_column(table: &str, column: &str) -> Option<&'static str> {
+    KEYED_LOOKUP_HASH_COLUMNS
+        .iter()
+        .find(|&&(t, c, _)| t == table && c == column)
+        .map(|&(_, _, hash_col)| hash_col)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RehashedOnUseKind {
+    Password,
+    ApiKey,
+    Token,
+    Secret,
+}
+
+#[derive(Debug, Clone)]
+struct RehashedOnUseColumn {
+    table: String,
+    column: String,
+    kind: RehashedOnUseKind,
+    has_name: bool,
+    has_project_id: bool,
+    has_deleted_at: bool,
+}
+
+/// Static list of credential columns kept only as a hash keyed by
+/// `ENCRYPTION_SECRET`, matching `RotationTables.findRehashedOnUse`.
+const REHASHED_ON_USE_SPECS: &[(&str, &str, RehashedOnUseKind)] = &[
+    ("ApiKey", "apiKey", RehashedOnUseKind::ApiKey),
+    ("Dashboard", "masterPassword", RehashedOnUseKind::Password),
+    (
+        "DashboardPrivateUser",
+        "password",
+        RehashedOnUseKind::Password,
+    ),
+    ("FormPrivateUser", "password", RehashedOnUseKind::Password),
+    ("GlobalConfig", "masterApiKey", RehashedOnUseKind::ApiKey),
+    ("ProjectSCIM", "bearerToken", RehashedOnUseKind::Token),
+    ("SecurityBlocklistFeed", "secret", RehashedOnUseKind::Secret),
+    ("StatusPage", "masterPassword", RehashedOnUseKind::Password),
+    (
+        "StatusPagePrivateUser",
+        "password",
+        RehashedOnUseKind::Password,
+    ),
+    ("StatusPageSCIM", "bearerToken", RehashedOnUseKind::Token),
+    ("User", "password", RehashedOnUseKind::Password),
+];
+
+fn stored_as_hash_sql(kind: RehashedOnUseKind, quoted_col: &str) -> String {
+    match kind {
+        RehashedOnUseKind::ApiKey | RehashedOnUseKind::Secret => {
+            format!("{quoted_col} ~ '^[0-9a-f]{{64}}$'")
+        }
+        RehashedOnUseKind::Token => format!("{quoted_col} ~ '^sha256\\$[0-9a-f]{{64}}$'"),
+        RehashedOnUseKind::Password => {
+            format!("{quoted_col} IS NOT NULL AND {quoted_col} <> ''")
+        }
+    }
+}
+
+fn describe_rehash_count(col: &RehashedOnUseColumn, count: i64) -> String {
+    let where_col = format!("{}.{}", col.table, col.column);
+    let plural = |one: &str, many: &str| {
+        if count == 1 {
+            format!("{count} {one}")
+        } else {
+            format!("{count} {many}")
+        }
+    };
+    match col.kind {
+        RehashedOnUseKind::Password => format!(
+            "{} ({where_col}): a user whose password this is signs in with it, or must reset it once ENCRYPTION_SECRET_PREVIOUS is taken out",
+            plural("password", "passwords")
+        ),
+        RehashedOnUseKind::ApiKey => format!("{} ({where_col})", plural("API key", "API keys")),
+        RehashedOnUseKind::Secret => format!(
+            "{} ({where_col})",
+            plural("blocklist feed secret", "blocklist feed secrets")
+        ),
+        RehashedOnUseKind::Token => format!("{} ({where_col})", plural("token", "tokens")),
+    }
+}
+
+fn discover_rehashed_on_use_columns(
+    existing: &HashMap<String, HashSet<String>>,
+) -> Vec<RehashedOnUseColumn> {
+    let mut columns = Vec::new();
+    for &(table, column, kind) in REHASHED_ON_USE_SPECS {
+        let Some(db_cols) = existing.get(table) else {
+            continue;
+        };
+        if !db_cols.contains("_id") || !db_cols.contains(column) {
+            continue;
+        }
+        columns.push(RehashedOnUseColumn {
+            table: table.to_string(),
+            column: column.to_string(),
+            kind,
+            has_name: db_cols.contains("name"),
+            has_project_id: db_cols.contains("projectId"),
+            has_deleted_at: db_cols.contains("deletedAt"),
+        });
+    }
+    columns
+}
+
+async fn read_public_schema(pool: &PgPool) -> Result<HashMap<String, HashSet<String>>, String> {
     let rows = sqlx::query(
         "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'",
     )
@@ -285,7 +429,14 @@ async fn discover_encrypted_tables(pool: &PgPool) -> Result<Vec<EncryptedTableSp
         let column: String = row.try_get("column_name").unwrap_or_default();
         existing.entry(table).or_default().insert(column);
     }
+    Ok(existing)
+}
 
+/// Discovers encrypted tables/columns declared in `ou_schema_ir::PG_TABLES` that
+/// actually exist in the connected PostgreSQL database.
+fn discover_encrypted_tables_in(
+    existing: &HashMap<String, HashSet<String>>,
+) -> Vec<EncryptedTableSpec> {
     let mut specs = Vec::new();
     for table in PG_TABLES {
         let Some(db_cols) = existing.get(table.table_name) else {
@@ -299,14 +450,16 @@ async fn discover_encrypted_tables(pool: &PgPool) -> Result<Vec<EncryptedTableSp
             if !col.encrypted || !db_cols.contains(col.name) {
                 continue;
             }
-            let hash_candidate = format!("{}Hash", col.name);
-            let lookup_hash_column = (table.find_column(&hash_candidate).is_some()
-                && db_cols.contains(&hash_candidate))
-            .then_some(hash_candidate);
+            let lookup_hash_column = keyed_lookup_hash_column(table.table_name, col.name)
+                .filter(|hash_col| {
+                    table.find_column(hash_col).is_some() && db_cols.contains(*hash_col)
+                })
+                .map(str::to_string);
             let is_json = col.sql_type.eq_ignore_ascii_case("json")
                 || col.sql_type.eq_ignore_ascii_case("jsonb")
                 || col.column_type == Some("JSON");
-            let is_object_id = col.column_type == Some("ObjectID");
+            // ou-schema-ir stores TableColumnType.ObjectID as `"Object ID"`.
+            let is_object_id = matches!(col.column_type, Some("Object ID" | "ObjectID"));
             cols.push(EncryptedColumnSpec {
                 column: col.name.to_string(),
                 is_json,
@@ -324,7 +477,119 @@ async fn discover_encrypted_tables(pool: &PgPool) -> Result<Vec<EncryptedTableSp
         }
     }
     specs.sort_by(|a, b| a.table.cmp(&b.table));
-    Ok(specs)
+    specs
+}
+
+async fn discover_encrypted_tables(pool: &PgPool) -> Result<Vec<EncryptedTableSpec>, String> {
+    let existing = read_public_schema(pool).await?;
+    Ok(discover_encrypted_tables_in(&existing))
+}
+
+async fn report_rehashed_on_use(
+    pool: &PgPool,
+    rehashed_columns: &[RehashedOnUseColumn],
+    has_begun: bool,
+    console: &mut Console<'_>,
+) {
+    console.say("");
+    console.say(if has_begun {
+        "Kept only as a hash of ENCRYPTION_SECRET_PREVIOUS, and not presented since the rotation began (each is hashed again with ENCRYPTION_SECRET the first time it is, while ENCRYPTION_SECRET_PREVIOUS is set):"
+    } else {
+        "Kept only as a hash of the key, so they cannot be re-encrypted: while ENCRYPTION_SECRET_PREVIOUS is set, each is hashed again with the new key the first time it is presented."
+    });
+
+    let mut total_pending: i64 = 0;
+    for col in rehashed_columns {
+        let quoted_table = quote_ident(&col.table);
+        let quoted_col = quote_ident(&col.column);
+        let deleted_clause = if col.has_deleted_at {
+            r#""row"."deletedAt" IS NULL AND "#
+        } else {
+            ""
+        };
+        let predicate = if has_begun {
+            format!(
+                r#"EXISTS (SELECT 1 FROM {pending} AS "pending" WHERE "pending"."credentialTable" = $1 AND "pending"."credentialColumn" = $2 AND "pending"."credentialId" = "row"."_id")"#,
+                pending = quote_ident(PENDING_REHASH_TABLE)
+            )
+        } else {
+            stored_as_hash_sql(col.kind, &format!(r#""row".{quoted_col}"#))
+        };
+        let count_sql = format!(
+            r#"SELECT count(*)::bigint FROM {quoted_table} AS "row" WHERE {deleted_clause}({predicate})"#
+        );
+        let count: i64 = if has_begun {
+            sqlx::query_scalar(&count_sql)
+                .bind(&col.table)
+                .bind(&col.column)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0)
+        } else {
+            sqlx::query_scalar(&count_sql)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(0)
+        };
+        if count == 0 {
+            continue;
+        }
+        total_pending += count;
+        console.say(&format!("  {}", describe_rehash_count(col, count)));
+        if has_begun {
+            let name_expr = if col.has_name {
+                r#""row"."name"::text AS "name""#
+            } else {
+                r#"NULL::text AS "name""#
+            };
+            let project_expr = if col.has_project_id {
+                r#""row"."projectId"::text AS "projectId""#
+            } else {
+                r#"NULL::text AS "projectId""#
+            };
+            let list_sql = format!(
+                r#"SELECT "row"."_id"::text AS "id", {name_expr}, {project_expr} FROM {quoted_table} AS "row" WHERE {deleted_clause}({predicate}) ORDER BY "row"."_id" LIMIT {MOST_LISTED_REHASH}"#
+            );
+            if let Ok(rows) = sqlx::query(&list_sql)
+                .bind(&col.table)
+                .bind(&col.column)
+                .fetch_all(pool)
+                .await
+            {
+                let shown = i64::try_from(rows.len()).unwrap_or(0);
+                for row in rows {
+                    let id: String = row.try_get("id").unwrap_or_default();
+                    let name: Option<String> = row.try_get("name").ok().flatten();
+                    let project_id: Option<String> = row.try_get("projectId").ok().flatten();
+                    let name_prefix = name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("{s} "))
+                        .unwrap_or_default();
+                    let project_suffix = project_id
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!(", project {s}"))
+                        .unwrap_or_default();
+                    console.say(&format!("    - {name_prefix}(id {id}{project_suffix})"));
+                }
+                if count > shown {
+                    console.say(&format!("    - and {} more", count - shown));
+                }
+            }
+        }
+    }
+
+    if total_pending == 0 {
+        console.say("  None.");
+    }
+    if has_begun {
+        console.say(if total_pending == 0 {
+            "Every one has been hashed again: ENCRYPTION_SECRET_PREVIOUS can be taken out once the rotation has finished."
+        } else {
+            "Take ENCRYPTION_SECRET_PREVIOUS out once the rotation has finished and these are presented or reissued: after that, an API key or token listed is refused, and a user listed signs in only after resetting their password."
+        });
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -515,13 +780,16 @@ pub async fn rotate_database(
         }
     }
 
-    let tables = match discover_encrypted_tables(pool).await {
-        Ok(t) => t,
+    let existing = match read_public_schema(pool).await {
+        Ok(schema) => schema,
         Err(err) => {
             console.warn(&err);
             return 1;
         }
     };
+    let tables = discover_encrypted_tables_in(&existing);
+    let rehashed_on_use = discover_rehashed_on_use_columns(&existing);
+    let has_pending_table = existing.contains_key(PENDING_REHASH_TABLE);
 
     if !apply {
         let mut total_rows: i64 = 0;
@@ -549,6 +817,10 @@ pub async fn rotate_database(
             "Checked {} tables: {total_rows} rows hold encrypted values.",
             tables.len()
         ));
+        let has_begun = previous_secret.is_some()
+            && reads_check(rotation_check, current_secret)
+            && has_pending_table;
+        report_rehashed_on_use(pool, &rehashed_on_use, has_begun, console).await;
         console.say("");
         console.say(WHAT_ROTATING_BREAKS);
         return 0;
@@ -558,9 +830,51 @@ pub async fn rotate_database(
         return EXIT_REFUSED;
     };
 
-    // Record rotationKeyCheck before walking tables
+    // Record rotationKeyCheck and populate EncryptionSecretPendingRehash once at rotation start
     if !is_finished && !reads_check(rotation_check, current_secret) {
         let new_check = encrypt(ENCRYPTION_KEY_CHECK_TEXT, current_secret);
+        let mut tx = match pool.begin().await {
+            Ok(tx) => tx,
+            Err(err) => {
+                console.warn(&format!("Could not begin rotation transaction: {err}"));
+                return 1;
+            }
+        };
+        if has_pending_table {
+            let clear_sql = format!("DELETE FROM {}", quote_ident(PENDING_REHASH_TABLE));
+            if let Err(err) = sqlx::query(&clear_sql).execute(&mut *tx).await {
+                console.warn(&format!(
+                    "Could not reset {PENDING_REHASH_TABLE} before rotation: {err}"
+                ));
+                return 1;
+            }
+            for col in &rehashed_on_use {
+                let deleted_clause = if col.has_deleted_at {
+                    r#""row"."deletedAt" IS NULL AND "#
+                } else {
+                    ""
+                };
+                let predicate =
+                    stored_as_hash_sql(col.kind, &format!(r#""row".{}"#, quote_ident(&col.column)));
+                let insert_sql = format!(
+                    r#"INSERT INTO {pending} ("credentialTable", "credentialColumn", "credentialId", "version") SELECT $1, $2, "row"."_id", 1 FROM {table} AS "row" WHERE {deleted_clause}({predicate})"#,
+                    pending = quote_ident(PENDING_REHASH_TABLE),
+                    table = quote_ident(&col.table)
+                );
+                if let Err(err) = sqlx::query(&insert_sql)
+                    .bind(&col.table)
+                    .bind(&col.column)
+                    .execute(&mut *tx)
+                    .await
+                {
+                    console.warn(&format!(
+                        "Could not record pending rehash entries for {}.{}: {err}",
+                        col.table, col.column
+                    ));
+                    return 1;
+                }
+            }
+        }
         let begin_res = sqlx::query(
             r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "rotationKeyCheck", "version")
                VALUES ($1::uuid, $2, $3, 1)
@@ -573,11 +887,17 @@ pub async fn rotate_database(
                 .unwrap_or_else(|| encrypt(ENCRYPTION_KEY_CHECK_TEXT, prev_secret)),
         )
         .bind(&new_check)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
         if let Err(err) = begin_res {
             console.warn(&format!(
                 "Could not mark rotation start on InstanceEncryptionKeyCheck: {err}"
+            ));
+            return 1;
+        }
+        if let Err(err) = tx.commit().await {
+            console.warn(&format!(
+                "Could not commit rotation start transaction: {err}"
             ));
             return 1;
         }
@@ -605,6 +925,13 @@ pub async fn rotate_database(
                     quote_ident(&col.column),
                     quote_ident(&col.column)
                 ));
+                if let Some(hash_col) = &col.lookup_hash_column {
+                    select_cols.push(format!(
+                        "{}::text AS {}",
+                        quote_ident(hash_col),
+                        quote_ident(hash_col)
+                    ));
+                }
             }
             let select_list = select_cols.join(", ");
 
@@ -662,18 +989,32 @@ pub async fn rotate_database(
                                 if let Some(new_ct) = replacement {
                                     updates.push((col.column.clone(), new_ct, false));
                                 }
-                                if let (Some(hash_col), Some(plain)) =
-                                    (&col.lookup_hash_column, plaintext)
-                                {
+                            }
+                            if let Some(hash_col) = &col.lookup_hash_column {
+                                let key_text: Option<&str> = match plaintext.as_deref() {
+                                    Some(plain) => Some(plain),
+                                    None if !stored_text.starts_with(ENCRYPTED_VALUE_PREFIX) => {
+                                        Some(stored_text.as_str())
+                                    }
+                                    None => None,
+                                };
+                                if let Some(plain) = key_text {
                                     let normalized = if col.is_object_id {
                                         plain.trim().to_ascii_lowercase()
                                     } else {
-                                        plain
+                                        plain.to_string()
                                     };
                                     if !normalized.is_empty() {
-                                        let new_hash =
+                                        let expected_hash =
                                             legacy_hash_bare(&normalized, current_secret);
-                                        updates.push((hash_col.clone(), new_hash, false));
+                                        let stored_hash: Option<String> =
+                                            row.try_get(hash_col.as_str()).ok().flatten();
+                                        if stored_hash
+                                            .as_deref()
+                                            .is_some_and(|h| !h.is_empty() && h != expected_hash)
+                                        {
+                                            updates.push((hash_col.clone(), expected_hash, false));
+                                        }
                                     }
                                 }
                             }
@@ -724,10 +1065,13 @@ pub async fn rotate_database(
         ));
         if rotated_this_walk == 0 && changed_meanwhile == 0 {
             let final_check = encrypt(ENCRYPTION_KEY_CHECK_TEXT, current_secret);
+            // Keep rotationKeyCheck intact so subsequent dry-runs while ENCRYPTION_SECRET_PREVIOUS
+            // remains set continue listing EncryptionSecretPendingRehash (RotationEnd clears it
+            // once OneUptime restarts without ENCRYPTION_SECRET_PREVIOUS).
             let finish_res = sqlx::query(
-                r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "rotationKeyCheck", "version")
-                   VALUES ($1::uuid, $2, NULL, 1)
-                   ON CONFLICT ("_id") DO UPDATE SET "keyCheck" = EXCLUDED."keyCheck", "rotationKeyCheck" = NULL"#,
+                r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "version")
+                   VALUES ($1::uuid, $2, 1)
+                   ON CONFLICT ("_id") DO UPDATE SET "keyCheck" = EXCLUDED."keyCheck""#,
             )
             .bind(KEY_CHECK_ROW_ID)
             .bind(&final_check)
@@ -965,7 +1309,6 @@ pub async fn run_rotate(
                 "run".to_string(),
                 "--rm".to_string(),
                 "app".to_string(),
-                "oneuptime".to_string(),
                 "rotate-encryption-secret".to_string(),
                 "--database-only".to_string(),
             ],
@@ -1086,7 +1429,6 @@ pub async fn run_rotate(
                 "run".to_string(),
                 "--rm".to_string(),
                 "app".to_string(),
-                "oneuptime".to_string(),
                 "rotate-encryption-secret".to_string(),
                 "--database-only".to_string(),
                 "--apply".to_string(),
@@ -1164,7 +1506,6 @@ pub async fn run_adopt(
                     "run".to_string(),
                     "--rm".to_string(),
                     "app".to_string(),
-                    "oneuptime".to_string(),
                     "adopt-encryption-secret".to_string(),
                     "--database-only".to_string(),
                 ],
@@ -1207,7 +1548,6 @@ pub async fn run_adopt(
                 "run".to_string(),
                 "--rm".to_string(),
                 "app".to_string(),
-                "oneuptime".to_string(),
                 "adopt-encryption-secret".to_string(),
                 "--database-only".to_string(),
                 "--apply".to_string(),

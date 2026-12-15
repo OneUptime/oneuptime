@@ -30,9 +30,10 @@ use ou_ops::doctor::config_checks::{
 };
 use ou_ops::doctor::kubernetes::{logs_since_of, run as run_k8s_doctor, KubernetesDoctorArgs};
 use ou_ops::encryption_secret::{
-    adopt_database, generate_secret, rotate_database, rotation_state_of, run_adopt, run_rotate,
-    with_setting, AdoptEncryptionSecretArgs, RotateEncryptionSecretArgs, RotationState,
-    ENCRYPTION_KEY_CHECK_TEXT, EXIT_REFUSED, KEY_CHECK_ROW_ID,
+    adopt_database, generate_secret, keyed_lookup_hash_column, rotate_database, rotation_state_of,
+    run_adopt, run_rotate, with_setting, AdoptEncryptionSecretArgs, RotateEncryptionSecretArgs,
+    RotationState, ENCRYPTION_KEY_CHECK_TEXT, EXIT_REFUSED, KEYED_LOOKUP_HASH_COLUMNS,
+    KEY_CHECK_ROW_ID,
 };
 use ou_ops::install::Context;
 use ou_ops::offsite::{
@@ -979,7 +980,10 @@ FLUENT_LOGS_CONCURRENCY=4
     fs::write(bundle.path().join("oneuptime-images.tar"), b"tar")?;
 
     let runner = FakeRunner::new(&[
-        ("docker compose ps --all --quiet app", Finished::exited(0, "abcdef012345\n")),
+        (
+            "docker compose ps --all --quiet app",
+            Finished::exited(0, "abcdef012345\n"),
+        ),
         (
             "docker inspect",
             Finished::exited(
@@ -1149,7 +1153,10 @@ async fn rollback_switches_version_and_pins_app_tag() -> TestResult {
     )?;
 
     let runner = FakeRunner::new(&[
-        ("docker compose ps --all --quiet app", Finished::exited(0, "abcdef012345\n")),
+        (
+            "docker compose ps --all --quiet app",
+            Finished::exited(0, "abcdef012345\n"),
+        ),
         (
             "docker inspect",
             Finished::exited(
@@ -1287,10 +1294,54 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
         .said()
         .contains("ALLOW_ENCRYPTION_SECRET_MISMATCH"));
 
-    // 4. Direct live PostgreSQL rotation & adoption against OU_TEST_PG_URL (if available)
-    let Some(pg_url) = std::env::var("OU_TEST_PG_URL")
-        .ok()
-        .filter(|v| !v.is_empty())
+    // Verify Compose `run` invocations omit duplicate `"oneuptime"` (ENTRYPOINT already sets it, #14269)
+    let shown = runner.shown();
+    assert!(
+        shown.iter().any(
+            |cmd| cmd == "docker compose run --rm app rotate-encryption-secret --database-only"
+        ),
+        "expected dry-run without duplicate oneuptime arg: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|cmd| {
+            cmd == "docker compose run --rm app rotate-encryption-secret --database-only --apply"
+        }),
+        "expected apply without duplicate oneuptime arg: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|cmd| {
+            cmd == "docker compose run --rm app adopt-encryption-secret --database-only --apply"
+        }),
+        "expected adopt without duplicate oneuptime arg: {shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|cmd| cmd.contains("app oneuptime")),
+        "must not pass duplicate oneuptime arg to distroless ENTRYPOINT: {shown:?}"
+    );
+
+    // Explicit keyed lookup hash mapping: 6 PresentedKey columns only, never unkeyed calendar feeds
+    assert_eq!(KEYED_LOOKUP_HASH_COLUMNS.len(), 6);
+    assert_eq!(
+        keyed_lookup_hash_column("TelemetryIngestionKey", "secretKey"),
+        Some("secretKeyHash")
+    );
+    for calendar_table in [
+        "UserOnCallCalendarFeed",
+        "ProjectOnCallCalendarFeed",
+        "OnCallDutyPolicyScheduleCalendarFeed",
+        "ScheduledMaintenanceCalendarFeed",
+    ] {
+        assert_eq!(
+            keyed_lookup_hash_column(calendar_table, "token"),
+            None,
+            "{calendar_table}.tokenHash is unkeyed SHA-256 and must never be overwritten"
+        );
+    }
+
+    // 4. Direct live PostgreSQL rotation & adoption (using OU_TEST_PG_URL / OU_TEST_DATABASE_URL / DATABASE_URL)
+    let Some(pg_url) = ["OU_TEST_PG_URL", "OU_TEST_DATABASE_URL", "DATABASE_URL"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()))
     else {
         return Ok(());
     };
@@ -1318,6 +1369,17 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     .execute(&pool)
     .await?;
     sqlx::query(
+        r#"CREATE TABLE "EncryptionSecretPendingRehash" (
+            "_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            "credentialTable" text NOT NULL,
+            "credentialColumn" text NOT NULL,
+            "credentialId" uuid NOT NULL,
+            "version" integer NOT NULL DEFAULT 1
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
         r#"CREATE TABLE "TelemetryIngestionKey" (
             "_id" uuid PRIMARY KEY,
             "name" text,
@@ -1328,15 +1390,75 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     )
     .execute(&pool)
     .await?;
+    sqlx::query(
+        r#"CREATE TABLE "UserOnCallCalendarFeed" (
+            "_id" uuid PRIMARY KEY,
+            "token" text,
+            "tokenHash" text
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE "User" (
+            "_id" uuid PRIMARY KEY,
+            "name" text,
+            "password" text,
+            "deletedAt" timestamptz
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE "ApiKey" (
+            "_id" uuid PRIMARY KEY,
+            "name" text,
+            "projectId" uuid,
+            "apiKey" text,
+            "deletedAt" timestamptz
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE "ProjectSCIM" (
+            "_id" uuid PRIMARY KEY,
+            "name" text,
+            "projectId" uuid,
+            "bearerToken" text,
+            "deletedAt" timestamptz
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
 
     let old_key = "test-old-encryption-secret-111";
     let new_key = "test-new-encryption-secret-222";
     let row_id = "11111111-2222-4333-8444-555555555555";
-    let secret_plaintext = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    let old_ct = ou_crypto::encrypt(secret_plaintext, old_key);
-    let old_hash = ou_crypto::legacy_hash_bare(secret_plaintext, old_key);
-    let old_check = ou_crypto::encrypt(ENCRYPTION_KEY_CHECK_TEXT, old_key);
+    let already_rotated_row_id = "22222222-2222-4333-8444-555555555555";
+    let calendar_row_id = "33333333-2222-4333-8444-555555555555";
+    let user_id = "44444444-2222-4333-8444-555555555555";
+    let api_key_id = "55555555-2222-4333-8444-555555555555";
+    let scim_id = "66666666-2222-4333-8444-555555555555";
+    let project_id = "77777777-2222-4333-8444-555555555555";
 
+    // Uppercase + whitespace ObjectID verifies `is_object_id` ("Object ID") normalization before hashing!
+    let secret_plaintext_raw = "  AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE  ";
+    let secret_plaintext_norm = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let old_ct = ou_crypto::encrypt(secret_plaintext_raw, old_key);
+    let old_hash = ou_crypto::legacy_hash_bare(secret_plaintext_norm, old_key);
+
+    // Already-rotated ciphertext with STALE old-key lookup hash (must still be repaired!)
+    let second_key_norm = "12345678-1234-4123-8123-1234567890ab";
+    let already_new_ct = ou_crypto::encrypt(second_key_norm, new_key);
+    let stale_old_hash = ou_crypto::legacy_hash_bare(second_key_norm, old_key);
+
+    // Calendar feed with unkeyed SHA-256 tokenHash (must NOT be touched!)
+    let calendar_token = "calendar-feed-secret-token";
+    let calendar_ct = ou_crypto::encrypt(calendar_token, old_key);
+    let unkeyed_calendar_hash = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+    let old_check = ou_crypto::encrypt(ENCRYPTION_KEY_CHECK_TEXT, old_key);
     sqlx::query(
         r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "version") VALUES ($1::uuid, $2, 1)"#,
     )
@@ -1345,23 +1467,64 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "TelemetryIngestionKey" ("_id", "name", "secretKey", "secretKeyHash") VALUES ($1::uuid, 'ingest-1', $2, $3)"#,
+        r#"INSERT INTO "TelemetryIngestionKey" ("_id", "name", "secretKey", "secretKeyHash") VALUES ($1::uuid, 'ingest-1', $2, $3), ($4::uuid, 'ingest-2', $5, $6)"#,
     )
     .bind(row_id)
     .bind(&old_ct)
     .bind(&old_hash)
+    .bind(already_rotated_row_id)
+    .bind(&already_new_ct)
+    .bind(&stale_old_hash)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallCalendarFeed" ("_id", "token", "tokenHash") VALUES ($1::uuid, $2, $3)"#,
+    )
+    .bind(calendar_row_id)
+    .bind(&calendar_ct)
+    .bind(unkeyed_calendar_hash)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "password") VALUES ($1::uuid, 'Alice', 'hashed-pw')"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "name", "projectId", "apiKey") VALUES ($1::uuid, 'CI Key', $2::uuid, $3)"#,
+    )
+    .bind(api_key_id)
+    .bind(project_id)
+    .bind("a".repeat(64))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM" ("_id", "name", "projectId", "bearerToken") VALUES ($1::uuid, 'Okta SCIM', $2::uuid, $3)"#,
+    )
+    .bind(scim_id)
+    .bind(project_id)
+    .bind(format!("sha256${}", "b".repeat(64)))
     .execute(&pool)
     .await?;
 
-    // Dry run succeeds without changing data
+    // Dry run before rotation reports encrypted counts AND hashed-on-use credentials
     let mut dry_term = Terminal::default();
     let mut dry_console = dry_term.console();
     assert_eq!(
         rotate_database(&pool, new_key, Some(old_key), false, &mut dry_console).await,
         0
     );
+    let dry_out = dry_term.said();
+    assert!(dry_out.contains("1 password (User.password)"), "{dry_out}");
+    assert!(dry_out.contains("1 API key (ApiKey.apiKey)"), "{dry_out}");
+    assert!(
+        dry_out.contains("1 token (ProjectSCIM.bearerToken)"),
+        "{dry_out}"
+    );
 
-    // Apply rotates ciphertext, lookup hash, and keyCheck
+    // Apply rotates ciphertexts, normalizes Object ID lookup hash, repairs stale lookup hash,
+    // preserves unkeyed calendar tokenHash, and records EncryptionSecretPendingRehash!
     let mut apply_term = Terminal::default();
     let mut apply_console = apply_term.console();
     assert_eq!(
@@ -1379,12 +1542,40 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     .await?;
     assert_eq!(
         ou_crypto::decrypt_strict(&new_ct, new_key).as_deref(),
-        Some(secret_plaintext)
+        Some(secret_plaintext_raw)
     );
     assert_eq!(
         new_hash,
-        ou_crypto::legacy_hash_bare(secret_plaintext, new_key)
+        ou_crypto::legacy_hash_bare(secret_plaintext_norm, new_key),
+        "Object ID lookup hash must lowercase & trim before hashing"
     );
+
+    // Stale lookup hash on already-rotated ciphertext was repaired too!
+    let repaired_hash: String = sqlx::query_scalar(
+        r#"SELECT "secretKeyHash" FROM "TelemetryIngestionKey" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(already_rotated_row_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        repaired_hash,
+        ou_crypto::legacy_hash_bare(second_key_norm, new_key)
+    );
+
+    // Calendar feed ciphertext rotated, unkeyed SHA-256 tokenHash UNTOUCHED!
+    let (cal_ct, cal_hash): (String, String) = sqlx::query_as(
+        r#"SELECT "token", "tokenHash" FROM "UserOnCallCalendarFeed" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(calendar_row_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ou_crypto::decrypt_strict(&cal_ct, new_key).as_deref(),
+        Some(calendar_token)
+    );
+    assert_eq!(cal_hash, unkeyed_calendar_hash);
+
+    // keyCheck and rotationKeyCheck both decrypt under new_key (rotationKeyCheck kept until RotationEnd)
     let (final_check, rot_check): (String, Option<String>) = sqlx::query_as(
         r#"SELECT "keyCheck", "rotationKeyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1::uuid"#,
     )
@@ -1395,7 +1586,38 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
         ou_crypto::decrypt_strict(&final_check, new_key).as_deref(),
         Some(ENCRYPTION_KEY_CHECK_TEXT)
     );
-    assert!(rot_check.is_none());
+    assert_eq!(
+        rot_check
+            .as_deref()
+            .and_then(|v| ou_crypto::decrypt_strict(v, new_key))
+            .as_deref(),
+        Some(ENCRYPTION_KEY_CHECK_TEXT)
+    );
+
+    // Post-rotation dry run lists each pending credential from EncryptionSecretPendingRehash!
+    let mut post_dry_term = Terminal::default();
+    let mut post_dry_console = post_dry_term.console();
+    assert_eq!(
+        rotate_database(&pool, new_key, Some(old_key), false, &mut post_dry_console).await,
+        0
+    );
+    let post_dry_out = post_dry_term.said();
+    assert!(
+        post_dry_out.contains("Kept only as a hash of ENCRYPTION_SECRET_PREVIOUS"),
+        "{post_dry_out}"
+    );
+    assert!(
+        post_dry_out.contains(&format!("Alice (id {user_id})")),
+        "{post_dry_out}"
+    );
+    assert!(
+        post_dry_out.contains(&format!("CI Key (id {api_key_id}, project {project_id})")),
+        "{post_dry_out}"
+    );
+    assert!(
+        post_dry_out.contains(&format!("Okta SCIM (id {scim_id}, project {project_id})")),
+        "{post_dry_out}"
+    );
 
     // Adopt refused while previous key is set (exit 3)
     let mut ref_term = Terminal::default();
@@ -1424,7 +1646,7 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     );
     assert!(ad_term
         .said()
-        .contains("TelemetryIngestionKey.secretKey: 1 row"));
+        .contains("TelemetryIngestionKey.secretKey: 2 rows"));
     let adopted_check: String = sqlx::query_scalar(
         r#"SELECT "keyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1::uuid"#,
     )
