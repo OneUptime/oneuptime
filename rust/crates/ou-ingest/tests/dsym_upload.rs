@@ -3,18 +3,31 @@
 //! keeps to `Common/Utils/Telemetry/AppleSymbols.ts`.
 
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use flate2::write::DeflateEncoder;
+use flate2::{Compression, Crc};
 use http_body_util::BodyExt;
+use ou_db_pg::testing::fresh_pool;
 use ou_ingest::auth::{KeyType, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::dsym::{
     count_stored_apple_symbols, decode_apple_symbols, encode_apple_symbols, lookup_apple_symbol,
     normalize_apple_debug_id, read_symbol_files_from_json, AppleSymbolMatch, AppleSymbolTable,
-    DsymStore, DSYM_PARTS_NOT_READ_MESSAGE, INVALID_JSON_MESSAGE, MAX_APPLE_SYMBOLS,
-    MAX_DSYM_FILES_PER_REQUEST, NO_SYMBOL_FILES_MESSAGE, PINNED_KEY_DSYM_REFUSAL,
+    DsymStore, DsymStoreBackend, DsymStoreError, DsymUploadWorker, PgDsymStore,
+    StoredAppleSymbolFile, DSYM_UPLOAD_BUSY_RETRY_AFTER_SECS, INVALID_JSON_MESSAGE,
+    MAX_APPLE_SYMBOLS, MAX_DSYM_FILES_PER_REQUEST, MAX_DSYM_SYMBOLS_SIZE_IN_BYTES,
+    NO_SYMBOL_FILES_MESSAGE, PINNED_KEY_DSYM_REFUSAL,
+};
+use ou_ingest::dsym_zip::{
+    ZipLimits, DSYM_UPLOAD_MAX_ZIP_ENTRY_BYTES, DSYM_UPLOAD_MAX_ZIP_TOTAL_BYTES,
+    DSYM_UPLOAD_ZIP_LIMITS,
 };
 use ou_ingest::secondary;
 use serde_json::{json, Value};
+use std::io::Write;
+use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -36,6 +49,7 @@ fn cli_file(debug_id: &str, binary_name: &str) -> Value {
 
 struct Upload {
     status: StatusCode,
+    headers: HeaderMap,
     body: Value,
 }
 
@@ -57,13 +71,18 @@ async fn upload(
         )
         .await?;
     let status = response.status();
+    let headers = response.headers().clone();
     let bytes = response.into_body().collect().await?.to_bytes();
     let body = if bytes.is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(&bytes)?
     };
-    Ok(Upload { status, body })
+    Ok(Upload {
+        status,
+        headers,
+        body,
+    })
 }
 
 async fn upload_json(
@@ -331,7 +350,7 @@ async fn an_upload_without_symbol_files_is_told_what_to_send() -> TestResult {
 }
 
 #[tokio::test]
-async fn dsym_files_sent_as_parts_are_refused_until_this_server_reads_them() -> TestResult {
+async fn dsym_files_sent_as_invalid_parts_are_refused_with_bad_request() -> TestResult {
     let (state, app) = setup();
     let with_file = "--d1\r\nContent-Disposition: form-data; name=\"appName\"\r\n\r\nios-app\r\n\
                      --d1\r\nContent-Disposition: form-data; name=\"dsym\"; filename=\"MyApp\"\r\n\r\nDATA\r\n--d1--\r\n";
@@ -342,8 +361,11 @@ async fn dsym_files_sent_as_parts_are_refused_until_this_server_reads_them() -> 
         with_file,
     )
     .await?;
-    assert_eq!(sent.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(sent.body, json!({ "error": DSYM_PARTS_NOT_READ_MESSAGE }));
+    assert_eq!(sent.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        sent.body,
+        json!({ "error": "MyApp is neither a dSYM's DWARF file nor a zip of dSYMs." })
+    );
 
     // Text fields alone hold no symbol files.
     let fields_only =
@@ -604,4 +626,456 @@ fn a_frame_is_named_by_the_symbol_it_falls_in() {
         text_end_offset: 0,
     };
     assert_eq!(lookup_apple_symbol(&empty, 0), None);
+}
+
+// ============================================================================
+// #13881 Multipart DWARF, Universal Mach-O, Zip, Zip Limits, 429, and 64 MiB Cap
+// ============================================================================
+
+const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+const PURE_INSTRUCTIONS: u32 = 0x8000_0400;
+const TEXT_BASE: u64 = 0x1_0000_0000;
+
+fn uuid_bytes(uuid: &str) -> [u8; 16] {
+    let hex: Vec<u8> = uuid.bytes().filter(|b| *b != b'-').collect();
+    let mut out = [0u8; 16];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let pair = std::str::from_utf8(&hex[idx * 2..idx * 2 + 2]).unwrap_or("00");
+        *slot = u8::from_str_radix(pair, 16).unwrap_or_default();
+    }
+    out
+}
+
+/// Builds a valid 64-bit little-endian thin Mach-O dSYM binary for `cpu_type` and `uuid`.
+fn build_thin_mach_o_64(uuid: &str, cpu_type: u32, symbols: &[(&str, u64, bool)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let header_size = 32usize;
+    let uuid_cmd_size = 24usize;
+    let seg_cmd_size = 72 + 80; // __TEXT with 1 section (__text)
+    let symtab_cmd_size = 24usize;
+    let commands_size = uuid_cmd_size + seg_cmd_size + symtab_cmd_size;
+    let symtab_offset = header_size + commands_size;
+
+    // mach_header_64
+    out.extend_from_slice(&0xfeed_facf_u32.to_le_bytes());
+    out.extend_from_slice(&cpu_type.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes()); // cpusubtype
+    out.extend_from_slice(&0xa_u32.to_le_bytes()); // MH_DSYM
+    out.extend_from_slice(&3_u32.to_le_bytes()); // ncmds
+    out.extend_from_slice(&(commands_size as u32).to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes()); // flags
+    out.extend_from_slice(&0_u32.to_le_bytes()); // reserved
+
+    // LC_UUID
+    out.extend_from_slice(&0x1b_u32.to_le_bytes());
+    out.extend_from_slice(&(uuid_cmd_size as u32).to_le_bytes());
+    out.extend_from_slice(&uuid_bytes(uuid));
+
+    // LC_SEGMENT_64 (__TEXT)
+    out.extend_from_slice(&0x19_u32.to_le_bytes());
+    out.extend_from_slice(&(seg_cmd_size as u32).to_le_bytes());
+    let mut seg_name = [0u8; 16];
+    seg_name[..6].copy_from_slice(b"__TEXT");
+    out.extend_from_slice(&seg_name);
+    out.extend_from_slice(&TEXT_BASE.to_le_bytes()); // vmaddr
+    out.extend_from_slice(&0x1_0000_u64.to_le_bytes()); // vmsize
+    out.extend_from_slice(&0_u64.to_le_bytes()); // fileoff
+    out.extend_from_slice(&0_u64.to_le_bytes()); // filesize
+    out.extend_from_slice(&5_u32.to_le_bytes()); // maxprot
+    out.extend_from_slice(&5_u32.to_le_bytes()); // initprot
+    out.extend_from_slice(&1_u32.to_le_bytes()); // nsects
+    out.extend_from_slice(&0_u32.to_le_bytes()); // flags
+
+    // section_64 (__text)
+    let mut sec_name = [0u8; 16];
+    sec_name[..6].copy_from_slice(b"__text");
+    out.extend_from_slice(&sec_name);
+    out.extend_from_slice(&seg_name);
+    out.extend_from_slice(&(TEXT_BASE + 0x4000).to_le_bytes()); // addr
+    out.extend_from_slice(&0x1000_u64.to_le_bytes()); // size
+    for _ in 0..4 {
+        out.extend_from_slice(&0_u32.to_le_bytes());
+    }
+    out.extend_from_slice(&PURE_INSTRUCTIONS.to_le_bytes());
+    for _ in 0..3 {
+        out.extend_from_slice(&0_u32.to_le_bytes());
+    }
+
+    // Build string table + nlist_64 table
+    let mut strings = vec![0u8];
+    let mut str_indexes = Vec::with_capacity(symbols.len());
+    for (name, _, _) in symbols {
+        str_indexes.push(strings.len() as u32);
+        strings.extend_from_slice(name.as_bytes());
+        strings.push(0);
+    }
+    let strings_offset = symtab_offset + symbols.len() * 16;
+
+    // LC_SYMTAB
+    out.extend_from_slice(&0x2_u32.to_le_bytes());
+    out.extend_from_slice(&(symtab_cmd_size as u32).to_le_bytes());
+    out.extend_from_slice(&(symtab_offset as u32).to_le_bytes());
+    out.extend_from_slice(&(symbols.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(strings_offset as u32).to_le_bytes());
+    out.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+
+    for ((_, offset, external), strx) in symbols.iter().zip(str_indexes) {
+        out.extend_from_slice(&strx.to_le_bytes());
+        out.push(0x0e | u8::from(*external)); // N_SECT | optional N_EXT
+        out.push(1); // section 1 (__text)
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&(TEXT_BASE + offset).to_le_bytes());
+    }
+    out.extend_from_slice(&strings);
+    out
+}
+
+fn build_universal_mach_o(slices: &[(u32, u32, Vec<u8>)]) -> Vec<u8> {
+    let mut offset = (8 + 20 * slices.len()).next_multiple_of(16);
+    let mut out = Vec::new();
+    out.extend_from_slice(&0xcafe_babe_u32.to_be_bytes());
+    out.extend_from_slice(&(slices.len() as u32).to_be_bytes());
+    let mut placed = Vec::new();
+    for (cpu_type, cpu_subtype, bytes) in slices {
+        out.extend_from_slice(&cpu_type.to_be_bytes());
+        out.extend_from_slice(&cpu_subtype.to_be_bytes());
+        out.extend_from_slice(&(offset as u32).to_be_bytes());
+        out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        out.extend_from_slice(&4_u32.to_be_bytes());
+        placed.push((offset, bytes));
+        offset = (offset + bytes.len()).next_multiple_of(16);
+    }
+    for (at, bytes) in placed {
+        out.resize(at, 0);
+        out.extend_from_slice(bytes);
+    }
+    out
+}
+
+fn build_zip(entries: &[(&str, &[u8], bool)]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data, deflate) in entries {
+        let local_offset = out.len() as u32;
+        let mut crc = Crc::new();
+        crc.update(data);
+        let crc_sum = crc.sum();
+        let (method, payload): (u16, Vec<u8>) = if deflate {
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(data)?;
+            (8, enc.finish()?)
+        } else {
+            (0, data.to_vec())
+        };
+        let name_bytes = name.as_bytes();
+        // Local file header
+        out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0x0800_u16.to_le_bytes()); // UTF-8
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&crc_sum.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(&payload);
+
+        // Central directory entry
+        central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&0x0800_u16.to_le_bytes());
+        central.extend_from_slice(&method.to_le_bytes());
+        central.extend_from_slice(&0_u32.to_le_bytes());
+        central.extend_from_slice(&crc_sum.to_le_bytes());
+        central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes()); // extra
+        central.extend_from_slice(&0_u16.to_le_bytes()); // comment
+        central.extend_from_slice(&0_u16.to_le_bytes()); // disk
+        central.extend_from_slice(&0_u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0_u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&local_offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    Ok(out)
+}
+
+fn multipart_body(
+    boundary: &str,
+    app_name: Option<&str>,
+    files: &[(&str, &str, &[u8])],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(name) = app_name {
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"appName\"\r\n\r\n{name}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    for &(field, filename, bytes) in files {
+        out.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        out.extend_from_slice(bytes);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    out
+}
+
+#[tokio::test]
+async fn multipart_thin_universal_and_zipped_dsyms_are_parsed_and_symbolicated() -> TestResult {
+    assert_eq!(DSYM_UPLOAD_MAX_ZIP_ENTRY_BYTES, 256 * 1024 * 1024);
+    assert_eq!(DSYM_UPLOAD_MAX_ZIP_TOTAL_BYTES, 512 * 1024 * 1024);
+    assert_eq!(DSYM_UPLOAD_ZIP_LIMITS.max_entry_bytes, 256 * 1024 * 1024);
+    assert_eq!(DSYM_UPLOAD_ZIP_LIMITS.max_total_bytes, 512 * 1024 * 1024);
+
+    let (state, app) = setup();
+
+    // 1. Raw thin Mach-O DWARF file sent as multipart part with appName.
+    let app_mach_o = build_thin_mach_o_64(
+        APP_UUID,
+        CPU_TYPE_ARM64,
+        &[
+            ("_main", 0x4000, true),
+            ("_checkout", 0x4080, true),
+            ("_$s5MyApp4runyyF", 0x4100, true),
+        ],
+    );
+    let body = multipart_body(
+        "ds1",
+        Some(" storefront-ios "),
+        &[("dsym", "MyApp", &app_mach_o)],
+    );
+    let sent = upload(&app, "build-key", "multipart/form-data; boundary=ds1", body).await?;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    assert_eq!(sent.body["appName"], "storefront-ios");
+    assert_eq!(sent.body["dsyms"][0]["debugId"], APP_UUID);
+    assert_eq!(sent.body["dsyms"][0]["binaryName"], "MyApp");
+    assert_eq!(sent.body["dsyms"][0]["architecture"], "arm64");
+    assert_eq!(sent.body["dsyms"][0]["symbolCount"], 3);
+
+    let tables = state.dsyms.find_symbol_tables("proj-1", &[APP_UUID]);
+    let table = tables.get(APP_UUID).ok_or("missing stored table")?;
+    assert_eq!(
+        lookup_apple_symbol(table, 0x4088),
+        Some(AppleSymbolMatch {
+            name: "checkout".to_string(),
+            symbol_offset: 8,
+        })
+    );
+
+    // 2. Universal (fat) Mach-O file containing arm64 + x86_64 slices.
+    let x86_uuid = "22222222-3333-4444-5555-666666666666";
+    let arm_slice = build_thin_mach_o_64(
+        FRAMEWORK_UUID,
+        CPU_TYPE_ARM64,
+        &[("_kitInit", 0x4000, true)],
+    );
+    let x86_slice =
+        build_thin_mach_o_64(x86_uuid, CPU_TYPE_X86_64, &[("_kitInitX86", 0x4010, true)]);
+    let fat = build_universal_mach_o(&[
+        (CPU_TYPE_ARM64, 0, arm_slice),
+        (CPU_TYPE_X86_64, 0, x86_slice),
+    ]);
+    let body = multipart_body("ds2", Some("fat-app"), &[("dsym", "CartKit", &fat)]);
+    let sent = upload(&app, "build-key", "multipart/form-data; boundary=ds2", body).await?;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    assert_eq!(sent.body["dsyms"].as_array().map(Vec::len), Some(2));
+    assert!(state.dsyms.find("proj-1", FRAMEWORK_UUID).is_some());
+    assert!(state.dsyms.find("proj-1", x86_uuid).is_some());
+
+    // 3. Zip archive of .dSYM bundles (deflated + stored) with __MACOSX and hidden ._ files ignored.
+    let zip_uuid = "33333333-4444-5555-6666-777777777777";
+    let zip_mach_o = build_thin_mach_o_64(zip_uuid, CPU_TYPE_ARM64, &[("_zipFunc", 0x4020, true)]);
+    let archive = build_zip(&[
+        (
+            "__MACOSX/App.app.dSYM/Contents/Resources/DWARF/._App",
+            b"not mach-o",
+            false,
+        ),
+        (
+            "App.app.dSYM/Contents/Resources/DWARF/._App",
+            b"not mach-o",
+            false,
+        ),
+        ("App.app.dSYM/Contents/Info.plist", b"<plist/>", false),
+        (
+            "App.app.dSYM/Contents/Resources/DWARF/ZippedApp",
+            &zip_mach_o,
+            true,
+        ),
+    ])?;
+    let body = multipart_body("ds3", Some("zip-ios"), &[("file", "dSYMs.zip", &archive)]);
+    let sent = upload(&app, "build-key", "multipart/form-data; boundary=ds3", body).await?;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    assert_eq!(sent.body["dsyms"][0]["debugId"], zip_uuid);
+    assert_eq!(sent.body["dsyms"][0]["binaryName"], "ZippedApp");
+    assert_eq!(sent.body["dsyms"][0]["symbolCount"], 1);
+
+    // 4. Empty part and zip without DWARF entries are refused with exact Node messages.
+    let empty_part = multipart_body("ds4", None, &[("dsym", "EmptyApp", b"")]);
+    let sent = upload(
+        &app,
+        "build-key",
+        "multipart/form-data; boundary=ds4",
+        empty_part,
+    )
+    .await?;
+    assert_eq!(sent.status, StatusCode::BAD_REQUEST);
+    assert_eq!(sent.body, json!({ "error": "EmptyApp is empty." }));
+
+    let empty_zip = build_zip(&[("README.txt", b"no dsym here", false)])?;
+    let no_dwarf = multipart_body("ds5", None, &[("file", "Empty.zip", &empty_zip)]);
+    let sent = upload(
+        &app,
+        "build-key",
+        "multipart/form-data; boundary=ds5",
+        no_dwarf,
+    )
+    .await?;
+    assert_eq!(sent.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        sent.body,
+        json!({
+            "error": "Empty.zip holds no binary with a UUID and function symbols. Upload the .dSYM's DWARF file, or a zip of .dSYM bundles."
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_zip_limits_and_pg_dsym_64_mib_cap_are_enforced() -> TestResult {
+    // 1. Tight zip limits reject oversized deflated entries cleanly with HTTP 400.
+    let (mut state, store, _, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "tight-key"));
+    state.dsym_worker = Arc::new(DsymUploadWorker::with_config(
+        8,
+        Duration::from_secs(30),
+        DSYM_UPLOAD_BUSY_RETRY_AFTER_SECS,
+        ZipLimits {
+            max_entry_bytes: 128,
+            max_total_bytes: 256,
+        },
+    ));
+    let app = secondary::router(state);
+    let big_mach_o = build_thin_mach_o_64(APP_UUID, CPU_TYPE_ARM64, &[("_main", 0x4000, true)]);
+    assert!(big_mach_o.len() > 128);
+    let archive = build_zip(&[(
+        "MyApp.app.dSYM/Contents/Resources/DWARF/MyApp",
+        &big_mach_o,
+        true,
+    )])?;
+    let body = multipart_body("lim1", None, &[("file", "Big.zip", &archive)]);
+    let sent = upload(
+        &app,
+        "tight-key",
+        "multipart/form-data; boundary=lim1",
+        body,
+    )
+    .await?;
+    assert_eq!(sent.status, StatusCode::BAD_REQUEST);
+    assert!(
+        sent.body["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("more than the 128 OneUptime reads from one zip entry")),
+        "got: {}",
+        sent.body
+    );
+
+    // 2. Live PostgreSQL PgDsymStore: persists multipart upload AND enforces 64 MiB symbol-table cap!
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'dSYM Proj', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("dsym-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let pg_store = Arc::new(PgDsymStore::new(pool.clone()));
+
+    // Multipart upload persisted straight into PostgreSQL TelemetryDsym.
+    let (mut pg_state, pg_keys, _, _, _) = TelemetryState::in_memory();
+    pg_keys.upsert_key(TelemetryKeyPolicy::server(
+        "k-pg",
+        project_id.to_string(),
+        "pg-build-key",
+    ));
+    pg_state.dsym_store = Some(pg_store.clone());
+    let pg_app = secondary::router(pg_state);
+    let mp = multipart_body("pg1", Some("prod-ios"), &[("file", "dSYMs.zip", &archive)]);
+    let resp = upload(
+        &pg_app,
+        "pg-build-key",
+        "multipart/form-data; boundary=pg1",
+        mp,
+    )
+    .await?;
+    assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
+    assert_eq!(resp.headers.get(header::RETRY_AFTER), None);
+
+    let persisted = pg_store
+        .find(&project_id.to_string(), APP_UUID)
+        .await?
+        .ok_or("dSYM not stored in PostgreSQL")?;
+    assert_eq!(persisted.app_name.as_deref(), Some("prod-ios"));
+    assert_eq!(persisted.binary_name, "MyApp");
+    assert_eq!(persisted.symbol_count, 1);
+
+    // 64 MiB + 1 byte symbol table is rejected by PgDsymStore::replace_symbol_file with BadData.
+    let mut oversized = String::from("oneuptime-apple-symbols 1\nffff\n1 ");
+    oversized.push_str(&"a".repeat(MAX_DSYM_SYMBOLS_SIZE_IN_BYTES));
+    assert!(oversized.len() > MAX_DSYM_SYMBOLS_SIZE_IN_BYTES);
+    let bad_file = StoredAppleSymbolFile {
+        debug_id: FRAMEWORK_UUID.to_string(),
+        architecture: "arm64".to_string(),
+        binary_name: "HugeApp".to_string(),
+        symbols: oversized,
+        symbol_count: 1,
+    };
+    let err = pg_store
+        .replace_symbol_file(&project_id.to_string(), &bad_file, None)
+        .await;
+    match err {
+        Err(DsymStoreError::BadData(msg)) => {
+            assert_eq!(
+                msg,
+                "The dSYM's symbols are too large: at most 64\u{00A0}MB are kept per binary."
+            );
+        }
+        other => {
+            return Err(format!("expected BadData for >64 MiB symbol table, got {other:?}").into());
+        }
+    }
+    assert!(pg_store
+        .find(&project_id.to_string(), FRAMEWORK_UUID)
+        .await?
+        .is_none());
+    Ok(())
 }

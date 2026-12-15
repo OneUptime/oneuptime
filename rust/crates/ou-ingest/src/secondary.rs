@@ -9,7 +9,9 @@ use crate::auth::{
     TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
-use crate::dsym::{self, DsymStoreBackend, DsymUpload};
+use crate::dsym::{
+    self, DsymStoreBackend, DsymUpload, UploadedDsymPart, MAX_DSYM_FILES_PER_REQUEST,
+};
 use crate::secondary_stores::{AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace};
 use crate::wire::{
     decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded, header_str,
@@ -3980,12 +3982,23 @@ async fn dsyms_upload(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let ct = header_str(&headers, "content-type").unwrap_or("");
     let upload = if ct.to_ascii_lowercase().contains("multipart/form-data") {
-        let mp = parse_multipart_form(ct, &decoded, 100).map_err(map_wire_codec_error)?;
+        let mp = parse_multipart_form(ct, &decoded, MAX_DSYM_FILES_PER_REQUEST)
+            .map_err(map_wire_codec_error)?;
         // Text fields alone hold no symbol files: Node reads them as a body without any.
         if mp.files.is_empty() {
             DsymUpload::Json(Value::Null)
         } else {
-            DsymUpload::Parts
+            let app_name = mp.field("appName").unwrap_or("").to_string();
+            let parts = mp
+                .files
+                .into_iter()
+                .map(|file| UploadedDsymPart {
+                    field_name: file.field_name,
+                    file_name: file.file_name,
+                    bytes: file.bytes,
+                })
+                .collect();
+            DsymUpload::Parts { app_name, parts }
         }
     } else {
         dsym::read_json_upload(ct, &decoded).map_err(IntoResponse::into_response)?
@@ -3994,7 +4007,7 @@ async fn dsyms_upload(
         Some(backend) => backend,
         None => state.dsyms.as_ref(),
     };
-    dsym::upload_dsyms_async(store_ref, &policy, &upload)
+    dsym::upload_dsyms_with_worker(store_ref, &state.dsym_worker, &policy, upload)
         .await
         .map(|answer| Json(answer).into_response())
         .map_err(IntoResponse::into_response)

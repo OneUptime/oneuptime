@@ -1,0 +1,835 @@
+//! Live PostgreSQL integration tests for #14020:
+//! - Server Monitor & Incoming Email queue alignment onto `QueueName::MonitorIngest`
+//!   with matching `server-monitor-ingest` / `incoming-email-ingest` job names;
+//! - Real PG-backed claim endpoints for `network-device/list`,
+//!   `network-device-diagnostic/list`, `discovery-scan/list`,
+//!   `packet-capture/{capability,list}`, `snmp-trap/receiver`, and all 8
+//!   agentless/data work routes (`host`, `vmware`, `xcp-ng`, `storage-array`,
+//!   `openstack`, `openstack/checks`, `data-security`, `data-observability`);
+//! - `monitor-test-ingest` sender probe verification, `status-report/offline`
+//!   ICMP-only `needsEmail` classification, and `/metrics/queue-size` overdue count.
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Method, Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_ingest::monitor_ingest::{self, MonitorIngestState, ServerMonitorRecord};
+use ou_ingest::probe_ingest::{self, ProbeIngestState};
+use ou_ingest::probe_work::PgProbeWorkStore;
+use ou_monitor::monitor_keys::KeySecrets;
+use ou_monitor::probe_store::PgProbeStore;
+use ou_monitor::server_process_watch::WatchedProcesses;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::error::Error;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
+
+fn test_secret() -> String {
+    concat!("probe-work-", "test-", "secret-14020").to_string()
+}
+
+async fn post_json(
+    router: &Router,
+    uri: &str,
+    body: Value,
+) -> Result<(StatusCode, Value), Box<dyn Error + Send + Sync>> {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .extension(ConnectInfo(SocketAddr::from(([198, 51, 100, 11], 41_000))))
+        .body(Body::from(body.to_string()))?;
+    let resp = router.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok((status, val))
+}
+
+async fn setup_pg() -> Result<
+    Option<(
+        ou_testkit::TestPgDatabase,
+        PgPool,
+        ProbeIngestState,
+        Arc<ou_ingest::auth::MemoryJobEnqueuer>,
+        Router,
+    )>,
+    Box<dyn Error + Send + Sync>,
+> {
+    let Some((db, pool)) = fresh_pool().await? else {
+        return Ok(None);
+    };
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: test_secret(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let key_secrets = KeySecrets::new(test_secret(), None);
+    let probe_store = PgProbeStore::new(pool.clone(), Arc::new(service), test_secret(), None);
+    let work_store = PgProbeWorkStore::new(pool.clone(), key_secrets);
+    let (base, jobs, _) = ProbeIngestState::in_memory();
+    let state = base
+        .with_probe_store(probe_store)
+        .with_work_store(work_store);
+    let router = probe_ingest::router(state.clone());
+    Ok(Some((db, pool, state, jobs, router)))
+}
+
+async fn insert_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Proj', $2)"#,
+    )
+    .bind(id)
+    .bind(format!("p-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insert_probe(
+    pool: &PgPool,
+    project_id: Option<Uuid>,
+    key: &str,
+    is_global: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug", "probeVersion", "isGlobalProbe")
+           VALUES ($1, 1, $2, $3, 'Work Probe', $4, '1.0.0', $5)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(ou_crypto::encrypt(key, &test_secret()))
+    .bind(format!("probe-{}", id.simple()))
+    .bind(is_global)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn server_monitor_and_incoming_email_align_onto_monitor_ingest_queue() -> TestResult {
+    // 1. Server Monitor -> MonitorIngest / server-monitor-ingest
+    let (sm_state, sm_jobs) = MonitorIngestState::in_memory();
+    let sm_secret = Uuid::new_v4().to_string();
+    sm_state.register_server_monitor(ServerMonitorRecord {
+        monitor_id: Uuid::new_v4().to_string(),
+        secret_key: sm_secret.clone(),
+        watched_processes: WatchedProcesses::default(),
+    });
+    let sm_router = monitor_ingest::router(sm_state);
+    let (status, _) = post_json(
+        &sm_router,
+        &format!("/server-monitor/response/ingest/{sm_secret}"),
+        json!({ "serverMonitorResponse": { "hostname": "web-01", "cpuPercent": 42.5 } }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let sm_queued = sm_jobs.snapshot();
+    assert_eq!(sm_queued.len(), 1);
+    assert_eq!(sm_queued[0].queue, "MonitorIngest");
+    assert_eq!(sm_queued[0].payload["jobName"], "server-monitor-ingest");
+    assert_eq!(sm_queued[0].payload["data"]["secretKey"], sm_secret);
+    assert_eq!(
+        sm_queued[0].payload["data"]["serverMonitorResponse"]["serverMonitorResponse"]["hostname"],
+        "web-01"
+    );
+
+    // 2. Incoming Email -> MonitorIngest / incoming-email-ingest with Generated, Workflow, Custom, and envelope
+    let (probe_state, probe_jobs, _) = ProbeIngestState::in_memory();
+    let webhook_secret = format!("inbound-secret-{}", Uuid::new_v4());
+    probe_state.set_inbound_email(
+        Some("in.example.org".to_string()),
+        Some(webhook_secret.clone()),
+    );
+    let probe_router = probe_ingest::router(probe_state);
+
+    let mon_uuid = Uuid::new_v4();
+    let wf_uuid = Uuid::new_v4();
+    let (status, body) = post_json(
+        &probe_router,
+        &format!("/incoming-email/sendgrid/{webhook_secret}"),
+        json!({
+            "from": "alerts@vendor.example",
+            "to": "display@example.com",
+            "envelope": json!({
+                "to": [
+                    format!("monitor-{mon_uuid}@in.example.org"),
+                    format!("workflow-{wf_uuid}@in.example.org"),
+                    "ops-custom@in.example.org"
+                ]
+            }).to_string(),
+            "subject": "Disk 95%",
+            "text": "Alert body",
+            "html": "<p>Alert body</p>",
+            "headers": "X-Test: 1"
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "accepted");
+
+    let email_jobs = probe_jobs.snapshot();
+    assert_eq!(email_jobs.len(), 3);
+    for job in &email_jobs {
+        assert_eq!(job.queue, "MonitorIngest");
+        assert_eq!(job.payload["jobName"], "incoming-email-ingest");
+        assert_eq!(job.payload["data"]["emailSubject"], "Disk 95%");
+        assert_eq!(job.payload["data"]["emailBodyHtml"], "<p>Alert body</p>");
+    }
+    assert_eq!(
+        email_jobs[0].payload["data"]["secretKey"],
+        mon_uuid.to_string()
+    );
+    assert_eq!(
+        email_jobs[1].payload["data"]["workflowSecretKey"],
+        wf_uuid.to_string()
+    );
+    assert_eq!(
+        email_jobs[2].payload["data"]["customLocalPart"],
+        "ops-custom"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_on_postgres(
+) -> TestResult {
+    let Some((_db, pool, _state, jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("pk-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+    let global_key = format!("gk-{}", Uuid::new_v4());
+    let global_probe_id = insert_probe(&pool, None, &global_key, true).await?;
+
+    // Credential profile + Site + OID template + 2 NetworkDevices (1 profile, 1 site-inherited + v3 trap)
+    let profile_v2_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSnmpCredentialProfile"
+             ("_id", "version", "projectId", "name", "snmpVersion", "snmpCommunityString", "snmpPort")
+           VALUES ($1, 1, $2, 'Core v2c', 'V2c', $3, 161)"#,
+    )
+    .bind(profile_v2_id)
+    .bind(project_id)
+    .bind(ou_crypto::encrypt("ro-community-99", &test_secret()))
+    .execute(&pool)
+    .await?;
+
+    let site_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkSite"
+             ("_id", "version", "projectId", "name", "slug", "probeId", "snmpCredentialProfileId")
+           VALUES ($1, 1, $2, 'DC-East', $3, $4, $5)"#,
+    )
+    .bind(site_id)
+    .bind(project_id)
+    .bind(format!("site-{}", site_id.simple()))
+    .bind(probe_id)
+    .bind(profile_v2_id)
+    .execute(&pool)
+    .await?;
+
+    let tpl_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceOidTemplate"
+             ("_id", "version", "projectId", "name", "slug", "oids", "tables")
+           VALUES ($1, 1, $2, 'Cisco CPU', $3, $4, $5)"#,
+    )
+    .bind(tpl_id)
+    .bind(project_id)
+    .bind(format!("tpl-{}", tpl_id.simple()))
+    .bind(json!([{"oid": "1.3.6.1.4.1.9.9.109.1.1.1.1.7.1", "name": "cpu5s"}]))
+    .bind(json!([{"oid": "1.3.6.1.2.1.2.2", "name": "ifTable"}]))
+    .execute(&pool)
+    .await?;
+
+    let dev1_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice"
+             ("_id", "version", "projectId", "probeId", "name", "slug", "hostname",
+              "snmpCredentialProfileId", "oidTemplateId", "isPollingEnabled",
+              "pollingIntervalInMinutes", "nextPollAt", "walkInterfaces", "collectEndpoints")
+           VALUES ($1, 1, $2, $3, 'core-sw-1', $4, '10.10.0.1', $5, $6, true, 5, now() - interval '3 minutes', true, true)"#,
+    )
+    .bind(dev1_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(format!("dev-{}", dev1_id.simple()))
+    .bind(profile_v2_id)
+    .bind(tpl_id)
+    .execute(&pool)
+    .await?;
+
+    let dev2_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice"
+             ("_id", "version", "projectId", "probeId", "name", "slug", "hostname",
+              "siteId", "snmpVersion", "snmpV3Username", "snmpV3SecurityLevel",
+              "snmpV3AuthProtocol", "snmpV3AuthKey", "snmpV3PrivProtocol", "snmpV3PrivKey",
+              "snmpEngineId", "isPollingEnabled", "pollingIntervalInMinutes", "nextPollAt")
+           VALUES ($1, 1, $2, $3, 'edge-fw-2', $4, '10.10.0.2', $5, 'V3', 'trap-reader', 'authPriv',
+                   'SHA256', $6, 'AES128', $7, '80001f8801020304', true, 5, now() - interval '3 minutes')"#,
+    )
+    .bind(dev2_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(format!("dev-{}", dev2_id.simple()))
+    .bind(site_id)
+    .bind(ou_crypto::encrypt("v3-auth-secret", &test_secret()))
+    .bind(ou_crypto::encrypt("v3-priv-secret", &test_secret()))
+    .execute(&pool)
+    .await?;
+
+    // Check /metrics/queue-size counts overdue (> 2 min) network devices!
+    let (q_st, q_body) = post_json(
+        &router,
+        "/metrics/queue-size",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(q_st, StatusCode::OK);
+    assert_eq!(q_body["queueSize"], json!(2));
+
+    // 1. /probe/network-device/list claims both due devices with decrypted credentials & OID templates!
+    let (st, listed) = post_json(
+        &router,
+        "/probe/network-device/list",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 10 }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(listed["isFullBatch"], json!(false));
+    let devices = listed["devices"].as_array().ok_or("missing devices")?;
+    assert_eq!(devices.len(), 2);
+    let d1 = devices
+        .iter()
+        .find(|d| d["networkDeviceId"] == dev1_id.to_string())
+        .ok_or("dev1 not claimed")?;
+    assert_eq!(d1["pollMode"], "snmp");
+    assert_eq!(d1["snmpMonitor"]["communityString"], "ro-community-99");
+    assert_eq!(d1["snmpMonitor"]["collectEndpoints"], json!(true));
+    assert_eq!(d1["snmpMonitor"]["oids"][0]["name"], "cpu5s");
+    assert_eq!(d1["snmpMonitor"]["tables"][0]["name"], "ifTable");
+
+    // Second immediate poll sees nothing due.
+    let (st2, listed2) = post_json(
+        &router,
+        "/probe/network-device/list",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 10 }),
+    )
+    .await?;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(listed2["devices"], json!([]));
+
+    // 2. /probe/network-device-diagnostic/list claims pending SNMP Walk & hydrates credentials.
+    let diag_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceDiagnostic"
+             ("_id", "version", "projectId", "probeId", "networkDeviceId", "diagnosticType",
+              "hostname", "status", "snmpWalkRootOid", "snmpWalkAfterOid")
+           VALUES ($1, 1, $2, $3, $4, 'SNMP Walk', '10.10.0.1', 'Pending', '1.3.6.1.2.1.1', '1.3.6.1.2.1.1.3')"#,
+    )
+    .bind(diag_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(dev1_id)
+    .execute(&pool)
+    .await?;
+    let (st, diag_resp) = post_json(
+        &router,
+        "/probe/network-device-diagnostic/list",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 5 }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let diags = diag_resp["diagnostics"]
+        .as_array()
+        .ok_or("missing diagnostics")?;
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0]["id"], diag_id.to_string());
+    assert_eq!(diags[0]["snmpWalk"]["communityString"], "ro-community-99");
+    assert_eq!(diags[0]["snmpWalk"]["rootOid"], "1.3.6.1.2.1.1");
+    assert_eq!(diags[0]["snmpWalk"]["afterOid"], "1.3.6.1.2.1.1.3");
+    let diag_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "NetworkDeviceDiagnostic" WHERE "_id" = $1"#)
+            .bind(diag_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(diag_status, "In Progress");
+
+    // 3. /probe/discovery-scan/list respects excludeScanIds and decrypts SNMP credentials.
+    let scan_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceDiscoveryScan"
+             ("_id", "version", "projectId", "probeId", "name", "cidr", "status",
+              "isSnmpEnabled", "snmpVersion", "snmpCommunityString", "snmpConfigs")
+           VALUES ($1, 1, $2, $3, 'Office LAN', '10.20.0.0/24', 'Pending', true, 'V2c', $4, $5)"#,
+    )
+    .bind(scan_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(ou_crypto::encrypt("scan-ro-secret", &test_secret()))
+    .bind(json!([{"snmpVersion": "V2c", "snmpCommunityString": ou_crypto::encrypt("cfg-ro-secret", &test_secret())}]))
+    .execute(&pool)
+    .await?;
+    // Excluded -> returns empty.
+    let (st, excluded) = post_json(
+        &router,
+        "/probe/discovery-scan/list",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "excludeScanIds": [scan_id.to_string()]
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(excluded["scans"], json!([]));
+    // Not excluded -> claimed with decrypted secrets, present in both `data` and `scans`.
+    let (st, claimed_scan) = post_json(
+        &router,
+        "/probe/discovery-scan/list",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(claimed_scan["scans"][0]["_id"], scan_id.to_string());
+    assert_eq!(claimed_scan["data"][0]["_id"], scan_id.to_string());
+    assert_eq!(
+        claimed_scan["scans"][0]["snmpCommunityString"],
+        "scan-ro-secret"
+    );
+    assert_eq!(
+        claimed_scan["scans"][0]["snmpConfigs"][0]["snmpCommunityString"],
+        "cfg-ro-secret"
+    );
+
+    // 4. /probe/packet-capture/{capability,list}: project probe claims pending & receives stop IDs; global probe stays off.
+    let (st, cap_resp) = post_json(
+        &router,
+        "/probe/packet-capture/capability",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "packetCaptureCapability": { "isEnabled": true, "interfaces": ["eth0"] }
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(cap_resp["isPacketCaptureAvailable"], json!(true));
+    let saved_cap: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "packetCaptureCapability" FROM "Probe" WHERE "_id" = $1"#)
+            .bind(probe_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        saved_cap.as_ref().and_then(|v| v.get("isEnabled")),
+        Some(&json!(true))
+    );
+
+    let pc_pending = Uuid::new_v4();
+    let pc_stopping = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "PacketCapture"
+             ("_id", "version", "projectId", "probeId", "name", "interfaceName", "bpfFilter", "status")
+           VALUES ($1, 1, $2, $3, 'cap-new', 'eth0', 'port 443', 'Pending'),
+                  ($4, 1, $2, $3, 'cap-stop', 'eth0', 'tcp', 'Stopping')"#,
+    )
+    .bind(pc_pending)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(pc_stopping)
+    .execute(&pool)
+    .await?;
+    let (st, pc_resp) = post_json(
+        &router,
+        "/probe/packet-capture/list",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "limit": 2,
+            "runningPacketCaptureIds": [pc_stopping.to_string()]
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pc_resp["packetCaptures"][0]["id"], pc_pending.to_string());
+    assert_eq!(
+        pc_resp["stopPacketCaptureIds"],
+        json!([pc_stopping.to_string()])
+    );
+
+    // Global probe cannot run packet captures.
+    let (st, g_cap) = post_json(
+        &router,
+        "/probe/packet-capture/capability",
+        json!({
+            "probeId": global_probe_id.to_string(),
+            "probeKey": global_key,
+            "packetCaptureCapability": { "isEnabled": true }
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(g_cap["isPacketCaptureAvailable"], json!(false));
+
+    // 5. /probe/snmp-trap/receiver returns decrypted SNMPv3 users & saves report onto Probe.
+    let (st, trap_resp) = post_json(
+        &router,
+        "/probe/snmp-trap/receiver",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "snmpTrapReceiver": { "isEnabled": true, "port": 1162 }
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(trap_resp["isReportKept"], json!(true));
+    let users = trap_resp["users"].as_array().ok_or("missing users")?;
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0]["username"], "trap-reader");
+    assert_eq!(users[0]["authKey"], "v3-auth-secret");
+    assert_eq!(users[0]["privKey"], "v3-priv-secret");
+    assert_eq!(users[0]["engineId"], "80001f8801020304");
+
+    // 6. monitor-test-ingest refuses spoofed probeId; status-report/offline classifies ICMP-only as needsEmail=false.
+    let test_id = Uuid::new_v4();
+    let (spoof_st, _) = post_json(
+        &router,
+        &format!("/probe/response/monitor-test-ingest/{test_id}"),
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "probeMonitorResponse": {
+                "probeId": global_probe_id.to_string(),
+                "isOnline": true
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(spoof_st, StatusCode::BAD_REQUEST);
+
+    jobs.clear();
+    let (off_st, _) = post_json(
+        &router,
+        "/probe/status-report/offline",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "statusReport": {
+                "isPingCheckOffline": true,
+                "isWebsiteCheckOffline": false,
+                "isApiCheckOffline": false,
+                "isPortCheckOffline": false
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(off_st, StatusCode::OK);
+    let off_job = jobs.snapshot().pop().ok_or("expected offline job")?;
+    assert_eq!(off_job.queue, "probe-offline-report");
+    assert_eq!(off_job.payload["needsEmail"], json!(false));
+
+    // Website/API offline report sets needsEmail=true.
+    let (off_st2, _) = post_json(
+        &router,
+        "/probe/status-report/offline",
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "statusReport": {
+                "isPingCheckOffline": false,
+                "isWebsiteCheckOffline": true
+            }
+        }),
+    )
+    .await?;
+    assert_eq!(off_st2, StatusCode::OK);
+    let off_job2 = jobs
+        .snapshot()
+        .pop()
+        .ok_or("expected website offline job")?;
+    assert_eq!(off_job2.payload["needsEmail"], json!(true));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_agentless_and_data_work_endpoints_claim_and_decrypt_from_postgres() -> TestResult {
+    let Some((_db, pool, _state, _jobs, router)) = setup_pg().await? else {
+        return Ok(());
+    };
+    let project_id = insert_project(&pool).await?;
+    let probe_key = format!("ag-{}", Uuid::new_v4());
+    let probe_id = insert_probe(&pool, Some(project_id), &probe_key, false).await?;
+
+    // 1. Host + HostCredentialProfile + HostConnectionTest
+    let hcp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "HostCredentialProfile"
+             ("_id", "version", "projectId", "name", "protocol", "authMethod", "username", "password")
+           VALUES ($1, 1, $2, 'Linux SSH', 'SSH', 'Password', 'ops', $3)"#,
+    )
+    .bind(hcp_id)
+    .bind(project_id)
+    .bind(ou_crypto::encrypt("ssh-pass-1", &test_secret()))
+    .execute(&pool)
+    .await?;
+    let host_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Host"
+             ("_id", "version", "projectId", "name", "slug", "hostIdentifier", "collectionProbeId", "collectionMethod",
+              "collectionAddress", "collectionPort", "collectionProtocol", "hostCredentialProfileId")
+           VALUES ($1, 1, $2, 'db-node-1', $3, $4, $5, 'Probe', '10.0.1.5', 22, 'SSH', $6)"#,
+    )
+    .bind(host_id)
+    .bind(project_id)
+    .bind(format!("h-{}", host_id.simple()))
+    .bind(format!("host-id-{}", host_id.simple()))
+    .bind(probe_id)
+    .bind(hcp_id)
+    .execute(&pool)
+    .await?;
+    let host_test_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "HostConnectionTest"
+             ("_id", "version", "projectId", "probeId", "hostId", "address", "port", "protocol",
+              "authMethod", "username", "password", "status")
+           VALUES ($1, 1, $2, $3, $4, '10.0.1.5', 22, 'SSH', 'Password', 'ops', $5, 'Pending')"#,
+    )
+    .bind(host_test_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(host_id)
+    .bind(ou_crypto::encrypt("ssh-test-pass", &test_secret()))
+    .execute(&pool)
+    .await?;
+
+    let (st, host_work) = post_json(
+        &router,
+        "/probe/host/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(host_work["collections"][0]["hostId"], host_id.to_string());
+    assert_eq!(host_work["collections"][0]["password"], "ssh-pass-1");
+    assert_eq!(
+        host_work["tests"][0]["hostConnectionTestId"],
+        host_test_id.to_string()
+    );
+    assert_eq!(host_work["tests"][0]["password"], "ssh-test-pass");
+
+    // 2. VMware vCenter + ConnectionTest
+    let vc_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "VMwareVCenter"
+             ("_id", "version", "projectId", "name", "slug", "collectionProbeId",
+              "vcenterUrl", "vcenterUsername", "vcenterPassword")
+           VALUES ($1, 1, $2, 'vc-1', $3, $4, 'https://vc.internal', 'admin', $5)"#,
+    )
+    .bind(vc_id)
+    .bind(project_id)
+    .bind(format!("vc-{}", vc_id.simple()))
+    .bind(probe_id)
+    .bind(ou_crypto::encrypt("vc-secret", &test_secret()))
+    .execute(&pool)
+    .await?;
+    let (st, vm_work) = post_json(
+        &router,
+        "/probe/vmware/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        vm_work["collections"][0]["vmwareVCenterId"],
+        vc_id.to_string()
+    );
+    assert_eq!(vm_work["collections"][0]["vcenterPassword"], "vc-secret");
+
+    // 3. XCP-ng Connection
+    let xcp_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "XcpNgConnection"
+             ("_id", "version", "projectId", "name", "collectionProbeId",
+              "address", "connectionType", "apiToken")
+           VALUES ($1, 1, $2, 'xcp-1', $3, 'https://xo.internal', 'XenOrchestra', $4)"#,
+    )
+    .bind(xcp_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(ou_crypto::encrypt("xo-token-7", &test_secret()))
+    .execute(&pool)
+    .await?;
+    let (st, xcp_work) = post_json(
+        &router,
+        "/probe/xcp-ng/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        xcp_work["collections"][0]["xcpNgConnectionId"],
+        xcp_id.to_string()
+    );
+    assert_eq!(xcp_work["collections"][0]["apiToken"], "xo-token-7");
+
+    // 4. Storage Array Connection
+    let sa_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StorageArrayConnection"
+             ("_id", "version", "projectId", "name", "collectionProbeId",
+              "address", "storageSystem", "username", "password")
+           VALUES ($1, 1, $2, 'ontap-1', $3, 'https://ontap.internal', 'NetAppOntap', 'ro', $4)"#,
+    )
+    .bind(sa_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(ou_crypto::encrypt("sa-secret-9", &test_secret()))
+    .execute(&pool)
+    .await?;
+    let (st, sa_work) = post_json(
+        &router,
+        "/probe/storage-array/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        sa_work["collections"][0]["storageArrayConnectionId"],
+        sa_id.to_string()
+    );
+    assert_eq!(sa_work["collections"][0]["password"], "sa-secret-9");
+
+    // 5. OpenStack Cloud + OpenStack Cloud Checks (API + Lifecycle)
+    let os_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloud"
+             ("_id", "version", "projectId", "name", "slug", "collectionProbeId",
+              "authUrl", "credentialKind", "applicationCredentialId", "credentialSecret")
+           VALUES ($1, 1, $2, 'os-prod', $3, $4, 'https://keystone.internal:5000/v3', 'ApplicationCredential', 'app-1', $5)"#,
+    )
+    .bind(os_id)
+    .bind(project_id)
+    .bind(format!("os-{}", os_id.simple()))
+    .bind(probe_id)
+    .bind(ou_crypto::encrypt("os-cred-secret", &test_secret()))
+    .execute(&pool)
+    .await?;
+    let (st, os_work) = post_json(
+        &router,
+        "/probe/openstack/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        os_work["collections"][0]["openStackCloudId"],
+        os_id.to_string()
+    );
+    assert_eq!(
+        os_work["collections"][0]["credentialSecret"],
+        "os-cred-secret"
+    );
+
+    let chk_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OpenStackCloudCheck"
+             ("_id", "version", "projectId", "probeId", "openStackCloudId",
+              "isApiCheckEnabled", "isLifecycleCheckEnabled", "authUrl", "credentialKind",
+              "credentialSecret", "osProfilerKey")
+           VALUES ($1, 1, $2, $3, $4, true, true, 'https://keystone.internal:5000/v3', 'ApplicationCredential', $5, $6)"#,
+    )
+    .bind(chk_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(os_id)
+    .bind(ou_crypto::encrypt("chk-secret", &test_secret()))
+    .bind(ou_crypto::encrypt("profiler-hmac-key", &test_secret()))
+    .execute(&pool)
+    .await?;
+    let (st, chk_work) = post_json(
+        &router,
+        "/probe/openstack/checks/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(chk_work["apiChecks"][0]["credentialSecret"], "chk-secret");
+    assert_eq!(
+        chk_work["lifecycleChecks"][0]["osProfilerKey"],
+        "profiler-hmac-key"
+    );
+
+    // 6. Data Security + Data Observability (`DataStore`)
+    let ds_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore"
+             ("_id", "version", "projectId", "name", "storeKey", "kind", "scanProbeId",
+              "isContentScanEnabled", "isTableHealthEnabled", "probeConnectionVariable",
+              "watchedPaths", "tableHealthDatabaseName")
+           VALUES ($1, 1, $2, 'warehouse', $3, 'Postgres', $4, true, true,
+                   'ONEUPTIME_DATASTORE_WAREHOUSE', 'public/orders', 'analytics')"#,
+    )
+    .bind(ds_id)
+    .bind(project_id)
+    .bind(format!("store-{}", ds_id.simple()))
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+
+    let (st, sec_work) = post_json(
+        &router,
+        "/probe/data-security/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sec_work["stores"][0]["dataStoreId"], ds_id.to_string());
+    assert_eq!(
+        sec_work["stores"][0]["probeConnectionVariable"],
+        "ONEUPTIME_DATASTORE_WAREHOUSE"
+    );
+    assert_eq!(sec_work["stores"][0]["watchedPaths"], "public/orders");
+
+    let (st, obs_work) = post_json(
+        &router,
+        "/probe/data-observability/work",
+        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(obs_work["stores"][0]["dataStoreId"], ds_id.to_string());
+    assert_eq!(obs_work["stores"][0]["databaseName"], "analytics");
+
+    // Touch Row import cleanly.
+    let updated_row =
+        sqlx::query(r#"SELECT "tableHealthDatabaseName" FROM "DataStore" WHERE "_id" = $1"#)
+            .bind(ds_id)
+            .fetch_one(&pool)
+            .await?;
+    let db_name: Option<String> = updated_row.try_get("tableHealthDatabaseName")?;
+    assert_eq!(db_name.as_deref(), Some("analytics"));
+
+    Ok(())
+}

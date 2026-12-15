@@ -13,7 +13,11 @@ use axum::Router;
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalRecord};
 use ou_ingest::auth::PgJobEnqueuer;
+use ou_ingest::probe_heartbeat::ProbeHeartbeatStores;
 use ou_ingest::probe_ingest::{self, ProbeIngestState};
+use ou_ingest::probe_work::PgProbeWorkStore;
+use ou_monitor::monitor_keys::KeySecrets;
+use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_security::ClientIpResolver;
 
@@ -60,12 +64,34 @@ pub fn router(env: &EnvSource, datastores: &Datastores, database: &AppDatabase) 
     let config = database.config();
     let (secret, previous) = (config.encryption_secret, config.previous_encryption_secret);
     let postgres = datastores.postgres.clone();
-    let store = PgProbeStore::new(postgres.clone(), database.service(), secret, previous);
+    let cache = datastores.cache_backend();
+    let valkey = datastores
+        .cache
+        .as_ref()
+        .map(|valkey| valkey.client().clone());
+    let key_secrets = KeySecrets::new(secret.clone(), previous.clone());
+    let store = PgProbeStore::new(postgres.clone(), database.service(), secret, previous)
+        .with_cache(Arc::clone(&cache));
+    let pending_hints = store.pending_work_hints().cloned();
+    let heartbeat_stores = ProbeHeartbeatStores::production(
+        postgres.clone(),
+        key_secrets.clone(),
+        cache,
+        valkey,
+        pending_hints,
+    );
+    let work_store = PgProbeWorkStore::new(postgres.clone(), key_secrets);
+    let replica_name = env
+        .get_non_empty("HOSTNAME")
+        .unwrap_or_else(|| "oneuptime-app".to_string());
     let mut state = ProbeIngestState::new(
         Arc::new(PgJobEnqueuer::new(postgres)),
         Arc::new(ClickHouseInserts::new(datastores.clickhouse.clone())),
     )
-    .with_probe_store(store);
+    .with_probe_store(store)
+    .with_heartbeat_stores(heartbeat_stores)
+    .with_work_store(work_store)
+    .with_scheduling_metrics(ProbeSchedulingMetrics::new(replica_name));
     state.client_ip = ClientIpResolver::from_env(env);
     state.set_register_probe_key(env.get_non_empty("REGISTER_PROBE_KEY"));
     let domain = env.get_non_empty("INBOUND_EMAIL_DOMAIN");

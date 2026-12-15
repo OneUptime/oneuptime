@@ -12,9 +12,13 @@
 pub mod auth;
 pub mod compatible;
 pub mod dsym;
+pub mod dsym_macho;
+pub mod dsym_zip;
 pub mod monitor_ingest;
 pub mod pg_key_store;
+pub mod probe_heartbeat;
 pub mod probe_ingest;
+pub mod probe_work;
 pub mod replay_artifacts;
 pub mod replay_liveness;
 pub mod replay_policy;

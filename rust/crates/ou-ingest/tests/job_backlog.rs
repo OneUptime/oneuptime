@@ -68,7 +68,7 @@ async fn the_backlog_is_the_ingest_jobs_still_waiting_for_a_worker() -> TestResu
         )
         .await?;
     // One sent later, on another ingest queue.
-    let mut later = EnqueueJob::new("server-monitor-ingest", json!({}));
+    let mut later = EnqueueJob::new("probe-offline-report", json!({}));
     later.delay = Duration::from_secs(3600);
     enqueuer.enqueue(&later).await?;
     // Another tier's queue, which its own endpoint counts.

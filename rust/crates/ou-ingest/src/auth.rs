@@ -1,7 +1,7 @@
 //! Shared authentication, shedding, deduplication, job-queue, and ClickHouse
 //! buffer abstractions for `ou-ingest`.
 
-use crate::dsym::{DsymStore, DsymStoreBackend, PgDsymStore};
+use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::secondary_stores::{
     AnalyticsAppStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgAnalyticsAppStore,
     PgSecondaryFeedStore, SecondaryFeedStore, ValkeyDedupStore,
@@ -1096,7 +1096,7 @@ impl From<JobError> for JobEnqueueError {
 /// on its MonitorIngest queue, whose backlog the ingest's
 /// `/metrics/queue-size` answers. The Worker, Workflow and other queues are
 /// another tier's, counted by its own endpoint, as Node counts them.
-pub const INGEST_JOB_QUEUES: [&str; 25] = [
+pub const INGEST_JOB_QUEUES: [&str; 23] = [
     "MonitorIngest",
     "probe-offline-report",
     "probe-snmp-trap",
@@ -1120,8 +1120,6 @@ pub const INGEST_JOB_QUEUES: [&str; 25] = [
     "probe-storage-array-test",
     "probe-openstack-collection",
     "probe-openstack-test",
-    "incoming-email",
-    "server-monitor-ingest",
 ];
 
 /// Pluggable job enqueuer for probe, server-monitor, incoming-request, and async ingest jobs.
@@ -1341,6 +1339,8 @@ pub struct TelemetryState {
     pub dsyms: Arc<DsymStore>,
     /// Optional production dSYM backend (e.g. [`PgDsymStore`]); overrides `dsyms` when set.
     pub dsym_store: Option<Arc<dyn DsymStoreBackend>>,
+    /// Serialized off-loop worker bounding concurrent dSYM uploads (429 + Retry-After).
+    pub dsym_worker: Arc<DsymUploadWorker>,
     /// Optional production Product Analytics app store (e.g. [`PgAnalyticsAppStore`]); overrides `analytics_apps` when set.
     pub analytics_app_store: Option<Arc<dyn AnalyticsAppStore>>,
     /// Optional distributed deduplication store (e.g. [`ValkeyDedupStore`]); overrides in-memory ledgers when set.
@@ -1412,6 +1412,7 @@ impl TelemetryState {
             analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: None,
+            dsym_worker: Arc::new(DsymUploadWorker::new()),
             analytics_app_store: None,
             distributed_dedup: None,
             feed_store: None,
@@ -1452,6 +1453,7 @@ impl TelemetryState {
             analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: Some(dsym_store),
+            dsym_worker: Arc::new(DsymUploadWorker::new()),
             analytics_app_store: Some(analytics_app_store),
             distributed_dedup,
             feed_store: Some(feed_store),

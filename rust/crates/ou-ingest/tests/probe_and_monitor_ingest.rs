@@ -703,8 +703,10 @@ async fn server_monitor_and_incoming_request_ingest_with_all_5_handshakes_and_sa
     .await?;
     assert_eq!(st, StatusCode::OK);
     let sm_job = jobs.snapshot().pop().ok_or("expected sm job")?;
+    assert_eq!(sm_job.queue, "MonitorIngest");
+    assert_eq!(sm_job.payload["jobName"], "server-monitor-ingest");
     assert_eq!(
-        sm_job.payload["serverMonitorResponse"]["serverMonitorResponse"]["agentVersion"]
+        sm_job.payload["data"]["serverMonitorResponse"]["serverMonitorResponse"]["agentVersion"]
             .as_str()
             .map(str::len),
         Some(128)
@@ -1640,7 +1642,7 @@ async fn monitor_ingest_edge_cases_and_negative_handshakes() -> TestResult {
         StatusCode::OK
     );
     assert_eq!(
-        jobs.snapshot()[0].payload["serverMonitorResponse"]["basicInfrastructureMetrics"]
+        jobs.snapshot()[0].payload["data"]["serverMonitorResponse"]["basicInfrastructureMetrics"]
             ["agentVersion"],
         "1.2.3"
     );
@@ -2127,7 +2129,12 @@ async fn server_monitors_take_their_agent_version_and_a_new_key_as_node_does() -
             .body(Body::from(sent.to_string()))?;
         assert_eq!(send(&app, req).await?.0, StatusCode::OK);
         let job = jobs.snapshot().pop().ok_or("expected a job")?;
-        assert_eq!(job.payload["serverMonitorResponse"], stored, "{sent}");
+        assert_eq!(job.queue, "MonitorIngest");
+        assert_eq!(job.payload["jobName"], "server-monitor-ingest");
+        assert_eq!(
+            job.payload["data"]["serverMonitorResponse"], stored,
+            "{sent}"
+        );
     }
     Ok(())
 }
@@ -2270,9 +2277,11 @@ async fn inbound_email_recipients_are_read_as_node_reads_them() -> TestResult {
         .snapshot()
         .iter()
         .map(|job| {
+            assert_eq!(job.queue, "MonitorIngest");
+            assert_eq!(job.payload["jobName"], "incoming-email-ingest");
             (
-                job.payload["recipient"].clone(),
-                job.payload["localPart"].clone(),
+                job.payload["data"]["recipient"].clone(),
+                job.payload["data"]["localPart"].clone(),
             )
         })
         .collect();

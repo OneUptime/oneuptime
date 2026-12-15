@@ -24,7 +24,6 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_http_kit::CLUSTER_KEY_HEADER;
-use ou_jobs::EnqueueJob;
 use ou_monitor::edge::EdgeKeys;
 use ou_monitor::incoming_secrets::{
     decide, hash_secret, monitor_access, PolicyMonitor, PolicySecret, SecretDecision, SecretPolicy,
@@ -772,12 +771,14 @@ async fn ingest_server_monitor_response(
         }
     }
 
-    let job = EnqueueJob::new(
-        "server-monitor-ingest",
+    let now_iso = Utc::now().to_rfc3339();
+    let job = ingest_job(
+        ou_monitor::telemetry_monitor::extra_ingest_jobs::SERVER_MONITOR_INGEST,
         json!({
             "secretKey": trimmed_key,
             "serverMonitorResponse": payload,
-            "receivedAt": Utc::now().to_rfc3339(),
+            "receivedAt": now_iso,
+            "ingestionTimestamp": now_iso,
         }),
     );
 
