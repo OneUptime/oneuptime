@@ -2297,17 +2297,16 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     if vals.len() % 4 == 1 {
         return None;
     }
-    if pad_count > 0 && (vals.len() + pad_count) % 4 != 0 {
+    if pad_count > 0 && !(vals.len() + pad_count).is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity((vals.len() * 3) / 4);
-    let mut chunks = vals.chunks_exact(4);
-    for chunk in &mut chunks {
+    let (chunks, rem) = vals.as_chunks::<4>();
+    for chunk in chunks {
         out.push((chunk[0] << 2) | (chunk[1] >> 4));
         out.push((chunk[1] << 4) | (chunk[2] >> 2));
         out.push((chunk[2] << 6) | chunk[3]);
     }
-    let rem = chunks.remainder();
     match rem.len() {
         0 => {}
         2 => {
