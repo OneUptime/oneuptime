@@ -9,7 +9,7 @@ workspace = true
 
 [dependencies]
 async-trait.workspace = true
-fred.workspace = true
+fred = { workspace = true, features = ["sentinel-auth"] }
 moka.workspace = true
 ou-config.workspace = true
 # The roots a TLS connection trusts without VALKEY_TLS_CA: this process's.

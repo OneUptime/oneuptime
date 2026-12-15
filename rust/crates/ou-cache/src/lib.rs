@@ -9,13 +9,13 @@
 
 use async_trait::async_trait;
 use fred::prelude::*;
-use fred::types::config::TlsConnector;
+use fred::types::config::{Server, TlsConnector};
 use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use ou_http_kit::TrustRoots;
 use parking_lot::Mutex;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use std::collections::HashMap;
@@ -71,63 +71,200 @@ pub struct ValkeyTls {
     pub key: Option<String>,
 }
 
+/// Default Valkey/Redis Sentinel TCP port (`DEFAULT_REDIS_SENTINEL_PORT`).
+pub const DEFAULT_SENTINEL_PORT: u16 = 26379;
+
+/// A single Sentinel endpoint parsed from `VALKEY_SENTINELS` / `REDIS_SENTINELS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentinelEndpoint {
+    /// Hostname or IP literal (without surrounding IPv6 brackets).
+    pub host: String,
+    /// Sentinel TCP port (defaults to [`DEFAULT_SENTINEL_PORT`]).
+    pub port: u16,
+}
+
+/// Parses a comma-separated Sentinel list (e.g.
+/// `"sentinel-0.valkey:26379,sentinel-1.valkey:26379"` or `"[::1]:26379"`) into
+/// [`SentinelEndpoint`] entries, matching Node's `parseRedisSentinels`.
+///
+/// Blank or malformed entries (such as a trailing comma or unclosed `[`) are
+/// skipped; entries omitting a valid port default to [`DEFAULT_SENTINEL_PORT`].
+pub fn parse_valkey_sentinels(raw: &str) -> Vec<SentinelEndpoint> {
+    let mut endpoints = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(after_open) = trimmed.strip_prefix('[') {
+            let Some(closing) = after_open.find(']') else {
+                continue;
+            };
+            let host = after_open[..closing].trim();
+            let rest = after_open[closing + 1..].trim();
+            let port = rest
+                .strip_prefix(':')
+                .and_then(|raw_port| raw_port.trim().parse::<u16>().ok())
+                .filter(|&port| port > 0)
+                .unwrap_or(DEFAULT_SENTINEL_PORT);
+            if !host.is_empty() {
+                endpoints.push(SentinelEndpoint {
+                    host: host.to_string(),
+                    port,
+                });
+            }
+            continue;
+        }
+        let first_colon = trimmed.find(':');
+        let last_colon = trimmed.rfind(':');
+        let (host, port) = match (first_colon, last_colon) {
+            (Some(0), Some(0)) => continue,
+            (Some(first), Some(last)) if first == last => {
+                let host = trimmed[..last].trim();
+                let port = trimmed[last + 1..]
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&port| port > 0)
+                    .unwrap_or(DEFAULT_SENTINEL_PORT);
+                (host, port)
+            }
+            _ => (trimmed, DEFAULT_SENTINEL_PORT),
+        };
+        if !host.is_empty() {
+            endpoints.push(SentinelEndpoint {
+                host: host.to_string(),
+                port,
+            });
+        }
+    }
+    endpoints
+}
+
 impl CacheMode {
-    /// Auto-selects `Valkey` when `VALKEY_HOST` or `REDIS_HOST` is set, otherwise `InProcess`.
+    /// Auto-selects `Valkey` when Sentinel (`VALKEY_SENTINELS` + `VALKEY_SENTINEL_NAME`,
+    /// or their deprecated `REDIS_*` aliases) or `VALKEY_HOST`/`REDIS_HOST` is set,
+    /// otherwise `InProcess`.
     ///
-    /// The settings are read as `EnvironmentConfig.ts` reads them: each `VALKEY_<NAME>`,
-    /// else the deprecated `REDIS_<NAME>` while only it is set (`getCacheEnvVar`); the
-    /// port from the first of `VALKEY_PORT` and `REDIS_PORT` that holds one
-    /// (`parseCachePortEnvVar`); TLS when `*_TLS_ENABLED` is true or a CA, or a client
-    /// certificate and its key, is configured (`ShouldRedisTlsEnable`), with that CA,
-    /// certificate and key; `*_USERNAME` and `*_PASSWORD` as credentials, percent-encoded
-    /// so any character survives the URL; and `*_DB` as the database.
+    /// The settings are read as `EnvironmentConfig.ts` and `Redis.ts` read them: each
+    /// `VALKEY_<NAME>`, else the deprecated `REDIS_<NAME>` while only it is set
+    /// (`getCacheEnvVar`); Sentinel endpoints and primary name take precedence when both
+    /// are configured (`VALKEY_SENTINELS` + `VALKEY_SENTINEL_NAME`, with optional
+    /// `*_SENTINEL_USERNAME`, `*_SENTINEL_PASSWORD`, and `*_TLS_SENTINEL_MODE`);
+    /// otherwise the standalone host and port from the first of `VALKEY_PORT` and
+    /// `REDIS_PORT` that holds one (`parseCachePortEnvVar`); TLS when `*_TLS_ENABLED` is
+    /// true or a CA, or a client certificate and its key, is configured
+    /// (`ShouldRedisTlsEnable`), plus `*_TLS_SENTINEL_MODE` in Sentinel mode;
+    /// `*_USERNAME` and `*_PASSWORD` as credentials, percent-encoded so any character
+    /// survives the URL; and `*_DB` as the database.
     ///
     /// # Errors
     ///
     /// A database index above 255, which `fred` cannot select (it takes the index as a
     /// byte), is refused here, naming its setting, rather than failing later to parse.
     pub fn from_env(env: &EnvSource) -> Result<Self, ConfigError> {
+        let mut warnings = Vec::new();
+        let sentinels = cache_setting(env, "SENTINELS")
+            .as_deref()
+            .map(parse_valkey_sentinels)
+            .unwrap_or_default();
+        let sentinel_name = cache_setting(env, "SENTINEL_NAME");
+
+        if let (Some((first, rest)), Some(service_name)) = (sentinels.split_first(), sentinel_name)
+        {
+            let tls = cache_tls(env);
+            let tls_enabled = cache_tls_enabled(env, &tls, &mut warnings);
+            let tls_sentinel_mode = cache_tls_sentinel_mode(env, &mut warnings);
+            let scheme = if tls_enabled || tls_sentinel_mode {
+                "rediss-sentinel"
+            } else {
+                "redis-sentinel"
+            };
+            let credentials = format_credentials(env);
+            let database = format_database(cache_database(env, &mut warnings)?);
+            let first_host = bracket_ipv6(&first.host);
+            let mut query = format!("sentinelServiceName={}", encode_userinfo(&service_name));
+            for node in rest {
+                let host = bracket_ipv6(&node.host);
+                query.push_str(&format!("&node={host}:{}", node.port));
+            }
+            if let Some(sentinel_password) = cache_credential(env, "SENTINEL_PASSWORD") {
+                if let Some(sentinel_username) = cache_credential(env, "SENTINEL_USERNAME") {
+                    query.push_str(&format!(
+                        "&sentinelUsername={}",
+                        encode_userinfo(&sentinel_username)
+                    ));
+                }
+                query.push_str(&format!(
+                    "&sentinelPassword={}",
+                    encode_userinfo(&sentinel_password)
+                ));
+            }
+            return Ok(Self::Valkey {
+                url: format!(
+                    "{scheme}://{credentials}{first_host}:{}{database}?{query}",
+                    first.port
+                ),
+                tls,
+            });
+        }
+
         let Some(host) = cache_setting(env, "HOST") else {
             return Ok(Self::InProcess {
                 max_capacity: 100_000,
             });
         };
-        let mut warnings = Vec::new();
-        let tls = ValkeyTls {
-            ca: cache_setting(env, "TLS_CA"),
-            cert: cache_setting(env, "TLS_CERT"),
-            key: cache_setting(env, "TLS_KEY"),
-        };
+        let tls = cache_tls(env);
         let scheme = if cache_tls_enabled(env, &tls, &mut warnings) {
             "rediss"
         } else {
             "redis"
         };
-        let credentials = match cache_credential(env, "PASSWORD") {
-            Some(password) => format!(
-                "{}:{}@",
-                cache_credential(env, "USERNAME")
-                    .as_deref()
-                    .map(encode_userinfo)
-                    .unwrap_or_default(),
-                encode_userinfo(&password)
-            ),
-            None => String::new(),
-        };
-        let host = if host.contains(':') && !host.starts_with('[') {
-            format!("[{host}]")
-        } else {
-            host
-        };
+        let credentials = format_credentials(env);
+        let host = bracket_ipv6(&host);
         let port = cache_port(env, &mut warnings);
-        let database = match cache_database(env, &mut warnings)? {
-            0 => String::new(),
-            db => format!("/{db}"),
-        };
+        let database = format_database(cache_database(env, &mut warnings)?);
         Ok(Self::Valkey {
             url: format!("{scheme}://{credentials}{host}:{port}{database}"),
             tls,
         })
+    }
+}
+
+fn cache_tls(env: &EnvSource) -> ValkeyTls {
+    ValkeyTls {
+        ca: cache_setting(env, "TLS_CA"),
+        cert: cache_setting(env, "TLS_CERT"),
+        key: cache_setting(env, "TLS_KEY"),
+    }
+}
+
+fn format_credentials(env: &EnvSource) -> String {
+    match cache_credential(env, "PASSWORD") {
+        Some(password) => format!(
+            "{}:{}@",
+            cache_credential(env, "USERNAME")
+                .as_deref()
+                .map(encode_userinfo)
+                .unwrap_or_default(),
+            encode_userinfo(&password)
+        ),
+        None => String::new(),
+    }
+}
+
+fn format_database(database: u8) -> String {
+    match database {
+        0 => String::new(),
+        db => format!("/{db}"),
+    }
+}
+
+fn bracket_ipv6(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
     }
 }
 
@@ -187,6 +324,17 @@ fn cache_tls_enabled(env: &EnvSource, tls: &ValkeyTls, warnings: &mut Vec<Config
         warnings,
     ) || tls.ca.is_some()
         || (tls.cert.is_some() && tls.key.is_some())
+}
+
+/// `RedisTlsSentinelMode`: `VALKEY_TLS_SENTINEL_MODE`, else deprecated
+/// `REDIS_TLS_SENTINEL_MODE`.
+fn cache_tls_sentinel_mode(env: &EnvSource, warnings: &mut Vec<ConfigWarning>) -> bool {
+    env.parse_bool(
+        &cache_setting_name(env, "TLS_SENTINEL_MODE"),
+        false,
+        false,
+        warnings,
+    )
 }
 
 /// What a URL's user name and password keep as they are: RFC 3986's unreserved characters.
@@ -556,12 +704,104 @@ impl ValkeyCacheBackend {
 /// outright, made from `tls`.
 fn valkey_config(url: &str, tls: &ValkeyTls) -> Result<Config, CacheError> {
     let Some(plaintext_url) = without_tls_scheme(url) else {
-        return Ok(Config::from_url(url)?);
+        return parse_plaintext_valkey_config(url);
     };
-    let mut config = Config::from_url(&plaintext_url)?;
+    let mut config = parse_plaintext_valkey_config(&plaintext_url)?;
     name_ipv6_servers_by_address(&mut config.server);
     config.tls = Some(TlsConnector::from(tls_client_config(tls)?).into());
     Ok(config)
+}
+
+/// Parses a plaintext Valkey/Redis URL into `fred::Config`, handling Sentinel
+/// `node=` query parameters including IPv6 literals (`node=[fd00::2]:26379`)
+/// and preserving configured Sentinel node order.
+fn parse_plaintext_valkey_config(url: &str) -> Result<Config, CacheError> {
+    let is_sentinel = url
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase())
+        .is_some_and(|scheme| scheme == "redis-sentinel" || scheme == "valkey-sentinel");
+    if !is_sentinel {
+        return Ok(Config::from_url(url)?);
+    }
+
+    let url_no_fragment = url.split('#').next().unwrap_or(url);
+    let Some((base, query)) = url_no_fragment.split_once('?') else {
+        return Ok(Config::from_url(url_no_fragment)?);
+    };
+
+    let mut extra_nodes = Vec::new();
+    let mut kept_params = Vec::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == "node" {
+            let decoded = percent_decode_str(value)
+                .decode_utf8()
+                .map_err(|err| CacheError::Backend(format!("invalid sentinel node: {err}")))?;
+            extra_nodes.push(parse_sentinel_node_param(&decoded)?);
+        } else {
+            kept_params.push(pair);
+        }
+    }
+
+    let rebuilt = if kept_params.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}?{}", kept_params.join("&"))
+    };
+    let mut config = Config::from_url(&rebuilt)?;
+    if let ServerConfig::Sentinel { ref mut hosts, .. } = config.server {
+        hosts.extend(extra_nodes);
+    }
+    Ok(config)
+}
+
+/// Parses a `node=<host>:<port>` Sentinel query parameter, accepting both
+/// `host:port` and bracketed IPv6 `[fd00::2]:26379`.
+fn parse_sentinel_node_param(value: &str) -> Result<Server, CacheError> {
+    let trimmed = value.trim();
+    if let Some(after_open) = trimmed.strip_prefix('[') {
+        let Some(closing) = after_open.find(']') else {
+            return Err(CacheError::Backend(format!(
+                "Invalid host:port for sentinel node: {value}"
+            )));
+        };
+        let host = &after_open[..closing];
+        let rest = &after_open[closing + 1..];
+        let port_str = rest.strip_prefix(':').ok_or_else(|| {
+            CacheError::Backend(format!("Invalid host:port for sentinel node: {value}"))
+        })?;
+        let port = port_str.parse::<u16>().map_err(|_| {
+            CacheError::Backend(format!("Invalid host:port for sentinel node: {value}"))
+        })?;
+        if host.is_empty() || port == 0 {
+            return Err(CacheError::Backend(format!(
+                "Invalid host:port for sentinel node: {value}"
+            )));
+        }
+        return Ok(Server::new(format!("[{host}]"), port));
+    }
+    let Some((host, port_str)) = trimmed.rsplit_once(':') else {
+        return Err(CacheError::Backend(format!(
+            "Invalid host:port for sentinel node: {value}"
+        )));
+    };
+    if host.is_empty() || host.contains(':') {
+        return Err(CacheError::Backend(format!(
+            "Invalid host:port for sentinel node: {value}"
+        )));
+    }
+    let port = port_str.parse::<u16>().map_err(|_| {
+        CacheError::Backend(format!("Invalid host:port for sentinel node: {value}"))
+    })?;
+    if port == 0 {
+        return Err(CacheError::Backend(format!(
+            "Invalid host:port for sentinel node: {value}"
+        )));
+    }
+    Ok(Server::new(host.to_string(), port))
 }
 
 /// fred names a TLS server by its host, which keeps an IPv6 literal's brackets
@@ -863,6 +1103,120 @@ mod tests {
         assert_eq!(names("rediss://cache.example.com:6380")?, [None]);
         assert_eq!(names("rediss://10.0.0.5:6380")?, [None]);
         assert_eq!(names("redis://[fd00::5]:6380")?, [None]);
+        // Multi-node IPv6 Sentinel URLs strip brackets for every Sentinel host's TLS server name.
+        assert_eq!(
+            names(
+                "rediss-sentinel://[fd00::1]:26379?sentinelServiceName=mymaster&node=[fd00::2]:26380&node=[fd00::3]:26381"
+            )?,
+            [
+                Some("fd00::1".to_string()),
+                Some("fd00::2".to_string()),
+                Some("fd00::3".to_string()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_valkey_sentinels_matches_node_rules() {
+        assert_eq!(
+            parse_valkey_sentinels("sentinel-0.valkey:26379, sentinel-1.valkey:26380, sentinel-2"),
+            vec![
+                SentinelEndpoint {
+                    host: "sentinel-0.valkey".to_string(),
+                    port: 26379,
+                },
+                SentinelEndpoint {
+                    host: "sentinel-1.valkey".to_string(),
+                    port: 26380,
+                },
+                SentinelEndpoint {
+                    host: "sentinel-2".to_string(),
+                    port: DEFAULT_SENTINEL_PORT,
+                },
+            ]
+        );
+        // IPv6 literals, blank/trailing commas, invalid ports, and unclosed brackets.
+        assert_eq!(
+            parse_valkey_sentinels(
+                " , [::1]:26380, [fd00::5], [fd00::6]:bad, [unclosed:26379, :26379, fd00::7, host:0, host:70000, "
+            ),
+            vec![
+                SentinelEndpoint {
+                    host: "::1".to_string(),
+                    port: 26380,
+                },
+                SentinelEndpoint {
+                    host: "fd00::5".to_string(),
+                    port: DEFAULT_SENTINEL_PORT,
+                },
+                SentinelEndpoint {
+                    host: "fd00::6".to_string(),
+                    port: DEFAULT_SENTINEL_PORT,
+                },
+                SentinelEndpoint {
+                    host: "fd00::7".to_string(),
+                    port: DEFAULT_SENTINEL_PORT,
+                },
+                SentinelEndpoint {
+                    host: "host".to_string(),
+                    port: DEFAULT_SENTINEL_PORT,
+                },
+                SentinelEndpoint {
+                    host: "host".to_string(),
+                    port: DEFAULT_SENTINEL_PORT,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn sentinel_config_preserves_order_ipv6_nodes_and_separate_auth() -> TestResult {
+        let config = valkey_config(
+            "redis-sentinel://appuser:app%40pass@[fd00::1]:26379/4?sentinelServiceName=my%20master&node=[fd00::2]:26380&node=sentinel-3.local:26381&sentinelUsername=suser&sentinelPassword=s%3Apass",
+            &ValkeyTls::default(),
+        )?;
+        assert_eq!(config.username.as_deref(), Some("appuser"));
+        assert_eq!(config.password.as_deref(), Some("app@pass"));
+        assert_eq!(config.database, Some(4));
+        match config.server {
+            ServerConfig::Sentinel {
+                hosts,
+                service_name,
+                username,
+                password,
+            } => {
+                let pairs: Vec<(&str, u16)> = hosts.iter().map(|s| (&*s.host, s.port)).collect();
+                assert_eq!(
+                    pairs,
+                    vec![
+                        ("[fd00::1]", 26379),
+                        ("[fd00::2]", 26380),
+                        ("sentinel-3.local", 26381),
+                    ]
+                );
+                assert_eq!(service_name, "my master");
+                assert_eq!(username.as_deref(), Some("suser"));
+                assert_eq!(password.as_deref(), Some("s:pass"));
+            }
+            other => return Err(format!("expected Sentinel server config, got {other:?}").into()),
+        }
+        // Malformed node query parameter fails cleanly.
+        for bad in [
+            "redis-sentinel://s0:26379?sentinelServiceName=m&node=no-port",
+            "redis-sentinel://s0:26379?sentinelServiceName=m&node=s1:0",
+            "redis-sentinel://s0:26379?sentinelServiceName=m&node=[::1",
+            "redis-sentinel://s0:26379?sentinelServiceName=m&node=[::1]",
+            "redis-sentinel://s0:26379?sentinelServiceName=m&node=:26379",
+        ] {
+            assert!(
+                matches!(
+                    valkey_config(bad, &ValkeyTls::default()),
+                    Err(CacheError::Backend(_))
+                ),
+                "expected error for {bad}"
+            );
+        }
         Ok(())
     }
 }
