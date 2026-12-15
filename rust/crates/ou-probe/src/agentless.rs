@@ -180,6 +180,9 @@ impl AgentlessCoordinator {
         ) {
             return Ok(0);
         }
+        if self.server_busy.is_backing_off(WORK_PACKET_CAPTURES) {
+            return Ok(0);
+        }
         self.pending_work
             .mark_polled(ProbePendingWorkFeature::PacketCaptures, now_ms);
 
@@ -1548,11 +1551,14 @@ mod tests {
     use crate::test_support::serve;
     use axum::{
         extract::State,
+        http::{HeaderValue, StatusCode},
+        response::IntoResponse,
         routing::{get, post},
         Json, Router,
     };
     use ou_config::EnvSource;
     use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1816,6 +1822,165 @@ mod tests {
                 "missing expected route {expected} in {routes:?}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn all_agentless_fetches_back_off_on_http_429() -> TestResult {
+        #[derive(Clone, Default)]
+        struct BusyCounters {
+            packet_captures: Arc<AtomicUsize>,
+            discovery_scans: Arc<AtomicUsize>,
+            host: Arc<AtomicUsize>,
+            data_observability: Arc<AtomicUsize>,
+            data_security: Arc<AtomicUsize>,
+            vmware: Arc<AtomicUsize>,
+            xcp_ng: Arc<AtomicUsize>,
+            storage_array: Arc<AtomicUsize>,
+            openstack: Arc<AtomicUsize>,
+            openstack_checks: Arc<AtomicUsize>,
+        }
+
+        fn busy_response(counter: &AtomicUsize) -> axum::response::Response {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut resp = (StatusCode::TOO_MANY_REQUESTS, "server busy").into_response();
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, HeaderValue::from_static("30"));
+            resp
+        }
+
+        let counters = BusyCounters::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/packet-capture/list",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.packet_captures)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/discovery-scan/list",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.discovery_scans)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/host/work",
+                post(|State(c): State<BusyCounters>| async move { busy_response(&c.host) }),
+            )
+            .route(
+                "/probe-ingest/probe/data-observability/work",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.data_observability)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/data-security/work",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.data_security)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/vmware/work",
+                post(|State(c): State<BusyCounters>| async move { busy_response(&c.vmware) }),
+            )
+            .route(
+                "/probe-ingest/probe/xcp-ng/work",
+                post(|State(c): State<BusyCounters>| async move { busy_response(&c.xcp_ng) }),
+            )
+            .route(
+                "/probe-ingest/probe/storage-array/work",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.storage_array)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/openstack/work",
+                post(|State(c): State<BusyCounters>| async move { busy_response(&c.openstack) }),
+            )
+            .route(
+                "/probe-ingest/probe/openstack/checks/work",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.openstack_checks)
+                }),
+            )
+            .with_state(counters.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-agentless-429"),
+            ("PROBE_KEY", "a-strong-random-key-agentless-429"),
+            ("PROBE_PACKET_CAPTURE_ENABLED", "true"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let busy = ServerBusyTracker::new();
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            busy.clone(),
+        );
+
+        // First call hits HTTP 429 and enters backoff; immediate second call skips HTTP.
+        assert_eq!(coord.poll_packet_captures_once(1_000).await?, 0);
+        assert_eq!(coord.poll_packet_captures_once(2_000).await?, 0);
+        assert_eq!(counters.packet_captures.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_PACKET_CAPTURES));
+
+        assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 0);
+        assert_eq!(coord.poll_discovery_scans_once(2_000).await?, 0);
+        assert_eq!(counters.discovery_scans.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_DISCOVERY_SCANS));
+
+        assert_eq!(coord.poll_host_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_host_work_once(2_000).await?, 0);
+        assert_eq!(counters.host.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_HOST));
+
+        assert_eq!(
+            coord.poll_data_observability_once(1_000, &|_| None).await?,
+            0
+        );
+        assert_eq!(
+            coord.poll_data_observability_once(2_000, &|_| None).await?,
+            0
+        );
+        assert_eq!(counters.data_observability.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_DATA_OBSERVABILITY));
+
+        assert_eq!(coord.poll_data_security_once(1_000, &|_| None).await?, 0);
+        assert_eq!(coord.poll_data_security_once(2_000, &|_| None).await?, 0);
+        assert_eq!(counters.data_security.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_DATA_SECURITY));
+
+        assert_eq!(coord.poll_vmware_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_vmware_work_once(2_000).await?, 0);
+        assert_eq!(counters.vmware.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_VMWARE));
+
+        assert_eq!(coord.poll_xcp_ng_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_xcp_ng_work_once(2_000).await?, 0);
+        assert_eq!(counters.xcp_ng.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_XCP_NG));
+
+        assert_eq!(coord.poll_storage_array_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_storage_array_work_once(2_000).await?, 0);
+        assert_eq!(counters.storage_array.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_STORAGE_ARRAY));
+
+        assert_eq!(coord.poll_openstack_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_openstack_work_once(2_000).await?, 0);
+        assert_eq!(counters.openstack.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_OPENSTACK));
+
+        assert_eq!(coord.poll_openstack_checks_once(1_000).await?, 0);
+        assert_eq!(coord.poll_openstack_checks_once(2_000).await?, 0);
+        assert_eq!(counters.openstack_checks.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_OPENSTACK_CHECKS));
+
         Ok(())
     }
 }

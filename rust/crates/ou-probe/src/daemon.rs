@@ -1051,7 +1051,8 @@ mod tests {
     use crate::monitors::probe_egress::ReferenceSitesVerdict;
     use crate::test_support::{capture_logs, dns_reply, joined, serve, FakeDns, FakeResolver};
     use axum::extract::Path;
-    use axum::http::StatusCode;
+    use axum::http::{HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
     use axum::{
         extract::State,
         routing::{get, post},
@@ -2305,6 +2306,112 @@ mod tests {
 
         let _ = stop_snmp.send(());
         let _ = snmp_task.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_work_fetches_back_off_on_http_429() -> TestResult {
+        #[derive(Clone, Default)]
+        struct BusyHits {
+            monitor_list: Arc<AtomicUsize>,
+            monitor_test_list: Arc<AtomicUsize>,
+            pending_work: Arc<AtomicUsize>,
+            network_devices: Arc<AtomicUsize>,
+            network_device_diagnostics: Arc<AtomicUsize>,
+        }
+
+        fn busy_429(counter: &AtomicUsize) -> axum::response::Response {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut resp = (StatusCode::TOO_MANY_REQUESTS, "busy").into_response();
+            resp.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, HeaderValue::from_static("30"));
+            resp
+        }
+
+        let hits = BusyHits::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor/list",
+                post(|State(h): State<BusyHits>| async move { busy_429(&h.monitor_list) }),
+            )
+            .route(
+                "/probe-ingest/monitor-test/list",
+                post(|State(h): State<BusyHits>| async move { busy_429(&h.monitor_test_list) }),
+            )
+            .route(
+                "/probe-ingest/probe/pending-work",
+                post(|State(h): State<BusyHits>| async move { busy_429(&h.pending_work) }),
+            )
+            .route(
+                "/probe-ingest/probe/network-device/list",
+                post(|State(h): State<BusyHits>| async move { busy_429(&h.network_devices) }),
+            )
+            .route(
+                "/probe-ingest/probe/network-device-diagnostic/list",
+                post(|State(h): State<BusyHits>| async move {
+                    busy_429(&h.network_device_diagnostics)
+                }),
+            )
+            .with_state(hits.clone());
+
+        let base = format!("http://{}", serve(app).await?);
+        let cfg = daemon_config(&base, &[])?;
+        let daemon = ProbeDaemon::new(cfg)?;
+        // Enable pending-work refresh so refresh_pending_work_once issues HTTP.
+        daemon.pending_work().update_from_alive_response(
+            &json!({
+                "pendingWork": {
+                    "monitors": true,
+                    "monitorTests": true,
+                    "networkDevices": true,
+                    "networkDeviceDiagnostics": true
+                },
+                "pendingWorkRefreshInMs": 5000
+            }),
+            0,
+        );
+
+        assert_eq!(daemon.poll_and_execute_monitors_once().await?.0, 0);
+        assert_eq!(daemon.poll_and_execute_monitors_once().await?.0, 0);
+        assert_eq!(hits.monitor_list.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_MONITORS));
+
+        assert_eq!(daemon.poll_and_execute_monitor_tests_once().await?, 0);
+        assert_eq!(daemon.poll_and_execute_monitor_tests_once().await?, 0);
+        assert_eq!(hits.monitor_test_list.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_MONITOR_TESTS));
+
+        assert!(daemon.refresh_pending_work_once().await?.is_empty());
+        // Reset the pending-work gate's own refresh timer so only ServerBusy prevents a second HTTP call.
+        daemon
+            .pending_work()
+            .update_from_alive_response(&json!({ "pendingWorkRefreshInMs": 5000 }), 0);
+        assert!(daemon.refresh_pending_work_once().await?.is_empty());
+        assert_eq!(hits.pending_work.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_PENDING_WORK));
+
+        assert_eq!(daemon.poll_and_execute_network_devices_once().await?, 0);
+        assert_eq!(daemon.poll_and_execute_network_devices_once().await?, 0);
+        assert_eq!(hits.network_devices.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_NETWORK_DEVICES));
+
+        assert_eq!(
+            daemon
+                .poll_and_execute_network_device_diagnostics_once()
+                .await?,
+            0
+        );
+        assert_eq!(
+            daemon
+                .poll_and_execute_network_device_diagnostics_once()
+                .await?,
+            0
+        );
+        assert_eq!(hits.network_device_diagnostics.load(Ordering::SeqCst), 1);
+        assert!(daemon
+            .server_busy()
+            .is_backing_off(WORK_NETWORK_DEVICE_DIAGNOSTICS));
+
         Ok(())
     }
 }
