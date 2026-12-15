@@ -1152,11 +1152,16 @@ fn ai(
         context.datastores.distributed_lock(),
         Arc::new(ou_ai::LiveAiBillingCharger::new(ai_core.billing.clone())),
     ));
-    let pipeline_store: Arc<dyn ou_ai::AiPipelineStore> =
-        Arc::new(ou_ai::PgAiPipelinesStore::with_service(
+    let pipeline_store: Arc<dyn ou_ai::AiPipelineStore> = Arc::new(
+        ou_ai::PgAiPipelinesStore::with_service(
             context.datastores.postgres.clone(),
             context.database.service(),
-        ));
+        )
+        .with_encryption_keys(
+            keys::encryption_secret(context.env),
+            context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        ),
+    );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
     let pipeline_state = Arc::new(
         ou_ai::AiState::with_pipeline_store(
