@@ -45,6 +45,7 @@ const STATUS_FUNCTION = /\b(success|failure|cancelled|always)\(\)/;
 
 // The jobs after finalize-github-release, each of which publishes elsewhere.
 const PUBLISHERS_AFTER_THE_RELEASE = [
+  "publish-cli-npm",
   "publish-mcp-registry",
   "publish-coding-agent-plugin",
   "publish-android-agent-to-google-play",

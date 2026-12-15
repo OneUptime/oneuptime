@@ -1,0 +1,140 @@
+name: CLI Test
+
+permissions:
+  contents: read
+
+# Supersede in-flight runs for the same branch/PR: only the newest commit needs CI.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    paths:
+      - "rust/crates/ou-cli/**"
+      - "rust/bins/oneuptime-cli/**"
+      - "rust/Cargo.toml"
+      - "rust/Cargo.lock"
+      - "Scripts/NPM/PublishCliPackage.sh"
+      - ".github/workflows/test.cli.yaml"
+      - "Tests/Ops/CliReleasePackaging.test.js"
+  # Not on every push to main: each pull request was tested on its merge
+  # with main, and main runs this nightly and on demand instead
+  # (Tests/Ops/PullRequestChecksNotOnPush.test.js says why).
+  schedule:
+    - cron: "19 1 * * *"
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build and test Rust oneuptime-cli
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read release version
+        id: version
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-cli-test-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cli-test-
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Run ou-cli and oneuptime-cli test suite
+        working-directory: rust
+        run: cargo test --locked -p ou-cli -p oneuptime-cli
+
+      - name: Build release binary and pack @oneuptime/cli wrapper
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ONEUPTIME_CLI_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd rust && cargo build --release --locked --bin oneuptime-cli)
+
+          assets_dir="$RUNNER_TEMP/cli-assets"
+          pkg_dir="$RUNNER_TEMP/cli-npm-package"
+          tarball_dir="$RUNNER_TEMP/cli-package"
+          mkdir -p "$assets_dir" "$tarball_dir"
+
+          archive="oneuptime-cli-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          tar -czf "$assets_dir/$archive" -C rust/target/release oneuptime-cli
+          (cd "$assets_dir" && LC_ALL=C sha256sum "$archive" > oneuptime-cli-checksums.txt)
+
+          node rust/bins/oneuptime-cli/npm/build-npm-package.cjs \
+            --version "$VERSION" \
+            --checksums "$assets_dir/oneuptime-cli-checksums.txt" \
+            --allow-partial-checksums \
+            --out-dir "$pkg_dir"
+          (cd "$pkg_dir" && npm pack --pack-destination "$tarball_dir")
+
+      - name: Upload packed CLI and Linux release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-package-and-assets
+          path: |
+            ${{ runner.temp }}/cli-package/*.tgz
+            ${{ runner.temp }}/cli-assets/*
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # Installs the packed @oneuptime/cli wrapper globally as a customer does —
+  # verifying postinstall download + SHA-256 verification, lazy download on
+  # `--ignore-scripts`, exit codes, and tamper refusal — across supported Node lines.
+  packaged-cli:
+    name: Packaged @oneuptime/cli on Node.js ${{ matrix.node }}
+    needs: [build-and-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            rust/bins/oneuptime-cli/npm
+            VERSION
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Download packed CLI and Linux release asset
+        uses: actions/download-artifact@v4
+        with:
+          name: cli-package-and-assets
+          path: ${{ runner.temp }}/cli-smoke
+
+      - name: Install @oneuptime/cli as a customer does and smoke-test it
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          tarball="$(ls "$RUNNER_TEMP"/cli-smoke/cli-package/oneuptime-cli-*.tgz)"
+          node rust/bins/oneuptime-cli/npm/smoke-test.cjs \
+            --tarball "$tarball" \
+            --assets-dir "$RUNNER_TEMP/cli-smoke/cli-assets" \
+            --version "$version"

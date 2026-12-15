@@ -175,7 +175,10 @@ impl CliRuntime {
             stdout_is_tty,
             stderr_is_tty: false,
             stdin_data: None,
-            cli_version: env!("CARGO_PKG_VERSION").to_string(),
+            cli_version: option_env!("ONEUPTIME_CLI_VERSION")
+                .filter(|v| !v.is_empty())
+                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                .to_string(),
             retry_wait_unit: Duration::from_secs(1),
             live_stderr: LiveStderr::default(),
             live_stdout: LiveStdout::default(),

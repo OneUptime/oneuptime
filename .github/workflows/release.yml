@@ -3671,6 +3671,197 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # Cross-platform native Rust CLI binaries (rust/bins/oneuptime-cli) built
+  # ahead of the release while images are tested, collected with SHA-256
+  # checksums by oneuptime-cli-release-assets, attached to the GitHub Release
+  # by finalize-github-release, and published via the thin @oneuptime/cli npm
+  # wrapper in publish-cli-npm (#14071).
+  oneuptime-cli-build:
+    name: Build oneuptime-cli (${{ matrix.target }})
+    needs: [read-version]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            archive_ext: tar.gz
+            bin_name: oneuptime-cli
+            native_smoke: "true"
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            bin_name: oneuptime-cli
+            native_smoke: "true"
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            archive_ext: tar.gz
+            bin_name: oneuptime-cli
+            native_smoke: "true"
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            archive_ext: tar.gz
+            bin_name: oneuptime-cli
+            native_smoke: "false"
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            archive_ext: zip
+            bin_name: oneuptime-cli.exe
+            native_smoke: "true"
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      ONEUPTIME_CLI_VERSION: ${{ needs.read-version.outputs.major_minor }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/${{ matrix.target }}
+          key: ${{ runner.os }}-${{ matrix.target }}-cli-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-cli-
+
+      - name: Build native oneuptime-cli binary
+        working-directory: rust
+        run: cargo build --release --locked --bin oneuptime-cli --target ${{ matrix.target }}
+
+      - name: Verify built binary version (Unix)
+        if: runner.os != 'Windows' && matrix.native_smoke == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          bin="rust/target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          actual="$("$bin" --version)"
+          if [ "$actual" != "$VERSION" ]; then
+            echo "::error::oneuptime-cli --version printed '$actual', expected '$VERSION'"
+            exit 1
+          fi
+
+      - name: Verify built binary version (Windows)
+        if: runner.os == 'Windows' && matrix.native_smoke == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          $bin = "rust\target\${{ matrix.target }}\release\${{ matrix.bin_name }}"
+          $actual = (& $bin --version).Trim()
+          if ($actual -ne $env:VERSION) {
+            Write-Error "oneuptime-cli --version printed '$actual', expected '$($env:VERSION)'"
+            exit 1
+          }
+
+      - name: Package release archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          out_dir="$RUNNER_TEMP/cli-archive"
+          mkdir -p "$out_dir"
+          tar -czf "$out_dir/oneuptime-cli-${VERSION}-${{ matrix.target }}.${{ matrix.archive_ext }}" \
+            -C "rust/target/${{ matrix.target }}/release" "${{ matrix.bin_name }}"
+
+      - name: Package release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "cli-archive"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $archive = Join-Path $outDir "oneuptime-cli-$($env:VERSION)-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          Compress-Archive -Path "rust\target\${{ matrix.target }}\release\${{ matrix.bin_name }}" -DestinationPath $archive -Force
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneuptime-cli-binary-${{ matrix.target }}
+          path: ${{ runner.temp }}/cli-archive/*
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # Collects every target archive from oneuptime-cli-build, computes
+  # oneuptime-cli-checksums.txt, smoke-tests packing and installing the thin
+  # @oneuptime/cli npm wrapper against the freshly built Linux x64 binary, and
+  # keeps one artifact for finalize-github-release and publish-cli-npm.
+  oneuptime-cli-release-assets:
+    name: Package oneuptime-cli release assets
+    needs: [read-version, oneuptime-cli-build]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            rust/bins/oneuptime-cli/npm
+            LICENSE
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Download built CLI archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: oneuptime-cli-binary-*
+          path: ${{ runner.temp }}/release-oneuptime-cli
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums and smoke-test @oneuptime/cli package
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          assets_dir="$RUNNER_TEMP/release-oneuptime-cli"
+          (cd "$assets_dir" && LC_ALL=C sha256sum oneuptime-cli-*.tar.gz oneuptime-cli-*.zip | sort -k2 > oneuptime-cli-checksums.txt)
+          cat "$assets_dir/oneuptime-cli-checksums.txt"
+
+          pkg_dir="$RUNNER_TEMP/cli-npm-package"
+          tarball_dir="$RUNNER_TEMP/cli-npm-tarball"
+          mkdir -p "$tarball_dir"
+          node rust/bins/oneuptime-cli/npm/build-npm-package.cjs \
+            --version "$VERSION" \
+            --checksums "$assets_dir/oneuptime-cli-checksums.txt" \
+            --out-dir "$pkg_dir"
+          (cd "$pkg_dir" && npm pack --pack-destination "$tarball_dir")
+          tarball="$(ls "$tarball_dir"/oneuptime-cli-*.tgz)"
+          node rust/bins/oneuptime-cli/npm/smoke-test.cjs \
+            --tarball "$tarball" \
+            --assets-dir "$assets_dir" \
+            --version "$VERSION"
+
+      - name: Keep the CLI binaries and checksums for the GitHub release
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-oneuptime-cli
+          path: ${{ runner.temp }}/release-oneuptime-cli/*
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
   # Attaches the SBOMs, the infrastructure agent, the Android agent and the
   # two apps to the draft, then publishes it. Nothing may write the release once it is
   # published, so every attach is a step here, before the publish: 14.0.46
@@ -3696,7 +3887,7 @@ jobs:
   # all of this.
   finalize-github-release:
     name: Publish GitHub release
-    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, android-agent-build, mobile-app-android-build, mobile-app-ios-build, generate-build-number, read-version]
+    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, android-agent-build, mobile-app-android-build, mobile-app-ios-build, oneuptime-cli-release-assets, generate-build-number, read-version]
     runs-on: ubuntu-latest
     if: >-
       ${{ !cancelled()
@@ -3704,6 +3895,7 @@ jobs:
       && needs.draft-github-release.result == 'success'
       && needs.helm-chart-deploy.result == 'success'
       && needs.generate-sboms.result == 'success'
+      && needs.oneuptime-cli-release-assets.result == 'success'
       && needs.generate-build-number.result == 'success'
       && needs.read-version.result == 'success' }}
     permissions:
@@ -3813,6 +4005,19 @@ jobs:
           VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/ios-app/oneuptime-on-call-ios-app.ipa
 
+      - name: Download the CLI binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: release-oneuptime-cli
+          path: release-assets/cli
+
+      - name: Attach the CLI binaries to release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/cli/*
+
       - name: Publish release
         uses: actions/github-script@v7
         with:
@@ -3912,6 +4117,59 @@ jobs:
                 await sleep(delayMs);
               }
             }
+
+  # Publishes the thin @oneuptime/cli npm wrapper package for the native Rust
+  # oneuptime-cli release binaries (#14071). Waits for finalize-github-release
+  # so the GitHub Release archives pinned in checksums.json are already live
+  # the instant `npm install -g @oneuptime/cli` or `npx @oneuptime/cli` runs.
+  # Uses npm OIDC trusted publishing (id-token: write) and skips if this
+  # version is already on npm.
+  publish-cli-npm:
+    name: Publish @oneuptime/cli to npm
+    needs: [read-version, finalize-github-release, oneuptime-cli-release-assets]
+    if: >-
+      ${{ !cancelled()
+      && github.ref == 'refs/heads/release'
+      && needs.read-version.result == 'success'
+      && needs.finalize-github-release.result == 'success'
+      && needs.oneuptime-cli-release-assets.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write  # Required for npm OIDC trusted publishing
+    env:
+      PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            rust/bins/oneuptime-cli/npm
+            Scripts/NPM
+            LICENSE
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Update npm for OIDC support
+        uses: ./.github/actions/npm-install
+        with:
+          # Pin to the stable npm 11.x line (same reason as publish-npm-packages).
+          args: -g npm@11
+
+      - name: Download the CLI release checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: release-oneuptime-cli
+          path: ${{ runner.temp }}/release-oneuptime-cli
+
+      - name: Publish @oneuptime/cli to npm
+        env:
+          CLI_CHECKSUMS_FILE: ${{ runner.temp }}/release-oneuptime-cli/oneuptime-cli-checksums.txt
+        run: bash ./Scripts/NPM/PublishCliPackage.sh
 
   # Lists this release in the official MCP Registry
   # (registry.modelcontextprotocol.io), where MCP clients and directories find
