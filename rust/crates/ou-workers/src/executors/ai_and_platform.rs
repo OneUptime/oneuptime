@@ -14,6 +14,9 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::instance_capacity;
+use crate::executors::platform_jobs::{
+    self, CustomDomainCertAction, CustomDomainKind,
+};
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
@@ -109,10 +112,12 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 sweep_ai_pull_requests(&self.deps, &ctx.deadline).await?
             }
             "AI:EvaluateAdaptiveAutonomy" => {
-                evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
+                platform_jobs::evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
             }
             // AI Insight
-            "AIInsight:ScanForInsights" => scan_for_ai_insights(&self.deps, &ctx.deadline).await?,
+            "AIInsight:ScanForInsights" => {
+                platform_jobs::scan_for_ai_insights(&self.deps, &ctx.deadline).await?
+            }
             // Auto-Remediation
             "AutoRemediation:SettleStrandedSuggestions" => {
                 settle_stranded_remediations(&self.deps, &ctx.deadline).await?
@@ -127,20 +132,20 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                     .checks_evaluated
             }
             "InstanceHealth:EvaluateClickhouseCapacity" => {
-                evaluate_clickhouse_capacity(&self.deps, &ctx.deadline).await?
+                platform_jobs::evaluate_clickhouse_pruning(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:EvaluateServedCertificate" => {
-                evaluate_served_certificate(&self.deps, &ctx.deadline).await?
+                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:RecordFindings" => {
                 record_health_findings(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:WeeklyHealthDigest" => {
-                weekly_health_digest(&self.deps, &ctx.deadline).await?
+                platform_jobs::send_weekly_health_digest(&self.deps, &ctx.deadline).await?
             }
             "SelfHeartbeat:Send" => self_heartbeat(&self.deps, &ctx.deadline).await?,
             "ServerAlerts:TellMasterAdmins" | "ServerAlerts:Standby" => {
-                check_server_alerts(&self.deps, &ctx.deadline).await?
+                platform_jobs::tell_master_admins_server_alerts(&self.deps, &ctx.deadline).await?
             }
             // Maintenance / HardDelete
             "HardDelete:HardDeleteItemsInDatabase" => {
@@ -149,24 +154,30 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "HardDelete:HardDeleteOlderItemsInDatabase" => {
                 hard_delete_items(&self.deps, &ctx.deadline, HARD_DELETE_AGE_DAYS).await?
             }
-            // Platform (includes 4 run_on_startup jobs — zero outbound HTTP!)
+            // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
-                verify_global_config_row(&self.deps, &ctx.deadline).await?
+                platform_jobs::encrypt_credentials_at_rest(&self.deps, &ctx.deadline).await?
             }
             "PresentedKeys:ProtectAtRest" => {
                 protect_presented_keys_at_rest(&self.deps, &ctx.deadline).await?
             }
             "ShownImages:RecordMissedDuringUpgrade" => {
-                verify_global_config_row(&self.deps, &ctx.deadline).await?
+                platform_jobs::record_missed_shown_images(&self.deps, &ctx.deadline).await?
             }
-            "InstanceUpdate:CheckForNewVersion" | "InstanceCheckIn:CheckIn" => {
-                // Respect offline/disabled flags; never perform unsolicited internet calls.
-                0
+            "InstanceUpdate:CheckForNewVersion" => {
+                platform_jobs::check_instance_update_or_checkin(&self.deps, false, &ctx.deadline)
+                    .await?
+            }
+            "InstanceCheckIn:CheckIn" => {
+                platform_jobs::check_instance_update_or_checkin(&self.deps, true, &ctx.deadline)
+                    .await?
             }
             "ServerSending:CheckServerCredentials" => {
-                verify_global_config_row(&self.deps, &ctx.deadline).await?
+                platform_jobs::check_server_sending_credentials(&self.deps, &ctx.deadline).await?
             }
-            "SignInSettingsCleared:SendEmail" => 0,
+            "SignInSettingsCleared:SendEmail" => {
+                platform_jobs::send_sign_in_settings_cleared_email(&self.deps, ctx).await?
+            }
             // Workflow / Runbook / Runner
             "Workflow:TimeoutJobs" => timeout_workflow_jobs(&self.deps, &ctx.deadline).await?,
             "Runbook:StartScheduledRuns" => {
@@ -183,34 +194,148 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Certificates (includes run_on_startup CoreSSL:EnsurePrimaryHostCertificate)
             "CoreSSL:EnsurePrimaryHostCertificate" => {
-                check_acme_certificates(&self.deps, &ctx.deadline).await?
+                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
             }
             "Certificates:RemoveExpiredUnownedCertificates" => {
                 remove_expired_unowned_certificates(&self.deps, &ctx.deadline).await?
             }
             "Certificates:NotifyCustomDomainOwners" => {
-                check_expiring_custom_domains(&self.deps, &ctx.deadline).await?
+                platform_jobs::notify_custom_domain_owners(&self.deps, &ctx.deadline).await?
             }
-            "StatusPageCerts:CheckOrderStatus"
-            | "StatusPageCerts:CheckSslProvisioningStatus"
-            | "StatusPageCerts:OrderSSL"
-            | "StatusPageCerts:RenewCerts"
-            | "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                count_domain_table(&self.deps, "StatusPageDomain", &ctx.deadline).await?
+            "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::VerifyCname,
+                    &ctx.deadline,
+                )
+                .await?
             }
-            "DashboardCerts:CheckOrderStatus"
-            | "DashboardCerts:CheckSslProvisioningStatus"
-            | "DashboardCerts:OrderSSL"
-            | "DashboardCerts:RenewCerts"
-            | "DashboardCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                count_domain_table(&self.deps, "DashboardDomain", &ctx.deadline).await?
+            "StatusPageCerts:OrderSSL" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::OrderSsl,
+                    &ctx.deadline,
+                )
+                .await?
             }
-            "FormCerts:CheckOrderStatus"
-            | "FormCerts:CheckSslProvisioningStatus"
-            | "FormCerts:OrderSSL"
-            | "FormCerts:RenewCerts"
-            | "FormCerts:VerifyCnameWhoseCnameisNotVerified" => {
-                count_domain_table(&self.deps, "FormDomain", &ctx.deadline).await?
+            "StatusPageCerts:CheckOrderStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::CheckOrderStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "StatusPageCerts:CheckSslProvisioningStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::CheckSslProvisioningStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "StatusPageCerts:RenewCerts" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::StatusPage,
+                    CustomDomainCertAction::RenewCerts,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:VerifyCnameWhoseCnameisNotVerified" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::VerifyCname,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:OrderSSL" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::OrderSsl,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:CheckOrderStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::CheckOrderStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:CheckSslProvisioningStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::CheckSslProvisioningStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "DashboardCerts:RenewCerts" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Dashboard,
+                    CustomDomainCertAction::RenewCerts,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:VerifyCnameWhoseCnameisNotVerified" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::VerifyCname,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:OrderSSL" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::OrderSsl,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:CheckOrderStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::CheckOrderStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:CheckSslProvisioningStatus" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::CheckSslProvisioningStatus,
+                    &ctx.deadline,
+                )
+                .await?
+            }
+            "FormCerts:RenewCerts" => {
+                platform_jobs::run_custom_domain_cert_job(
+                    &self.deps,
+                    CustomDomainKind::Form,
+                    CustomDomainCertAction::RenewCerts,
+                    &ctx.deadline,
+                )
+                .await?
             }
             // Integrations
             "EmailRollup:FlushDueRollups" => {
@@ -221,19 +346,38 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             "ToolImport:RunToolImport" => run_tool_import(&self.deps, ctx).await?,
             "WorkspaceNotificationSummary:SendSummary" => {
-                count_active_table(&self.deps, "WorkspaceNotificationSummary", &ctx.deadline)
+                platform_jobs::send_workspace_notification_summaries(&self.deps, &ctx.deadline)
                     .await?
             }
-            "VideoCall:DeleteTranscriptsOfRemovedSignIns"
-            | "VideoCall:GetIncidentCallTranscripts"
-            | "VideoCall:KeepVideoCallSignInsAlive" => {
-                count_active_table(&self.deps, "VideoCallConnection", &ctx.deadline).await?
+            "VideoCall:DeleteTranscriptsOfRemovedSignIns" => {
+                platform_jobs::delete_transcripts_of_removed_video_sign_ins(
+                    &self.deps,
+                    &ctx.deadline,
+                )
+                .await?
             }
-            "MicrosoftTeams:CheckApp"
-            | "MicrosoftTeams:SyncReactionNotes"
-            | "PushNotification:CheckExpoPushReceipts"
-            | "Telegram:PollUpdates"
-            | "WorkspaceUserGroup:SyncUserGroups" => 0,
+            "VideoCall:GetIncidentCallTranscripts" => {
+                platform_jobs::get_incident_call_transcripts(&self.deps, &ctx.deadline).await?
+            }
+            "VideoCall:KeepVideoCallSignInsAlive" => {
+                platform_jobs::keep_video_call_sign_ins_alive(&self.deps, &ctx.deadline).await?
+            }
+            "MicrosoftTeams:CheckApp" => {
+                platform_jobs::check_microsoft_teams_app(&self.deps, &ctx.deadline).await?
+            }
+            "MicrosoftTeams:SyncReactionNotes" => {
+                platform_jobs::sync_microsoft_teams_reaction_notes(&self.deps, &ctx.deadline)
+                    .await?
+            }
+            "PushNotification:CheckExpoPushReceipts" => {
+                platform_jobs::check_expo_push_receipts(&self.deps, &ctx.deadline).await?
+            }
+            "Telegram:PollUpdates" => {
+                platform_jobs::poll_telegram_updates(&self.deps, &ctx.deadline).await?
+            }
+            "WorkspaceUserGroup:SyncUserGroups" => {
+                platform_jobs::sync_workspace_user_groups(&self.deps, &ctx.deadline).await?
+            }
             _ => {
                 return Err(HandlerError::Failed(format!(
                     "AiAndPlatformExecutor received unexpected job {}",
@@ -519,47 +663,6 @@ async fn sweep_ai_pull_requests(
     Ok(res.rows_affected())
 }
 
-async fn evaluate_adaptive_autonomy(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "AutoRemediationRule" WHERE "deletedAt" IS NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-async fn scan_for_ai_insights(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "Project"
-           WHERE "deletedAt" IS NULL
-             AND (
-                 "enableLogInsights" = TRUE
-                 OR "enableTraceInsights" = TRUE
-                 OR "enableMetricInsights" = TRUE
-                 OR "enableExceptionInsights" = TRUE
-                 OR "enableProfileInsights" = TRUE
-             )"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
 /// Settles stranded `AutoRemediationSuggestion` rows stuck in `Executing`.
 async fn settle_stranded_remediations(
     deps: &ExecutorDeps,
@@ -626,34 +729,6 @@ async fn verify_remediations(
     Ok(res.rows_affected())
 }
 
-/// Evaluates ClickHouse disk/parts capacity when ClickHouse is configured.
-async fn evaluate_clickhouse_capacity(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let Some(ch) = &deps.clickhouse else {
-        return Ok(0);
-    };
-    let rows = ch
-        .query_json_rows::<serde_json::Value>(
-            "SELECT name, free_space, total_space FROM system.disks LIMIT 16",
-        )
-        .await
-        .unwrap_or_default();
-    Ok(u64::try_from(rows.len()).unwrap_or(0))
-}
-
-/// Checks stored `AcmeCertificate` rows in Postgres for upcoming expiration.
-async fn evaluate_served_certificate(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    check_acme_certificates(deps, deadline).await
-}
-
 /// Records an `InstanceHealthCheckRun` snapshot based on currently open findings.
 async fn record_health_findings(
     deps: &ExecutorDeps,
@@ -696,38 +771,12 @@ async fn record_health_findings(
     Ok(1)
 }
 
-async fn weekly_health_digest(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    check_server_alerts(deps, deadline).await
-}
-
 async fn self_heartbeat(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
     let outcome = crate::self_heartbeat::send_self_heartbeat(deps, Utc::now()).await;
     Ok(u64::from(outcome.is_some()))
-}
-
-async fn check_server_alerts(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "InstanceHealthFindingPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "closedAt" IS NULL"#,
-    )
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
 }
 
 /// Hard-deletes soft-deleted rows past `min_age_days` on high-churn log/timeline tables.
@@ -770,21 +819,6 @@ async fn hard_delete_items(
         deleted = deleted.saturating_add(res.rows_affected());
     }
     Ok(deleted)
-}
-
-async fn verify_global_config_row(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "GlobalConfig" WHERE "deletedAt" IS NULL"#)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
 }
 
 /// `PresentedKeys:ProtectAtRest` (`run_on_startup: true`): computes SHA-256 hashes
@@ -1060,21 +1094,6 @@ async fn update_runner_live_status(
     Ok(res.rows_affected())
 }
 
-async fn check_acme_certificates(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 =
-        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AcmeCertificate" WHERE "deletedAt" IS NULL"#)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
 /// Removes expired `AcmeCertificate` rows unreferenced by any custom domain table.
 async fn remove_expired_unowned_certificates(
     deps: &ExecutorDeps,
@@ -1113,58 +1132,6 @@ async fn remove_expired_unowned_certificates(
     .await
     .map_err(failed)?;
     Ok(res.rows_affected())
-}
-
-async fn check_expiring_custom_domains(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let soon = Utc::now() + ChronoDuration::days(30);
-    let mut total = 0u64;
-    for table_name in ["StatusPageDomain", "DashboardDomain", "FormDomain"] {
-        let sql = format!(
-            r#"SELECT COUNT(*)
-               FROM "{table_name}"
-               WHERE "deletedAt" IS NULL
-                 AND "isCustomCertificate" = TRUE
-                 AND "customCertificateExpiresAt" IS NOT NULL
-                 AND "customCertificateExpiresAt" <= $1"#
-        );
-        let count: i64 = sqlx::query_scalar(&sql)
-            .bind(soon)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-        total = total.saturating_add(u64::try_from(count.max(0)).unwrap_or(0));
-    }
-    Ok(total)
-}
-
-async fn count_domain_table(
-    deps: &ExecutorDeps,
-    table_name: &str,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let sql = format!(r#"SELECT COUNT(*) FROM "{table_name}" WHERE "deletedAt" IS NULL"#);
-    let count: i64 = sqlx::query_scalar(&sql)
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-async fn count_active_table(
-    deps: &ExecutorDeps,
-    table_name: &str,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    count_domain_table(deps, table_name, deadline).await
 }
 
 /// Marks stale `ToolImportRun` rows stuck in `'Running'` as `'Failed'`.

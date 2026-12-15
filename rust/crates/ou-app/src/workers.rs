@@ -25,7 +25,16 @@ use async_trait::async_trait;
 use chrono::Utc;
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
 use ou_db_pg::server_products::ServerProducts;
+use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
+use ou_domain_platform::data_observability::metric_rows::{
+    MetricDefinition, MetricRowsWriter, MetricWriteError,
+};
+use ou_domain_platform::data_observability::pipeline_schedule_check::check_all_pipelines;
+use ou_domain_platform::data_observability::product_check::check_all_products;
+use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_monitor::edge::KnownKeys;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
@@ -42,8 +51,10 @@ use ou_monitor::telemetry_monitor::{
 use ou_runbook::{PgRunbookServerState, RunbookJobExecutor};
 use ou_runtime::{GateState, StartupGate};
 use ou_security::{CacheRateLimitStore, RateLimitStore};
-use ou_workers::catalog::DomainExecutorRegistry;
-use ou_workers::cron::{JobDictionary, WorkerJobContext};
+use ou_workers::catalog::{
+    DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
+};
+use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext};
 use ou_workers::execution::{
     InMemoryRunRecorder, JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore,
     ScheduledJobRunRecorder,
@@ -191,7 +202,7 @@ pub async fn start_with_auth(
         Arc::new(OwnerNotificationDispatcher::new(
             all_owner_notification_jobs(),
             Arc::new(PgOwnerProbeRunner::new(pool.clone())),
-            Arc::new(ServerProductsGate(server_products)),
+            Arc::new(ServerProductsGate(server_products.clone())),
         )),
     ));
 
@@ -271,6 +282,12 @@ pub async fn start_with_auth(
         Arc::new(TelemetryMonitorSweepExecutor::new(Arc::clone(
             &telemetry_evaluator,
         ))),
+    );
+    register_data_observability_executors(
+        &mut executors,
+        pool.clone(),
+        composition.datastores.clickhouse.clone(),
+        server_products,
     );
     crate::enterprise::register_worker_jobs(
         composition.edition.module(),
@@ -447,5 +464,109 @@ fn log_how_they_stopped(outcome: &Result<WorkerRunReport, WorkerError>) {
 pub async fn shutting_down(gate: StartupGate) {
     while gate.state() != GateState::ShuttingDown {
         tokio::time::sleep(SHUTDOWN_LOOK_EVERY).await;
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ClickHouseMetricRowsWriter {
+    clickhouse: ClickHouseClient,
+}
+
+#[async_trait]
+impl MetricRowsWriter for ClickHouseMetricRowsWriter {
+    async fn insert_rows(&self, rows: &[serde_json::Value]) -> Result<(), MetricWriteError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut buf = Vec::with_capacity(rows.len() * 192);
+        for row in rows {
+            let line = serde_json::to_vec(row).map_err(|e| MetricWriteError(e.to_string()))?;
+            buf.extend_from_slice(&line);
+            buf.push(b'\n');
+        }
+        self.clickhouse
+            .insert_json_each_row_bytes("MetricItemV3", &buf)
+            .await
+            .map_err(|e| MetricWriteError(e.to_string()))
+    }
+
+    async fn index_metrics(&self, _project_id: uuid::Uuid, _metrics: &[MetricDefinition]) {}
+}
+
+#[derive(Debug, Clone)]
+struct DataObservabilityCheckExecutor {
+    pool: PgPool,
+    writer: ClickHouseMetricRowsWriter,
+    server_products: ServerProducts,
+}
+
+#[async_trait]
+impl DomainJobExecutor for DataObservabilityCheckExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{}: deadline passed", spec.name),
+            });
+        }
+        let now = Utc::now();
+        let retention = MonitorMetricRetention::shared();
+        let count = match spec.name {
+            "DataObservability:CheckBiRefreshes" => {
+                check_all_bi_refreshes(&self.pool, &self.writer, retention, now)
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+            }
+            "DataObservability:CheckDataProducts" => {
+                check_all_products(&self.pool, &self.writer, retention, now)
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+            }
+            "DataObservability:CheckPipelineSchedules" => {
+                let off = self
+                    .server_products
+                    .off_product_of_server_work_table("DataPipeline")
+                    .await
+                    .is_some();
+                check_all_pipelines(&self.pool, &self.writer, retention, off, now)
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+            }
+            "DataObservability:CompareReconciliations" => {
+                compare_all_reconciliations(&self.pool, &self.writer, retention, now)
+                    .await
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+            }
+            _ => 0,
+        };
+        Ok(JobExecutionResult {
+            records_processed: count,
+            summary: format!("{}: processed {count} records", spec.name),
+        })
+    }
+}
+
+fn register_data_observability_executors(
+    executors: &mut DomainExecutorRegistry,
+    pool: PgPool,
+    clickhouse: ClickHouseClient,
+    server_products: ServerProducts,
+) {
+    let executor: Arc<dyn DomainJobExecutor> = Arc::new(DataObservabilityCheckExecutor {
+        pool,
+        writer: ClickHouseMetricRowsWriter { clickhouse },
+        server_products,
+    });
+    for job in [
+        "DataObservability:CheckBiRefreshes",
+        "DataObservability:CheckDataProducts",
+        "DataObservability:CheckPipelineSchedules",
+        "DataObservability:CompareReconciliations",
+    ] {
+        executors.register_job(job, Arc::clone(&executor));
     }
 }

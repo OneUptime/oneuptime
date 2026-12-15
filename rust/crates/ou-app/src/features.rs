@@ -1266,12 +1266,37 @@ const WORKER_RUNTIME: &str = "ou_workers::WorkerRuntime (Node's queue workers an
 /// count).
 fn workers(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Workers);
-    let size = queue_size_route("/worker/metrics/queue-size", queue_backlog(context));
+    let mut router = queue_size_route("/worker/metrics/queue-size", queue_backlog(context));
+
+    let mut queue_dashboard_warnings = Vec::new();
+    let enable_queue_dashboard = context.env.parse_bool(
+        "ENABLE_QUEUE_DASHBOARD",
+        false,
+        false,
+        &mut queue_dashboard_warnings,
+    );
+    if enable_queue_dashboard {
+        let secret = context
+            .env
+            .get_non_empty("QUEUE_DASHBOARD_SECRET")
+            .unwrap_or_default();
+        if secret.is_empty() {
+            tracing::warn!(
+                "ENABLE_QUEUE_DASHBOARD is true but QUEUE_DASHBOARD_SECRET is empty. Queue dashboard will not be mounted."
+            );
+        } else if let Some(db) = context.database {
+            router = router.merge(ou_workers::queue_inspector::build_queue_inspector_router(
+                db.pool().clone(),
+                secret,
+            ));
+        }
+    }
+
     let Some(runtime) = context.workers else {
         builder.mount(
             feature_set,
             "ou_workers::build_metrics_router (/worker/metrics/queue-size) on the PostgreSQL job queue",
-            size,
+            router,
         );
         builder.lacks(
             feature_set,
@@ -1281,7 +1306,7 @@ fn workers(context: &Context<'_>, builder: &mut Builder) {
         return;
     };
     builder.runtime_info(runtime.runtime_info());
-    builder.mount(feature_set, WORKER_RUNTIME, size);
+    builder.mount(feature_set, WORKER_RUNTIME, router);
 }
 
 fn telemetry(context: &Context<'_>, builder: &mut Builder) {

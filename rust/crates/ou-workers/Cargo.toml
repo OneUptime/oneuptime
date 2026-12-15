@@ -28,7 +28,6 @@ ou-jobs.workspace = true
 ou-markdown.workspace = true
 ou-notifications = { version = "18.7.0", path = "../ou-notifications" }
 ou-schema-ir.workspace = true
-ou-security.workspace = true
 ou-wire.workspace = true
 parking_lot.workspace = true
 rand.workspace = true

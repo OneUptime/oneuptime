@@ -14,6 +14,7 @@ pub mod execution;
 pub mod owner_dispatch;
 mod pg_queue;
 pub mod process_registry;
+pub mod queue_inspector;
 pub mod queues;
 pub mod run_history;
 pub mod self_heartbeat;
@@ -24,12 +25,14 @@ pub mod user_notifications;
 /// [`register_executors`]. A job no file registers keeps the registry's default.
 pub mod executors {
     pub mod ai_and_platform;
+    pub mod domain_jobs;
     pub mod domain_sweeps;
     pub mod incidents;
     pub mod instance_capacity;
     pub mod monitors;
     pub mod on_call;
     pub mod owner_notifications;
+    pub mod platform_jobs;
     pub mod scheduled_maintenance;
     pub mod status_page_subscribers;
     pub mod status_pages;
@@ -965,7 +968,7 @@ impl OwnerJobEnqueuer for QueueBackendOwnerEnqueuer {
 // ============================================================================
 
 /// Validated runtime configuration for [`WorkerRuntime`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WorkerConfig {
     /// Process role (`APP_ROLE`, e.g. `"all"`, `"worker"`, `"critical-worker"`, `"api"`).
     pub app_role: String,
@@ -983,6 +986,10 @@ pub struct WorkerConfig {
     pub cron_stagger_enabled: bool,
     /// Whether Enterprise Edition jobs are enabled (`ee_enabled`).
     pub ee_enabled: bool,
+    /// Whether the `/worker/inspect/queue/:secret` dashboard is enabled (`ENABLE_QUEUE_DASHBOARD`).
+    pub enable_queue_dashboard: bool,
+    /// Secret guarding `/worker/inspect/queue/:secret` (`QUEUE_DASHBOARD_SECRET`).
+    pub queue_dashboard_secret: String,
     /// Resolved `WORKER_QUEUES` + `APP_ROLE` partition.
     pub worker_queues: WorkerQueuesSetting,
     /// Resolved per-queue concurrency limits across all 13 queues.
@@ -993,6 +1000,41 @@ pub struct WorkerConfig {
     pub cron_lock: CronLockConfig,
     /// Non-fatal parse warnings collected from environment variables.
     pub warnings: Vec<ConfigWarning>,
+}
+
+impl std::fmt::Debug for WorkerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerConfig")
+            .field("app_role", &self.app_role)
+            .field("app_version", &self.app_version)
+            .field("is_development", &self.is_development)
+            .field("disable_queue_workers", &self.disable_queue_workers)
+            .field(
+                "run_database_migrations_on_boot",
+                &self.run_database_migrations_on_boot,
+            )
+            .field(
+                "clickhouse_connect_non_fatal",
+                &self.clickhouse_connect_non_fatal,
+            )
+            .field("cron_stagger_enabled", &self.cron_stagger_enabled)
+            .field("ee_enabled", &self.ee_enabled)
+            .field("enable_queue_dashboard", &self.enable_queue_dashboard)
+            .field(
+                "queue_dashboard_secret",
+                &if self.queue_dashboard_secret.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("worker_queues", &self.worker_queues)
+            .field("concurrencies", &self.concurrencies)
+            .field("worker_id", &self.worker_id)
+            .field("cron_lock", &self.cron_lock)
+            .field("warnings", &self.warnings)
+            .finish()
+    }
 }
 
 impl WorkerConfig {
@@ -1043,6 +1085,12 @@ impl WorkerConfig {
             .get_non_empty("WORKER_ID")
             .unwrap_or_else(|| format!("worker-{}", Uuid::new_v4()));
 
+        let enable_queue_dashboard =
+            env.parse_bool("ENABLE_QUEUE_DASHBOARD", false, false, &mut warnings);
+        let queue_dashboard_secret = env
+            .get_non_empty("QUEUE_DASHBOARD_SECRET")
+            .unwrap_or_default();
+
         Self {
             app_role,
             app_version,
@@ -1052,6 +1100,8 @@ impl WorkerConfig {
             clickhouse_connect_non_fatal,
             cron_stagger_enabled,
             ee_enabled,
+            enable_queue_dashboard,
+            queue_dashboard_secret,
             worker_queues,
             concurrencies,
             worker_id,
