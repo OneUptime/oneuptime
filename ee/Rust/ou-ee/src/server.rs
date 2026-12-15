@@ -63,7 +63,8 @@ use crate::pg_governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
     build_pg_custom_channel_router, build_pg_help_and_support_router,
     build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
-    PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
+    register_governance_model_hooks, PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState,
+    PgGovernanceStore,
 };
 use crate::pg_license::{
     build_pg_license_client_router, build_pg_license_server_router, parse_ed25519_signing_key_pem,
@@ -352,6 +353,8 @@ pub struct OneUptimeEnterprise {
     governance_store: OnceLock<Arc<PgGovernanceStore>>,
     /// Shared ClickHouse + PG audit log recorder.
     audit_recorder: OnceLock<Arc<PgAuditLogRecorder>>,
+    /// Shared audit recorder cell for `Project` update/delete cache-invalidation hooks.
+    audit_recorder_cell: Arc<PgAuditRecorderCell>,
     /// Runtime cell shared with registered billing `ModelHooks`.
     billing_hook_runtime: Arc<BillingHookRuntimeCell>,
     /// Optional custom trusted Ed25519 license key ring (defaults to production ring).
@@ -438,12 +441,14 @@ impl OneUptimeEnterprise {
             .map(is_billing_enabled)
             .unwrap_or_else(|| self.billing_enabled.load(Ordering::Relaxed));
         let recorder = self.audit_recorder.get_or_init(|| {
-            Arc::new(PgAuditLogRecorder::new(
+            let rec = Arc::new(PgAuditLogRecorder::new(
                 datastores.postgres.clone(),
                 datastores.clickhouse.clone(),
                 Arc::clone(license),
                 billing,
-            ))
+            ));
+            self.audit_recorder_cell.set(Arc::clone(&rec));
+            rec
         });
         if env.is_some() {
             recorder.set_billing_enabled(billing);
@@ -516,7 +521,8 @@ impl EnterpriseModule for OneUptimeEnterprise {
 
     fn register_model_hooks(&self, registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
         crate::license_hooks::register_model_hooks(registry)?;
-        register_billing_model_hooks(registry, Arc::clone(&self.billing_hook_runtime))
+        register_billing_model_hooks(registry, Arc::clone(&self.billing_hook_runtime))?;
+        register_governance_model_hooks(registry, Arc::clone(&self.audit_recorder_cell))
     }
 
     fn audit_log_recorder(&self, datastores: &Datastores) -> Option<Arc<dyn AuditEmitter>> {
