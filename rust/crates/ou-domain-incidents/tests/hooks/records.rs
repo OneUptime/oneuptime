@@ -15,6 +15,7 @@ use ou_domain_incidents::hooks::{
     register_model_hooks, unreadable_status_pages_message, IncidentsHookDeps,
     MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
 };
+use ou_model_hooks::service_references::register_service_reference_hooks;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -1171,5 +1172,67 @@ async fn the_status_pages_a_declarer_picks_are_pages_they_can_read() -> TestResu
     // OneUptime picks any page.
     let any = picking(json!([{"_id": STATUS_PAGE}]));
     create(&service, "Incident", any, &root_in_project()).await?;
+    Ok(())
+}
+
+/// Wave 1 handoff (#14245): `Incident`'s record hook takes over the base hook's
+/// `on_before_create` step so template defaults are applied first and then validated by
+/// `ou_model_hooks::service_references::check_create_for_table` before burning an incident
+/// number. A template referencing another project's severity is refused without incrementing
+/// `incidentCounter`.
+#[tokio::test]
+async fn incident_template_cross_project_reference_is_refused_before_numbering() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let bad_template = "c9c9c9c9-0009-4000-8000-000000000009";
+    sqlx::query(
+        r#"INSERT INTO "IncidentTemplate" ("_id", "version", "projectId", "templateName", "templateDescription", "slug", "title", "incidentSeverityId")
+           VALUES ($1::uuid, 1, $2::uuid, 'Bad template', 'Template with foreign severity', 'bad-template', 'From template', $3::uuid)"#,
+    )
+    .bind(bad_template)
+    .bind(PROJECT)
+    .bind(ELSEWHERE_SEVERITY)
+    .execute(&pool)
+    .await?;
+
+    let mut hooks = PgHookRegistry::new();
+    register_service_reference_hooks(&mut hooks)?;
+    let mut deps = IncidentsHookDeps::default();
+    deps.postgres = Some(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    let before = records_and_numbers(&pool).await?;
+    let payload = json!({
+        "projectId": PROJECT,
+        "createdIncidentTemplateId": bad_template,
+    });
+    let err = create(&service, "Incident", payload, &root_in_project())
+        .await
+        .err()
+        .ok_or("expected template cross-project severity to be rejected")?;
+    assert!(
+        matches!(err, DbError::BadData(ref msg) if msg.contains("not in this project")),
+        "expected cross-project reference error, got: {err:?}"
+    );
+    assert_eq!(
+        records_and_numbers(&pool).await?,
+        before,
+        "refused create must not burn an incident number"
+    );
+
+    // Same layered hook registry succeeds when template references belong to the project.
+    let ok_payload = json!({
+        "projectId": PROJECT,
+        "createdIncidentTemplateId": TEMPLATE,
+    });
+    let created = create(&service, "Incident", ok_payload, &root_in_project()).await?;
+    assert_eq!(created.get("incidentNumber"), Some(&json!(40)));
     Ok(())
 }

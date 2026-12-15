@@ -32,6 +32,7 @@ use ou_db_pg::{
 };
 use ou_model_hooks::js;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
+use ou_model_hooks::service_references::check_create_for_table;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -585,6 +586,13 @@ struct RecordHooks {
 
 #[async_trait]
 impl ModelHooks for RecordHooks {
+    /// `Incident` applies an `IncidentTemplate` in `before_incident` before validating
+    /// project-scoped references (`check_create_for_table`), so it takes over the base hook's
+    /// `on_before_create` step (#14245).
+    fn takes_over_base_on_before_create(&self) -> bool {
+        self.record == Record::Incident
+    }
+
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
@@ -743,6 +751,11 @@ impl RecordHooks {
                 StartingStage::Open,
             ),
         };
+        // Validate project-scoped references (including lists & relations copied from the
+        // template above) before checking status-page readability, owner picks, or burning an
+        // incident number (#14245).
+        check_create_for_table(ctx, create_by).await?;
+        let data = &mut create_by.data;
         // The status pages the declarer picked must be pages they can read, before its number
         // is taken too.
         if pages_picked {

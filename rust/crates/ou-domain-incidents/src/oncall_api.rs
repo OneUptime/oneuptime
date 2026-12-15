@@ -65,7 +65,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Timelike, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_schema_ir::table_permissions as ir_table_permissions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -409,102 +410,48 @@ async fn current_on_duty_escalation_policies(
 // ============================================================================
 
 /// `OnCallDutyPolicySchedule` read permissions.
-const ONCALL_SCHEDULE_READ: TableAccess = TableAccess {
-    records: "on-call schedules",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        ("OnCallViewer", "On-Call Viewer"),
-        (
-            "ReadProjectOnCallDutyPolicySchedule",
-            "Read On-Call Schedule",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE,
+    DatabaseRequestType::Read,
+);
 
 /// `OnCallDutyPolicyScheduleLayer` read permissions, which its people
 /// (`OnCallDutyPolicyScheduleLayerUser`) share.
-const ONCALL_SCHEDULE_LAYER_READ: TableAccess = TableAccess {
-    records: "on-call schedule layers",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        ("OnCallViewer", "On-Call Viewer"),
-        (
-            "ReadOnCallDutyPolicyScheduleLayer",
-            "Read On-Call Schedule Layer",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_LAYER_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER,
+    DatabaseRequestType::Read,
+);
 
 /// `OnCallDutyPolicyScheduleLayer` delete permissions.
-const ONCALL_SCHEDULE_LAYER_DELETE: TableAccess = TableAccess {
-    records: "on-call schedule layers",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        (
-            "DeleteOnCallDutyPolicyScheduleLayer",
-            "Delete On-Call Schedule Layer",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_LAYER_DELETE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER,
+    DatabaseRequestType::Delete,
+);
 
 /// `OnCallDutyPolicyScheduleLayer` update permissions, which its `order` column takes too.
-const ONCALL_SCHEDULE_LAYER_UPDATE: TableAccess = TableAccess {
-    records: "on-call schedule layers",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        (
-            "EditOnCallDutyPolicyScheduleLayer",
-            "Edit On-Call Schedule Layer",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_LAYER_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER,
+    DatabaseRequestType::Update,
+);
 
 /// `OnCallDutyPolicyScheduleLayerUser` delete permissions: a layer's.
-const ONCALL_SCHEDULE_LAYER_USER_DELETE: TableAccess = TableAccess {
-    records: "on-call schedule layer users",
-    permissions: ONCALL_SCHEDULE_LAYER_DELETE.permissions,
-};
+const ONCALL_SCHEDULE_LAYER_USER_DELETE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER_USER,
+    DatabaseRequestType::Delete,
+);
 
 /// `OnCallDutyPolicyScheduleLayerUser` update permissions: a layer's.
-const ONCALL_SCHEDULE_LAYER_USER_UPDATE: TableAccess = TableAccess {
-    records: "on-call schedule layer users",
-    permissions: ONCALL_SCHEDULE_LAYER_UPDATE.permissions,
-};
+const ONCALL_SCHEDULE_LAYER_USER_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER_USER,
+    DatabaseRequestType::Update,
+);
 
 /// `OnCallDutyPolicyScheduleLayerUser` create permissions, which each column it writes takes
 /// too.
-const ONCALL_SCHEDULE_LAYER_USER_CREATE: TableAccess = TableAccess {
-    records: "on-call schedule layer users",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        (
-            "CreateOnCallDutyPolicyScheduleLayer",
-            "Create On-Call Schedule Layer",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_LAYER_USER_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER_USER,
+    DatabaseRequestType::Create,
+);
 
 /// What a schedule that is not there, or not the caller's to read, is answered with
 /// (`${singularName} not found.`).
@@ -596,7 +543,7 @@ fn assert_change_reached(
     if props.is_root || props.is_master_admin {
         return Ok(());
     }
-    let permissions: Vec<&str> = access.permissions.iter().map(|(name, _)| *name).collect();
+    let permissions = access.names();
     let is_blocked_by_labels = props
         .user_tenant_access_permission
         .iter()

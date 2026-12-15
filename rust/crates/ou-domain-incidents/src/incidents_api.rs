@@ -22,7 +22,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::table_permission::{missing_permission_refusal, ModelPermissions, TitledPermission};
+use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_schema_ir::{
+    table_permissions as ir_table_permissions, TablePermissionsDescriptor,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -416,21 +420,67 @@ fn parse_uuid_list(
     Ok(out)
 }
 
-/// One table's permissions for one operation, as the Node model's `TableAccessControl`
-/// lists them, each with the title `PermissionHelper` gives it.
-#[derive(Debug)]
+/// One table's permissions for one operation, derived from the canonical Schema IR
+/// (`ou_schema_ir::table_permissions` / `ou_db_pg::table_permission::ModelPermissions::from_ir`).
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct TableAccess {
-    /// The records as a refusal names them (`PermissionRefusalUtil.getRecordsInSentence`).
-    pub(crate) records: &'static str,
-    /// `(Permission, title)` pairs, any one of which allows the operation.
-    pub(crate) permissions: &'static [(&'static str, &'static str)],
+    /// The model's Schema IR permissions.
+    pub(crate) model: ModelPermissions,
+    /// The operation (`Create`, `Read`, `Update`, `Delete`).
+    pub(crate) op: DatabaseRequestType,
 }
 
 impl TableAccess {
-    /// Whether the caller holds one of the permissions in `project_id`.
+    /// Builds a `TableAccess` from a compile-time `ou_schema_ir::table_permissions` descriptor.
+    pub(crate) const fn from_ir(ir: TablePermissionsDescriptor, op: DatabaseRequestType) -> Self {
+        Self {
+            model: ModelPermissions::from_ir(ir),
+            op,
+        }
+    }
+
+    /// The records as a refusal names them (`PermissionRefusalUtil.getRecordsInSentence`).
+    pub(crate) const fn records(&self) -> &'static str {
+        self.model.records
+    }
+
+    /// `(Permission, title)` pairs, any one of which allows the operation.
+    pub(crate) const fn permissions(&self) -> &'static [TitledPermission] {
+        self.model.permissions(self.op)
+    }
+
+    /// Permission names for this operation (without the operational-resource wildcard).
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        self.model.names(self.op)
+    }
+
+    /// Whether the caller holds one of the permissions in `project_id` (or the model's
+    /// `*AllOperationalResources` wildcard when applicable and unblocked).
     pub(crate) fn is_held(&self, props: &InteractionProps, project_id: &str) -> bool {
-        let names: Vec<&str> = self.permissions.iter().map(|(name, _)| *name).collect();
-        holds_any_permission(props, project_id, &names)
+        if props.is_root || props.is_master_admin {
+            return true;
+        }
+        let names = self.names();
+        // A table-level unlabelled block on any of the model's own permissions refuses all.
+        let tenant = props
+            .user_tenant_access_permission
+            .iter()
+            .find_map(|(k, p)| k.eq_ignore_ascii_case(project_id).then_some(p));
+        let rows = tenant.map_or(&[][..], |p| p.permissions.as_slice());
+        if rows.iter().any(|r| {
+            r.is_block_permission
+                && r.label_ids.is_empty()
+                && names.contains(&r.permission.as_str())
+        }) {
+            return false;
+        }
+        if holds_any_permission(props, project_id, &names) {
+            return true;
+        }
+        if let Some(wildcard) = self.model.wildcard(self.op) {
+            return holds_any_permission(props, project_id, &[wildcard]);
+        }
+        false
     }
 
     /// Refuses a caller who holds none of the permissions, as Node's database layer
@@ -445,72 +495,32 @@ impl TableAccess {
         if self.is_held(props, project_id) {
             return Ok(());
         }
-        let titles: Vec<&str> = self.permissions.iter().map(|(_, title)| *title).collect();
-        Err(DomainError::NotAuthorized(format!(
-            "You do not have permission to {operation} {}. Ask a Project Owner or Project Admin to give you one of these permissions: {}.",
-            self.records,
-            titles.join(", ")
+        Err(DomainError::NotAuthorized(missing_permission_refusal(
+            operation,
+            self.records(),
+            self.permissions(),
+            None,
         )))
     }
 }
 
 /// `Incident` read permissions.
-pub(crate) const INCIDENT_READ: TableAccess = TableAccess {
-    records: "incidents",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadProjectIncident", "Read Incident"),
-    ],
-};
+pub(crate) const INCIDENT_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::INCIDENT, DatabaseRequestType::Read);
 
 /// `IncidentVideoCall` read permissions.
-pub(crate) const INCIDENT_VIDEO_CALL_READ: TableAccess = TableAccess {
-    records: "incident video calls",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadIncidentVideoCall", "Read Incident Video Call"),
-    ],
-};
+pub(crate) const INCIDENT_VIDEO_CALL_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_VIDEO_CALL,
+    DatabaseRequestType::Read,
+);
 
 /// `Monitor` read permissions.
-pub(crate) const MONITOR_READ: TableAccess = TableAccess {
-    records: "monitors",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadProjectMonitor", "Read Monitor"),
-    ],
-};
+pub(crate) const MONITOR_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::MONITOR, DatabaseRequestType::Read);
 
 /// `Monitor` create permissions.
-pub(crate) const MONITOR_CREATE: TableAccess = TableAccess {
-    records: "monitors",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("CreateProjectMonitor", "Create Monitor"),
-    ],
-};
+pub(crate) const MONITOR_CREATE: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::MONITOR, DatabaseRequestType::Create);
 
 /// `MonitorType`'s values: the kinds of monitor there are.
 const MONITOR_TYPES: &[&str] = &[
@@ -557,160 +567,60 @@ const MONITOR_TYPES: &[&str] = &[
 ];
 
 /// `MonitorGroup` read permissions.
-pub(crate) const MONITOR_GROUP_READ: TableAccess = TableAccess {
-    records: "monitor groups",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadMonitorGroup", "Read Monitor Group"),
-    ],
-};
+pub(crate) const MONITOR_GROUP_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::MONITOR_GROUP, DatabaseRequestType::Read);
 
 /// `Alert` read permissions.
-pub(crate) const ALERT_READ: TableAccess = TableAccess {
-    records: "alerts",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("AlertAdmin", "Alert Admin"),
-        ("AlertMember", "Alert Member"),
-        ("AlertViewer", "Alert Viewer"),
-        ("ReadAlert", "Read Alert"),
-    ],
-};
+pub(crate) const ALERT_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::ALERT, DatabaseRequestType::Read);
 
 /// `IncidentPublicNote` read permissions.
-pub(crate) const INCIDENT_PUBLIC_NOTE_READ: TableAccess = TableAccess {
-    records: "incident public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadIncidentPublicNote", "Read Incident Status Page Note"),
-    ],
-};
+pub(crate) const INCIDENT_PUBLIC_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_PUBLIC_NOTE,
+    DatabaseRequestType::Read,
+);
 
 /// `IncidentInternalNote` read permissions.
-pub(crate) const INCIDENT_INTERNAL_NOTE_READ: TableAccess = TableAccess {
-    records: "incident internal notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadIncidentInternalNote", "Read Incident Internal Note"),
-    ],
-};
+pub(crate) const INCIDENT_INTERNAL_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_INTERNAL_NOTE,
+    DatabaseRequestType::Read,
+);
 
 /// `IncidentEpisodePublicNote` read permissions.
-pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_READ: TableAccess = TableAccess {
-    records: "incident episode public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        (
-            "ReadIncidentEpisodePublicNote",
-            "Read Incident Episode Public Note",
-        ),
-    ],
-};
+pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_EPISODE_PUBLIC_NOTE,
+    DatabaseRequestType::Read,
+);
 
 /// `ScheduledMaintenancePublicNote` read permissions.
-pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ: TableAccess = TableAccess {
-    records: "maintenance event public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("ScheduledMaintenanceAdmin", "Scheduled Maintenance Admin"),
-        ("ScheduledMaintenanceMember", "Scheduled Maintenance Member"),
-        ("ScheduledMaintenanceViewer", "Scheduled Maintenance Viewer"),
-        (
-            "ReadScheduledMaintenancePublicNote",
-            "Read Scheduled Maintenance Status Page Note",
-        ),
-    ],
-};
+pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::SCHEDULED_MAINTENANCE_PUBLIC_NOTE,
+    DatabaseRequestType::Read,
+);
 
 /// `IncidentPublicNote` update permissions.
-pub(crate) const INCIDENT_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
-    records: "incident public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("EditIncidentPublicNote", "Edit Incident Status Page Note"),
-    ],
-};
+pub(crate) const INCIDENT_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_PUBLIC_NOTE,
+    DatabaseRequestType::Update,
+);
 
 /// `IncidentEpisodePublicNote` update permissions.
-pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
-    records: "incident episode public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        (
-            "EditIncidentEpisodePublicNote",
-            "Edit Incident Episode Public Note",
-        ),
-    ],
-};
+pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_EPISODE_PUBLIC_NOTE,
+    DatabaseRequestType::Update,
+);
 
 /// `ScheduledMaintenancePublicNote` update permissions.
-pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
-    records: "maintenance event public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("ScheduledMaintenanceAdmin", "Scheduled Maintenance Admin"),
-        ("ScheduledMaintenanceMember", "Scheduled Maintenance Member"),
-        (
-            "EditScheduledMaintenancePublicNote",
-            "Edit Scheduled Maintenance Status Page Note",
-        ),
-    ],
-};
+pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::SCHEDULED_MAINTENANCE_PUBLIC_NOTE,
+    DatabaseRequestType::Update,
+);
 
 /// `AlertInternalNote` read permissions.
-pub(crate) const ALERT_INTERNAL_NOTE_READ: TableAccess = TableAccess {
-    records: "alert internal notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("AlertAdmin", "Alert Admin"),
-        ("AlertMember", "Alert Member"),
-        ("AlertViewer", "Alert Viewer"),
-        ("ReadAlertInternalNote", "Read Alert Internal Note"),
-    ],
-};
+pub(crate) const ALERT_INTERNAL_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ALERT_INTERNAL_NOTE,
+    DatabaseRequestType::Read,
+);
 
 fn file_response(file: crate::state::FileRecord) -> Response {
     let mut resp = (StatusCode::OK, file.bytes).into_response();
@@ -768,19 +678,10 @@ async fn require_credentials_while_on(
 }
 
 /// `IncidentEpisode` read permissions.
-pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess {
-    records: "incident episodes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadIncidentEpisode", "Read Incident Episode"),
-    ],
-};
+pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_EPISODE,
+    DatabaseRequestType::Read,
+);
 
 // ============================================================================
 // IncidentAPI Handlers
@@ -1579,20 +1480,10 @@ const INCIDENT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
     ids_key: "incidentIds",
     singular: "incident",
     plural: "incidents",
-    create_access: TableAccess {
-        records: "incident episode members",
-        permissions: &[
-            ("ProjectOwner", "Project Owner"),
-            ("ProjectAdmin", "Project Admin"),
-            ("ProjectMember", "Project Member"),
-            ("IncidentAdmin", "Incident Admin"),
-            ("IncidentMember", "Incident Member"),
-            (
-                "CreateIncidentEpisodeMember",
-                "Create Incident Episode Member",
-            ),
-        ],
-    },
+    create_access: TableAccess::from_ir(
+        ir_table_permissions::INCIDENT_EPISODE_MEMBER,
+        DatabaseRequestType::Create,
+    ),
     not_found_reason:
         "This incident does not exist in this project, or you do not have access to it.",
     in_another_episode_reason:
@@ -1605,17 +1496,10 @@ const ALERT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
     ids_key: "alertIds",
     singular: "alert",
     plural: "alerts",
-    create_access: TableAccess {
-        records: "alert episode members",
-        permissions: &[
-            ("ProjectOwner", "Project Owner"),
-            ("ProjectAdmin", "Project Admin"),
-            ("ProjectMember", "Project Member"),
-            ("AlertAdmin", "Alert Admin"),
-            ("AlertMember", "Alert Member"),
-            ("CreateAlertEpisodeMember", "Create Alert Episode Member"),
-        ],
-    },
+    create_access: TableAccess::from_ir(
+        ir_table_permissions::ALERT_EPISODE_MEMBER,
+        DatabaseRequestType::Create,
+    ),
     not_found_reason: "This alert does not exist in this project, or you do not have access to it.",
     in_another_episode_reason:
         "Already in another episode. An alert can be in only one episode in this project.",
@@ -2172,48 +2056,22 @@ async fn handle_public_note_approval_policy(
 const SIGNED_IN_USER_REQUIRED: &str = "A logged-in user session is required.";
 
 /// `IncidentPostmortemActionItem` create permissions.
-const ACTION_ITEM_CREATE: TableAccess = TableAccess {
-    records: "postmortem action items",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        (
-            "CreateIncidentPostmortemActionItem",
-            "Create Postmortem Action Item",
-        ),
-    ],
-};
+const ACTION_ITEM_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_POSTMORTEM_ACTION_ITEM,
+    DatabaseRequestType::Create,
+);
 
 /// `IncidentPostmortemActionItem` read permissions.
-const ACTION_ITEM_READ: TableAccess = TableAccess {
-    records: "postmortem action items",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        (
-            "ReadIncidentPostmortemActionItem",
-            "Read Postmortem Action Item",
-        ),
-    ],
-};
+const ACTION_ITEM_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_POSTMORTEM_ACTION_ITEM,
+    DatabaseRequestType::Read,
+);
 
-/// Who may change an action item (`POSTMORTEM_ACTION_ITEM_UPDATE_PERMISSIONS`).
-const ACTION_ITEM_UPDATE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "IncidentAdmin",
-    "IncidentMember",
-    "EditIncidentPostmortemActionItem",
-];
+/// `IncidentPostmortemActionItem` update permissions.
+const ACTION_ITEM_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_POSTMORTEM_ACTION_ITEM,
+    DatabaseRequestType::Update,
+);
 
 /// Most characters of what a caller adds for OneUptime AI
 /// (`MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH`).
@@ -2384,7 +2242,7 @@ async fn start_action_item_code_task(
             )
         })?;
 
-    if !holds_any_permission(&props, &project_id, ACTION_ITEM_UPDATE_PERMISSIONS) {
+    if !ACTION_ITEM_UPDATE.is_held(&props, &project_id) {
         return Err(DomainError::NotAuthorized(
             "Asking OneUptime AI to write an action item's pull request takes permission to edit the action item. Ask a Project Admin for the Edit Postmortem Action Item permission."
                 .to_string(),
@@ -2426,28 +2284,15 @@ async fn start_action_item_code_task(
 // IncidentVideoCallAPI
 // ============================================================================
 
-/// Who may start an incident's calls (`IncidentVideoCall` create permissions).
-const INCIDENT_VIDEO_CALL_CREATE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "IncidentAdmin",
-    "IncidentMember",
-    "CreateIncidentVideoCall",
-];
+/// `IncidentVideoCall` create permissions.
+const INCIDENT_VIDEO_CALL_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_VIDEO_CALL,
+    DatabaseRequestType::Create,
+);
 
 /// `Incident` update permissions: accepting a call's root cause edits the incident.
-const INCIDENT_UPDATE: TableAccess = TableAccess {
-    records: "incidents",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("EditProjectIncident", "Edit Incident"),
-    ],
-};
+const INCIDENT_UPDATE: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::INCIDENT, DatabaseRequestType::Update);
 
 /// `MAX_ACCEPTED_ROOT_CAUSE_LENGTH` as `TranscriptText.formatCount` writes it.
 const MAX_ACCEPTED_ROOT_CAUSE_LENGTH_TEXT: &str = "50,000";
@@ -2457,7 +2302,7 @@ const MAX_ACCEPTED_ROOT_CAUSE_LENGTH_TEXT: &str = "50,000";
 /// the incident's calls, never with a read-only credential.
 fn assert_may_work_on_calls(props: &InteractionProps, project_id: &str) -> Result<(), DomainError> {
     assert_credential_can_write(props)?;
-    if holds_any_permission(props, project_id, INCIDENT_VIDEO_CALL_CREATE_PERMISSIONS) {
+    if INCIDENT_VIDEO_CALL_CREATE.is_held(props, project_id) {
         return Ok(());
     }
     Err(DomainError::NotAuthorized(
