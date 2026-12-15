@@ -2056,17 +2056,18 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     let never_passed = || false;
 
     // 1. At t+2m (before notifyAfterMinutes = 5): rule does NOT fire yet.
-    let rep_early = ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
-        ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
-            pool: &pool,
-            service: &svc,
-            cache: &cache,
-            dispatcher: &dispatcher,
-        },
-        created_at + chrono::Duration::minutes(2),
-        &never_passed,
-    )
-    .await?;
+    let rep_early =
+        ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
+            ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
+                pool: &pool,
+                service: &svc,
+                cache: &cache,
+                dispatcher: &dispatcher,
+            },
+            created_at + chrono::Duration::minutes(2),
+            &never_passed,
+        )
+        .await?;
     assert_eq!(rep_early.rules_dispatched, 0);
     assert_eq!(rep_early.completed, 0);
     assert_eq!(transports.sent.lock().len(), 0);
@@ -2074,17 +2075,18 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     // 2. At t+6m (past notifyAfterMinutes = 5): rule claims in executedNotificationRules,
     //    writes UserOnCallLogTimeline ('Sent') + EmailLog, sends AcknowledgeIncident.hbs email,
     //    and completes UserOnCallLog to 'Completed'.
-    let rep_due = ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
-        ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
-            pool: &pool,
-            service: &svc,
-            cache: &cache,
-            dispatcher: &dispatcher,
-        },
-        created_at + chrono::Duration::minutes(6),
-        &never_passed,
-    )
-    .await?;
+    let rep_due =
+        ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
+            ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
+                pool: &pool,
+                service: &svc,
+                cache: &cache,
+                dispatcher: &dispatcher,
+            },
+            created_at + chrono::Duration::minutes(6),
+            &never_passed,
+        )
+        .await?;
     assert_eq!(rep_due.rules_dispatched, 1);
     assert_eq!(rep_due.completed, 1);
     assert_eq!(transports.sent.lock().len(), 1);
@@ -2124,17 +2126,18 @@ async fn live_postgres_pager_delayed_rules_claims_fallback_and_stuck_timelines()
     assert_eq!(email_log_count, 1);
 
     // 3. Running again does NOT double-send.
-    let rep_again = ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
-        ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
-            pool: &pool,
-            service: &svc,
-            cache: &cache,
-            dispatcher: &dispatcher,
-        },
-        created_at + chrono::Duration::minutes(7),
-        &never_passed,
-    )
-    .await?;
+    let rep_again =
+        ou_domain_incidents::policy_runs::user_on_call_pending::execute_pending_user_on_call_logs(
+            ou_domain_incidents::policy_runs::user_on_call_pending::UserOnCallPendingDeps {
+                pool: &pool,
+                service: &svc,
+                cache: &cache,
+                dispatcher: &dispatcher,
+            },
+            created_at + chrono::Duration::minutes(7),
+            &never_passed,
+        )
+        .await?;
     assert_eq!(rep_again.rules_dispatched, 0);
     assert_eq!(transports.sent.lock().len(), 1);
 

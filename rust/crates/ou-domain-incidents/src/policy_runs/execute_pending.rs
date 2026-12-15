@@ -15,9 +15,7 @@
 //!   [`refresh_on_call_policy_run_message_now`].
 
 use crate::escalation::{EscalationEngine, OnCallDutyPolicyStatus};
-use crate::policy_runs::ai_holds::{
-    classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT,
-};
+use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
     LevelInFlight,
@@ -703,27 +701,24 @@ async fn settle_run_in_pg(
     ai_hold_update: AiHoldOutcomeUpdate,
 ) -> Result<bool, DomainError> {
     let res = match ai_hold_update {
-        AiHoldOutcomeUpdate::Keep => {
-            sqlx::query(
-                r#"UPDATE "OnCallDutyPolicyExecutionLog"
+        AiHoldOutcomeUpdate::Keep => sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = $3,
                        "statusMessage" = $4,
                        "pagingStartsAt" = NULL,
                        "version" = "version" + 1,
                        "updatedAt" = now()
                    WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(run_id)
-            .bind(expected_status)
-            .bind(target_status)
-            .bind(status_message)
-            .execute(pool)
-            .await
-            .map_err(pg_failed)?
-        }
-        AiHoldOutcomeUpdate::Clear => {
-            sqlx::query(
-                r#"UPDATE "OnCallDutyPolicyExecutionLog"
+        )
+        .bind(run_id)
+        .bind(expected_status)
+        .bind(target_status)
+        .bind(status_message)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?,
+        AiHoldOutcomeUpdate::Clear => sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = $3,
                        "statusMessage" = $4,
                        "pagingStartsAt" = NULL,
@@ -731,18 +726,16 @@ async fn settle_run_in_pg(
                        "version" = "version" + 1,
                        "updatedAt" = now()
                    WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(run_id)
-            .bind(expected_status)
-            .bind(target_status)
-            .bind(status_message)
-            .execute(pool)
-            .await
-            .map_err(pg_failed)?
-        }
-        AiHoldOutcomeUpdate::Set(outcome) => {
-            sqlx::query(
-                r#"UPDATE "OnCallDutyPolicyExecutionLog"
+        )
+        .bind(run_id)
+        .bind(expected_status)
+        .bind(target_status)
+        .bind(status_message)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?,
+        AiHoldOutcomeUpdate::Set(outcome) => sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
                    SET "status" = $3,
                        "statusMessage" = $4,
                        "pagingStartsAt" = NULL,
@@ -750,16 +743,15 @@ async fn settle_run_in_pg(
                        "version" = "version" + 1,
                        "updatedAt" = now()
                    WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(run_id)
-            .bind(expected_status)
-            .bind(target_status)
-            .bind(status_message)
-            .bind(outcome)
-            .execute(pool)
-            .await
-            .map_err(pg_failed)?
-        }
+        )
+        .bind(run_id)
+        .bind(expected_status)
+        .bind(target_status)
+        .bind(status_message)
+        .bind(outcome)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?,
     };
     Ok(res.rows_affected() > 0)
 }

@@ -16,8 +16,8 @@ use crate::policy_runs::page_again::{
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::stuck::{settle_stuck_runs, StuckRunsDeps, TIMEOUT_STUCK_EXECUTIONS};
 use crate::policy_runs::user_on_call_pending::{
-    execute_pending_user_on_call_logs, settle_stuck_user_on_call_timelines,
-    UserOnCallPendingDeps, USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
+    execute_pending_user_on_call_logs, settle_stuck_user_on_call_timelines, UserOnCallPendingDeps,
+    USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
 use crate::state::{NotificationDispatcher, OnCallStore};
 use crate::twilio::TwilioAccountSource;

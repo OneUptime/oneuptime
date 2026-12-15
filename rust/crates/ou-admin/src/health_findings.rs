@@ -1013,8 +1013,7 @@ impl PgInstallationHealthFindings {
                                 .position(|p| p == name)
                                 .unwrap_or(QUEUE_PRIORITY_ORDER.len())
                         });
-                        let has_critical =
-                            without_workers.iter().any(|q| q == "WorkerCritical");
+                        let has_critical = without_workers.iter().any(|q| q == "WorkerCritical");
                         let has_notifications =
                             without_workers.iter().any(|q| q == "WorkerNotifications");
                         let level = if has_critical || has_notifications {

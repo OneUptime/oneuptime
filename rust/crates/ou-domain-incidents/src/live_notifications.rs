@@ -24,9 +24,9 @@ use ou_notifications::messaging_push::{
     ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, TelegramClient, WhatsAppClient,
 };
 use ou_notifications::rules::{
-    choose_fallback_methods, is_method_eligible_for_delivery, is_opted_out,
-    FallbackChannelPolicy, NotificationChannel, UserNotificationMethod, UserOnCallPageStatus,
-    UserRuleEvaluationPolicy, FALLBACK_CLAIM_KEY,
+    choose_fallback_methods, is_method_eligible_for_delivery, is_opted_out, FallbackChannelPolicy,
+    NotificationChannel, UserNotificationMethod, UserOnCallPageStatus, UserRuleEvaluationPolicy,
+    FALLBACK_CLAIM_KEY,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -752,7 +752,10 @@ impl LiveNotificationDispatcher {
                         (
                             "OnCallTestPage.hbs",
                             format!("OneUptime On-Call Test Page: {}", fit(message, 120)),
-                            format!("{base_url}/dashboard/{}/on-call-duty/policies", page.project_id),
+                            format!(
+                                "{base_url}/dashboard/{}/on-call-duty/policies",
+                                page.project_id
+                            ),
                             "incidentTitle",
                             "acknowledgeIncidentLink",
                         )
@@ -760,7 +763,10 @@ impl LiveNotificationDispatcher {
                         (
                             "AcknowledgeIncident.hbs",
                             format!("On-Call Page: {}", fit(message, 120)),
-                            format!("{base_url}/dashboard/{}/incidents/{inc_id}", page.project_id),
+                            format!(
+                                "{base_url}/dashboard/{}/incidents/{inc_id}",
+                                page.project_id
+                            ),
                             "incidentTitle",
                             "acknowledgeIncidentLink",
                         )
@@ -1180,7 +1186,9 @@ impl LiveNotificationDispatcher {
     ) -> Result<bool, DomainError> {
         let timeline_id = Uuid::new_v4();
         let method_col = target.channel.timeline_column();
-        let initial_msg = target.channel.sending_message(&target.destination, repeat_number);
+        let initial_msg = target
+            .channel
+            .sending_message(&target.destination, repeat_number);
         sqlx::query(&format!(
             r#"INSERT INTO "UserOnCallLogTimeline" (
                    "_id", "projectId", "userId", "userNotificationLogId",
@@ -1235,7 +1243,8 @@ impl LiveNotificationDispatcher {
 
         // Ensure timeline row transitions via Node's 3-attempt optimistic CAS
         // (no-op if ChannelDispatcher / MailService already settled it).
-        let _ = record_timeline_send_result(&self.pool, timeline_id, final_status, &final_msg).await;
+        let _ =
+            record_timeline_send_result(&self.pool, timeline_id, final_status, &final_msg).await;
         Ok(succeeded)
     }
 
@@ -1490,13 +1499,34 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 continue;
             }
             let candidates = [
-                (DispatchChannel::Email, rule.try_get("userEmailId").ok().flatten()),
-                (DispatchChannel::Sms, rule.try_get("userSmsId").ok().flatten()),
-                (DispatchChannel::Call, rule.try_get("userCallId").ok().flatten()),
-                (DispatchChannel::Push, rule.try_get("userPushId").ok().flatten()),
-                (DispatchChannel::WhatsApp, rule.try_get("userWhatsAppId").ok().flatten()),
-                (DispatchChannel::Telegram, rule.try_get("userTelegramId").ok().flatten()),
-                (DispatchChannel::Slack, rule.try_get("userSlackId").ok().flatten()),
+                (
+                    DispatchChannel::Email,
+                    rule.try_get("userEmailId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Sms,
+                    rule.try_get("userSmsId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Call,
+                    rule.try_get("userCallId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Push,
+                    rule.try_get("userPushId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::WhatsApp,
+                    rule.try_get("userWhatsAppId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Telegram,
+                    rule.try_get("userTelegramId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Slack,
+                    rule.try_get("userSlackId").ok().flatten(),
+                ),
                 (
                     DispatchChannel::MicrosoftTeams,
                     rule.try_get("userMicrosoftTeamsId").ok().flatten(),
@@ -1505,7 +1535,10 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                     DispatchChannel::Mattermost,
                     rule.try_get("userMattermostId").ok().flatten(),
                 ),
-                (DispatchChannel::Webhook, rule.try_get("userWebhookId").ok().flatten()),
+                (
+                    DispatchChannel::Webhook,
+                    rule.try_get("userWebhookId").ok().flatten(),
+                ),
                 (
                     DispatchChannel::CustomChannel,
                     rule.try_get("customNotificationChannelId").ok().flatten(),

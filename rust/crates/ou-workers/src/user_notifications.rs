@@ -28,9 +28,7 @@ use ou_notifications::router::alt_callbacks::project_call_sms_config_to_alternat
 use ou_notifications::router::stores::ProjectCallSmsConfigRecord;
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::voice_sms::{
-    AlternativeTelephonyDispatcher, TwilioClient, TwimlStep,
-};
+use ou_notifications::voice_sms::{AlternativeTelephonyDispatcher, TwilioClient, TwimlStep};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
@@ -60,8 +58,7 @@ pub const DEFAULT_EXPO_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/get
 pub const DEFAULT_SLACK_API_BASE_URL: &str = "https://slack.com/api";
 
 /// Exact `UserNotificationSetting.eventType` string for SLA breach notifications.
-pub const EVENT_INCIDENT_SLA_BREACHED: &str =
-    "Send notification when an incident breaches its SLA";
+pub const EVENT_INCIDENT_SLA_BREACHED: &str = "Send notification when an incident breaches its SLA";
 
 /// Exact `UserNotificationSetting.eventType` string for incident created owner notifications.
 pub const EVENT_INCIDENT_CREATED_OWNER: &str =
@@ -677,7 +674,8 @@ impl ChannelDispatcher {
     #[must_use]
     pub fn with_ssrf_policy(mut self, policy: SsrfPolicy) -> Self {
         self.webhook_ssrf_policy = policy.clone();
-        self.alternative_dispatcher = AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);
+        self.alternative_dispatcher =
+            AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);
         self
     }
 
@@ -894,7 +892,16 @@ impl ChannelDispatcher {
                     let msg = "Project is blocked.".to_string();
                     let _ = self
                         .insert_sms_log(
-                            to_number, None, &logged_text, "Error", &msg, 0, None, None, None, 0,
+                            to_number,
+                            None,
+                            &logged_text,
+                            "Error",
+                            &msg,
+                            0,
+                            None,
+                            None,
+                            None,
+                            0,
                             about,
                         )
                         .await;
@@ -912,7 +919,16 @@ impl ChannelDispatcher {
                 Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
                     let _ = self
                         .insert_sms_log(
-                            to_number, None, &logged_text, "Error", &msg, 0, None, None, None, 0,
+                            to_number,
+                            None,
+                            &logged_text,
+                            "Error",
+                            &msg,
+                            0,
+                            None,
+                            None,
+                            None,
+                            0,
                             about,
                         )
                         .await;
@@ -956,7 +972,10 @@ impl ChannelDispatcher {
                     };
                 }
                 Err(err) => {
-                    let msg = clip_text(&format!("Could not verify project SMS settings: {err}"), MAX_STATUS_MSG_LEN);
+                    let msg = clip_text(
+                        &format!("Could not verify project SMS settings: {err}"),
+                        MAX_STATUS_MSG_LEN,
+                    );
                     if let Some(tid) = about.user_on_call_log_timeline_id {
                         let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
                     }
@@ -1005,24 +1024,40 @@ impl ChannelDispatcher {
             .ok();
 
         // Dispatch via AlternativeTelephonyDispatcher (for non-Twilio project configs) or TwilioClient.
-        let dispatch_res: Result<String, String> = if let Some((ref cfg, ref sms_from)) =
-            project_cfg
-        {
-            if let Some(alt_cfg) = project_call_sms_config_to_alternative_config(cfg, false) {
-                self.alternative_dispatcher
-                    .dispatch(&alt_cfg, to_number, sms_text, false)
-                    .await
-                    .map(|r| r.external_id.unwrap_or_else(|| format!("http-{}", r.status_code)))
-                    .map_err(|e| e.to_string())
-            } else if let (Some(sid), Some(tok), Some(from)) = (
-                cfg.twilio_account_sid.as_ref(),
-                cfg.twilio_auth_token.as_ref(),
-                sms_from.as_ref(),
-            ) {
+        let dispatch_res: Result<String, String> =
+            if let Some((ref cfg, ref sms_from)) = project_cfg {
+                if let Some(alt_cfg) = project_call_sms_config_to_alternative_config(cfg, false) {
+                    self.alternative_dispatcher
+                        .dispatch(&alt_cfg, to_number, sms_text, false)
+                        .await
+                        .map(|r| {
+                            r.external_id
+                                .unwrap_or_else(|| format!("http-{}", r.status_code))
+                        })
+                        .map_err(|e| e.to_string())
+                } else if let (Some(sid), Some(tok), Some(from)) = (
+                    cfg.twilio_account_sid.as_ref(),
+                    cfg.twilio_auth_token.as_ref(),
+                    sms_from.as_ref(),
+                ) {
+                    let client = TwilioClient::new(
+                        sid.clone(),
+                        tok.clone(),
+                        from.clone(),
+                        self.twilio_base_url.clone(),
+                    );
+                    client
+                        .send_sms(to_number, sms_text, None)
+                        .await
+                        .map_err(|e| e.to_string())
+                } else {
+                    Err("Project SMS provider configuration is incomplete.".to_string())
+                }
+            } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
                 let client = TwilioClient::new(
                     sid.clone(),
                     tok.clone(),
-                    from.clone(),
+                    sms_from.clone(),
                     self.twilio_base_url.clone(),
                 );
                 client
@@ -1030,22 +1065,8 @@ impl ChannelDispatcher {
                     .await
                     .map_err(|e| e.to_string())
             } else {
-                Err("Project SMS provider configuration is incomplete.".to_string())
-            }
-        } else if let Some((ref sid, ref tok, _, ref sms_from)) = self.global_twilio {
-            let client = TwilioClient::new(
-                sid.clone(),
-                tok.clone(),
-                sms_from.clone(),
-                self.twilio_base_url.clone(),
-            );
-            client
-                .send_sms(to_number, sms_text, None)
-                .await
-                .map_err(|e| e.to_string())
-        } else {
-            Err("SMS provider is not configured.".to_string())
-        };
+                Err("SMS provider is not configured.".to_string())
+            };
 
         let charged = if dispatch_res.is_ok() && should_charge {
             cost_cents
@@ -1359,7 +1380,10 @@ impl ChannelDispatcher {
                 self.alternative_dispatcher
                     .dispatch(&alt_cfg, to_number, plain_message, true)
                     .await
-                    .map(|r| r.external_id.unwrap_or_else(|| format!("http-{}", r.status_code)))
+                    .map(|r| {
+                        r.external_id
+                            .unwrap_or_else(|| format!("http-{}", r.status_code))
+                    })
                     .map_err(|e| e.to_string())
             } else if let (Some(sid), Some(tok), Some(from)) = (
                 cfg.twilio_account_sid.as_ref(),
@@ -1547,10 +1571,7 @@ impl ChannelDispatcher {
         let res = match self.expo_push_client.send_batch(&[target]).await {
             Ok(ExpoRelayOutcome::Tickets(tickets)) => {
                 if let Some(ok_ticket) = tickets.iter().find(|t| t.status == "ok") {
-                    Ok((
-                        "Push notification sent.".to_string(),
-                        ok_ticket.id.clone(),
-                    ))
+                    Ok(("Push notification sent.".to_string(), ok_ticket.id.clone()))
                 } else {
                     let reason = tickets
                         .first()
@@ -1655,7 +1676,17 @@ impl ChannelDispatcher {
                 Ok(ChannelGateOutcome::ProjectBlocked) => {
                     let msg = "Project is blocked.".to_string();
                     let _ = self
-                        .insert_whatsapp_log(to_number, None, rendered_preview, "Error", &msg, 0, None, 0, about)
+                        .insert_whatsapp_log(
+                            to_number,
+                            None,
+                            rendered_preview,
+                            "Error",
+                            &msg,
+                            0,
+                            None,
+                            0,
+                            about,
+                        )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
                         let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -1670,7 +1701,17 @@ impl ChannelDispatcher {
                 }
                 Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
                     let _ = self
-                        .insert_whatsapp_log(to_number, None, rendered_preview, "Error", &msg, 0, None, 0, about)
+                        .insert_whatsapp_log(
+                            to_number,
+                            None,
+                            rendered_preview,
+                            "Error",
+                            &msg,
+                            0,
+                            None,
+                            0,
+                            about,
+                        )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
                         let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -1745,7 +1786,17 @@ impl ChannelDispatcher {
                 _ => {
                     let msg = "WhatsApp credentials are incomplete.".to_string();
                     let _ = self
-                        .insert_whatsapp_log(to_number, None, rendered_preview, "Error", &msg, 0, None, 0, about)
+                        .insert_whatsapp_log(
+                            to_number,
+                            None,
+                            rendered_preview,
+                            "Error",
+                            &msg,
+                            0,
+                            None,
+                            0,
+                            about,
+                        )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
                         let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -1762,7 +1813,17 @@ impl ChannelDispatcher {
             None => {
                 let msg = "WhatsApp is not configured.".to_string();
                 let _ = self
-                    .insert_whatsapp_log(to_number, None, rendered_preview, "Error", &msg, 0, None, 0, about)
+                    .insert_whatsapp_log(
+                        to_number,
+                        None,
+                        rendered_preview,
+                        "Error",
+                        &msg,
+                        0,
+                        None,
+                        0,
+                        about,
+                    )
                     .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -1965,7 +2026,17 @@ impl ChannelDispatcher {
                 Ok(ChannelGateOutcome::ProjectBlocked) => {
                     let msg = "Project is blocked.".to_string();
                     let _ = self
-                        .insert_telegram_log(chat_id, None, message_text, "Error", &msg, 0, None, 0, about)
+                        .insert_telegram_log(
+                            chat_id,
+                            None,
+                            message_text,
+                            "Error",
+                            &msg,
+                            0,
+                            None,
+                            0,
+                            about,
+                        )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
                         let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -1980,7 +2051,17 @@ impl ChannelDispatcher {
                 }
                 Ok(ChannelGateOutcome::ChannelDisabled(msg)) => {
                     let _ = self
-                        .insert_telegram_log(chat_id, None, message_text, "Error", &msg, 0, None, 0, about)
+                        .insert_telegram_log(
+                            chat_id,
+                            None,
+                            message_text,
+                            "Error",
+                            &msg,
+                            0,
+                            None,
+                            0,
+                            about,
+                        )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
                         let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -2052,7 +2133,17 @@ impl ChannelDispatcher {
                 None => {
                     let msg = "Telegram bot token is not configured.".to_string();
                     let _ = self
-                        .insert_telegram_log(chat_id, None, message_text, "Error", &msg, 0, None, 0, about)
+                        .insert_telegram_log(
+                            chat_id,
+                            None,
+                            message_text,
+                            "Error",
+                            &msg,
+                            0,
+                            None,
+                            0,
+                            about,
+                        )
                         .await;
                     if let Some(tid) = about.user_on_call_log_timeline_id {
                         let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -2069,7 +2160,17 @@ impl ChannelDispatcher {
             None => {
                 let msg = "Telegram bot token is not configured.".to_string();
                 let _ = self
-                    .insert_telegram_log(chat_id, None, message_text, "Error", &msg, 0, None, 0, about)
+                    .insert_telegram_log(
+                        chat_id,
+                        None,
+                        message_text,
+                        "Error",
+                        &msg,
+                        0,
+                        None,
+                        0,
+                        about,
+                    )
                     .await;
                 if let Some(tid) = about.user_on_call_log_timeline_id {
                     let _ = record_timeline_send_result(&self.pool, tid, "Error", &msg).await;
@@ -2389,7 +2490,12 @@ impl ChannelDispatcher {
                                 None,
                             )
                             .await
-                            .map(|res| (Some(res.ts.clone()), format!("Slack message sent ({}).", res.ts)))
+                            .map(|res| {
+                                (
+                                    Some(res.ts.clone()),
+                                    format!("Slack message sent ({}).", res.ts),
+                                )
+                            })
                             .map_err(|e| e.to_string())
                     }
                     None => Err("Slack workspace token is not configured.".to_string()),
@@ -2424,7 +2530,10 @@ impl ChannelDispatcher {
                                 .map(|res| {
                                     (
                                         Some(res.activity_id.clone()),
-                                        format!("Microsoft Teams message sent ({}).", res.activity_id),
+                                        format!(
+                                            "Microsoft Teams message sent ({}).",
+                                            res.activity_id
+                                        ),
                                     )
                                 })
                                 .map_err(|e| e.to_string())
@@ -2478,13 +2587,15 @@ impl ChannelDispatcher {
                                             .map(str::to_owned);
                                         Ok((pid, "Mattermost message sent.".to_string()))
                                     }
-                                    Ok(resp) => {
-                                        Err(format!("Mattermost API returned HTTP {}", resp.status()))
-                                    }
+                                    Ok(resp) => Err(format!(
+                                        "Mattermost API returned HTTP {}",
+                                        resp.status()
+                                    )),
                                     Err(err) => Err(err.to_string()),
                                 }
                             }
-                            _ => Err("Mattermost workspace token or serverUrl is incomplete.".to_string()),
+                            _ => Err("Mattermost workspace token or serverUrl is incomplete."
+                                .to_string()),
                         }
                     }
                     None => Err("Mattermost workspace token is not configured.".to_string()),
@@ -2664,24 +2775,25 @@ impl UserNotificationService {
             return Ok(());
         }
 
-        let inherited: Option<(bool, bool, bool, bool, bool, bool, bool, bool, bool, bool)> =
-            sqlx::query_as(
-                r#"SELECT "alertBySMS", "alertByCall", "alertByPush", "alertByWhatsApp",
+        type InheritedChannelFlags = (bool, bool, bool, bool, bool, bool, bool, bool, bool, bool);
+        let inherited: Option<InheritedChannelFlags> = sqlx::query_as(
+            r#"SELECT "alertBySMS", "alertByCall", "alertByPush", "alertByWhatsApp",
                           "alertByTelegram", "alertByWebhook", "alertBySlack",
                           "alertByMicrosoftTeams", "alertByMattermost", "alertByCustomChannel"
                    FROM "UserNotificationSetting"
                    WHERE "projectId" = $1 AND "userId" = $2 AND "eventType" = $3
                      AND "deletedAt" IS NULL
                    LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(user_id)
-            .bind(EVENT_INCIDENT_CREATED_OWNER)
-            .fetch_optional(pool)
-            .await?;
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .bind(EVENT_INCIDENT_CREATED_OWNER)
+        .fetch_optional(pool)
+        .await?;
 
-        let (sms, call, push, wa, tg, wh, slack, teams, mm, custom) =
-            inherited.unwrap_or((false, false, false, false, false, false, false, false, false, false));
+        let (sms, call, push, wa, tg, wh, slack, teams, mm, custom) = inherited.unwrap_or((
+            false, false, false, false, false, false, false, false, false, false,
+        ));
 
         sqlx::query(
             r#"INSERT INTO "UserNotificationSetting" (
@@ -2799,7 +2911,10 @@ impl UserNotificationService {
                 env.vars
                     .entry("notificationPreferencesUrl".to_string())
                     .or_insert_with(|| Value::String(prefs_url.clone()));
-                let out = self.dispatcher.send_email(&to_email, env, &about, None).await;
+                let out = self
+                    .dispatcher
+                    .send_email(&to_email, env, &about, None)
+                    .await;
                 record_outcome(&out);
             }
         }
@@ -2892,7 +3007,11 @@ impl UserNotificationService {
         }
 
         // 5. WhatsApp (only when a Meta-approved template payload is provided)
-        if allow_non_chat && setting.try_get::<bool, _>("alertByWhatsApp").unwrap_or(false) {
+        if allow_non_chat
+            && setting
+                .try_get::<bool, _>("alertByWhatsApp")
+                .unwrap_or(false)
+        {
             if let Some(ref wa) = req.whatsapp {
                 let phones: Vec<String> = sqlx::query_scalar(
                     r#"SELECT "phone" FROM "UserWhatsApp"
@@ -2925,7 +3044,11 @@ impl UserNotificationService {
         }
 
         // 6. Telegram
-        if allow_non_chat && setting.try_get::<bool, _>("alertByTelegram").unwrap_or(false) {
+        if allow_non_chat
+            && setting
+                .try_get::<bool, _>("alertByTelegram")
+                .unwrap_or(false)
+        {
             let chats: Vec<String> = sqlx::query_scalar(
                 r#"SELECT "telegramChatId" FROM "UserTelegram"
                    WHERE "projectId" = $1 AND "userId" = $2
@@ -3043,7 +3166,11 @@ impl UserNotificationService {
         }
 
         // 8. User Webhooks (no isVerified column — always eligible)
-        if allow_non_chat && setting.try_get::<bool, _>("alertByWebhook").unwrap_or(false) {
+        if allow_non_chat
+            && setting
+                .try_get::<bool, _>("alertByWebhook")
+                .unwrap_or(false)
+        {
             let webhooks: Vec<(String, Option<String>)> = sqlx::query_as(
                 r#"SELECT "webhookUrl", "secret" FROM "UserWebhook"
                    WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
@@ -3067,7 +3194,13 @@ impl UserNotificationService {
                 let secret = self.dispatcher.decrypt_secret(raw_secret);
                 let out = self
                     .dispatcher
-                    .send_webhook(&url, secret.as_deref(), Some(&req.event_type), &payload, &about)
+                    .send_webhook(
+                        &url,
+                        secret.as_deref(),
+                        Some(&req.event_type),
+                        &payload,
+                        &about,
+                    )
                     .await;
                 record_outcome(&out);
             }
@@ -3496,10 +3629,11 @@ mod tests {
         assert_eq!(result.failed, 0);
 
         // Verify all 5 channel log tables received rows!
-        let email_cnt: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog" WHERE "projectId" = $1"#)
-            .bind(project_id)
-            .fetch_one(&pool)
-            .await?;
+        let email_cnt: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog" WHERE "projectId" = $1"#)
+                .bind(project_id)
+                .fetch_one(&pool)
+                .await?;
         let sms_cnt: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "SmsLog" WHERE "projectId" = $1 AND "status" = 'Sent' AND "smsCostInUSDCents" = 10"#)
             .bind(project_id)
             .fetch_one(&pool)

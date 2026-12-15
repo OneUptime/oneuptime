@@ -1284,9 +1284,9 @@ fn workers(context: &Context<'_>, builder: &mut Builder) {
             tracing::warn!(
                 "ENABLE_QUEUE_DASHBOARD is true but QUEUE_DASHBOARD_SECRET is empty. Queue dashboard will not be mounted."
             );
-        } else if let Some(db) = context.database {
+        } else {
             router = router.merge(ou_workers::queue_inspector::build_queue_inspector_router(
-                db.pool().clone(),
+                context.datastores.postgres.clone(),
                 secret,
             ));
         }

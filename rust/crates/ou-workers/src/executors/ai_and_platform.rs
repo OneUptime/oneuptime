@@ -14,9 +14,7 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::instance_capacity;
-use crate::executors::platform_jobs::{
-    self, CustomDomainCertAction, CustomDomainKind,
-};
+use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;

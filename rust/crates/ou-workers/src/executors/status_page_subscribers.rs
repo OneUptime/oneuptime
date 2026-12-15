@@ -52,9 +52,7 @@ use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::slack::{
-    is_valid_slack_incoming_webhook_url, SlackClient,
-};
+use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient};
 use ou_notifications::teams::{
     is_valid_teams_incoming_webhook_url, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
@@ -695,8 +693,7 @@ pub async fn run_subscriber_notification_job(
             Ok(Some(p)) => p,
             Ok(None) => {
                 // Hidden, private, unpublished postmortem, future announcement, or zero monitors.
-                let (should_wait, skip_msg) =
-                    check_wait_vs_skip(&deps.pool, kind, id, now).await;
+                let (should_wait, skip_msg) = check_wait_vs_skip(&deps.pool, kind, id, now).await;
                 if should_wait {
                     continue;
                 }
@@ -802,7 +799,10 @@ async fn check_wait_vs_skip(
             if publish_at.is_some_and(|dt| dt > now) {
                 return (true, "");
             }
-            (false, "Scheduled maintenance is not visible on status page.")
+            (
+                false,
+                "Scheduled maintenance is not visible on status page.",
+            )
         }
         SubscriberNotificationJobKind::AnnouncementCreated => {
             let show_at: Option<DateTime<Utc>> = sqlx::query_scalar(
@@ -970,7 +970,11 @@ async fn load_event_payload(
                 None
             };
             let title: String = r.try_get("title").unwrap_or_default();
-            let description: String = r.try_get::<Option<String>, _>("description").ok().flatten().unwrap_or_default();
+            let description: String = r
+                .try_get::<Option<String>, _>("description")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let state_name: Option<String> = r.try_get("stateName").ok().flatten();
             let state_color: Option<String> = r.try_get("stateColor").ok().flatten();
             let sev_name: Option<String> = r.try_get("sevName").ok().flatten();
@@ -986,20 +990,21 @@ async fn load_event_payload(
                         .flatten()
                         .map_or_else(String::new, |n| format!("#{n}"))
                 });
-            let already_notified: HashSet<String> = if kind == SubscriberNotificationJobKind::IncidentCreated {
-                r.try_get::<Option<Value>, _>("statusPagesNotifiedOnCreation")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.as_array().cloned())
-                    .map(|arr| {
-                        arr.into_iter()
-                            .filter_map(|x| x.as_str().map(|s| s.to_ascii_lowercase()))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            } else {
-                HashSet::new()
-            };
+            let already_notified: HashSet<String> =
+                if kind == SubscriberNotificationJobKind::IncidentCreated {
+                    r.try_get::<Option<Value>, _>("statusPagesNotifiedOnCreation")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.as_array().cloned())
+                        .map(|arr| {
+                            arr.into_iter()
+                                .filter_map(|x| x.as_str().map(|s| s.to_ascii_lowercase()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    HashSet::new()
+                };
             let summary_md = if kind == SubscriberNotificationJobKind::IncidentPostmortemPublished {
                 postmortem_note.clone().unwrap_or_default()
             } else {
@@ -1020,7 +1025,9 @@ async fn load_event_payload(
             );
             extra.insert(
                 "incidentPostmortem".to_string(),
-                json!(render_email_markdown(postmortem_note.as_deref().unwrap_or(""))),
+                json!(render_email_markdown(
+                    postmortem_note.as_deref().unwrap_or("")
+                )),
             );
             if let Some(ref sn) = state_name {
                 extra.insert("incidentState".to_string(), json!(sn));
@@ -1087,7 +1094,11 @@ async fn load_event_payload(
             .await?;
             let Some(r) = row else { return Ok(None) };
             let inc_id: Uuid = r.try_get("incidentId")?;
-            let note_md: String = r.try_get::<Option<String>, _>("note").ok().flatten().unwrap_or_default();
+            let note_md: String = r
+                .try_get::<Option<String>, _>("note")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let posted_state: Option<String> = r.try_get("postedStateName").ok().flatten();
             let Some(mut base) = Box::pin(load_event_payload(
                 pool,
@@ -1107,10 +1118,13 @@ async fn load_event_payload(
                 format!("[Incident Update] {}", base.title)
             };
             base.summary_markdown = note_md.clone();
-            base.extra_vars
-                .insert("postedNote".to_string(), json!(render_email_markdown(&note_md)));
+            base.extra_vars.insert(
+                "postedNote".to_string(),
+                json!(render_email_markdown(&note_md)),
+            );
             if let Some(ps) = posted_state {
-                base.extra_vars.insert("incidentState".to_string(), json!(ps));
+                base.extra_vars
+                    .insert("incidentState".to_string(), json!(ps));
             }
             base.webhook_data.insert("note".to_string(), json!(note_md));
             Ok(Some(base))
@@ -1148,9 +1162,11 @@ async fn load_event_payload(
             base.extra_vars
                 .insert("incidentState".to_string(), json!(state_label));
             if let Some(c) = st_color {
-                base.extra_vars.insert("incidentStateColor".to_string(), json!(c));
+                base.extra_vars
+                    .insert("incidentStateColor".to_string(), json!(c));
             }
-            base.webhook_data.insert("state".to_string(), json!(st_name));
+            base.webhook_data
+                .insert("state".to_string(), json!(st_name));
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::EpisodeCreated => {
@@ -1189,13 +1205,20 @@ async fn load_event_payload(
                 return Ok(None);
             }
             let title: String = r.try_get("title").unwrap_or_default();
-            let description: String = r.try_get::<Option<String>, _>("description").ok().flatten().unwrap_or_default();
+            let description: String = r
+                .try_get::<Option<String>, _>("description")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let state_name: Option<String> = r.try_get("stateName").ok().flatten();
             let state_color: Option<String> = r.try_get("stateColor").ok().flatten();
             let sev_name: Option<String> = r.try_get("sevName").ok().flatten();
             let mut extra = Map::new();
             extra.insert("episodeTitle".to_string(), json!(title));
-            extra.insert("episodeDescription".to_string(), json!(render_email_markdown(&description)));
+            extra.insert(
+                "episodeDescription".to_string(),
+                json!(render_email_markdown(&description)),
+            );
             if let Some(ref sn) = state_name {
                 extra.insert("episodeState".to_string(), json!(sn));
             }
@@ -1240,7 +1263,11 @@ async fn load_event_payload(
             .await?;
             let Some(r) = row else { return Ok(None) };
             let ep_id: Uuid = r.try_get("incidentEpisodeId")?;
-            let note_md: String = r.try_get::<Option<String>, _>("note").ok().flatten().unwrap_or_default();
+            let note_md: String = r
+                .try_get::<Option<String>, _>("note")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let Some(mut base) = Box::pin(load_event_payload(
                 pool,
                 SubscriberNotificationJobKind::EpisodeCreated,
@@ -1258,8 +1285,10 @@ async fn load_event_payload(
                 format!("[Episode Update] {}", base.title)
             };
             base.summary_markdown = note_md.clone();
-            base.extra_vars
-                .insert("postedNote".to_string(), json!(render_email_markdown(&note_md)));
+            base.extra_vars.insert(
+                "postedNote".to_string(),
+                json!(render_email_markdown(&note_md)),
+            );
             base.webhook_data.insert("note".to_string(), json!(note_md));
             Ok(Some(base))
         }
@@ -1292,8 +1321,10 @@ async fn load_event_payload(
             base.subject = format!("[Episode {label}] {}", base.title);
             base.state_name = st_name.clone();
             base.state_color = st_color;
-            base.extra_vars.insert("episodeState".to_string(), json!(label));
-            base.webhook_data.insert("state".to_string(), json!(st_name));
+            base.extra_vars
+                .insert("episodeState".to_string(), json!(label));
+            base.webhook_data
+                .insert("state".to_string(), json!(st_name));
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::ScheduledMaintenanceCreated => {
@@ -1311,7 +1342,8 @@ async fn load_event_payload(
             .await?;
             let Some(r) = row else { return Ok(None) };
             let visible: bool = r.try_get("isVisibleOnStatusPage").unwrap_or(false);
-            let publish_at: Option<DateTime<Utc>> = r.try_get("publishOnStatusPageAt").ok().flatten();
+            let publish_at: Option<DateTime<Utc>> =
+                r.try_get("publishOnStatusPageAt").ok().flatten();
             if !visible || publish_at.is_some_and(|dt| dt > now) {
                 return Ok(None);
             }
@@ -1335,7 +1367,11 @@ async fn load_event_payload(
                 return Ok(None);
             }
             let title: String = r.try_get("title").unwrap_or_default();
-            let description: String = r.try_get::<Option<String>, _>("description").ok().flatten().unwrap_or_default();
+            let description: String = r
+                .try_get::<Option<String>, _>("description")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let starts_at: Option<DateTime<Utc>> = r.try_get("startsAt").ok().flatten();
             let ends_at: Option<DateTime<Utc>> = r.try_get("endsAt").ok().flatten();
             let state_name: Option<String> = r.try_get("stateName").ok().flatten();
@@ -1343,7 +1379,10 @@ async fn load_event_payload(
             let starts_str = starts_at.map(|dt| dt.to_rfc3339()).unwrap_or_default();
             let mut extra = Map::new();
             extra.insert("eventTitle".to_string(), json!(title));
-            extra.insert("eventDescription".to_string(), json!(render_email_markdown(&description)));
+            extra.insert(
+                "eventDescription".to_string(),
+                json!(render_email_markdown(&description)),
+            );
             extra.insert("scheduledAt".to_string(), json!(starts_str));
             if let Some(ref sn) = state_name {
                 extra.insert("eventState".to_string(), json!(sn));
@@ -1352,7 +1391,10 @@ async fn load_event_payload(
             wh.insert("scheduledMaintenanceId".to_string(), json!(id.to_string()));
             wh.insert("title".to_string(), json!(title));
             wh.insert("description".to_string(), json!(description));
-            wh.insert("startsAt".to_string(), json!(starts_at.map(|d| d.to_rfc3339())));
+            wh.insert(
+                "startsAt".to_string(),
+                json!(starts_at.map(|d| d.to_rfc3339())),
+            );
             wh.insert("endsAt".to_string(), json!(ends_at.map(|d| d.to_rfc3339())));
             wh.insert("state".to_string(), json!(state_name));
             Ok(Some(EventNotificationPayload {
@@ -1391,7 +1433,11 @@ async fn load_event_payload(
             .await?;
             let Some(r) = row else { return Ok(None) };
             let ev_id: Uuid = r.try_get("scheduledMaintenanceId")?;
-            let note_md: String = r.try_get::<Option<String>, _>("note").ok().flatten().unwrap_or_default();
+            let note_md: String = r
+                .try_get::<Option<String>, _>("note")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let posted_state: Option<String> = r.try_get("postedStateName").ok().flatten();
             let Some(mut base) = Box::pin(load_event_payload(
                 pool,
@@ -1411,8 +1457,10 @@ async fn load_event_payload(
                 format!("[Scheduled Maintenance Update] {}", base.title)
             };
             base.summary_markdown = note_md.clone();
-            base.extra_vars
-                .insert("postedNote".to_string(), json!(render_email_markdown(&note_md)));
+            base.extra_vars.insert(
+                "postedNote".to_string(),
+                json!(render_email_markdown(&note_md)),
+            );
             if let Some(ps) = posted_state {
                 base.extra_vars.insert("eventState".to_string(), json!(ps));
             }
@@ -1449,8 +1497,10 @@ async fn load_event_payload(
             base.subject = format!("[Scheduled Maintenance {label}] {}", base.title);
             base.state_name = st_name.clone();
             base.state_color = st_color;
-            base.extra_vars.insert("eventState".to_string(), json!(label));
-            base.webhook_data.insert("state".to_string(), json!(st_name));
+            base.extra_vars
+                .insert("eventState".to_string(), json!(label));
+            base.webhook_data
+                .insert("state".to_string(), json!(st_name));
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::AnnouncementCreated
@@ -1488,7 +1538,11 @@ async fn load_event_payload(
                 return Ok(None);
             }
             let title: String = r.try_get("title").unwrap_or_default();
-            let description: String = r.try_get::<Option<String>, _>("description").ok().flatten().unwrap_or_default();
+            let description: String = r
+                .try_get::<Option<String>, _>("description")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let subject = if kind == SubscriberNotificationJobKind::AnnouncementUpdated {
                 format!("[Announcement Updated] {title}")
             } else {
@@ -1566,10 +1620,10 @@ async fn resolve_resources_by_page(
 
     let mut by_page: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
     for (page_id, res_id, display_name) in rows {
-        by_page
-            .entry(page_id)
-            .or_default()
-            .push((res_id, display_name.unwrap_or_else(|| "Resource".to_string())));
+        by_page.entry(page_id).or_default().push((
+            res_id,
+            display_name.unwrap_or_else(|| "Resource".to_string()),
+        ));
     }
     by_page
 }
@@ -1641,7 +1695,9 @@ async fn load_eligible_status_pages(
             continue;
         };
         let page_title: Option<String> = row.try_get("pageTitle").ok().flatten();
-        let raw_name: String = row.try_get("name").unwrap_or_else(|_| "Status Page".to_string());
+        let raw_name: String = row
+            .try_get("name")
+            .unwrap_or_else(|_| "Status Page".to_string());
         let name = page_title
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(raw_name);
@@ -1657,17 +1713,24 @@ async fn load_eligible_status_pages(
         let footer_text = if custom_footer_on {
             custom_footer_txt
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "You are receiving this email because you subscribed to status updates.".to_string())
+                .unwrap_or_else(|| {
+                    "You are receiving this email because you subscribed to status updates."
+                        .to_string()
+                })
         } else {
             "You are receiving this email because you subscribed to status updates.".to_string()
         };
         let url = resolve_status_page_url(pool, base_url, page_id).await;
         let logo_url = if logo_file_id.is_some() {
-            format!("{}/status-page-api/logo/{page_id}", base_url.trim_end_matches('/'))
+            format!(
+                "{}/status-page-api/logo/{page_id}",
+                base_url.trim_end_matches('/')
+            )
         } else {
             String::new()
         };
-        let allowed_raw: Option<String> = row.try_get("allowedSubscriberEmailDomains").ok().flatten();
+        let allowed_raw: Option<String> =
+            row.try_get("allowedSubscriberEmailDomains").ok().flatten();
 
         pages.push(LoadedStatusPage {
             id: page_id,
@@ -1718,9 +1781,7 @@ async fn resolve_status_page_url(pool: &PgPool, base_url: &str, page_id: Uuid) -
     if let Some((full_domain, ssl, custom_cert, _)) = domain_row {
         let trimmed = full_domain.trim().trim_end_matches('/');
         if !trimmed.is_empty() {
-            let scheme = if ssl || custom_cert {
-                "https"
-            } else if base_url.starts_with("https://") {
+            let scheme = if ssl || custom_cert || base_url.starts_with("https://") {
                 "https"
             } else {
                 "http"
@@ -2027,14 +2088,15 @@ async fn deliver_event_to_subscribers(
         };
 
         // Load custom SMTP server if configured on StatusPage.
-        let custom_smtp_server: Option<EmailServer> = match (page.smtp_config_id, dispatcher.mail_service()) {
-            (Some(smtp_id), Some(mail)) => mail
-                .project_smtp_config_server(&smtp_id.to_string())
-                .await
-                .ok()
-                .flatten(),
-            _ => None,
-        };
+        let custom_smtp_server: Option<EmailServer> =
+            match (page.smtp_config_id, dispatcher.mail_service()) {
+                (Some(smtp_id), Some(mail)) => mail
+                    .project_smtp_config_server(&smtp_id.to_string())
+                    .await
+                    .ok()
+                    .flatten(),
+                _ => None,
+            };
 
         // Load custom templates per channel.
         let custom_email_tpl = if custom_smtp_server.is_some() {
@@ -2106,22 +2168,19 @@ async fn deliver_event_to_subscribers(
                         && !is_announcement_without_resources
                     {
                         let chosen = sub_res_map.get(&sub.id);
-                        let intersects = chosen
-                            .is_some_and(|set| set.iter().any(|rid| affected_res_ids.contains(rid)));
+                        let intersects = chosen.is_some_and(|set| {
+                            set.iter().any(|rid| affected_res_ids.contains(rid))
+                        });
                         if !intersects {
                             return false;
                         }
                     }
-                    if page.allow_choose_event_types && !sub.is_subscribed_to_all_event_types {
-                        if !sub
+                    !(page.allow_choose_event_types
+                        && !sub.is_subscribed_to_all_event_types
+                        && !sub
                             .event_types
                             .iter()
-                            .any(|t| t == meta.status_page_event_type)
-                        {
-                            return false;
-                        }
-                    }
-                    true
+                            .any(|t| t == meta.status_page_event_type))
                 })
                 .collect();
 
@@ -2199,8 +2258,11 @@ async fn deliver_event_to_subscribers(
                                         "scheduledAt",
                                         "subscriberEmailNotificationFooterText",
                                     ]);
-                                    let compiled_body =
-                                        compile_email_body_template(&tpl.template_body, &vars, &safe_keys);
+                                    let compiled_body = compile_email_body_template(
+                                        &tpl.template_body,
+                                        &vars,
+                                        &safe_keys,
+                                    );
                                     let compiled_subj = tpl
                                         .email_subject
                                         .as_deref()
@@ -2223,7 +2285,8 @@ async fn deliver_event_to_subscribers(
                                         template_type: Some(meta.default_hbs_template.to_string()),
                                         vars: vars.clone(),
                                         body: None,
-                                        language: (reader_lang != "en").then_some(reader_lang.clone()),
+                                        language: (reader_lang != "en")
+                                            .then_some(reader_lang.clone()),
                                     }
                                 };
                                 let out = dispatcher
@@ -2638,7 +2701,10 @@ pub async fn send_scheduled_maintenance_subscriber_reminders(
                     "Success",
                     format!("Reminder sent to {} subscriber(s).", rep.total_sent),
                 ),
-                Ok(_) => ("Skipped", "No subscribers notified for reminder.".to_string()),
+                Ok(_) => (
+                    "Skipped",
+                    "No subscribers notified for reminder.".to_string(),
+                ),
                 Err(e) => ("Failed", format!("Reminder failed: {e}")),
             };
             write_subscriber_notification_feed(&deps.pool, &payload, st, &msg).await;
@@ -2763,7 +2829,8 @@ pub async fn send_status_page_reports(
             .filter(|&d| d > 0)
             .unwrap_or(30);
         let tz_name: Option<String> = row.try_get("reportTimezone").ok().flatten();
-        let next_due = compute_next_report_date(current_due, interval.as_ref(), tz_name.as_deref(), now);
+        let next_due =
+            compute_next_report_date(current_due, interval.as_ref(), tz_name.as_deref(), now);
 
         let updated = sqlx::query(
             r#"UPDATE "StatusPage"
@@ -2810,8 +2877,14 @@ pub async fn send_status_page_reports(
             _ => None,
         };
         let custom_tpl = if custom_smtp_server.is_some() {
-            load_custom_template(&deps.pool, project_id, page_id, "Subscriber Report", "Email")
-                .await
+            load_custom_template(
+                &deps.pool,
+                project_id,
+                page_id,
+                "Subscriber Report",
+                "Email",
+            )
+            .await
         } else {
             None
         };
@@ -2944,8 +3017,8 @@ async fn build_status_page_report_vars(
                 .unwrap_or(0.0)
                 .max(0.0)
             };
-            let up_pct = ((total_secs - down_secs.min(total_secs)) / total_secs * 100.0)
-                .clamp(0.0, 100.0);
+            let up_pct =
+                ((total_secs - down_secs.min(total_secs)) / total_secs * 100.0).clamp(0.0, 100.0);
             let down_mins = (down_secs / 60.0).round() as i64;
             let hrs = down_mins / 60;
             let mins = down_mins % 60;
@@ -3039,8 +3112,8 @@ pub async fn flush_due_email_rollups(
     }
     let now = Utc::now();
     let cutoff = now - ChronoDuration::minutes(EMAIL_ROLLUP_FLUSH_AFTER_MINUTES);
-    let epoch_secs = (now.timestamp() / (EMAIL_ROLLUP_EPOCH_MINUTES * 60))
-        * (EMAIL_ROLLUP_EPOCH_MINUTES * 60);
+    let epoch_secs =
+        (now.timestamp() / (EMAIL_ROLLUP_EPOCH_MINUTES * 60)) * (EMAIL_ROLLUP_EPOCH_MINUTES * 60);
     let claim_epoch = DateTime::from_timestamp(epoch_secs, 0).unwrap_or(now);
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
     let mut processed = 0u64;
@@ -3118,7 +3191,8 @@ pub async fn flush_due_email_rollups(
         .unwrap_or_default();
 
         if stamped.is_empty() {
-            let _ = finalize_rollup_batch(&deps.pool, batch_id, "Empty", 0, "No pending items.").await;
+            let _ =
+                finalize_rollup_batch(&deps.pool, batch_id, "Empty", 0, "No pending items.").await;
             continue;
         }
 
@@ -3218,9 +3292,7 @@ pub async fn flush_due_email_rollups(
             })
             .collect();
 
-        let subject = format!(
-            "[{project_name}] {count} notifications rolled up"
-        );
+        let subject = format!("[{project_name}] {count} notifications rolled up");
         let mut vars = Map::new();
         vars.insert("projectName".to_string(), json!(project_name));
         vars.insert("subject".to_string(), json!(subject));
@@ -3240,7 +3312,9 @@ pub async fn flush_due_email_rollups(
             user_id: Some(user_id),
             ..NotificationAbout::default()
         };
-        let out = dispatcher.send_email(&to_email, envelope, &about, None).await;
+        let out = dispatcher
+            .send_email(&to_email, envelope, &about, None)
+            .await;
         let (st, msg) = if out.sent {
             ("Sent", "Rollup digest email sent.")
         } else {
@@ -3293,7 +3367,9 @@ pub async fn flush_due_email_rollups(
             user_id: Some(user_id),
             ..NotificationAbout::default()
         };
-        let out = dispatcher.send_email(&to_email, envelope, &about, None).await;
+        let out = dispatcher
+            .send_email(&to_email, envelope, &about, None)
+            .await;
         let (st, msg) = if out.sent {
             ("Sent", "Rollup batch flushed.")
         } else {
@@ -3340,7 +3416,10 @@ mod tests {
     #[test]
     fn custom_email_template_escapes_plain_values_and_keeps_safe_html() {
         let mut vars = Map::new();
-        vars.insert("incidentTitle".to_string(), json!("<script>alert(1)</script>"));
+        vars.insert(
+            "incidentTitle".to_string(),
+            json!("<script>alert(1)</script>"),
+        );
         vars.insert(
             "incidentDescription".to_string(),
             json!("<p><strong>Outage</strong></p>"),
@@ -3353,7 +3432,10 @@ mod tests {
             &vars,
             &safe,
         );
-        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{html}");
+        assert!(
+            html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+            "{html}"
+        );
         assert!(html.contains("<p><strong>Outage</strong></p>"), "{html}");
         assert!(html.contains("Region: us-east-1"), "{html}");
 
@@ -3393,7 +3475,8 @@ mod tests {
             .single()
             .ok_or("invalid report_due")?;
         let monthly = json!({ "intervalType": "Month", "intervalCount": { "value": 1 } });
-        let next_rep = compute_next_report_date(report_due, Some(&monthly), Some("UTC"), report_due);
+        let next_rep =
+            compute_next_report_date(report_due, Some(&monthly), Some("UTC"), report_due);
         assert_eq!(
             Some(next_rep),
             Utc.with_ymd_and_hms(2026, 2, 28, 9, 0, 0).single()
@@ -3454,12 +3537,14 @@ mod tests {
         }
     }
 
+    type SentEmailLog = Arc<TokioMutex<Vec<(String, String)>>>;
+
     fn recording_mail_service(
         pool: &PgPool,
     ) -> (
         Arc<ou_db_pg::PgService>,
         Arc<ou_notifications::email_service::MailService>,
-        Arc<TokioMutex<Vec<(String, String)>>>,
+        SentEmailLog,
     ) {
         let sent = Arc::new(TokioMutex::new(Vec::new()));
         let pg_service = Arc::new(ou_db_pg::PgService::new(
@@ -3467,9 +3552,9 @@ mod tests {
             ou_db_pg::PgServiceConfig::default(),
         ));
         let mail = Arc::new(ou_notifications::email_service::MailService::new(
-            Arc::new(ou_notifications::email_store::PgEmailStore::new(Arc::clone(
-                &pg_service,
-            ))),
+            Arc::new(ou_notifications::email_store::PgEmailStore::new(
+                Arc::clone(&pg_service),
+            )),
             Arc::new(RecordingMailTransports {
                 sent: Arc::clone(&sent),
             }),
@@ -3690,13 +3775,11 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        sqlx::query(
-            r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#,
-        )
-        .bind(incident_id)
-        .bind(monitor_id)
-        .execute(&pool)
-        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(incident_id)
+            .bind(monitor_id)
+            .execute(&pool)
+            .await?;
 
         // Public note with both NoteCreated and NoteUpdated Pending -> Update-vs-Create coordination skips NoteUpdated!
         let note_id = Uuid::new_v4();
@@ -3857,12 +3940,11 @@ mod tests {
 
         let reports_sent = send_status_page_reports(&deps, &JobDeadline::none()).await?;
         assert_eq!(reports_sent, 1);
-        let next_rep: Option<DateTime<Utc>> = sqlx::query_scalar(
-            r#"SELECT "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1"#,
-        )
-        .bind(status_page_id)
-        .fetch_one(&pool)
-        .await?;
+        let next_rep: Option<DateTime<Utc>> =
+            sqlx::query_scalar(r#"SELECT "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1"#)
+                .bind(status_page_id)
+                .fetch_one(&pool)
+                .await?;
         assert!(next_rep.is_some_and(|t| t > now));
 
         // Test Job #19: EmailRollup:FlushDueRollups

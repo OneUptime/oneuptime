@@ -679,7 +679,8 @@ async fn check_sla_breaches(
         return Ok(0);
     }
     let now = Utc::now();
-    let notif_service = crate::user_notifications::UserNotificationService::from_executor_deps(deps);
+    let notif_service =
+        crate::user_notifications::UserNotificationService::from_executor_deps(deps);
     let base_url = deps.public_base_url();
 
     let mut after_id: Option<Uuid> = None;
@@ -757,9 +758,7 @@ async fn check_sla_breaches(
             let (next_status, breach_kind, breached_deadline) =
                 if let Some(res_dl) = resolution_deadline.filter(|dl| *dl < now) {
                     ("Resolution Breached", Some("resolution"), Some(res_dl))
-                } else if responded_at.is_none()
-                    && response_deadline.is_some_and(|dl| dl < now)
-                {
+                } else if responded_at.is_none() && response_deadline.is_some_and(|dl| dl < now) {
                     ("Response Breached", Some("response"), response_deadline)
                 } else if current_status == "On Track" {
                     let threshold = f64::from(at_risk_pct.clamp(1, 100)) / 100.0;
@@ -772,8 +771,7 @@ async fn check_sla_breaches(
                         (Some(start), Some(dl)) => {
                             let total_secs = (dl - start).num_seconds();
                             let elapsed_secs = (now - start).num_seconds();
-                            total_secs > 0
-                                && (elapsed_secs as f64 / total_secs as f64) >= threshold
+                            total_secs > 0 && (elapsed_secs as f64 / total_secs as f64) >= threshold
                         }
                         _ => false,
                     };
@@ -813,19 +811,16 @@ async fn check_sla_breaches(
 
             if is_breach && breach_notified_at.is_none() {
                 let kind_label = breach_kind.unwrap_or("response");
-                let owner_ids = resolve_incident_or_project_owner_ids(
-                    &deps.pool,
-                    project_id,
-                    incident_id,
-                )
-                .await;
-                let incident_url = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
+                let owner_ids =
+                    resolve_incident_or_project_owner_ids(&deps.pool, project_id, incident_id)
+                        .await;
+                let incident_url =
+                    format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
                 let deadline_str = breached_deadline
                     .map(|dt| dt.to_rfc3339())
                     .unwrap_or_else(|| now.to_rfc3339());
-                let subject = format!(
-                    "SLA breached: Incident {incident_number_label} ({incident_title})"
-                );
+                let subject =
+                    format!("SLA breached: Incident {incident_number_label} ({incident_title})");
                 let sms_msg = format!(
                     "OneUptime: Incident {incident_number_label} ({incident_title}) missed its SLA {kind_label} deadline. Turn off in User Settings > Notification Settings."
                 );
@@ -833,9 +828,7 @@ async fn check_sla_breaches(
                     "This is a notification from OneUptime. Incident {incident_number_label}, {incident_title}, has missed its SLA {kind_label} deadline. You can turn off these notifications in User Settings under Notification Settings."
                 );
                 let push_title = format!("SLA breached: Incident {incident_number_label}");
-                let push_body = format!(
-                    "{incident_title} - missed its SLA {kind_label} deadline."
-                );
+                let push_body = format!("{incident_title} - missed its SLA {kind_label} deadline.");
 
                 for uid in owner_ids {
                     let _ = crate::user_notifications::UserNotificationService::ensure_incident_sla_breached_setting(
@@ -845,17 +838,36 @@ async fn check_sla_breaches(
                     )
                     .await;
                     let mut vars = serde_json::Map::new();
-                    vars.insert("incidentTitle".to_string(), serde_json::Value::String(incident_title.clone()));
-                    vars.insert("incidentNumber".to_string(), serde_json::Value::String(incident_number_label.clone()));
-                    vars.insert("breachType".to_string(), serde_json::Value::String(kind_label.to_string()));
-                    vars.insert("slaStatus".to_string(), serde_json::Value::String(next_status.to_string()));
-                    vars.insert("deadline".to_string(), serde_json::Value::String(deadline_str.clone()));
-                    vars.insert("incidentViewLink".to_string(), serde_json::Value::String(incident_url.clone()));
+                    vars.insert(
+                        "incidentTitle".to_string(),
+                        serde_json::Value::String(incident_title.clone()),
+                    );
+                    vars.insert(
+                        "incidentNumber".to_string(),
+                        serde_json::Value::String(incident_number_label.clone()),
+                    );
+                    vars.insert(
+                        "breachType".to_string(),
+                        serde_json::Value::String(kind_label.to_string()),
+                    );
+                    vars.insert(
+                        "slaStatus".to_string(),
+                        serde_json::Value::String(next_status.to_string()),
+                    );
+                    vars.insert(
+                        "deadline".to_string(),
+                        serde_json::Value::String(deadline_str.clone()),
+                    );
+                    vars.insert(
+                        "incidentViewLink".to_string(),
+                        serde_json::Value::String(incident_url.clone()),
+                    );
 
                     let req = crate::user_notifications::SendUserNotificationRequest {
                         project_id,
                         user_id: uid,
-                        event_type: crate::user_notifications::EVENT_INCIDENT_SLA_BREACHED.to_string(),
+                        event_type: crate::user_notifications::EVENT_INCIDENT_SLA_BREACHED
+                            .to_string(),
                         channels: crate::user_notifications::NotificationChannelsScope::All,
                         email_envelope: ou_notifications::email_templates::EmailEnvelope {
                             subject: subject.clone(),

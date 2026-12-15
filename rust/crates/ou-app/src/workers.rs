@@ -51,9 +51,7 @@ use ou_monitor::telemetry_monitor::{
 use ou_runbook::{PgRunbookServerState, RunbookJobExecutor};
 use ou_runtime::{GateState, StartupGate};
 use ou_security::{CacheRateLimitStore, RateLimitStore};
-use ou_workers::catalog::{
-    DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
-};
+use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext};
 use ou_workers::execution::{
     InMemoryRunRecorder, JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore,

@@ -238,7 +238,10 @@ async fn list_queues(
 
     let mut dlq_map: HashMap<String, i64> = HashMap::new();
     for row in dlq_rows {
-        if let (Ok(q), Ok(c)) = (row.try_get::<String, _>("queue"), row.try_get::<i64, _>("cnt")) {
+        if let (Ok(q), Ok(c)) = (
+            row.try_get::<String, _>("queue"),
+            row.try_get::<i64, _>("cnt"),
+        ) {
             dlq_map.insert(q, c);
         }
     }
@@ -344,7 +347,10 @@ async fn list_queue_jobs(
                 })
             })
             .collect();
-        return json_no_store(StatusCode::OK, json!({ "queue": queue, "status": "dead_letter", "jobs": jobs }));
+        return json_no_store(
+            StatusCode::OK,
+            json!({ "queue": queue, "status": "dead_letter", "jobs": jobs }),
+        );
     }
 
     let sql = match status {
@@ -788,12 +794,11 @@ mod tests {
             .await?;
         assert_eq!(retry.status(), StatusCode::OK);
 
-        let dlq_remaining: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*) FROM "ou_job_dead_letters" WHERE "id" = $1"#,
-        )
-        .bind(dlq_id)
-        .fetch_one(&pool)
-        .await?;
+        let dlq_remaining: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ou_job_dead_letters" WHERE "id" = $1"#)
+                .bind(dlq_id)
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(dlq_remaining, 0);
 
         let requeued: i64 = sqlx::query_scalar(

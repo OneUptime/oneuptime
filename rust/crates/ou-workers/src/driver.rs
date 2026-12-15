@@ -248,9 +248,7 @@ impl WorkerRuntime {
             .claim_refresh_every
             .min(WORKER_HEARTBEAT_EVERY)
             .max(Duration::from_millis(50));
-        let heartbeat_ttl = heartbeat_every
-            .saturating_mul(3)
-            .max(WORKER_HEARTBEAT_TTL);
+        let heartbeat_ttl = heartbeat_every.saturating_mul(3).max(WORKER_HEARTBEAT_TTL);
         if !queues.is_empty() {
             tracing::info!("{}", workers_started_words(&queues, &self.config));
             if let Err(err) = self

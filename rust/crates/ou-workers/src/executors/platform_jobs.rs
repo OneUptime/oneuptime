@@ -297,7 +297,11 @@ pub async fn record_missed_shown_images(
                ORDER BY "_id" ASC
                LIMIT $1"#
         );
-        let rows = match sqlx::query(&sql).bind(BATCH_LIMIT).fetch_all(&deps.pool).await {
+        let rows = match sqlx::query(&sql)
+            .bind(BATCH_LIMIT)
+            .fetch_all(&deps.pool)
+            .await
+        {
             Ok(r) => r,
             Err(_) => continue,
         };
@@ -404,10 +408,19 @@ pub async fn check_server_sending_credentials(
                 || non_empty(r, "sendgridApiKey")
                 || non_empty(r, "amazonSesAccessKeyId")
                 || non_empty(r, "postmarkServerToken")
-                || deps.env.get_non_empty("NOTIFICATION_EMAIL_SENDGRID_API_KEY").is_some()
-                || deps.env.get_non_empty("NOTIFICATION_EMAIL_SMTP_HOST").is_some();
+                || deps
+                    .env
+                    .get_non_empty("NOTIFICATION_EMAIL_SENDGRID_API_KEY")
+                    .is_some()
+                || deps
+                    .env
+                    .get_non_empty("NOTIFICATION_EMAIL_SMTP_HOST")
+                    .is_some();
             let twilio = (non_empty(r, "twilioAccountSID") && non_empty(r, "twilioAuthToken"))
-                || (deps.env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_some()
+                || (deps
+                    .env
+                    .get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID")
+                    .is_some()
                     && deps.env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_some());
             let wa = non_empty(r, "metaWhatsAppAccessToken")
                 && non_empty(r, "metaWhatsAppPhoneNumberId");
@@ -415,9 +428,18 @@ pub async fn check_server_sending_credentials(
             (email, twilio, wa, tg)
         }
         None => {
-            let email = deps.env.get_non_empty("NOTIFICATION_EMAIL_SENDGRID_API_KEY").is_some()
-                || deps.env.get_non_empty("NOTIFICATION_EMAIL_SMTP_HOST").is_some();
-            let twilio = deps.env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_some()
+            let email = deps
+                .env
+                .get_non_empty("NOTIFICATION_EMAIL_SENDGRID_API_KEY")
+                .is_some()
+                || deps
+                    .env
+                    .get_non_empty("NOTIFICATION_EMAIL_SMTP_HOST")
+                    .is_some();
+            let twilio = deps
+                .env
+                .get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID")
+                .is_some()
                 && deps.env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_some();
             (email, twilio, false, false)
         }
@@ -623,7 +645,13 @@ pub async fn check_primary_host_certificate(
     let host = deps
         .env
         .get_non_empty("HOST")
-        .map(|h| h.split(':').next().unwrap_or(&h).trim().to_ascii_lowercase())
+        .map(|h| {
+            h.split(':')
+                .next()
+                .unwrap_or(&h)
+                .trim()
+                .to_ascii_lowercase()
+        })
         .filter(|h| !h.is_empty());
 
     let Some(domain) = host else {
@@ -723,7 +751,8 @@ pub async fn notify_custom_domain_owners(
             let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
             let full_domain: String = row.try_get("fullDomain").unwrap_or_default();
             let is_custom: bool = row.try_get("isCustomCertificate").unwrap_or(false);
-            let exp: Option<DateTime<Utc>> = row.try_get("customCertificateExpiresAt").ok().flatten();
+            let exp: Option<DateTime<Utc>> =
+                row.try_get("customCertificateExpiresAt").ok().flatten();
 
             let notice_msg = if is_custom {
                 match exp {
@@ -760,10 +789,7 @@ pub async fn notify_custom_domain_owners(
                     now.format("%Y%m%d")
                 );
                 if deps.cache.get(&dedupe_key).await.ok().flatten().is_none() {
-                    let _ = deps
-                        .cache
-                        .set(&dedupe_key, "1".to_string(), DAY_TTL)
-                        .await;
+                    let _ = deps.cache.set(&dedupe_key, "1".to_string(), DAY_TTL).await;
                     let owners: Vec<(Uuid, String)> = sqlx::query_as(
                         r#"SELECT DISTINCT u."_id", u."email"
                            FROM "TeamMember" tm
@@ -1047,7 +1073,11 @@ pub async fn evaluate_clickhouse_pruning(
     .map_err(failed)?;
 
     let (enabled, threshold, target) = match cfg {
-        Some((Some(true), t, tgt)) => (true, t.unwrap_or(90).clamp(50, 99), tgt.unwrap_or(80).clamp(40, 95)),
+        Some((Some(true), t, tgt)) => (
+            true,
+            t.unwrap_or(90).clamp(50, 99),
+            tgt.unwrap_or(80).clamp(40, 95),
+        ),
         _ => return Ok(0),
     };
     if !enabled {
@@ -1068,7 +1098,9 @@ pub async fn evaluate_clickhouse_pruning(
         .unwrap_or_default();
     let max_pct = disks
         .iter()
-        .map(|d| ((d.total_space.saturating_sub(d.free_space) as f64) / (d.total_space as f64)) * 100.0)
+        .map(|d| {
+            ((d.total_space.saturating_sub(d.free_space) as f64) / (d.total_space as f64)) * 100.0
+        })
         .fold(0.0_f64, f64::max);
     if max_pct < f64::from(threshold) {
         return Ok(0);
@@ -1103,7 +1135,10 @@ pub async fn evaluate_clickhouse_pruning(
         if deadline.has_passed() {
             break;
         }
-        if !matches!(part.table.as_str(), "LogItemV3" | "SpanItemV3" | "MetricItemV3") {
+        if !matches!(
+            part.table.as_str(),
+            "LogItemV3" | "SpanItemV3" | "MetricItemV3"
+        ) {
             continue;
         }
         if !part
@@ -1281,7 +1316,10 @@ pub async fn tell_master_admins_server_alerts(
         .collect();
     let current_set: HashSet<String> = open_keys.iter().cloned().collect();
 
-    let newly_opened: Vec<&String> = open_keys.iter().filter(|k| !prev_keys.contains(*k)).collect();
+    let newly_opened: Vec<&String> = open_keys
+        .iter()
+        .filter(|k| !prev_keys.contains(*k))
+        .collect();
     let newly_resolved: Vec<&String> = prev_keys
         .iter()
         .filter(|k| !current_set.contains(*k))
@@ -1742,11 +1780,13 @@ pub async fn poll_telegram_updates(
     let Some((Some(true), Some(raw_token))) = cfg else {
         return Ok(0);
     };
-    let secret = deps.env.get_non_empty("ENCRYPTION_SECRET").unwrap_or_default();
+    let secret = deps
+        .env
+        .get_non_empty("ENCRYPTION_SECRET")
+        .unwrap_or_default();
     let prev = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
     let token = if raw_token.starts_with(ENCRYPTED_VALUE_PREFIX) && !secret.is_empty() {
-        ou_crypto::decrypt_with_rotation(&raw_token, &secret, prev.as_deref())
-            .unwrap_or(raw_token)
+        ou_crypto::decrypt_with_rotation(&raw_token, &secret, prev.as_deref()).unwrap_or(raw_token)
     } else {
         raw_token
     };

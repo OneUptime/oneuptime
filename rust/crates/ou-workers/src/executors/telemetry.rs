@@ -504,7 +504,9 @@ async fn publish_ingestion_budget_metrics(
             break;
         }
         let pid: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_name: String = row.try_get("name").unwrap_or_else(|_| "Project".to_string());
+        let project_name: String = row
+            .try_get("name")
+            .unwrap_or_else(|_| "Project".to_string());
         let total_budget: Option<f64> = row.try_get("total_gb").ok().flatten();
         let pid_str = pid.to_string();
 
@@ -723,7 +725,11 @@ async fn sync_inventory_entities(
                ORDER BY "_id" ASC
                LIMIT $1"#
         );
-        let rows = match sqlx::query(&sql).bind(BATCH_LIMIT).fetch_all(&deps.pool).await {
+        let rows = match sqlx::query(&sql)
+            .bind(BATCH_LIMIT)
+            .fetch_all(&deps.pool)
+            .await
+        {
             Ok(r) => r,
             Err(_) => continue,
         };
@@ -1268,7 +1274,13 @@ async fn compute_recording_rules(
                             let ts = DateTime::from_timestamp(b.bucket_epoch, 0)?;
                             let mut attrs = Map::new();
                             attrs.insert("recordingRuleId".to_string(), json!(rule_id.to_string()));
-                            Some(build_gauge_metric_row(project_id, &output_name, b.val, ts, attrs))
+                            Some(build_gauge_metric_row(
+                                project_id,
+                                &output_name,
+                                b.val,
+                                ts,
+                                attrs,
+                            ))
                         })
                         .collect();
                     if let Err(err) = insert_derived_metric_rows(ch, &metric_rows).await {

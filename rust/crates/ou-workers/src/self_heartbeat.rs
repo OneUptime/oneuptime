@@ -293,14 +293,10 @@ pub async fn send_self_heartbeat(
             }
         }
         Ok(Err(err)) => {
-            tracing::warn!(
-                "Could not read queue liveness before self-heartbeat to {host}: {err}"
-            );
+            tracing::warn!("Could not read queue liveness before self-heartbeat to {host}: {err}");
         }
         Err(_) => {
-            tracing::warn!(
-                "Timed out reading queue liveness before self-heartbeat to {host}"
-            );
+            tracing::warn!("Timed out reading queue liveness before self-heartbeat to {host}");
         }
     }
 
@@ -473,9 +469,7 @@ mod tests {
             None
         );
         assert_eq!(
-            read_self_heartbeat_attempt(
-                r#"{"at":"not-a-date","statusCode":200,"error":null}"#
-            ),
+            read_self_heartbeat_attempt(r#"{"at":"not-a-date","statusCode":200,"error":null}"#),
             None
         );
     }

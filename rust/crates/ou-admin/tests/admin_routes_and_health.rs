@@ -1425,7 +1425,9 @@ async fn queue_liveness_worker_counts_and_self_heartbeat_surface_in_admin_health
         .as_array()
         .ok_or("expected findings array")?;
     assert!(
-        findings.iter().any(|f| f["id"] == "no-queue-workers" && f["level"] == "fix"),
+        findings
+            .iter()
+            .any(|f| f["id"] == "no-queue-workers" && f["level"] == "fix"),
         "expected no-queue-workers fix finding: {health}"
     );
 
@@ -1480,11 +1482,15 @@ async fn queue_liveness_worker_counts_and_self_heartbeat_surface_in_admin_health
         "no-queue-workers should clear once workers heartbeat: {health2}"
     );
     assert!(
-        findings2.iter().any(|f| f["id"] == "scheduled-jobs-overdue"),
+        findings2
+            .iter()
+            .any(|f| f["id"] == "scheduled-jobs-overdue"),
         "expected scheduled-jobs-overdue finding: {health2}"
     );
     assert!(
-        findings2.iter().any(|f| f["id"] == "self-heartbeat-not-taken"),
+        findings2
+            .iter()
+            .any(|f| f["id"] == "self-heartbeat-not-taken"),
         "expected self-heartbeat-not-taken finding: {health2}"
     );
 

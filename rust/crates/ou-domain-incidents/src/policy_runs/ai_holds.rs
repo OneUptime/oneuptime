@@ -495,8 +495,8 @@ async fn review_single_record(
             Ok(SingleRecordOutcome::Resolved)
         }
         AiHoldDecision::HandOff(reason) => {
-            let count = hand_off_record_runs(deps, project_id, kind, record_id, &reason, now)
-                .await?;
+            let count =
+                hand_off_record_runs(deps, project_id, kind, record_id, &reason, now).await?;
             if count == 0 {
                 Ok(SingleRecordOutcome::Skipped)
             } else {
@@ -611,7 +611,9 @@ async fn read_ai_hold_record_state(
     for row in sugg_rows {
         suggestions.push(AiSuggestionSnapshot {
             status: row.try_get::<String, _>("status").unwrap_or_default(),
-            execution_mode: row.try_get::<String, _>("executionMode").unwrap_or_default(),
+            execution_mode: row
+                .try_get::<String, _>("executionMode")
+                .unwrap_or_default(),
             verification_status: row.try_get("verificationStatus").ok().flatten(),
         });
     }
@@ -796,12 +798,8 @@ async fn hand_off_record_runs(
         let run_id_str = run_id.to_string();
 
         // Step 2: Refresh live Slack/Teams workspace message.
-        let _ = refresh_on_call_policy_run_message_now(
-            deps.pool,
-            run_id,
-            deps.run_message_config,
-        )
-        .await;
+        let _ = refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
+            .await;
 
         // Step 3: Write record feed entry (best effort; remember pending in Valkey on error).
         write_handoff_feed(
@@ -858,12 +856,9 @@ async fn hand_off_record_runs(
             .bind(NO_ESCALATION_RULES_MESSAGE)
             .execute(deps.pool)
             .await;
-            let _ = refresh_on_call_policy_run_message_now(
-                deps.pool,
-                run_id,
-                deps.run_message_config,
-            )
-            .await;
+            let _ =
+                refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
+                    .await;
             continue;
         }
 
@@ -913,12 +908,8 @@ async fn hand_off_record_runs(
             }
         }
 
-        let _ = refresh_on_call_policy_run_message_now(
-            deps.pool,
-            run_id,
-            deps.run_message_config,
-        )
-        .await;
+        let _ = refresh_on_call_policy_run_message_now(deps.pool, run_id, deps.run_message_config)
+            .await;
     }
 
     Ok(handed)
@@ -1085,9 +1076,7 @@ mod tests {
         };
         assert_eq!(
             review_ai_hold(AiHeldRecordKind::Incident, &state, now),
-            AiHoldDecision::HandOff(
-                "OneUptime AI's fix needs a person to approve it.".to_string()
-            )
+            AiHoldDecision::HandOff("OneUptime AI's fix needs a person to approve it.".to_string())
         );
 
         // Rule 5: Verified suggestion -> Resolve
@@ -1173,9 +1162,7 @@ mod tests {
         };
         assert_eq!(
             review_ai_hold(AiHeldRecordKind::Incident, &state, now),
-            AiHoldDecision::HandOff(
-                "OneUptime AI's fix needs a person to approve it.".to_string()
-            )
+            AiHoldDecision::HandOff("OneUptime AI's fix needs a person to approve it.".to_string())
         );
 
         // Rule 10: Remediation not yet evaluated within 2m grace -> Keep
@@ -1214,9 +1201,7 @@ mod tests {
         };
         assert_eq!(
             review_ai_hold(AiHeldRecordKind::Incident, &state, now),
-            AiHoldDecision::HandOff(
-                "OneUptime AI found no fix it may run on its own.".to_string()
-            )
+            AiHoldDecision::HandOff("OneUptime AI found no fix it may run on its own.".to_string())
         );
     }
 
@@ -1472,7 +1457,9 @@ mod tests {
         .await?;
         assert_eq!(v_row.try_get::<String, _>("status")?, "Execution Completed");
         assert_eq!(
-            v_row.try_get::<Option<String>, _>("aiHoldOutcome")?.as_deref(),
+            v_row
+                .try_get::<Option<String>, _>("aiHoldOutcome")?
+                .as_deref(),
             Some(AI_HOLD_RESOLVED_BY_AI)
         );
 
@@ -1485,7 +1472,9 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(
-            f_row.try_get::<Option<String>, _>("aiHoldOutcome")?.as_deref(),
+            f_row
+                .try_get::<Option<String>, _>("aiHoldOutcome")?
+                .as_deref(),
             Some(AI_HOLD_HANDED_OFF)
         );
         assert_eq!(

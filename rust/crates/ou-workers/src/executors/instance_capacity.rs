@@ -727,7 +727,10 @@ async fn read_valkey_memory_capacity(
     was_near_limit: bool,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
     let Some(ref valkey) = deps.valkey else {
-        return (unknown_eval(CapacityCheckKind::ValkeyMemory, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ValkeyMemory, false),
+            Vec::new(),
+        );
     };
     let refuse_percent = deps
         .env
@@ -738,10 +741,16 @@ async fn read_valkey_memory_capacity(
     let info_res: Result<Result<String, _>, _> =
         tokio::time::timeout(READ_TIMEOUT, valkey.client().info::<String>(None)).await;
     let Ok(Ok(info_str)) = info_res else {
-        return (unknown_eval(CapacityCheckKind::ValkeyMemory, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ValkeyMemory, false),
+            Vec::new(),
+        );
     };
     let Some((used_bytes, max_bytes)) = parse_valkey_info_memory(&info_str) else {
-        return (unknown_eval(CapacityCheckKind::ValkeyMemory, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ValkeyMemory, false),
+            Vec::new(),
+        );
     };
 
     let sample = CapacitySampleReading {
@@ -767,7 +776,7 @@ fn queue_thresholds_ms(queue: &str) -> (f64, f64) {
         | "TelemetryMonitorEvaluation"
         | "RecordCreatedFollowUp" => (120_000.0, 30_000.0), // 2m / 30s
         "WorkerNotifications" => (300_000.0, 60_000.0), // 5m / 1m
-        _ => (QUEUE_DEFAULT_NEAR_MS, 120_000.0), // 10m / 2m
+        _ => (QUEUE_DEFAULT_NEAR_MS, 120_000.0),        // 10m / 2m
     }
 }
 
@@ -794,7 +803,10 @@ async fn read_queue_backlog_capacity(
     .fetch_all(&deps.pool);
 
     let Ok(Ok(rows)) = tokio::time::timeout(READ_TIMEOUT, query_fut).await else {
-        return (unknown_eval(CapacityCheckKind::QueueBacklog, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::QueueBacklog, false),
+            Vec::new(),
+        );
     };
 
     let mut wait_by_queue: HashMap<String, f64> = HashMap::new();
@@ -809,7 +821,8 @@ async fn read_queue_backlog_capacity(
 
     let mut samples = Vec::with_capacity(INSTANCE_CAPACITY_QUEUES.len());
     let mut worst_near: Option<(&'static str, f64, f64, bool)> = None;
-    let mut longest: (&'static str, f64, f64) = (INSTANCE_CAPACITY_QUEUES[0], 0.0, QUEUE_DEFAULT_NEAR_MS);
+    let mut longest: (&'static str, f64, f64) =
+        (INSTANCE_CAPACITY_QUEUES[0], 0.0, QUEUE_DEFAULT_NEAR_MS);
 
     for queue in INSTANCE_CAPACITY_QUEUES {
         let wait_ms = wait_by_queue.get(queue).copied().unwrap_or(0.0);
@@ -835,7 +848,8 @@ async fn read_queue_backlog_capacity(
             let replace = match worst_near {
                 None => true,
                 Some((_, prev_wait, prev_near, prev_crit)) => {
-                    (is_crit && !prev_crit) || (is_crit == prev_crit && ratio > prev_wait / prev_near)
+                    (is_crit && !prev_crit)
+                        || (is_crit == prev_crit && ratio > prev_wait / prev_near)
                 }
             };
             if replace {
@@ -971,7 +985,9 @@ async fn read_postgres_connections_capacity(
         subject: format!(
             "ACTION REQUIRED: PostgreSQL is near its connection limit ({pct_str} in use)"
         ),
-        measure: format!("{backends} of {usable} usable PostgreSQL connections are in use ({pct_str})."),
+        measure: format!(
+            "{backends} of {usable} usable PostgreSQL connections are in use ({pct_str})."
+        ),
         forecast: None,
         limit_summary: format!(
             "max_connections is {max_conn} ({reserved} reserved); warning at 80%, critical at 90%."
@@ -1000,7 +1016,10 @@ async fn read_postgres_disk_capacity(
         .get_non_empty("POSTGRES_VOLUME_SIZE_BYTES")
         .and_then(|raw| parse_byte_quantity(&raw))
     else {
-        return (unknown_eval(CapacityCheckKind::PostgresDisk, true), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::PostgresDisk, true),
+            Vec::new(),
+        );
     };
 
     let db_size_fut = sqlx::query_scalar::<_, i64>(
@@ -1010,13 +1029,17 @@ async fn read_postgres_disk_capacity(
     )
     .fetch_one(&deps.pool);
     let Ok(Ok(db_bytes_i64)) = tokio::time::timeout(READ_TIMEOUT, db_size_fut).await else {
-        return (unknown_eval(CapacityCheckKind::PostgresDisk, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::PostgresDisk, false),
+            Vec::new(),
+        );
     };
 
     // WAL size is best-effort (non-superuser roles may lack permission to pg_ls_waldir).
-    let wal_fut =
-        sqlx::query_scalar::<_, i64>(r#"SELECT COALESCE(sum(size), 0)::bigint FROM pg_ls_waldir()"#)
-            .fetch_one(&deps.pool);
+    let wal_fut = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COALESCE(sum(size), 0)::bigint FROM pg_ls_waldir()"#,
+    )
+    .fetch_one(&deps.pool);
     let wal_bytes_u64 = match tokio::time::timeout(READ_TIMEOUT, wal_fut).await {
         Ok(Ok(n)) if n > 0 => n as u64,
         _ => 0u64,
@@ -1166,10 +1189,7 @@ async fn read_clickhouse_disk_capacity(
     .flatten();
 
     let (is_enabled, near_threshold_i32) = match cfg_row {
-        Some((enabled, thresh)) => (
-            enabled.unwrap_or(true),
-            thresh.unwrap_or(80).clamp(1, 100),
-        ),
+        Some((enabled, thresh)) => (enabled.unwrap_or(true), thresh.unwrap_or(80).clamp(1, 100)),
         None => (true, 80),
     };
     if !is_enabled {
@@ -1179,7 +1199,10 @@ async fn read_clickhouse_disk_capacity(
     }
 
     let Some(ref ch) = deps.clickhouse else {
-        return (unknown_eval(CapacityCheckKind::ClickHouseDisk, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ClickHouseDisk, false),
+            Vec::new(),
+        );
     };
 
     let sql = "SELECT hostName() AS host, name AS disk_name, free_space, total_space \
@@ -1193,10 +1216,16 @@ async fn read_clickhouse_disk_capacity(
     )
     .await
     else {
-        return (unknown_eval(CapacityCheckKind::ClickHouseDisk, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ClickHouseDisk, false),
+            Vec::new(),
+        );
     };
     if disks.is_empty() {
-        return (unknown_eval(CapacityCheckKind::ClickHouseDisk, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ClickHouseDisk, false),
+            Vec::new(),
+        );
     }
 
     // Load 14-day sample history for fallback growth forecast.
@@ -1226,7 +1255,10 @@ async fn read_clickhouse_disk_capacity(
     let mut best_choice: Option<(u8, f64, CapacityEvaluation)> = None;
 
     for disk in disks {
-        let used_bytes = disk.total_space.saturating_sub(disk.free_space).min(disk.total_space);
+        let used_bytes = disk
+            .total_space
+            .saturating_sub(disk.free_space)
+            .min(disk.total_space);
         let percent = ((used_bytes as f64) / (disk.total_space as f64)) * 100.0;
         let scope = [disk.host.trim(), disk.disk_name.trim()]
             .into_iter()
@@ -1242,22 +1274,17 @@ async fn read_clickhouse_disk_capacity(
             });
         }
 
-        let days_left = history_by_scope
-            .get(&scope)
-            .and_then(|pts| forecast_days_until_full(pts, used_bytes as f64, disk.total_space as f64));
+        let days_left = history_by_scope.get(&scope).and_then(|pts| {
+            forecast_days_until_full(pts, used_bytes as f64, disk.total_space as f64)
+        });
 
         let pct_near = if was_near_limit {
             percent >= healthy_below
         } else {
             percent >= near_pct
         };
-        let forecast_near = days_left.is_some_and(|d| {
-            if was_near_limit {
-                d < 21.0
-            } else {
-                d < 14.0
-            }
-        });
+        let forecast_near =
+            days_left.is_some_and(|d| if was_near_limit { d < 21.0 } else { d < 14.0 });
         let is_near = pct_near || forecast_near;
         let is_critical = percent >= critical_pct || days_left.is_some_and(|d| d < 3.0);
         let level: u8 = if is_near && is_critical {
@@ -1343,7 +1370,10 @@ async fn read_clickhouse_disk_capacity(
 
     match best_choice {
         Some((_, _, ev)) => (ev, samples),
-        None => (unknown_eval(CapacityCheckKind::ClickHouseDisk, false), samples),
+        None => (
+            unknown_eval(CapacityCheckKind::ClickHouseDisk, false),
+            samples,
+        ),
     }
 }
 
@@ -1360,11 +1390,17 @@ async fn read_probe_backlog_capacity(
     .fetch_all(&deps.pool);
 
     let Ok(Ok(probe_rows)) = tokio::time::timeout(READ_TIMEOUT, probes_fut).await else {
-        return (unknown_eval(CapacityCheckKind::ProbeBacklog, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ProbeBacklog, false),
+            Vec::new(),
+        );
     };
 
     if probe_rows.is_empty() {
-        return (unknown_eval(CapacityCheckKind::ProbeBacklog, true), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ProbeBacklog, true),
+            Vec::new(),
+        );
     }
 
     let mut connected_ids: Vec<Uuid> = Vec::new();
@@ -1387,7 +1423,10 @@ async fn read_probe_backlog_capacity(
 
     if connected_ids.is_empty() {
         // Global probes exist but none are connected -> hold state (Unknown, not applicable = false).
-        return (unknown_eval(CapacityCheckKind::ProbeBacklog, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ProbeBacklog, false),
+            Vec::new(),
+        );
     }
 
     let late_before = now - ChronoDuration::minutes(5);
@@ -1426,7 +1465,10 @@ async fn read_probe_backlog_capacity(
     .fetch_all(&deps.pool);
 
     let Ok(Ok(count_rows)) = tokio::time::timeout(READ_TIMEOUT, counts_fut).await else {
-        return (unknown_eval(CapacityCheckKind::ProbeBacklog, false), Vec::new());
+        return (
+            unknown_eval(CapacityCheckKind::ProbeBacklog, false),
+            Vec::new(),
+        );
     };
 
     let mut samples = Vec::new();
@@ -1485,7 +1527,9 @@ async fn read_probe_backlog_capacity(
                 subject: "Global probes capacity".to_string(),
                 measure: "No global probe has a monitor to check yet.".to_string(),
                 forecast: None,
-                limit_summary: "Warning triggers when at least 10% and 10 monitors are >5 minutes late.".to_string(),
+                limit_summary:
+                    "Warning triggers when at least 10% and 10 monitors are >5 minutes late."
+                        .to_string(),
                 remediation: CapacityCheckKind::ProbeBacklog
                     .default_remediation()
                     .to_string(),
@@ -1584,7 +1628,9 @@ async fn apply_health_notification_state_machine(
     // 3. Cooldown active on retry/pending while still breaching.
     if (is_retryable || is_pending)
         && is_breaching
-        && latest.and_then(|l| l.next_check_at).is_some_and(|t| t > now)
+        && latest
+            .and_then(|l| l.next_check_at)
+            .is_some_and(|t| t > now)
     {
         return Ok(false);
     }
@@ -1632,7 +1678,10 @@ async fn apply_health_notification_state_machine(
                 eval.kind.title()
             )
         } else {
-            format!("Sending capacity warning email for {}...", eval.kind.title())
+            format!(
+                "Sending capacity warning email for {}...",
+                eval.kind.title()
+            )
         };
         let mut meta = json!({
             "capacityCheck": eval.metadata,
@@ -1753,8 +1802,7 @@ async fn apply_health_notification_state_machine(
         )
         .await?;
 
-        let should_send_resolved =
-            is_active && latest.is_some_and(|l| !l.told_elsewhere());
+        let should_send_resolved = is_active && latest.is_some_and(|l| !l.told_elsewhere());
         if should_send_resolved {
             let started_at = latest
                 .and_then(|l| l.incident_started_at().or(Some(l.created_at)))
@@ -1767,10 +1815,7 @@ async fn apply_health_notification_state_machine(
                     "resolvedEmailDelivery".to_string(),
                     json!({ "attempted": attempted, "succeeded": succeeded, "failed": failed_cnt }),
                 );
-                obj.insert(
-                    "resolvedEmailDelivered".to_string(),
-                    json!(succeeded > 0),
-                );
+                obj.insert("resolvedEmailDelivered".to_string(), json!(succeeded > 0));
             }
             let _ = sqlx::query(
                 r#"UPDATE "InstanceHealthLog"
@@ -1896,7 +1941,11 @@ async fn send_capacity_warning_to_master_admins(
     vars.insert("subject".to_string(), json!(subject));
     vars.insert(
         "badgeType".to_string(),
-        json!(if eval.is_critical { "critical" } else { "warning" }),
+        json!(if eval.is_critical {
+            "critical"
+        } else {
+            "warning"
+        }),
     );
     vars.insert(
         "badgeText".to_string(),
@@ -2222,9 +2271,9 @@ mod tests {
             ou_db_pg::PgServiceConfig::default(),
         ));
         let mail_service = Arc::new(ou_notifications::email_service::MailService::new(
-            Arc::new(ou_notifications::email_store::PgEmailStore::new(Arc::clone(
-                &pg_service,
-            ))),
+            Arc::new(ou_notifications::email_store::PgEmailStore::new(
+                Arc::clone(&pg_service),
+            )),
             Arc::new(CapTestMailTransports {
                 sent: Arc::clone(&sent),
             }),
@@ -2307,8 +2356,18 @@ mod tests {
             let emails = sent.lock().await;
             assert_eq!(emails.len(), 1);
             assert_eq!(emails[0].0, "admin@oneuptime.test");
-            assert!(emails[0].1.contains("ACTION REQUIRED: Background jobs are falling behind"), "{}", emails[0].1);
-            assert!(emails[0].1.contains("on status.acme.test"), "{}", emails[0].1);
+            assert!(
+                emails[0]
+                    .1
+                    .contains("ACTION REQUIRED: Background jobs are falling behind"),
+                "{}",
+                emails[0].1
+            );
+            assert!(
+                emails[0].1.contains("on status.acme.test"),
+                "{}",
+                emails[0].1
+            );
         }
 
         // Pass 2: Escalate job wait to 70 minutes (>60m critical line) -> critical escalation email!
@@ -2318,7 +2377,11 @@ mod tests {
         .execute(&pool)
         .await?;
         let _ = evaluate_instance_capacity(&deps, &JobDeadline::none()).await?;
-        assert_eq!(sent.lock().await.len(), 2, "critical escalation should send second email");
+        assert_eq!(
+            sent.lock().await.len(),
+            2,
+            "critical escalation should send second email"
+        );
 
         // Pass 3: Drain queue -> Resolved row + Healthy again email!
         sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "queue" = 'WorkerCritical'"#)
@@ -2328,7 +2391,11 @@ mod tests {
         {
             let emails = sent.lock().await;
             assert_eq!(emails.len(), 3, "recovery should send Healthy again email");
-            assert!(emails[2].1.contains("Healthy again: Background jobs"), "{}", emails[2].1);
+            assert!(
+                emails[2].1.contains("Healthy again: Background jobs"),
+                "{}",
+                emails[2].1
+            );
         }
 
         let latest_st: String = sqlx::query_scalar(

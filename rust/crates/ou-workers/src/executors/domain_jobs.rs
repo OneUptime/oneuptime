@@ -144,7 +144,11 @@ pub async fn evaluate_cloud_budgets(
         let budget_id: Uuid = row.try_get("_id").map_err(failed)?;
         let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
         let account_id: Option<Uuid> = row.try_get("cloudAccountId").ok().flatten();
-        let monthly_limit: f64 = row.try_get::<Option<f64>, _>("monthly_amount").ok().flatten().unwrap_or(0.0);
+        let monthly_limit: f64 = row
+            .try_get::<Option<f64>, _>("monthly_amount")
+            .ok()
+            .flatten()
+            .unwrap_or(0.0);
 
         let spent = if let Some(ref ch) = deps.clickhouse {
             let acct_clause = account_id
@@ -340,7 +344,9 @@ pub async fn send_cloud_cost_reports(
         }
         let id: Uuid = row.try_get("_id").map_err(failed)?;
         let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let name: String = row.try_get("name").unwrap_or_else(|_| "Cloud Cost Report".to_string());
+        let name: String = row
+            .try_get("name")
+            .unwrap_or_else(|_| "Cloud Cost Report".to_string());
         let prev_next: Option<DateTime<Utc>> = row.try_get("nextSendAt").ok().flatten();
         let raw_emails: Option<Value> = row.try_get("emailAddresses").ok().flatten();
 
@@ -1249,9 +1255,7 @@ pub async fn run_data_security_job(
                 .map_err(failed)?;
                 if claimed.rows_affected() > 0 {
                     let subj = format!("[Data Security - {severity}] {title}");
-                    let msg = format!(
-                        "A {severity} data security issue was detected: {title}."
-                    );
+                    let msg = format!("A {severity} data security issue was detected: {title}.");
                     let _ = notify_project_members(deps, project_id, &subj, &msg).await;
                     notified += 1;
                 }
@@ -1579,7 +1583,8 @@ pub async fn run_security_events_job(
 
             let mut completed = 0u64;
             for (req_id, project_id, user_to_erase) in reqs {
-                if let (Some(ref ch), Some(user_ref)) = (&deps.clickhouse, user_to_erase.as_deref()) {
+                if let (Some(ref ch), Some(user_ref)) = (&deps.clickhouse, user_to_erase.as_deref())
+                {
                     let safe_user = user_ref.replace('\'', "''");
                     let sql = format!(
                         "ALTER TABLE SecurityEventItemV1 DELETE \
@@ -2168,12 +2173,11 @@ mod tests {
 
         let eval_cnt = evaluate_detection_rules(&deps, &JobDeadline::none()).await?;
         assert_eq!(eval_cnt, 1);
-        let last_eval: Option<DateTime<Utc>> = sqlx::query_scalar(
-            r#"SELECT "lastEvaluatedAt" FROM "DetectionRule" WHERE "_id" = $1"#,
-        )
-        .bind(rule_id)
-        .fetch_one(&pool)
-        .await?;
+        let last_eval: Option<DateTime<Utc>> =
+            sqlx::query_scalar(r#"SELECT "lastEvaluatedAt" FROM "DetectionRule" WHERE "_id" = $1"#)
+                .bind(rule_id)
+                .fetch_one(&pool)
+                .await?;
         assert!(last_eval.is_some());
 
         Ok(())

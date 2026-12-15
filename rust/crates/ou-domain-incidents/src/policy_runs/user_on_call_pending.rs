@@ -553,7 +553,10 @@ async fn process_single_user_on_call_log(
         Err(_) => return,
     };
     let policy_id: Option<Uuid> = row.try_get("onCallDutyPolicyId").ok().flatten();
-    let esc_rule_id: Option<Uuid> = row.try_get("onCallDutyPolicyEscalationRuleId").ok().flatten();
+    let esc_rule_id: Option<Uuid> = row
+        .try_get("onCallDutyPolicyEscalationRuleId")
+        .ok()
+        .flatten();
     let event_type: String = row
         .try_get("userNotificationEventType")
         .unwrap_or_else(|_| "Incident Created".to_string());
@@ -661,15 +664,14 @@ async fn process_single_user_on_call_log(
         return;
     };
 
-    let lifecycle = match read_record_lifecycle_state(deps.pool, project_id, record_kind, record_id)
-        .await
-    {
-        Ok(st) => st,
-        Err(err) => {
-            record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
-            return;
-        }
-    };
+    let lifecycle =
+        match read_record_lifecycle_state(deps.pool, project_id, record_kind, record_id).await {
+            Ok(st) => st,
+            Err(err) => {
+                record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
+                return;
+            }
+        };
 
     let ends_only_by_answer = page_again_number > 0
         || is_observer_page
@@ -1105,21 +1107,17 @@ async fn process_single_user_on_call_log(
                 .await;
         }
 
-        let won_claim = match atomic_claim_notification_rule(
-            deps.pool,
-            log_id,
-            &claim_key,
-            &claimed_at_iso,
-        )
-        .await
-        {
-            Ok(won) => won,
-            Err(err) => {
-                let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
-                record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
-                return;
-            }
-        };
+        let won_claim =
+            match atomic_claim_notification_rule(deps.pool, log_id, &claim_key, &claimed_at_iso)
+                .await
+            {
+                Ok(won) => won,
+                Err(err) => {
+                    let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
+                    record_transient_failure(deps, log_id, now, &err.to_string(), report).await;
+                    return;
+                }
+            };
 
         if !won_claim {
             let _ = deps.cache.delete(&in_flight_claim_key(log_id)).await;
@@ -1252,7 +1250,9 @@ async fn record_transient_failure(
         .ok()
         .flatten()
         .and_then(|s| serde_json::from_str::<LogFailureBackoff>(&s).ok());
-    let tries = prev.as_ref().map_or(1, |p| p.failed_tries.saturating_add(1));
+    let tries = prev
+        .as_ref()
+        .map_or(1, |p| p.failed_tries.saturating_add(1));
     if tries >= MAX_RETRY_TRIES {
         let _ = update_user_on_call_log_status(
             deps,
