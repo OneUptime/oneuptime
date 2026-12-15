@@ -8,6 +8,7 @@ use crate::js::{
     is_js_whitespace, is_safe_integer, js_number, js_number_to_string, js_parse_int, js_string,
 };
 use crate::record_ownership::read_record_ownership;
+use crate::wire_response::encode_row_for_wire;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -629,14 +630,21 @@ async fn handle_create(
     {
         Ok(res) => {
             let refs: Vec<&str> = res.fields_left_out.iter().map(String::as_str).collect();
+            let mut extra_headers = Vec::new();
             // Column names, so always a header value.
-            let left_out = format_fields_left_out(refs).and_then(|names| {
+            if let Some(left_out) = format_fields_left_out(refs).and_then(|names| {
                 Some((
                     HeaderName::try_from(HEADER_FIELDS_LEFT_OUT).ok()?,
                     HeaderValue::from_str(&names).ok()?,
                 ))
-            });
-            json_response(StatusCode::OK, res.record, left_out.into_iter().collect())
+            }) {
+                extra_headers.push(left_out);
+            }
+            if table.columns().iter().any(|c| c.shown_once) {
+                extra_headers.push((header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
+            }
+            let wire_record = encode_row_for_wire(table, res.record);
+            json_response(StatusCode::OK, wire_record, extra_headers)
         }
         Err(e) => error_response(&e, req_id.as_deref()),
     }
@@ -767,7 +775,12 @@ async fn handle_get_list(
     // The skip and limit the list was read with. (Node's `Response.sendJsonArrayResponse` reads
     // them again from the query string alone, so a list paged by its body says skip 0 and
     // limit 10 there, whatever it served; this says what it served.)
-    let envelope = ListData::new(list.rows, count.count, pagination.skip, pagination.limit)
+    let wire_rows: Vec<_> = list
+        .rows
+        .into_iter()
+        .map(|row| encode_row_for_wire(table, row))
+        .collect();
+    let envelope = ListData::new(wire_rows, count.count, pagination.skip, pagination.limit)
         .with_count_capped(count.is_capped);
     json_response(StatusCode::OK, envelope, Vec::new())
 }
@@ -896,7 +909,9 @@ async fn handle_get_item(
         .find_one_by_id(table, id, select.as_ref(), &props)
         .await
     {
-        Ok(Some(item)) => json_response(StatusCode::OK, item, Vec::new()),
+        Ok(Some(item)) => {
+            json_response(StatusCode::OK, encode_row_for_wire(table, item), Vec::new())
+        }
         Ok(None) => error_response(
             &DbError::NotFound(format!("{} not found.", table.singular_name)),
             req_id.as_deref(),
@@ -2840,6 +2855,109 @@ mod tests {
                 .get(header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok()),
             Some("5")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn crud_responses_encode_typed_columns_in_wire_format_and_keep_csv_plain(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (test_app, user) = app_with_incidents(&[]).await?;
+
+        // Create a Label: `_id` and `name` stay plain strings; `projectId`, `color`,
+        // and `createdAt` carry OneUptime's `{ "_type", "value" }` envelopes.
+        let (status, label) = post_json(
+            &test_app.app,
+            "/api/label",
+            &user,
+            json!({
+                "data": {
+                    "name": "Production",
+                    "color": "#16a34a"
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let label_id = label["_id"].as_str().ok_or("label _id")?.to_string();
+        assert_eq!(label["name"], json!("Production"));
+        assert_eq!(
+            label["color"],
+            json!({ "_type": "Color", "value": "#16a34a" })
+        );
+        assert_eq!(label["projectId"]["_type"], json!("ObjectID"));
+        assert_eq!(label["createdAt"]["_type"], json!("DateTime"));
+
+        // `get-item` matches Crossplane's `.color.value == "#16a34a"` contract.
+        let (status, fetched) = post_json(
+            &test_app.app,
+            &format!("/api/label/{label_id}/get-item"),
+            &user,
+            json!({ "select": { "_id": true, "name": true, "color": true } }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fetched["_id"], json!(label_id));
+        assert_eq!(
+            fetched["color"],
+            json!({ "_type": "Color", "value": "#16a34a" })
+        );
+
+        // `get-list` JSON wraps typed columns while `?output-type=csv` keeps bare scalars.
+        let (status, list) = post_json(
+            &test_app.app,
+            "/api/label/get-list",
+            &user,
+            json!({ "select": { "_id": true, "name": true, "color": true } }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            list["data"][0]["color"],
+            json!({ "_type": "Color", "value": "#16a34a" })
+        );
+
+        let (status, _, csv_bytes) = send_req(
+            &test_app.app,
+            Method::POST,
+            "/api/label/get-list?output-type=csv",
+            &borrowed(&user),
+            Some(json!({ "select": { "name": true, "color": true } })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        let csv_text = std::str::from_utf8(&csv_bytes)?;
+        assert!(csv_text.contains("\"#16a34a\""), "csv={csv_text}");
+        assert!(!csv_text.contains("\"_type\""), "csv={csv_text}");
+
+        // `POST /api/api-key` sets `Cache-Control: no-store` for `shown_once` columns.
+        let (status, headers, raw) = send_req(
+            &test_app.app,
+            Method::POST,
+            "/api/api-key",
+            &borrowed(&user),
+            Some(json!({
+                "data": {
+                    "name": "CI Key",
+                    "description": "E2E",
+                    "expiresAt": "2027-12-14T00:00:00.000Z"
+                }
+            })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let created_key: Value = serde_json::from_slice(&raw)?;
+        assert_eq!(created_key["projectId"]["_type"], json!("ObjectID"));
+        assert_eq!(created_key["expiresAt"]["_type"], json!("DateTime"));
+        assert_eq!(
+            created_key["expiresAt"]["value"],
+            json!("2027-12-14T00:00:00.000Z")
         );
         Ok(())
     }

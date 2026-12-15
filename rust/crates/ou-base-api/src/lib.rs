@@ -13,6 +13,7 @@ pub mod router;
 pub mod session_length;
 pub mod session_token;
 pub mod signing_key;
+pub mod wire_response;
 
 pub use auth::{
     authenticate_request, extract_cookie_value, extract_project_id_raw, extract_user_access_token,
