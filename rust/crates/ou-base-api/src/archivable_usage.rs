@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use ou_db_pg::metadata::{current_user_column, find_column, join_table_columns};
-use ou_db_pg::{quote_ident, DbError};
+use ou_db_pg::{quote_ident, quote_table_ident, DbError};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
@@ -285,12 +285,12 @@ fn build_usage_sources(value_table: &str) -> Result<Vec<UsageSource>, DbError> {
         } else {
             table.singular_name
         };
-        let q_record = quote_ident(table.table_name)?;
 
         for rel in table.relations() {
             if rel.target_table != value_table {
                 continue;
             }
+            let q_record = quote_table_ident(table.table_name)?;
             if rel.relation_type == "many-to-one" {
                 let Some(join_col) = rel.join_column else {
                     continue;
@@ -380,7 +380,7 @@ fn build_usage_sources(value_table: &str) -> Result<Vec<UsageSource>, DbError> {
         }
         let project_col = project_column_of(table);
         let has_deleted_at = find_column(table, "deletedAt").is_some();
-        let q_record = quote_ident(table.table_name)?;
+        let q_record = quote_table_ident(table.table_name)?;
         let q_col = quote_ident(jcol.column)?;
         let mut conds = record_where_clause("r", project_col, has_deleted_at, None, "$2")?;
         conds.push(format!("r.{q_col} IS NOT NULL"));
@@ -604,4 +604,21 @@ pub async fn count_bulk_usage(
         refused_value_ids: refused_ids.into_iter().map(|id| id.to_string()).collect(),
         refused_usage,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_usage_sources_succeeds_for_every_archivable_value_table() -> Result<(), DbError> {
+        for &table in ARCHIVABLE_VALUE_TABLES {
+            let sources = build_usage_sources(table)?;
+            assert!(
+                !sources.is_empty(),
+                "expected at least one usage source referencing {table}"
+            );
+        }
+        Ok(())
+    }
 }

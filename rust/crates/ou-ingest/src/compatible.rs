@@ -63,7 +63,12 @@ pub fn router(state: TelemetryState) -> Router {
             "/sentry/api/{sentryProjectId}/envelope",
             post(sentry_envelope),
         )
+        .route(
+            "/sentry/api/{sentryProjectId}/envelope/",
+            post(sentry_envelope),
+        )
         .route("/sentry/api/{sentryProjectId}/store", post(sentry_store))
+        .route("/sentry/api/{sentryProjectId}/store/", post(sentry_store))
         .with_state(state.clone());
 
     Router::new()
@@ -2351,4 +2356,72 @@ fn sentry_transaction_to_span(project_id: &str, tx: &Value) -> Value {
         "childSpanCount": spans_count,
         "source": "sentry",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::TelemetryKeyPolicy;
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn sentry_envelope_and_store_accept_trailing_slashes_with_and_without_telemetry_prefix(
+    ) -> TestResult {
+        let (state, store, buffer, _, _) = TelemetryState::in_memory();
+        let mut sentry_key = TelemetryKeyPolicy::browser("k-br", "proj-1", "sentry-pub-key");
+        sentry_key.allowed_origins = vec!["https://shop.example".to_string()];
+        store.upsert_key(sentry_key);
+
+        let app = router(state);
+        let envelope = "{\"event_id\":\"9EC79C33-EC99-42AB-8353-589FCB2E04DC\"}\n{\"type\":\"event\"}\n{\"message\":\"boom\",\"level\":\"error\"}\n";
+
+        for uri in [
+            "/sentry/api/1/envelope",
+            "/sentry/api/1/envelope/",
+            "/telemetry/sentry/api/1/envelope",
+            "/telemetry/sentry/api/1/envelope/",
+        ] {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("origin", "https://shop.example")
+                .header(
+                    "x-sentry-auth",
+                    "Sentry sentry_version=7, sentry_key=sentry-pub-key",
+                )
+                .body(Body::from(envelope))?;
+            let resp = app.clone().oneshot(req).await?;
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+            let body = resp.into_body().collect().await?.to_bytes();
+            let parsed: Value = serde_json::from_slice(&body)?;
+            assert_eq!(parsed["id"], "9ec79c33ec9942ab8353589fcb2e04dc");
+        }
+        assert_eq!(buffer.rows_for_table("LogItemV3").len(), 4);
+
+        let store_payload = r#"{"event_id":"fc6d8c0c43fc4630ad850ee518f1b9d0","type":"transaction","transaction":"POST /pay","contexts":{"trace":{"trace_id":"1","span_id":"2"}}}"#;
+        for uri in [
+            "/sentry/api/42/store?sentry_key=sentry-pub-key",
+            "/sentry/api/42/store/?sentry_key=sentry-pub-key",
+            "/telemetry/sentry/api/42/store?sentry_key=sentry-pub-key",
+            "/telemetry/sentry/api/42/store/?sentry_key=sentry-pub-key",
+        ] {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("origin", "https://shop.example")
+                .body(Body::from(store_payload))?;
+            let resp = app.clone().oneshot(req).await?;
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+            let body = resp.into_body().collect().await?.to_bytes();
+            let parsed: Value = serde_json::from_slice(&body)?;
+            assert_eq!(parsed["id"], "fc6d8c0c43fc4630ad850ee518f1b9d0");
+        }
+        assert_eq!(buffer.rows_for_table("SpanItemV3").len(), 4);
+        Ok(())
+    }
 }

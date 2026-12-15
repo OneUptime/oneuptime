@@ -1872,6 +1872,239 @@ async fn put_and_post_update_item_aliases(
     Ok(())
 }
 
+/// Regression test for #14402: a non-master-admin Project Owner (and Project Member)
+/// submitting the exact Dashboard `ModelForm` payload (`_id`, `createdAt`, `updatedAt`
+/// alongside edited fields) to `PUT /api/monitor/{id}` and `POST /api/monitor/{id}/update-item`
+/// succeeds with 200 instead of 400 "Cannot modify primary key '_id' on update.".
+#[tokio::test]
+async fn base_api_non_master_admin_model_form_put_monitor_succeeds(
+) -> Result<(), Box<dyn std::error::Error>> {
+    non_master_admin_model_form_put_monitor_succeeds(&InMemory::new("harness-jwt-secret")).await
+}
+
+async fn non_master_admin_model_form_put_monitor_succeeds(
+    ids: &dyn Identities,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Harness { app, .. } = harness(ids).await?;
+    let owner_id = Uuid::new_v4().to_string();
+    let member_id = Uuid::new_v4().to_string();
+    ids.add_member(
+        &owner_id,
+        P1,
+        &[],
+        vec![UserPermission::allow("ProjectOwner")],
+    )
+    .await?;
+    ids.add_member(
+        &member_id,
+        P1,
+        &[],
+        vec![UserPermission::allow("ProjectMember")],
+    )
+    .await?;
+
+    let owner_bearer = format!("Bearer {}", ids.session_token(&owner_id, false).await?);
+    let member_bearer = format!("Bearer {}", ids.session_token(&member_id, false).await?);
+
+    // 0. Create a MonitorStatus in project P1 so the Monitor references a valid tenant record.
+    let (ms_status, ms_created) = req_json(
+        &app,
+        Method::POST,
+        "/api/monitor-status",
+        &[("authorization", &owner_bearer), ("tenantid", P1)],
+        Some(json!({
+            "data": {
+                "name": "Operational",
+                "color": "#22c55e",
+                "isOperationalState": true,
+                "priority": 1,
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(ms_status, StatusCode::OK, "monitor-status={ms_created}");
+    let monitor_status_id = ms_created["_id"].as_str().ok_or("monitor status _id")?;
+
+    // 1. Non-master-admin Project Owner creates a Monitor.
+    let (create_status, created) = req_json(
+        &app,
+        Method::POST,
+        "/api/monitor",
+        &[("authorization", &owner_bearer), ("tenantid", P1)],
+        Some(json!({
+            "data": {
+                "name": "Original Monitor",
+                "monitorType": "Manual",
+                "currentMonitorStatusId": monitor_status_id,
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(create_status, StatusCode::OK, "created={created}");
+    let id = created["_id"].as_str().ok_or("monitor _id")?;
+
+    // 2. Non-master-admin Project Owner submits exact `ModelForm` payload via `PUT /api/monitor/{id}`.
+    let (put_status, put_body) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/api/monitor/{id}"),
+        &[("authorization", &owner_bearer), ("tenantid", P1)],
+        Some(json!({
+            "data": {
+                "_id": id,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-01T00:00:00.000Z",
+                "name": "Updated",
+            },
+            "miscDataProps": {},
+        })),
+    )
+    .await?;
+    assert_eq!(put_status, StatusCode::OK, "body={put_body}");
+
+    let (get_status, fetched) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/monitor/{id}/get-item"),
+        &[("authorization", &owner_bearer), ("tenantid", P1)],
+        Some(json!({ "select": { "_id": true, "name": true } })),
+    )
+    .await?;
+    assert_eq!(get_status, StatusCode::OK);
+    assert_eq!(fetched["name"], json!("Updated"));
+
+    // 3. Non-master-admin Project Member submits `ModelForm` payload via `PUT` and `POST .../update-item`.
+    let (member_put_status, member_put_body) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/api/monitor/{id}"),
+        &[("authorization", &member_bearer), ("tenantid", P1)],
+        Some(json!({
+            "data": {
+                "_id": id,
+                "id": id,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-02T00:00:00.000Z",
+                "name": "UpdatedByMember",
+            },
+            "miscDataProps": {},
+        })),
+    )
+    .await?;
+    assert_eq!(member_put_status, StatusCode::OK, "body={member_put_body}");
+
+    let (post_update_status, post_update_body) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/monitor/{id}/update-item"),
+        &[("authorization", &member_bearer), ("tenantid", P1)],
+        Some(json!({
+            "data": {
+                "_id": id,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "updatedAt": "2026-01-03T00:00:00.000Z",
+                "name": "UpdatedViaPost",
+            },
+            "miscDataProps": {},
+        })),
+    )
+    .await?;
+    assert_eq!(
+        post_update_status,
+        StatusCode::OK,
+        "body={post_update_body}"
+    );
+
+    let (get_status2, fetched2) = req_json(
+        &app,
+        Method::POST,
+        &format!("/api/monitor/{id}/get-item"),
+        &[("authorization", &member_bearer), ("tenantid", P1)],
+        Some(json!({ "select": { "_id": true, "name": true } })),
+    )
+    .await?;
+    assert_eq!(get_status2, StatusCode::OK);
+    assert_eq!(fetched2["name"], json!("UpdatedViaPost"));
+    Ok(())
+}
+
+/// Regression test for #14412: `BaseApiRouter` does not clamp `POST /api/file` or large
+/// status-page/dashboard writes to 1 MiB (or Axum's 2 MiB default).
+#[tokio::test]
+async fn base_api_file_and_large_model_writes_accept_bodies_over_two_mib(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let ids = InMemory::new("harness-jwt-secret");
+    let Harness { app, .. } = harness(&ids).await?;
+    let user_id = Uuid::new_v4().to_string();
+    ids.add_member(
+        &user_id,
+        P1,
+        &[],
+        vec![UserPermission::allow("ProjectOwner")],
+    )
+    .await?;
+    let bearer = format!("Bearer {}", ids.session_token(&user_id, false).await?);
+
+    // 700 KB uploaded as a Dashboard `Buffer` JSON byte array (~2.1 MiB JSON, above both
+    // the 1 MiB ordinary limit and Axum's 2 MiB default).
+    let file_bytes = vec![65u8; 700_000];
+    let (file_status, file_body) = req_json(
+        &app,
+        Method::POST,
+        "/api/file",
+        &[("authorization", &bearer)],
+        Some(json!({
+            "data": {
+                "name": "large-upload.bin",
+                "fileType": "application/octet-stream",
+                "file": {
+                    "_type": "Buffer",
+                    "value": {
+                        "type": "Buffer",
+                        "data": file_bytes,
+                    }
+                }
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(file_status, StatusCode::OK, "file_body={file_body}");
+
+    // Large custom CSS (> 2 MiB) on `POST /api/status-page` and `PUT /api/status-page/{id}`.
+    let big_css = "a".repeat(2_200_000);
+    let (sp_status, sp_created) = req_json(
+        &app,
+        Method::POST,
+        "/api/status-page",
+        &[("authorization", &bearer), ("tenantid", P1)],
+        Some(json!({
+            "data": {
+                "name": "Large Status Page",
+                "customCSS": big_css,
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(sp_status, StatusCode::OK, "sp_created={sp_created}");
+    let sp_id = sp_created["_id"].as_str().ok_or("status page _id")?;
+
+    let (sp_put_status, sp_put_body) = req_json(
+        &app,
+        Method::PUT,
+        &format!("/api/status-page/{sp_id}"),
+        &[("authorization", &bearer), ("tenantid", P1)],
+        Some(json!({
+            "data": {
+                "_id": sp_id,
+                "customCSS": "b".repeat(2_200_000),
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(sp_put_status, StatusCode::OK, "sp_put_body={sp_put_body}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn base_api_delete_and_post_delete_item_aliases() -> Result<(), Box<dyn std::error::Error>> {
     delete_and_post_delete_item_aliases(&InMemory::new("harness-jwt-secret")).await
@@ -2381,6 +2614,7 @@ async fn the_router_scenarios_hold_over_pg_auth_resolver() -> Result<(), Box<dyn
         count_and_count_by_group_routes,
         get_item_returns_404_when_missing,
         put_and_post_update_item_aliases,
+        non_master_admin_model_form_put_monitor_succeeds,
         delete_and_post_delete_item_aliases,
         sanitizes_prototype_pollution_keys,
         auth_precedence_mcp_rejects_co_present_apikey,

@@ -21,7 +21,9 @@ use http_body_util::BodyExt as _;
 use ou_config::EnvSource;
 use ou_http_kit::trusting_process_roots;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::io::{self, Write as _};
+use std::sync::OnceLock;
 use std::time::Duration;
 use thiserror::Error;
 use url::Url;
@@ -41,6 +43,19 @@ pub const LARGE_REQUEST_BODY_BYTES: usize = 50 * 1024 * 1024;
 
 /// Large request JSON value cap (`1_000_000` values).
 pub const LARGE_REQUEST_BODY_JSON_VALUES: usize = 1_000_000;
+
+/// Authenticated report route JSON value cap (`8_000_000` values: probe collections
+/// and `/telemetry-writer/insert`).
+pub const REPORT_REQUEST_BODY_JSON_VALUES: usize = 8_000_000;
+
+/// MCP OAuth request body byte cap (`64 KiB`).
+pub const MCP_OAUTH_REQUEST_BODY_BYTES: usize = 64 * 1024;
+
+/// Docs feedback and found-nothing report body byte cap (`2 KiB`).
+pub const DOCS_REPORT_REQUEST_BODY_BYTES: usize = 2 * 1024;
+
+/// Host collector OpAMP message body byte cap (`1 MiB`).
+pub const OPAMP_MESSAGE_MAX_BYTES: usize = 1024 * 1024;
 
 /// Route-level body byte and JSON value limits (`RequestBodyLimit.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +119,437 @@ impl RequestBodyLimit {
             objects_arrays_and_strings: LARGE_REQUEST_BODY_JSON_VALUES,
         }
     }
+
+    /// File upload route limit (`FILE_REQUEST_BODY_LIMIT`): `50 MiB` (`POST /api/file`,
+    /// where a 10 MB file travels as ~36 MB of JSON numbers).
+    pub const fn file() -> Self {
+        Self {
+            bytes: LARGE_REQUEST_BODY_BYTES,
+            values: LARGE_REQUEST_BODY_BYTES.div_ceil(2),
+            objects_arrays_and_strings: LARGE_REQUEST_BODY_JSON_VALUES,
+        }
+    }
+
+    /// Authenticated report route limit (`REPORT_REQUEST_BODY_LIMIT`): `50 MiB` and
+    /// `8_000_000` JSON values (probe collections and `/telemetry-writer/insert`).
+    pub const fn report() -> Self {
+        Self {
+            bytes: LARGE_REQUEST_BODY_BYTES,
+            values: REPORT_REQUEST_BODY_JSON_VALUES,
+            objects_arrays_and_strings: REPORT_REQUEST_BODY_JSON_VALUES,
+        }
+    }
+
+    /// A limit held by its byte size alone (at most one JSON value per two bytes).
+    pub const fn held_by_size(bytes: usize) -> Self {
+        let values = bytes.div_ceil(2);
+        Self {
+            bytes,
+            values,
+            objects_arrays_and_strings: values,
+        }
+    }
+
+    /// MCP OAuth endpoint limit (`64 KiB`, `MCP_OAUTH_REQUEST_BODY_LIMIT`).
+    pub const fn mcp_oauth() -> Self {
+        Self::held_by_size(MCP_OAUTH_REQUEST_BODY_BYTES)
+    }
+
+    /// Docs feedback / found-nothing report limit (`2 KiB`, `DOCS_REPORT_REQUEST_BODY_LIMIT`).
+    pub const fn docs_report() -> Self {
+        Self::held_by_size(DOCS_REPORT_REQUEST_BODY_BYTES)
+    }
+
+    /// Host collector OpAMP message limit (`1 MiB`, `OPAMP_REQUEST_BODY_LIMIT`).
+    pub const fn opamp() -> Self {
+        Self::held_by_size(OPAMP_MESSAGE_MAX_BYTES)
+    }
+}
+
+struct CompiledBodyRoutePattern {
+    segments: Vec<String>,
+    is_prefix: bool,
+    limit: RequestBodyLimit,
+    reads_body_after_authentication: bool,
+    specificity: usize,
+}
+
+fn path_segments_lower(path: &str) -> Vec<String> {
+    path.to_ascii_lowercase()
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn build_body_route_patterns() -> HashMap<String, Vec<CompiledBodyRoutePattern>> {
+    let mut by_first: HashMap<String, Vec<CompiledBodyRoutePattern>> = HashMap::new();
+
+    let mut add = |prefixes: &[&str],
+                   paths: &[&str],
+                   limit: RequestBodyLimit,
+                   reads_body_after_authentication: bool| {
+        for prefix in prefixes {
+            for path in paths {
+                let full = format!("{prefix}{path}");
+                let mut segments = path_segments_lower(&full);
+                let is_prefix = segments.last().is_some_and(|s| s == "*");
+                if is_prefix {
+                    segments.pop();
+                }
+                let literal_segments = segments.iter().filter(|s| !s.starts_with(':')).count();
+                let specificity = literal_segments * 2 + usize::from(!is_prefix);
+                let first = segments.first().cloned().unwrap_or_default();
+                by_first
+                    .entry(first)
+                    .or_default()
+                    .push(CompiledBodyRoutePattern {
+                        segments,
+                        is_prefix,
+                        limit,
+                        reads_body_after_authentication,
+                        specificity,
+                    });
+            }
+        }
+    };
+
+    const ROOT_ONLY: &[&str] = &[""];
+    const TELEMETRY_PREFIXES: &[&str] = &["/telemetry", ""];
+    const PROBE_PREFIXES: &[&str] = &["/probe-ingest", "/ingestor", ""];
+    const SERVER_MONITOR_PREFIXES: &[&str] = &["/server-monitor-ingest", ""];
+    const INCOMING_REQUEST_PREFIXES: &[&str] = &["/incoming-request-ingest", ""];
+    const IDENTITY_PREFIXES: &[&str] = &["/api/identity", ""];
+
+    // LARGE_REQUEST_BODY_ROUTES (packages/Common/Server/Utils/RequestBodyLimit.ts)
+    add(ROOT_ONLY, &["/api/file"], RequestBodyLimit::file(), false);
+    add(
+        TELEMETRY_PREFIXES,
+        &[
+            "/pyroscope/ingest",
+            "/source-maps/v1/upload",
+            "/dsyms/v1/upload",
+        ],
+        RequestBodyLimit::large(),
+        true,
+    );
+    add(
+        TELEMETRY_PREFIXES,
+        &[
+            "/fluentd/v1/logs",
+            "/syslog/v1/logs",
+            "/kubernetes-cost/ingest",
+            "/change-events/v1/ingest",
+            "/openlineage/api/v1/lineage",
+            "/dbt/v1/artifacts",
+            "/android-agent/v1/log-sessions",
+            "/pyroscope/push.v1.PusherService/Push",
+            "/fivetran/v1/webhook/:ingestionKeyId",
+            "/airbyte/v1/webhook/:ingestionKey",
+        ],
+        RequestBodyLimit::large(),
+        true,
+    );
+    add(
+        PROBE_PREFIXES,
+        &[
+            "/probe/vmware/collection",
+            "/probe/openstack/collection",
+            "/probe/xcp-ng/collection",
+            "/probe/storage-array/collection",
+            "/probe/host/collection",
+        ],
+        RequestBodyLimit::report(),
+        true,
+    );
+    add(
+        ROOT_ONLY,
+        &["/telemetry-writer/insert"],
+        RequestBodyLimit::report(),
+        true,
+    );
+    add(
+        ROOT_ONLY,
+        &["/probe-ingest/*", "/ingestor/*", "/probe/*"],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        ROOT_ONLY,
+        &["/incoming-email/*"],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        SERVER_MONITOR_PREFIXES,
+        &["/server-monitor/*"],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        INCOMING_REQUEST_PREFIXES,
+        &["/incoming-request/*"],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        TELEMETRY_PREFIXES,
+        &["/security-events/v1/ingest"],
+        RequestBodyLimit::large(),
+        true,
+    );
+    add(
+        ROOT_ONLY,
+        &["/workflow/*", "/api/huntress/webhook/*"],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        ROOT_ONLY,
+        &[
+            "/runbook/*",
+            "/runner-ingest/*",
+            "/runbook-agent-ingest/*",
+            "/kubernetes-ai-agent-ingest/*",
+            "/resource-ai-agent-ingest/*",
+            "/api/ai-agent-data/*",
+            "/api/ai-agent-task/*",
+            "/api/ai-agent-task-log/*",
+        ],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        ROOT_ONLY,
+        &["/api/notification/*"],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        ROOT_ONLY,
+        &[
+            "/api/form/public/:shareKey/submit",
+            "/api/form/custom-domain/submit",
+        ],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        ROOT_ONLY,
+        &[
+            "/api/tool-import/upload",
+            "/api/security-watchlist/import",
+            "/api/incident-video-call/:callId/transcript",
+        ],
+        RequestBodyLimit::large(),
+        false,
+    );
+    for crud_path in [
+        "/status-page",
+        "/status-page-subscriber-notification-template",
+        "/dashboard",
+    ] {
+        let create = format!("/api{crud_path}");
+        let by_id = format!("/api{crud_path}/:id");
+        let update_item = format!("/api{crud_path}/:id/update-item");
+        add(
+            ROOT_ONLY,
+            &[&create, &by_id, &update_item],
+            RequestBodyLimit::large(),
+            false,
+        );
+    }
+    add(
+        IDENTITY_PREFIXES,
+        &["/scim/*", "/status-page-scim/*"],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        ROOT_ONLY,
+        &[
+            "/api/github/webhook",
+            "/api/gitlab/webhook",
+            "/api/gitlab/webhook/:codeRepositoryId",
+            "/api/forgejo/webhook",
+            "/api/forgejo/webhook/:codeRepositoryId",
+            "/api/gitea/webhook",
+            "/api/gitea/webhook/:codeRepositoryId",
+            "/api/billing/webhook",
+        ],
+        RequestBodyLimit::large(),
+        false,
+    );
+    add(
+        ROOT_ONLY,
+        &["/api/status-page/custom-domain-readiness/:proof"],
+        RequestBodyLimit::large(),
+        true,
+    );
+
+    // SMALL_REQUEST_BODY_ROUTES
+    add(
+        ROOT_ONLY,
+        &["/mcp/oauth/*"],
+        RequestBodyLimit::mcp_oauth(),
+        false,
+    );
+    add(
+        ROOT_ONLY,
+        &["/docs/feedback", "/docs/search/found-nothing"],
+        RequestBodyLimit::docs_report(),
+        false,
+    );
+    add(
+        TELEMETRY_PREFIXES,
+        &["/opamp/v1"],
+        RequestBodyLimit::opamp(),
+        true,
+    );
+
+    by_first
+}
+
+fn body_route_patterns() -> &'static HashMap<String, Vec<CompiledBodyRoutePattern>> {
+    static PATTERNS: OnceLock<HashMap<String, Vec<CompiledBodyRoutePattern>>> = OnceLock::new();
+    PATTERNS.get_or_init(build_body_route_patterns)
+}
+
+fn pattern_matches(pattern: &CompiledBodyRoutePattern, segments: &[String]) -> bool {
+    let length_ok = if pattern.is_prefix {
+        segments.len() >= pattern.segments.len()
+    } else {
+        segments.len() == pattern.segments.len()
+    };
+    if !length_ok {
+        return false;
+    }
+    pattern
+        .segments
+        .iter()
+        .zip(segments.iter())
+        .all(|(pat, actual)| pat.starts_with(':') || pat == actual)
+}
+
+fn find_body_route_pattern(path: &str) -> Option<&'static CompiledBodyRoutePattern> {
+    let segments = path_segments_lower(path);
+    let first = segments.first().map_or("", String::as_str);
+    let candidates = body_route_patterns().get(first)?;
+    let mut best: Option<&CompiledBodyRoutePattern> = None;
+    for pattern in candidates {
+        if pattern_matches(pattern, &segments)
+            && best.is_none_or(|current| pattern.specificity > current.specificity)
+        {
+            best = Some(pattern);
+        }
+    }
+    best
+}
+
+/// The [`RequestBodyLimit`] a request's path is held to (`getRequestBodyLimit` in
+/// `RequestBodyLimit.ts`): matched case-insensitively and with or without trailing
+/// slashes. Unlisted paths take `ordinary` (which honors `REQUEST_BODY_MAX_BYTES`);
+/// listed large and small routes keep their own limits.
+pub fn request_body_limit_for_path(path: &str, ordinary: RequestBodyLimit) -> RequestBodyLimit {
+    find_body_route_pattern(path).map_or(ordinary, |pattern| pattern.limit)
+}
+
+/// Whether `path`'s route checks its caller's credential before reading its body
+/// (`readsBodyAfterAuthentication` in `RequestBodyLimit.ts`).
+pub fn reads_body_after_authentication(path: &str) -> bool {
+    find_body_route_pattern(path).is_some_and(|pattern| pattern.reads_body_after_authentication)
+}
+
+/// Whether `path` is a compatible observability ingest endpoint (`isCompatibleIngestPath`
+/// in `CompatibleIngest.ts`: Prometheus remote write, Loki, Splunk HEC, Datadog, Sentry),
+/// matched case-insensitively with or without `/telemetry` prefix or trailing slashes.
+pub fn is_compatible_ingest_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let trimmed = if lower.len() > 1 {
+        let stripped = lower.trim_end_matches('/');
+        if stripped.is_empty() {
+            "/"
+        } else {
+            stripped
+        }
+    } else {
+        lower.as_str()
+    };
+    let normalized = trimmed
+        .strip_prefix("/telemetry")
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(trimmed);
+
+    if matches!(
+        normalized,
+        "/prometheus/api/v1/write" | "/loki/api/v1/push" | "/api/v2/logs"
+    ) {
+        return true;
+    }
+    if normalized == "/services/collector" || normalized.starts_with("/services/collector/") {
+        return true;
+    }
+    if normalized.strip_prefix("/datadog").is_some_and(|dd| {
+        matches!(
+            dd,
+            "/api/v2/logs"
+                | "/api/v1/series"
+                | "/api/v2/series"
+                | "/api/beta/sketches"
+                | "/api/v1/check_run"
+                | "/api/v1/validate"
+                | "/intake"
+                | "/api/v1/metadata"
+                | "/api/v0.2/traces"
+                | "/api/v0.2/stats"
+                | "/v0.3/traces"
+                | "/v0.4/traces"
+                | "/v0.5/traces"
+        )
+    }) {
+        return true;
+    }
+    normalized
+        .strip_prefix("/sentry/api/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(project_id, tail)| {
+            !project_id.is_empty() && matches!(tail, "envelope" | "store")
+        })
+}
+
+/// Whether `path` reads its own request body directly (`isIngestRequestPath` in
+/// `IngestRequestPath.ts`: OTLP, Session Replay, Vercel log drain, AWS Firehose /
+/// GCP Pub/Sub cloud streams, compatible ingest endpoints, and routes with
+/// `reads_body_after_authentication`).
+pub fn is_ingest_request_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let trimmed = if lower.len() > 1 {
+        let stripped = lower.trim_end_matches('/');
+        if stripped.is_empty() {
+            "/"
+        } else {
+            stripped
+        }
+    } else {
+        lower.as_str()
+    };
+    if trimmed.contains("/otlp/v1/") || trimmed.contains("/session-replay/v1/") {
+        return true;
+    }
+    if trimmed == "/vercel/v1/logs" || trimmed.ends_with("/telemetry/vercel/v1/logs") {
+        return true;
+    }
+    let without_telemetry = trimmed
+        .strip_prefix("/telemetry")
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(trimmed);
+    if matches!(
+        without_telemetry,
+        "/aws-firehose/v1/metrics" | "/aws-firehose/v1/logs" | "/gcp-pubsub/v1/logs"
+    ) {
+        return true;
+    }
+    is_compatible_ingest_path(trimmed) || reads_body_after_authentication(trimmed)
 }
 
 /// `parseClampedIntegerFromEnv(name, default, ceiling)`: the whole number above 0
@@ -332,6 +778,25 @@ pub enum GzipBodyError {
 
 /// Node's `NO_BREAK_SPACE`, between a number and its unit.
 const NO_BREAK_SPACE: char = '\u{a0}';
+
+/// What a body over `limit` bytes is told: `tooLargeForOneUptime` at the App's own
+/// 50 MiB, and `getTooLargeForRouteMessage` below it.
+pub fn request_body_too_large_message(limit: usize) -> String {
+    too_large_message(limit)
+}
+
+/// Node's JSON `413 Payload Too Large` refusal (`StartServer.ts` /
+/// `RequestBodyRefusal.ts`): `{"error": ...}` with `Connection: close`.
+pub fn request_body_too_large_response(limit: usize) -> Response<Body> {
+    let mut resp = (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(serde_json::json!({ "error": too_large_message(limit) })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    resp
+}
 
 /// What a body over `limit` bytes is told: `tooLargeForOneUptime` at the App's own
 /// 50 MiB, and `getTooLargeForRouteMessage` below it.

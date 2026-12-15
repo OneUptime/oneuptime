@@ -3,6 +3,7 @@
 //! read and write the service makes, answered as Node's TypeORM service answers it.
 
 use async_trait::async_trait;
+use ou_crypto::verify_password;
 use ou_db_pg::{
     compute_move_in_list, decode_buffer_object, encode_bytea_wire, CompiledSql, CreateBy, DbError,
     HookContext, InteractionProps, ListChange, ListChanges, ModelHooks, MoveInListExecRequest,
@@ -995,5 +996,457 @@ async fn file_bytea_writes_reads_updates_relations_and_base64_hook_scanning_matc
             .ok_or("expected BadData refusal")?;
         assert!(matches!(err, DbError::BadData(_)), "got {err:?}");
     }
+    Ok(())
+}
+
+/// Regression test for #14485: updating `User.password` with the Dashboard's
+/// `{"_type": "HashedString", "value": "..."}` envelope hashes with a fresh `passwordSalt` +
+/// scrypt so `ou_crypto::verify_password` accepts the new password and rejects the old one,
+/// and `HashedString` envelopes unwrap and hash on `StatusPage.masterPassword` and
+/// `Dashboard.masterPassword` too.
+#[tokio::test]
+async fn hashed_string_password_envelopes_hash_with_fresh_salt_on_user_and_unwrap_on_master_passwords(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+
+    let config = PgServiceConfig::default();
+    let secret = config.encryption_secret.clone();
+    let service = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config);
+    let root = InteractionProps::root();
+    let user_table = table("User")?;
+    let status_page_table = table("StatusPage")?;
+    let dashboard_table = table("Dashboard")?;
+    let owner_uuid = Uuid::parse_str(OWNER)?;
+
+    // 1. Seed an initial password on `User` (`OldSecret123!`).
+    let init_updated = service
+        .update_one_by_id(
+            user_table,
+            owner_uuid,
+            object(json!({ "password": "OldSecret123!" }))?,
+            None,
+            &root,
+        )
+        .await?;
+    assert_eq!(init_updated, 1);
+    let (old_pw, old_salt): (Option<String>, Option<String>) =
+        sqlx::query_as(r#"SELECT password, "passwordSalt" FROM "User" WHERE _id = $1"#)
+            .bind(owner_uuid)
+            .fetch_one(&pool)
+            .await?;
+    let old_pw = old_pw.ok_or("initial user password missing")?;
+    let old_salt = old_salt.ok_or("initial user passwordSalt missing")?;
+    assert!(old_pw.starts_with("scrypt$"), "old_pw={old_pw}");
+    assert!(!old_salt.is_empty());
+    assert!(verify_password(
+        "OldSecret123!",
+        &old_pw,
+        Some(&old_salt),
+        &secret
+    )?);
+
+    // 2. Dashboard Profile Password form updates `User.password` with a `HashedString` envelope
+    //    (and no `passwordSalt`): must hash with a fresh `passwordSalt` + scrypt.
+    let pw_updated = service
+        .update_one_by_id(
+            user_table,
+            owner_uuid,
+            object(json!({
+                "password": {
+                    "_type": "HashedString",
+                    "value": "NewSecret123!",
+                }
+            }))?,
+            None,
+            &root,
+        )
+        .await?;
+    assert_eq!(pw_updated, 1);
+    let (new_pw, new_salt): (Option<String>, Option<String>) =
+        sqlx::query_as(r#"SELECT password, "passwordSalt" FROM "User" WHERE _id = $1"#)
+            .bind(owner_uuid)
+            .fetch_one(&pool)
+            .await?;
+    let new_pw = new_pw.ok_or("updated user password missing")?;
+    let new_salt = new_salt.ok_or("updated user passwordSalt missing")?;
+    assert!(new_pw.starts_with("scrypt$"), "new_pw={new_pw}");
+    assert_ne!(new_pw, "NewSecret123!");
+    assert!(!new_pw.contains("HashedString"));
+    assert!(!new_salt.is_empty());
+    assert_ne!(
+        new_salt, old_salt,
+        "expected a fresh passwordSalt on update"
+    );
+    assert!(verify_password(
+        "NewSecret123!",
+        &new_pw,
+        Some(&new_salt),
+        &secret
+    )?);
+    assert!(!verify_password(
+        "OldSecret123!",
+        &new_pw,
+        Some(&new_salt),
+        &secret
+    )?);
+
+    // 3. `StatusPage.masterPassword` unwraps and hashes `HashedString` on create and update.
+    let created_sp = service
+        .create(
+            status_page_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Password Protected Status Page",
+                "masterPassword": {
+                    "_type": "HashedString",
+                    "value": "StatusSecret1!",
+                },
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let sp_id = Uuid::parse_str(
+        created_sp
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("status page _id")?,
+    )?;
+    let (sp_pw, sp_salt): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "masterPassword", "masterPasswordSalt" FROM "StatusPage" WHERE _id = $1"#,
+    )
+    .bind(sp_id)
+    .fetch_one(&pool)
+    .await?;
+    let sp_pw = sp_pw.ok_or("status page masterPassword missing")?;
+    assert_ne!(sp_pw, "StatusSecret1!");
+    assert!(!sp_pw.contains("HashedString"));
+    assert!(verify_password(
+        "StatusSecret1!",
+        &sp_pw,
+        sp_salt.as_deref(),
+        &secret
+    )?);
+    assert!(!verify_password(
+        "WrongSecret!",
+        &sp_pw,
+        sp_salt.as_deref(),
+        &secret
+    )?);
+
+    assert_eq!(
+        service
+            .update_one_by_id(
+                status_page_table,
+                sp_id,
+                object(json!({
+                    "masterPassword": {
+                        "_type": "HashedString",
+                        "value": "StatusSecret2!",
+                    }
+                }))?,
+                None,
+                &root,
+            )
+            .await?,
+        1
+    );
+    let (sp_pw2, sp_salt2): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "masterPassword", "masterPasswordSalt" FROM "StatusPage" WHERE _id = $1"#,
+    )
+    .bind(sp_id)
+    .fetch_one(&pool)
+    .await?;
+    let sp_pw2 = sp_pw2.ok_or("updated status page masterPassword missing")?;
+    assert!(verify_password(
+        "StatusSecret2!",
+        &sp_pw2,
+        sp_salt2.as_deref(),
+        &secret
+    )?);
+    assert!(!verify_password(
+        "StatusSecret1!",
+        &sp_pw2,
+        sp_salt2.as_deref(),
+        &secret
+    )?);
+
+    // 4. `Dashboard.masterPassword` unwraps and hashes `HashedString` on create and update.
+    let created_dash = service
+        .create(
+            dashboard_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "Password Protected Dashboard",
+                "dashboardViewConfig": {
+                    "_type": "DashboardViewConfig",
+                    "components": [],
+                    "heightInDashboardUnits": 12,
+                },
+                "masterPassword": {
+                    "_type": "HashedString",
+                    "value": "DashboardSecret1!",
+                },
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let dash_id = Uuid::parse_str(
+        created_dash
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("dashboard _id")?,
+    )?;
+    let (dash_pw, dash_salt): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "masterPassword", "masterPasswordSalt" FROM "Dashboard" WHERE _id = $1"#,
+    )
+    .bind(dash_id)
+    .fetch_one(&pool)
+    .await?;
+    let dash_pw = dash_pw.ok_or("dashboard masterPassword missing")?;
+    assert_ne!(dash_pw, "DashboardSecret1!");
+    assert!(!dash_pw.contains("HashedString"));
+    assert!(verify_password(
+        "DashboardSecret1!",
+        &dash_pw,
+        dash_salt.as_deref(),
+        &secret
+    )?);
+    assert!(!verify_password(
+        "WrongSecret!",
+        &dash_pw,
+        dash_salt.as_deref(),
+        &secret
+    )?);
+
+    assert_eq!(
+        service
+            .update_one_by_id(
+                dashboard_table,
+                dash_id,
+                object(json!({
+                    "masterPassword": {
+                        "_type": "HashedString",
+                        "value": "DashboardSecret2!",
+                    }
+                }))?,
+                None,
+                &root,
+            )
+            .await?,
+        1
+    );
+    let (dash_pw2, dash_salt2): (Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "masterPassword", "masterPasswordSalt" FROM "Dashboard" WHERE _id = $1"#,
+    )
+    .bind(dash_id)
+    .fetch_one(&pool)
+    .await?;
+    let dash_pw2 = dash_pw2.ok_or("updated dashboard masterPassword missing")?;
+    assert!(verify_password(
+        "DashboardSecret2!",
+        &dash_pw2,
+        dash_salt2.as_deref(),
+        &secret
+    )?);
+    assert!(!verify_password(
+        "DashboardSecret1!",
+        &dash_pw2,
+        dash_salt2.as_deref(),
+        &secret
+    )?);
+    Ok(())
+}
+
+/// Regression test for #14407: `OnWatchlist` and `NotOnWatchlist` query
+/// `SecurityWatchlistItem."securityWatchlistId"` against real PostgreSQL without SQL errors.
+#[tokio::test]
+async fn on_watchlist_and_not_on_watchlist_query_security_watchlist_item_on_live_pg() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    );
+    let services = table("Service")?;
+    let root = InteractionProps::root();
+
+    service
+        .create(
+            services,
+            object(json!({ "projectId": PROJECT, "name": "Checkout API" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    service
+        .create(
+            services,
+            object(json!({ "projectId": PROJECT, "name": "Payments API" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?;
+
+    let watchlist_id = Uuid::new_v4();
+    let item_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "SecurityWatchlist" (_id, version, "projectId", name, "entityType")
+           VALUES ($1, 1, $2::uuid, 'Blocked Services', 'String')"#,
+    )
+    .bind(watchlist_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityWatchlistItem" (_id, version, "projectId", "securityWatchlistId", value)
+           VALUES ($1, 1, $2::uuid, $3, 'checkout api')"#,
+    )
+    .bind(item_id)
+    .bind(PROJECT)
+    .bind(watchlist_id)
+    .execute(&pool)
+    .await?;
+
+    let select = object(json!({ "name": true }))?;
+    let on_list = service
+        .find_by(
+            services,
+            object(json!({
+                "projectId": PROJECT,
+                "name": { "_type": "OnWatchlist", "value": watchlist_id.to_string() },
+            }))?,
+            Some(&select),
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?;
+    assert_eq!(on_list.rows.len(), 1);
+    assert_eq!(on_list.rows[0].get("name"), Some(&json!("Checkout API")));
+
+    let not_on_list = service
+        .find_by(
+            services,
+            object(json!({
+                "projectId": PROJECT,
+                "name": { "_type": "NotOnWatchlist", "value": watchlist_id.to_string() },
+            }))?,
+            Some(&select),
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?;
+    assert_eq!(not_on_list.rows.len(), 1);
+    assert_eq!(
+        not_on_list.rows[0].get("name"),
+        Some(&json!("Payments API"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn archiving_stamps_and_clears_archived_at_and_preserves_unturned_rows() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool, None)),
+        PgServiceConfig::default(),
+    );
+    let slo_table = table("ServiceLevelObjective")?;
+    let mut actor = InteractionProps::root();
+    actor.user_id = Some(OWNER.to_string());
+
+    let created = service
+        .create(
+            slo_table,
+            object(json!({
+                "projectId": PROJECT,
+                "name": "API Availability",
+                "targetPercentage": 99.9,
+            }))?,
+            &actor,
+            vec![],
+        )
+        .await?
+        .record;
+    let slo_id = Uuid::parse_str(created["_id"].as_str().ok_or("missing _id")?)?;
+    assert!(created.get("archivedAt").is_none_or(Value::is_null));
+
+    // Archiving stamps archivedAt and archivedByUserId.
+    let mut archive_props = InteractionProps::for_user(OWNER, Some(PROJECT));
+    archive_props.is_master_admin = true;
+    service
+        .update_one_by_id(
+            slo_table,
+            slo_id,
+            object(json!({ "isArchived": true }))?,
+            None,
+            &archive_props,
+        )
+        .await?;
+    let archived = service
+        .find_one_by_id(slo_table, slo_id, None, &actor)
+        .await?
+        .ok_or("archived SLO")?;
+    assert_eq!(archived.get("isArchived"), Some(&json!(true)));
+    let first_archived_at = archived
+        .get("archivedAt")
+        .and_then(Value::as_str)
+        .ok_or("expected archivedAt to be stamped on archive")?
+        .to_string();
+    assert_eq!(archived.get("archivedByUserId"), Some(&json!(OWNER)));
+
+    // Re-sending isArchived: true on an already-archived row keeps the original archivedAt.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    service
+        .update_one_by_id(
+            slo_table,
+            slo_id,
+            object(json!({ "isArchived": true, "name": "API Availability v2" }))?,
+            None,
+            &archive_props,
+        )
+        .await?;
+    let still_archived = service
+        .find_one_by_id(slo_table, slo_id, None, &actor)
+        .await?
+        .ok_or("still archived SLO")?;
+    assert_eq!(
+        still_archived.get("archivedAt").and_then(Value::as_str),
+        Some(first_archived_at.as_str())
+    );
+
+    // Unarchiving clears both archivedAt and archivedByUserId back to null.
+    service
+        .update_one_by_id(
+            slo_table,
+            slo_id,
+            object(json!({ "isArchived": false }))?,
+            None,
+            &archive_props,
+        )
+        .await?;
+    let unarchived = service
+        .find_one_by_id(slo_table, slo_id, None, &actor)
+        .await?
+        .ok_or("unarchived SLO")?;
+    assert_eq!(unarchived.get("isArchived"), Some(&json!(false)));
+    assert!(unarchived.get("archivedAt").is_none_or(Value::is_null));
+    assert!(unarchived
+        .get("archivedByUserId")
+        .is_none_or(Value::is_null));
+
     Ok(())
 }

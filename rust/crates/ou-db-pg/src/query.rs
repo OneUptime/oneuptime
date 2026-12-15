@@ -114,6 +114,25 @@ impl ParamBinder {
 }
 
 /// Validates and double-quotes a PostgreSQL identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+/// Maps a schema-IR `table_name` to its actual PostgreSQL table identifier in
+/// `baseline/schema.sql` for the two legacy TypeORM entities whose `@TableMetadata.tableName`
+/// differs from `@Entity.name` (`ResellerPlan` and `DataMigrations`).
+pub fn pg_table_sql_name(table_name: &str) -> &str {
+    match table_name {
+        "Reseller Plan" => "ResellerPlan",
+        "DataMigration" => "DataMigrations",
+        other => other,
+    }
+}
+
+/// Validates and double-quotes a PostgreSQL table identifier after normalizing
+/// legacy TypeORM entity table names (`"Reseller Plan"` -> `"ResellerPlan"`,
+/// `"DataMigration"` -> `"DataMigrations"`).
+pub fn quote_table_ident(table_name: &str) -> Result<String, DbError> {
+    quote_ident(pg_table_sql_name(table_name))
+}
+
+/// Validates and double-quotes a PostgreSQL identifier (`"col"`).
 pub fn quote_ident(name: &str) -> Result<String, DbError> {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
@@ -1229,7 +1248,7 @@ fn compile_held_relation_filter(
         })?;
         let target = relation_target(rel)?;
         let sub_alias = binder.next_alias("m2o");
-        let target_ident = quote_ident(target.table_name)?;
+        let target_ident = quote_table_ident(target.table_name)?;
         let qfk = quote_ident(fk)?;
         let nested_branch = ScopedQueryBranch {
             query: nested_map.clone(),
@@ -1408,7 +1427,7 @@ fn compile_held_relation_filter(
             let target = relation_target(rel)?;
             let sub_jt = binder.next_alias("m2m");
             let sub_t = binder.next_alias("tgt");
-            let q_target = quote_ident(target.table_name)?;
+            let q_target = quote_table_ident(target.table_name)?;
             let nested_branch = ScopedQueryBranch {
                 query: map.clone(),
                 scope_predicates: crate::record_privacy::relation_conditions(
@@ -2168,7 +2187,7 @@ fn compile_scalar_column_filter(
                         let sub = binder.next_alias("wl");
                         let p = binder.push(SqlParam::Uuid(wl_id));
                         let exists = format!(
-                            "EXISTS (SELECT 1 FROM \"SecurityWatchlistItem\" {sub} WHERE {sub}.\"watchlistId\" = {p} AND {sub}.\"deletedAt\" IS NULL AND LOWER(CAST({col_ref} AS TEXT)) = LOWER({sub}.\"value\"))"
+                            "EXISTS (SELECT 1 FROM \"SecurityWatchlistItem\" {sub} WHERE {sub}.\"securityWatchlistId\" = {p} AND {sub}.\"deletedAt\" IS NULL AND LOWER(CAST({col_ref} AS TEXT)) = LOWER({sub}.\"value\"))"
                         );
                         return if op == ObjectType::NotOnWatchlist {
                             Ok(format!("({col_ref} IS NULL OR NOT {exists})"))
@@ -2616,7 +2635,7 @@ pub fn compile_paged_find_with_sort_keys(
     };
 
     let mut binder = ParamBinder::new();
-    let q_table = quote_ident(table.table_name)?;
+    let q_table = quote_table_ident(table.table_name)?;
 
     let mut select_exprs = Vec::with_capacity(select_plan.scalar_columns.len());
     for col_name in &select_plan.scalar_columns {
@@ -2664,10 +2683,9 @@ pub fn compile_capped_count(
     include_deleted: bool,
 ) -> Result<CompiledSql, DbError> {
     let mut binder = ParamBinder::new();
-    let q_table = quote_ident(table.table_name)?;
+    let q_table = quote_table_ident(table.table_name)?;
     let where_sql =
         compile_branches_where(table, "t0", branches, props, include_deleted, &mut binder)?;
-
     let sql = if let Some(cap) = up_to {
         if cap == 0 {
             return Err(DbError::BadData(
@@ -2729,7 +2747,7 @@ pub fn compile_count_by_group(
     }
 
     let mut binder = ParamBinder::new();
-    let q_table = quote_ident(table.table_name)?;
+    let q_table = quote_table_ident(table.table_name)?;
     let where_sql =
         compile_branches_where(table, "t0", branches, props, include_deleted, &mut binder)?;
     let p_limit = binder.push(SqlParam::I64((COUNT_BY_GROUP_MAX_GROUPS + 1) as i64));
@@ -2750,7 +2768,7 @@ pub fn compile_insert(
     table: &PgTableDescriptor,
     row: &Map<String, Value>,
 ) -> Result<CompiledSql, DbError> {
-    let q_table = quote_ident(table.table_name)?;
+    let q_table = quote_table_ident(table.table_name)?;
     let mut binder = ParamBinder::new();
     let mut cols = Vec::new();
     let mut placeholders = Vec::new();
@@ -2791,7 +2809,7 @@ pub fn compile_update(
     patch: &Map<String, Value>,
     props: &InteractionProps,
 ) -> Result<CompiledSql, DbError> {
-    let q_table = quote_ident(table.table_name)?;
+    let q_table = quote_table_ident(table.table_name)?;
     let mut binder = ParamBinder::new();
     let mut sets = Vec::new();
 
@@ -2834,7 +2852,7 @@ pub fn compile_delete(
     hard_delete: bool,
     props: &InteractionProps,
 ) -> Result<CompiledSql, DbError> {
-    let q_table = quote_ident(table.table_name)?;
+    let q_table = quote_table_ident(table.table_name)?;
     let mut binder = ParamBinder::new();
     let where_sql = compile_branches_where(table, "t0", branches, props, hard_delete, &mut binder)?;
     let sql = format!("DELETE FROM {q_table} t0 WHERE {where_sql}");
@@ -2964,6 +2982,14 @@ mod tests {
         let mut b2 = ParamBinder::new();
         let sql2 = compile_branches_where(incident, "t0", &[branch(q2)], &props, true, &mut b2)?;
         assert!(sql2.contains("SecurityWatchlistItem"));
+        assert!(
+            sql2.contains(".\"securityWatchlistId\" ="),
+            "expected securityWatchlistId column in SQL: {sql2}"
+        );
+        assert!(
+            !sql2.contains(".\"watchlistId\""),
+            "must not reference nonexistent watchlistId column in SQL: {sql2}"
+        );
         assert!(sql2.contains("NOT ILIKE"));
         assert!(sql2.contains("CAST(t0.\"title\" AS TEXT) ILIKE"));
 

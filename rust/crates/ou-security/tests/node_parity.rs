@@ -1630,3 +1630,330 @@ async fn a_wrong_cluster_key_count_that_takes_too_long_lets_the_key_be_compared(
         .await
         .is_err());
 }
+
+/// Port of Node's `RequestBodyLimit.test.ts` + `IngestRequestPath.ts`: ordinary routes take
+/// `REQUEST_BODY_MAX_BYTES` (default 1 MiB), listed large routes take 50 MiB, small routes keep
+/// their tighter caps regardless of `REQUEST_BODY_MAX_BYTES`, and ingest paths are bypassed.
+#[tokio::test]
+async fn request_body_limit_route_table_and_json_413_match_node() -> TestResult {
+    let ordinary = RequestBodyLimit::ordinary();
+    let raised = RequestBodyLimit {
+        bytes: 4 * 1024 * 1024,
+        values: 250_000,
+        objects_arrays_and_strings: 250_000,
+    };
+
+    for path in [
+        "/api/monitor",
+        "/api/monitor/get-list",
+        "/api/incident/0b5b3b9e-1e8f-4c3a-9a9e-0b5b3b9e1e8f",
+        "/api/identity/login",
+        "/login",
+        "/api/status-page/overview/0b5b3b9e-1e8f-4c3a-9a9e-0b5b3b9e1e8f",
+        "/api/file-anything",
+        "/api/filex",
+        "/probe-ingestx/probe/response/ingest",
+        "/mcp",
+        "/nothing/answers/this",
+        "/",
+        "",
+    ] {
+        assert_eq!(
+            request_body_limit_for_path(path, ordinary),
+            ordinary,
+            "{path}"
+        );
+        assert_eq!(request_body_limit_for_path(path, raised), raised, "{path}");
+        assert!(!reads_body_after_authentication(path), "{path}");
+    }
+
+    for (path, expected, after_auth) in [
+        ("/api/file", RequestBodyLimit::file(), false),
+        ("/API/File/", RequestBodyLimit::file(), false),
+        (
+            "/probe-ingest/probe/response/ingest",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/ingestor/probe/response/ingest",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/probe/response/ingest", RequestBodyLimit::large(), false),
+        (
+            "/probe-ingest/probe/vmware/collection",
+            RequestBodyLimit::report(),
+            true,
+        ),
+        (
+            "/Probe-Ingest/Probe/VMware/Collection/",
+            RequestBodyLimit::report(),
+            true,
+        ),
+        (
+            "/ingestor/probe/xcp-ng/collection",
+            RequestBodyLimit::report(),
+            true,
+        ),
+        (
+            "/probe/openstack/collection",
+            RequestBodyLimit::report(),
+            true,
+        ),
+        (
+            "/probe/storage-array/collection",
+            RequestBodyLimit::report(),
+            true,
+        ),
+        ("/probe/host/collection", RequestBodyLimit::report(), true),
+        ("/telemetry-writer/insert", RequestBodyLimit::report(), true),
+        (
+            "/incoming-email/sendgrid/secret",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/server-monitor/response/ingest/key",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/server-monitor-ingest/server-monitor/response/ingest/key",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/incoming-request/key", RequestBodyLimit::large(), false),
+        (
+            "/incoming-request-ingest/incoming-request/key",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/fluentd/v1/logs", RequestBodyLimit::large(), true),
+        (
+            "/telemetry/fluentd/v1/logs",
+            RequestBodyLimit::large(),
+            true,
+        ),
+        (
+            "/telemetry/security-events/v1/ingest",
+            RequestBodyLimit::large(),
+            true,
+        ),
+        ("/pyroscope/ingest", RequestBodyLimit::large(), true),
+        (
+            "/telemetry/source-maps/v1/upload",
+            RequestBodyLimit::large(),
+            true,
+        ),
+        ("/dsyms/v1/upload", RequestBodyLimit::large(), true),
+        (
+            "/pyroscope/push.v1.PusherService/Push",
+            RequestBodyLimit::large(),
+            true,
+        ),
+        (
+            "/telemetry/fivetran/v1/webhook/key-1",
+            RequestBodyLimit::large(),
+            true,
+        ),
+        ("/airbyte/v1/webhook/key-2", RequestBodyLimit::large(), true),
+        ("/workflow/manual/run/id", RequestBodyLimit::large(), false),
+        (
+            "/api/huntress/webhook/key",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/runbook/execute", RequestBodyLimit::large(), false),
+        (
+            "/runner-ingest/job/id/result",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/runbook-agent-ingest/job/id/result",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/kubernetes-ai-agent-ingest/job/id/result",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/resource-ai-agent-ingest/job/id/result",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/ai-agent-data/llm-completion",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/api/ai-agent-task", RequestBodyLimit::large(), false),
+        ("/api/ai-agent-task/id", RequestBodyLimit::large(), false),
+        (
+            "/api/ai-agent-task-log/id",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/notification/email/send",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/form/public/share-key/submit",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/form/custom-domain/submit",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/api/tool-import/upload", RequestBodyLimit::large(), false),
+        (
+            "/api/security-watchlist/import",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/incident-video-call/id/transcript",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/api/status-page", RequestBodyLimit::large(), false),
+        ("/api/status-page/id", RequestBodyLimit::large(), false),
+        (
+            "/api/status-page/id/update-item",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/status-page-subscriber-notification-template",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/api/dashboard/id", RequestBodyLimit::large(), false),
+        (
+            "/api/identity/scim/v2/id/Groups/group",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/scim/v2/id/Bulk", RequestBodyLimit::large(), false),
+        (
+            "/status-page-scim/v2/id/Users",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/api/github/webhook", RequestBodyLimit::large(), false),
+        ("/api/gitlab/webhook", RequestBodyLimit::large(), false),
+        (
+            "/api/gitlab/webhook/repo-1",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/forgejo/webhook/repo-1",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        (
+            "/api/gitea/webhook/repo-1",
+            RequestBodyLimit::large(),
+            false,
+        ),
+        ("/api/billing/webhook", RequestBodyLimit::large(), false),
+        (
+            "/api/status-page/custom-domain-readiness/proof-1",
+            RequestBodyLimit::large(),
+            true,
+        ),
+        ("/mcp/oauth/token", RequestBodyLimit::mcp_oauth(), false),
+        ("/docs/feedback", RequestBodyLimit::docs_report(), false),
+        (
+            "/docs/search/found-nothing",
+            RequestBodyLimit::docs_report(),
+            false,
+        ),
+        ("/opamp/v1", RequestBodyLimit::opamp(), true),
+        ("/telemetry/opamp/v1", RequestBodyLimit::opamp(), true),
+    ] {
+        assert_eq!(
+            request_body_limit_for_path(path, ordinary),
+            expected,
+            "{path}"
+        );
+        // Listed routes are unaffected by REQUEST_BODY_MAX_BYTES.
+        assert_eq!(
+            request_body_limit_for_path(path, raised),
+            expected,
+            "{path}"
+        );
+        assert_eq!(reads_body_after_authentication(path), after_auth, "{path}");
+    }
+
+    for ingest in [
+        "/otlp/v1/traces",
+        "/telemetry/otlp/v1/logs",
+        "/session-replay/v1/chunk",
+        "/telemetry/session-replay/v1/chunk",
+        "/vercel/v1/logs",
+        "/telemetry/vercel/v1/logs",
+        "/aws-firehose/v1/metrics",
+        "/telemetry/gcp-pubsub/v1/logs",
+        "/sentry/api/1/envelope/",
+        "/telemetry/sentry/api/42/store/",
+        "/prometheus/api/v1/write",
+        "/telemetry/loki/api/v1/push",
+        "/services/collector/event",
+        "/telemetry/datadog/api/v2/logs",
+        "/api/v2/logs",
+        "/telemetry/fluentd/v1/logs",
+        "/probe-ingest/probe/vmware/collection",
+        "/telemetry/opamp/v1",
+    ] {
+        assert!(is_ingest_request_path(ingest), "expected ingest: {ingest}");
+    }
+    for non_ingest in [
+        "/api/file",
+        "/api/monitor",
+        "/runner-ingest/job/1/result",
+        "/resource-ai-agent-ingest/job/1/result",
+        "/api/notification/email/send",
+        "/api/billing/webhook",
+    ] {
+        assert!(
+            !is_ingest_request_path(non_ingest),
+            "expected non-ingest: {non_ingest}"
+        );
+    }
+
+    // JSON 413 refusal response matches Node's `StartServer` / `RequestBodyRefusal`.
+    let resp_1m = request_body_too_large_response(DEFAULT_REQUEST_BODY_BYTES);
+    assert_eq!(resp_1m.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        resp_1m
+            .headers()
+            .get(axum::http::header::CONNECTION)
+            .and_then(|v| v.to_str().ok()),
+        Some("close")
+    );
+    assert_eq!(
+        json_body(resp_1m).await?,
+        serde_json::json!({
+            "error": "What was sent is larger than the 1\u{a0}MB OneUptime takes in one request to this address, so this did not finish. Try again with less at once."
+        })
+    );
+
+    let resp_50m = request_body_too_large_response(LARGE_REQUEST_BODY_BYTES);
+    assert_eq!(resp_50m.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        json_body(resp_50m).await?,
+        serde_json::json!({
+            "error": "What was sent is larger than the 50 MB OneUptime takes in one request, so this did not finish. Try again with less at once, such as a smaller file."
+        })
+    );
+    Ok(())
+}
