@@ -105,9 +105,14 @@ impl PgWorkflowTriggerEmitter {
         };
         let trigger_ids = trigger_ids(table, &event.trigger);
         let workflows = self.listening_workflows(&project_id, &trigger_ids).await?;
-        if workflows.is_empty()
-            || is_about_private_record(&self.pool, table, &event.record_id).await?
-        {
+        if workflows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let is_private = match event.data.get("isPrivate").and_then(Value::as_bool) {
+            Some(v) => v,
+            None => is_about_private_record(&self.pool, table, &event.record_id).await?,
+        };
+        if is_private {
             return Ok(Vec::new());
         }
         let data = self.request_data(table, event).await?;

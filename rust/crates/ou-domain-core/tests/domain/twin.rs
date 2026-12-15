@@ -28,9 +28,10 @@
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState, GlobalConfigStore,
-    InMemoryCoreStore, MemberOnboardingState, PasswordRehash, ProjectPlanLimits, ProjectRecord,
-    ProjectStore, ServerEmailLogEntry, TeamMemberRecord, TeamRecord, UserRecord, UserStore,
-    UserTotpAuthenticator,
+    InMemoryCoreStore, LegacyChecklistCounts, MemberOnboardingState, PasswordRehash,
+    ProjectPlanLimits, ProjectRecord, ProjectStore, ProjectWelcomeChecklistRow,
+    ServerEmailLogEntry, TeamMemberRecord, TeamRecord, UserRecord, UserStore,
+    UserTotpAuthenticator, WelcomeChecklistMutation,
 };
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -1235,6 +1236,90 @@ impl ProjectStore for TwinStore {
         match self.pg().await? {
             Some(pg) => pg.get_project_product_usage(project_id).await,
             None => self.memory.get_project_product_usage(project_id).await,
+        }
+    }
+
+    async fn get_project_welcome_checklist(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectWelcomeChecklistRow>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_project_welcome_checklist(project_id).await,
+            None => self.memory.get_project_welcome_checklist(project_id).await,
+        }
+    }
+
+    async fn mutate_project_welcome_checklist(
+        &self,
+        project_id: &str,
+        mutation: WelcomeChecklistMutation,
+    ) -> Result<Value, DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.mutate_project_welcome_checklist(project_id, mutation)
+                    .await
+            }
+            None => {
+                self.memory
+                    .mutate_project_welcome_checklist(project_id, mutation)
+                    .await
+            }
+        }
+    }
+
+    async fn list_project_milestones(&self, project_id: &str) -> Result<Vec<String>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.list_project_milestones(project_id).await,
+            None => self.memory.list_project_milestones(project_id).await,
+        }
+    }
+
+    async fn read_legacy_checklist_counts(
+        &self,
+        project_id: &str,
+    ) -> Result<LegacyChecklistCounts, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.read_legacy_checklist_counts(project_id).await,
+            None => self.memory.read_legacy_checklist_counts(project_id).await,
+        }
+    }
+
+    async fn has_finished_tool_import(&self, project_id: &str) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.has_finished_tool_import(project_id).await,
+            None => self.memory.has_finished_tool_import(project_id).await,
+        }
+    }
+
+    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.has_policy_that_pages_someone(project_id).await,
+            None => self.memory.has_policy_that_pages_someone(project_id).await,
+        }
+    }
+
+    async fn has_pending_project_invitation(&self, project_id: &str) -> Result<bool, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.has_pending_project_invitation(project_id).await,
+            None => self.memory.has_pending_project_invitation(project_id).await,
+        }
+    }
+
+    async fn can_user_be_paged_by_phone_or_app(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Option<bool>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.can_user_be_paged_by_phone_or_app(project_id, user_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .can_user_be_paged_by_phone_or_app(project_id, user_id)
+                    .await
+            }
         }
     }
 }

@@ -4,14 +4,17 @@
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
 use ou_domain_incidents::call_keypad::{sign_keypad_token, CallKeypadPrompt};
 use ou_domain_incidents::escalation::{EscalationEngine, ExecutionLogTimelineRecord};
 use ou_domain_incidents::escalation::{
@@ -32,7 +35,8 @@ use ou_domain_incidents::state::{
     OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
     OnCallTimeLogRecord, ReadinessMethodRecord, RecordingNotificationDispatcher, StateDefinition,
     StateTimelineRecordKind, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
-    TeamRecord, UserReadinessProfile, PAGE_NOT_WRITTEN_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    TeamRecord, UserReadinessProfile, AUTHENTICATION_REQUIRED_MESSAGE, PAGE_NOT_WRITTEN_MESSAGE,
+    READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use ou_domain_incidents::state::{
     DomainClock, DomainError, FireDrillRecord, NotificationDispatcher, PagingLadderStep,
@@ -132,6 +136,7 @@ enum Who {
 
 struct World {
     app: axum::Router,
+    auth: Arc<InMemoryAuthResolver>,
     state: Arc<IncidentsDomainState>,
     store: Arc<dyn OnCallStore>,
     people: ProjectMembers,
@@ -144,6 +149,10 @@ fn t0() -> DateTime<Utc> {
     Utc.with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
         .single()
         .unwrap_or_default()
+}
+
+fn iso_ms(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 fn access(permissions: &[&str]) -> UserTenantAccessPermission {
@@ -228,8 +237,9 @@ async fn world_on(encryption_secret: &str) -> Result<World, Box<dyn std::error::
             can_write: false,
         },
     );
+    let auth_dyn = Arc::clone(&auth) as Arc<dyn ou_base_api::AuthResolver>;
     let (state, incidents, store, dispatcher, _transcripts, clock, people) =
-        ou_domain_incidents::testing::bundle(auth, encryption_secret);
+        ou_domain_incidents::testing::bundle(auth_dyn, encryption_secret);
     for (project, name) in [(PROJ, "Acme"), (OTHER_PROJ, "Other")] {
         incidents
             .upsert_project(ProjectRecord::new(project, name))
@@ -239,6 +249,7 @@ async fn world_on(encryption_secret: &str) -> Result<World, Box<dyn std::error::
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(World {
         app,
+        auth,
         state,
         store,
         people,
@@ -310,6 +321,24 @@ impl World {
 
     async fn get(&self, uri: &str, who: Who) -> Answer {
         self.send(Method::GET, uri, who, None).await
+    }
+
+    async fn get_with_headers(&self, uri: &str, headers: &[(&str, &str)]) -> Answer {
+        let mut builder = Request::builder().method(Method::GET).uri(uri);
+        for &(name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        let request = builder.body(Body::empty())?;
+        let response = self.app.clone().oneshot(request).await?;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+        };
+        Ok((status, value))
     }
 
     async fn post(&self, uri: &str, who: Who, body: Value) -> Answer {
@@ -2108,9 +2137,7 @@ async fn an_api_key_reads_no_person_s_on_call_and_is_asked_who_it_may_cover() ->
         format!("/on-call-readiness/policy/{POLICY}"),
         "/on-call-readiness/project".to_string(),
         format!("/on-call-readiness/user/{MEMBER}"),
-        format!(
-            "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt=2026-06-01T00:00:00Z&endsAt=2026-06-02T00:00:00Z"
-        ),
+        "/on-call-schedule-timeline?from=2026-06-01T00:00:00Z&to=2026-06-02T00:00:00Z".to_string(),
         format!("/on-call-test-page/fire-drill/last/{MONITOR}"),
     ];
     for uri in &reads {
@@ -3435,7 +3462,7 @@ async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestR
     let (status, body) = w
         .get(
             &format!(
-                "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={}&endsAt={}",
+                "/on-call-schedule-timeline?from={}&to={}",
                 t0().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 (t0() + Duration::hours(48)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             ),
@@ -3443,15 +3470,15 @@ async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestR
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let shifts: Vec<(String, Value, Value)> = body["events"]
+    let shifts: Vec<(String, Value, Value)> = body["schedules"][0]["shifts"]
         .as_array()
-        .ok_or("no events")?
+        .ok_or("no shifts")?
         .iter()
         .map(|e| {
             (
                 e["userId"].as_str().unwrap_or_default().to_string(),
-                e["startsAt"].clone(),
-                e["endsAt"].clone(),
+                e["start"].clone(),
+                e["end"].clone(),
             )
         })
         .collect();
@@ -3461,8 +3488,8 @@ async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestR
         shifts,
         [(
             MEMBER.to_string(),
-            json!(t0() + Duration::hours(27)),
-            json!(t0() + Duration::hours(35))
+            json!(iso_ms(t0() + Duration::hours(27))),
+            json!(iso_ms(t0() + Duration::hours(35)))
         )]
     );
     Ok(())
@@ -3476,28 +3503,55 @@ async fn the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read() -> Tes
     };
     let (status, body) = w
         .get(
-            &format!(
-                "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={}&endsAt={}",
-                at(1),
-                at(1)
-            ),
+            &format!("/on-call-schedule-timeline?from={}&to={}", at(1), at(1)),
             Who::Member,
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(message_of(&body), "endsAt must be after startsAt.");
+    assert_eq!(message_of(&body), "to must be after from.");
+    let (status, body) = w
+        .get(
+            &format!("/on-call-schedule-timeline?to={}", at(2)),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "from is required.");
+    let (status, body) = w
+        .get("/on-call-schedule-timeline?from=yesterday", Who::Member)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "from must be an ISO 8601 date.");
+    let (status, body) = w
+        .get(
+            &format!("/on-call-schedule-timeline?from={}&to=tomorrow", at(0)),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "to must be an ISO 8601 date.");
+    let (status, body) = w
+        .get(
+            &format!("/on-call-schedule-timeline?from={}&teamId=sre", at(0)),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(message_of(&body), "teamId must be a valid id.");
     let (status, body) = w
         .get(
             &format!(
-                "/on-call-schedule-timeline?scheduleId={MISSING}&startsAt={}&endsAt={}",
+                "/on-call-schedule-timeline?from={}&to={}&teamId={MISSING}",
                 at(0),
                 at(1)
             ),
             Who::Member,
         )
         .await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(message_of(&body), "On-call schedule not found.");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["schedules"], json!([]));
+    assert_eq!(body["teams"], json!([]));
+    assert_eq!(body["totalScheduleCount"], 0);
     let (status, body) = w
         .get(
             &format!("/on-call-duty-policy-schedule/{MISSING}/layers"),
@@ -5077,10 +5131,8 @@ async fn reading_a_schedule_s_layers_takes_the_permission_to_read_them() -> Test
         message_of(&body),
         "You do not have permission to read on-call schedules. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, On-Call Admin, On-Call Member, On-Call Viewer, Read On-Call Schedule."
     );
-    let timeline = format!(
-        "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt=2026-06-01T00:00:00Z&endsAt=2026-06-02T00:00:00Z"
-    );
-    let (status, body) = w.get(&timeline, Who::Responder).await?;
+    let timeline = "/on-call-schedule-timeline?from=2026-06-01T00:00:00Z&to=2026-06-02T00:00:00Z";
+    let (status, body) = w.get(timeline, Who::Responder).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         message_of(&body),
@@ -5096,22 +5148,22 @@ async fn reading_a_schedule_s_layers_takes_the_permission_to_read_them() -> Test
             .0,
             StatusCode::OK
         );
-        assert_eq!(w.get(&timeline, who).await?.0, StatusCode::OK);
+        assert_eq!(w.get(timeline, who).await?.0, StatusCode::OK);
     }
     Ok(())
 }
 
 /// The timeline serves the window `ScheduleTimelineUtil.clampWindow` serves: at most 45 days,
 /// from 180 days back to 365 ahead, and the one day at the edge for a window wholly outside;
-/// a window at the end of time is read, not walked to its end.
+/// `to` defaults to `from + 7d`, repeated query params take the first value, and a window at
+/// the end of time is read without panicking.
 async fn the_timeline_serves_a_window_it_can_read() -> TestResult {
     let w = world().await?;
     w.schedule(&[MEMBER]).await?;
     let at = |time: DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let served = |from: &str, to: &str| {
         let w = &w;
-        let uri =
-            format!("/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={from}&endsAt={to}");
+        let uri = format!("/on-call-schedule-timeline?from={from}&to={to}");
         async move {
             let (status, body) = w.get(&uri, Who::Member).await?;
             assert_eq!(status, StatusCode::OK, "{body}");
@@ -5122,24 +5174,51 @@ async fn the_timeline_serves_a_window_it_can_read() -> TestResult {
 
     assert_eq!(
         served(&at(day(0)), &at(day(60))).await?,
-        (json!(day(0)), json!(day(45)))
+        (json!(iso_ms(day(0))), json!(iso_ms(day(45))))
     );
     assert_eq!(
         served(&at(day(-400)), &at(day(-300))).await?,
-        (json!(day(-180)), json!(day(-179)))
+        (json!(iso_ms(day(-180))), json!(iso_ms(day(-179))))
     );
     assert_eq!(
         served(&at(day(1000)), &at(day(1001))).await?,
-        (json!(day(364)), json!(day(365)))
+        (json!(iso_ms(day(364))), json!(iso_ms(day(365))))
     );
     assert_eq!(
         served(&at(day(-200)), &at(day(-170))).await?,
-        (json!(day(-180)), json!(day(-170)))
+        (json!(iso_ms(day(-180))), json!(iso_ms(day(-170))))
     );
+    // Omitted or empty `to` defaults to `from + 7 days`.
+    for suffix in ["", "&to="] {
+        let (status, body) = w
+            .get(
+                &format!("/on-call-schedule-timeline?from={}{suffix}", at(day(0))),
+                Who::Member,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            (body["from"].clone(), body["to"].clone()),
+            (json!(iso_ms(day(0))), json!(iso_ms(day(7))))
+        );
+    }
+    // Repeated `from` takes the first value.
+    let (status, body) = w
+        .get(
+            &format!(
+                "/on-call-schedule-timeline?from={}&from=2020-01-01T00:00:00Z&to={}",
+                at(day(0)),
+                at(day(2))
+            ),
+            Who::Member,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["from"], json!(iso_ms(day(0))));
     // The last days chrono holds: served as the far edge, and nothing panics.
     assert_eq!(
         served("%2B262142-12-30T00:00:00Z", "%2B262142-12-31T00:00:00Z").await?,
-        (json!(day(364)), json!(day(365)))
+        (json!(iso_ms(day(364))), json!(iso_ms(day(365))))
     );
     Ok(())
 }
@@ -5224,7 +5303,7 @@ async fn a_layer_keeps_no_holidays_of_another_project() -> TestResult {
     let (status, body) = w
         .get(
             &format!(
-                "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={}&endsAt={}",
+                "/on-call-schedule-timeline?from={}&to={}",
                 t0().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                 (t0() + Duration::hours(12)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             ),
@@ -5232,13 +5311,21 @@ async fn a_layer_keeps_no_holidays_of_another_project() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let shifts: Vec<(Value, Value)> = body["events"]
+    let shifts: Vec<(Value, Value)> = body["schedules"][0]["shifts"]
         .as_array()
-        .ok_or("no events")?
+        .ok_or("no shifts")?
         .iter()
-        .map(|e| (e["startsAt"].clone(), e["endsAt"].clone()))
+        .map(|e| (e["start"].clone(), e["end"].clone()))
         .collect();
-    assert_eq!(shifts, [(json!(t0()), json!(t0() + Duration::hours(12)))]);
+    // Widened to whole UTC days: June 1's full 24h turn (00:00..24:00 UTC) stays uncut by
+    // OTHER_PROJ's holiday calendar.
+    assert_eq!(
+        shifts,
+        [(
+            json!(iso_ms(t0() - Duration::hours(10))),
+            json!(iso_ms(t0() + Duration::hours(14)))
+        )]
+    );
     Ok(())
 }
 
@@ -6044,6 +6131,828 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
     Ok(())
 }
 
+/// `GET /on-call-schedule-timeline` enforces session authentication (401 for anonymous),
+/// tenant scoping (400), project membership & non-API-key user (422), Growth plan (402),
+/// layer-user read permission + team blocks (422), schedule read permission (422), and
+/// master-admin bypass.
+async fn the_timeline_enforces_auth_plan_and_table_permissions() -> TestResult {
+    let w = world().await?;
+    w.schedule(&[MEMBER]).await?;
+    let uri = "/on-call-schedule-timeline?from=2026-06-01T00:00:00Z&to=2026-06-08T00:00:00Z";
+
+    // Anonymous caller sending only tenant/project headers (like a stale dashboard tab) gets 401
+    // and never sees any schedule name.
+    let (status, body) = w
+        .get_with_headers(uri, &[("tenantid", PROJ), ("projectid", PROJ)])
+        .await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(message_of(&body), AUTHENTICATION_REQUIRED_MESSAGE);
+    assert!(!body.to_string().contains("Primary"));
+
+    // Signed-in member without tenant header gets 400.
+    let member_jwt = w.sessions.get(&Who::Member).ok_or("member jwt")?;
+    let (status, _) = w
+        .get_with_headers(uri, &[("authorization", &format!("Bearer {member_jwt}"))])
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Non-member (Outsider) and project API key get 422.
+    let (status, body) = w.get(uri, Who::Outsider).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = w.get(uri, Who::Key).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    // Helper to sign a custom test user with specific tenant permissions and optional master-admin.
+    let register_user = |uid: &str,
+                         perms: Vec<UserPermission>,
+                         is_master_admin: bool|
+     -> Result<String, Box<dyn std::error::Error>> {
+        w.auth.set_user_global_permissions(
+            uid,
+            UserGlobalAccessPermission {
+                project_ids: vec![PROJ.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        w.auth.set_user_tenant_permissions(
+            uid,
+            PROJ,
+            UserTenantAccessPermission {
+                permissions: perms,
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        Ok(w.auth.sign_user_jwt(&UserSessionClaims {
+            user_id: uid.to_string(),
+            session_id: Some(format!("session-{uid}")),
+            is_master_admin,
+            exp: None,
+        })?)
+    };
+
+    // Role that can list schedules but NOT read their layers -> 422 with exact layer refusal.
+    let sched_only_jwt = register_user(
+        "d1000001-0000-4000-8000-000000000001",
+        vec![UserPermission::allow("ReadProjectOnCallDutyPolicySchedule")],
+        false,
+    )?;
+    let (status, body) = w
+        .get_with_headers(
+            uri,
+            &[
+                ("authorization", &format!("Bearer {sched_only_jwt}")),
+                (HEADER_PROJECT_ID, PROJ),
+            ],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        message_of(&body),
+        "You do not have permission to read this project's on-call schedule layers."
+    );
+
+    // Role that can read layers but NOT schedules -> 422 schedule read refusal.
+    let layer_only_jwt = register_user(
+        "d1000001-0000-4000-8000-000000000002",
+        vec![UserPermission::allow("ReadOnCallDutyPolicyScheduleLayer")],
+        false,
+    )?;
+    let (status, body) = w
+        .get_with_headers(
+            uri,
+            &[
+                ("authorization", &format!("Bearer {layer_only_jwt}")),
+                (HEADER_PROJECT_ID, PROJ),
+            ],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        message_of(&body).contains("read on-call schedules"),
+        "expected schedule read refusal, got {body}"
+    );
+
+    // Team BLOCK on reading layers overrides ProjectMember allow.
+    let blocked_layer_jwt = register_user(
+        "d1000001-0000-4000-8000-000000000003",
+        vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block("ReadOnCallDutyPolicyScheduleLayer"),
+        ],
+        false,
+    )?;
+    let (status, body) = w
+        .get_with_headers(
+            uri,
+            &[
+                ("authorization", &format!("Bearer {blocked_layer_jwt}")),
+                (HEADER_PROJECT_ID, PROJ),
+            ],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        message_of(&body).contains("is in your team's permission block list"),
+        "expected team block refusal, got {body}"
+    );
+
+    // Master admin bypasses team blocks on layers and overrides.
+    let master_jwt = register_user(
+        "d1000001-0000-4000-8000-000000000004",
+        vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block("ReadOnCallDutyPolicyScheduleLayer"),
+            UserPermission::block("ReadOnCallDutyPolicyUserOverride"),
+        ],
+        true,
+    )?;
+    let (status, body) = w
+        .get_with_headers(
+            uri,
+            &[
+                ("authorization", &format!("Bearer {master_jwt}")),
+                (HEADER_PROJECT_ID, PROJ),
+            ],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["schedules"].as_array().map(Vec::len), Some(1));
+
+    // Project below Growth plan -> 402 Payment Required naming Growth.
+    w.auth.add_project(ProjectAuthState {
+        project_id: PROJ.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Free),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let (status, body) = w.get(uri, Who::Member).await?;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+    assert!(
+        message_of(&body).contains("Growth"),
+        "expected Growth plan refusal, got {body}"
+    );
+    Ok(())
+}
+
+/// Empty project returns 200 with empty schedules/teams; schedules appear sorted by name with
+/// owner teams (deleted teams dropped, unused teams excluded, sorted by teamName), roster
+/// membership, `?teamId=` filtering, ungrouped fallback without owner-team read perm, and
+/// label-scoped schedule reads.
+async fn the_timeline_returns_empty_project_and_sorted_schedules_with_teams_and_roster(
+) -> TestResult {
+    let w = world().await?;
+    let uri = "/on-call-schedule-timeline?from=2026-06-01T00:00:00Z&to=2026-06-08T00:00:00Z";
+
+    // 1. Fresh project with 0 schedules -> 200 empty timeline.
+    let (status, empty) = w.get(uri, Who::Member).await?;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty["schedules"], json!([]));
+    assert_eq!(empty["teams"], json!([]));
+    assert_eq!(empty["totalScheduleCount"], 0);
+    assert_eq!(empty["schedulesTruncated"], false);
+    assert_eq!(empty["truncated"], false);
+    assert_eq!(empty["from"], "2026-06-01T00:00:00.000Z");
+    assert_eq!(empty["to"], "2026-06-08T00:00:00.000Z");
+    assert_eq!(empty["generatedAt"], iso_ms(t0()));
+
+    // 2. Seed teams (SRE, Payments, Unused) and two schedules created out of name order.
+    let team_sre = "a1000001-0000-4000-8000-000000000001";
+    let team_payments = "a1000001-0000-4000-8000-000000000002";
+    let team_unused = "a1000001-0000-4000-8000-000000000003";
+    let team_deleted = "a1000001-0000-4000-8000-000000000099";
+    let label_a = "b1000001-0000-4000-8000-000000000001";
+    let sched_alpha = "c1000001-0000-4000-8000-000000000001";
+    let sched_bravo = "c1000001-0000-4000-8000-000000000002";
+
+    let march = Utc
+        .with_ymd_and_hms(2025, 3, 5, 9, 30, 0)
+        .single()
+        .ok_or("march")?;
+    let nov = Utc
+        .with_ymd_and_hms(2025, 11, 5, 9, 30, 0)
+        .single()
+        .ok_or("nov")?;
+    for (id, name, members, created_at) in [
+        (team_sre, "SRE", vec![MEMBER.to_string()], march),
+        (team_payments, "Payments", vec![ADMIN.to_string()], nov),
+        (team_unused, "Unused", vec![MEMBER.to_string()], march),
+    ] {
+        w.store
+            .upsert_team(TeamRecord {
+                id: id.to_string(),
+                project_id: PROJ.to_string(),
+                name: name.to_string(),
+                member_user_ids: members,
+                created_at,
+            })
+            .await?;
+    }
+
+    let start = t0() - Duration::hours(10);
+    // Insert Bravo FIRST, Alpha SECOND: response must sort by name ASC (Alpha, Bravo).
+    w.store
+        .upsert_schedule(OnCallScheduleRecord {
+            id: sched_bravo.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Bravo rotation".to_string(),
+            timezone: None,
+            layers: vec![StoredScheduleLayer {
+                id: "c2000001-0000-4000-8000-000000000002".to_string(),
+                name: "Primary".to_string(),
+                order: 1,
+                config: LayerConfig {
+                    start_date_time_of_layer: start,
+                    hand_off_time: start,
+                    rotation: RotationInterval::new(RotationUnit::Day, 1),
+                    restriction_times: RestrictionTimes::default(),
+                    timezone: None,
+                },
+                layer_users: vec![StoredScheduleLayerUser {
+                    id: "c3000001-0000-4000-8000-000000000002".to_string(),
+                    user_id: MEMBER.to_string(),
+                    order: 1,
+                }],
+                holiday_calendar_id: None,
+            }],
+            owner_team_ids: vec![
+                team_sre.to_string(),
+                team_payments.to_string(),
+                team_deleted.to_string(),
+            ],
+            ..OnCallScheduleRecord::default()
+        })
+        .await?;
+    w.store
+        .upsert_schedule(OnCallScheduleRecord {
+            id: sched_alpha.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Alpha rotation".to_string(),
+            timezone: Some("America/New_York".to_string()),
+            layers: vec![StoredScheduleLayer {
+                id: "c2000001-0000-4000-8000-000000000001".to_string(),
+                name: "Weekly".to_string(),
+                order: 1,
+                config: LayerConfig {
+                    start_date_time_of_layer: start,
+                    hand_off_time: start,
+                    rotation: RotationInterval::new(RotationUnit::Week, 1),
+                    restriction_times: RestrictionTimes::default(),
+                    timezone: Some("America/New_York".to_string()),
+                },
+                layer_users: vec![StoredScheduleLayerUser {
+                    id: "c3000001-0000-4000-8000-000000000001".to_string(),
+                    user_id: ADMIN.to_string(),
+                    order: 1,
+                }],
+                holiday_calendar_id: None,
+            }],
+            owner_team_ids: vec![team_payments.to_string()],
+            label_ids: vec![label_a.to_string()],
+            ..OnCallScheduleRecord::default()
+        })
+        .await?;
+
+    let (status, body) = w.get(uri, Who::Member).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["totalScheduleCount"], 2);
+    assert_eq!(body["schedulesTruncated"], false);
+    assert_eq!(body["schedules"][0]["scheduleId"], sched_alpha);
+    assert_eq!(body["schedules"][0]["scheduleName"], "Alpha rotation");
+    assert_eq!(body["schedules"][0]["scheduleTimezone"], "America/New_York");
+    assert_eq!(body["schedules"][0]["ownerTeamIds"], json!([team_payments]));
+    assert_eq!(body["schedules"][0]["isCurrentUserOnRoster"], false);
+
+    assert_eq!(body["schedules"][1]["scheduleId"], sched_bravo);
+    assert_eq!(body["schedules"][1]["scheduleName"], "Bravo rotation");
+    assert!(body["schedules"][1]["scheduleTimezone"].is_null());
+    // Deleted team is dropped from ownerTeamIds.
+    assert_eq!(
+        body["schedules"][1]["ownerTeamIds"],
+        json!([team_sre, team_payments])
+    );
+    assert_eq!(body["schedules"][1]["isCurrentUserOnRoster"], true);
+
+    // Teams are sorted by teamName ASC (Payments, SRE), excluding Unused and deleted teams.
+    assert_eq!(
+        body["teams"],
+        json!([
+            {
+                "teamId": team_payments,
+                "teamName": "Payments",
+                "isCurrentUserMember": false,
+                "teamCreatedAt": iso_ms(nov),
+            },
+            {
+                "teamId": team_sre,
+                "teamName": "SRE",
+                "isCurrentUserMember": true,
+                "teamCreatedAt": iso_ms(march),
+            },
+        ])
+    );
+
+    // 3. `?teamId=` filters to schedules owned by that team; blank `?teamId=` is unfiltered.
+    let (status, filtered) = w
+        .get(&format!("{uri}&teamId={team_sre}"), Who::Member)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    assert_eq!(filtered["totalScheduleCount"], 1);
+    assert_eq!(filtered["schedules"].as_array().map(Vec::len), Some(1));
+    assert_eq!(filtered["schedules"][0]["scheduleId"], sched_bravo);
+    let (status, blank_team) = w
+        .get(&format!("{uri}&teamId=%20%20%20"), Who::Member)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{blank_team}");
+    assert_eq!(blank_team["totalScheduleCount"], 2);
+
+    // 4. Caller without `ReadOnCallDutyPolicyScheduleOwnerTeam` gets ungrouped timeline on
+    //    unfiltered requests, but 422 when explicitly filtering by `?teamId=`.
+    let no_owner_uid = "d2000001-0000-4000-8000-000000000001";
+    w.auth.set_user_global_permissions(
+        no_owner_uid,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJ.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    w.auth.set_user_tenant_permissions(
+        no_owner_uid,
+        PROJ,
+        access(&[
+            "ReadProjectOnCallDutyPolicySchedule",
+            "ReadOnCallDutyPolicyScheduleLayer",
+        ]),
+        Vec::new(),
+    );
+    let no_owner_jwt = w.auth.sign_user_jwt(&UserSessionClaims {
+        user_id: no_owner_uid.to_string(),
+        session_id: Some("session-no-owner".to_string()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let (status, ungrouped) = w
+        .get_with_headers(
+            uri,
+            &[
+                ("authorization", &format!("Bearer {no_owner_jwt}")),
+                (HEADER_PROJECT_ID, PROJ),
+            ],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{ungrouped}");
+    assert_eq!(ungrouped["schedules"].as_array().map(Vec::len), Some(2));
+    assert_eq!(ungrouped["schedules"][0]["ownerTeamIds"], json!([]));
+    assert_eq!(ungrouped["schedules"][1]["ownerTeamIds"], json!([]));
+    assert_eq!(ungrouped["teams"], json!([]));
+
+    let (status, refused_team) = w
+        .get_with_headers(
+            &format!("{uri}&teamId={team_sre}"),
+            &[
+                ("authorization", &format!("Bearer {no_owner_jwt}")),
+                (HEADER_PROJECT_ID, PROJ),
+            ],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused_team}");
+
+    // 5. Label-scoped schedule reader only sees schedules carrying its label (even under ?teamId=).
+    let label_uid = "d2000001-0000-4000-8000-000000000002";
+    w.auth.set_user_global_permissions(
+        label_uid,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJ.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    w.auth.set_user_tenant_permissions(
+        label_uid,
+        PROJ,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ReadProjectOnCallDutyPolicySchedule")
+                    .with_scope(PermissionScope::Labels)
+                    .with_labels([label_a]),
+                UserPermission::allow("ReadOnCallDutyPolicyScheduleLayer"),
+                UserPermission::allow("ReadOnCallDutyPolicyScheduleOwnerTeam"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let label_jwt = w.auth.sign_user_jwt(&UserSessionClaims {
+        user_id: label_uid.to_string(),
+        session_id: Some("session-label".to_string()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let (status, scoped) = w
+        .get_with_headers(
+            &format!("{uri}&teamId={team_payments}"),
+            &[
+                ("authorization", &format!("Bearer {label_jwt}")),
+                (HEADER_PROJECT_ID, PROJ),
+            ],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{scoped}");
+    assert_eq!(scoped["totalScheduleCount"], 1);
+    assert_eq!(scoped["schedules"].as_array().map(Vec::len), Some(1));
+    assert_eq!(scoped["schedules"][0]["scheduleId"], sched_alpha);
+    Ok(())
+}
+
+/// Multi-layer shift resolution with seam normalization, global cover & skip overrides,
+/// exclusion of policy-scoped overrides, override provenance stripping when blocked, and
+/// `onCallHours` + `offHoursUntil` for schedules covering only active hours (#12654).
+async fn the_timeline_resolves_shifts_overrides_seam_normalization_and_on_call_hours() -> TestResult
+{
+    let w = world().await?;
+    let day1 = Utc
+        .with_ymd_and_hms(2026, 6, 1, 0, 0, 0)
+        .single()
+        .ok_or("day1")?;
+    let day2 = day1 + Duration::days(1);
+    let day3 = day1 + Duration::days(2);
+
+    // Display names: ADMIN = "Alice Andersson", MEMBER = "Bob Berg", THIRD has none ("Unnamed user").
+    for (uid, name, email) in [
+        (ADMIN, "Alice Andersson", "alice@example.com"),
+        (MEMBER, "Bob Berg", "bob@example.com"),
+    ] {
+        w.store
+            .upsert_user_readiness(UserReadinessProfile {
+                user_id: uid.to_string(),
+                project_id: PROJ.to_string(),
+                user_name: name.to_string(),
+                user_email: email.to_string(),
+                ..UserReadinessProfile::default()
+            })
+            .await?;
+    }
+
+    let sched_clock = "e1000001-0000-4000-8000-000000000001";
+    let sched_office = "e1000001-0000-4000-8000-000000000002";
+    let sched_past = "e1000001-0000-4000-8000-000000000003";
+    let layer_daytime = "e2000001-0000-4000-8000-000000000001";
+    let layer_fallback = "e2000001-0000-4000-8000-000000000002";
+    let layer_office = "e2000001-0000-4000-8000-000000000003";
+
+    // Schedule 1: around the clock (`covers_only_active_hours = false`), multi-layer.
+    w.store
+        .upsert_schedule(OnCallScheduleRecord {
+            id: sched_clock.to_string(),
+            project_id: PROJ.to_string(),
+            name: "1 Around the clock".to_string(),
+            timezone: Some("UTC".to_string()),
+            covers_only_active_hours: false,
+            roster_off_hours_until: Some(t0() + Duration::hours(48)),
+            layers: vec![
+                StoredScheduleLayer {
+                    id: layer_daytime.to_string(),
+                    name: "Daytime".to_string(),
+                    order: 1,
+                    config: LayerConfig {
+                        start_date_time_of_layer: day1,
+                        hand_off_time: day1,
+                        rotation: RotationInterval::new(RotationUnit::Day, 1),
+                        restriction_times: RestrictionTimes {
+                            restriction_type: RestrictionType::Daily,
+                            day_restriction_times: Some(DailyRestriction {
+                                start_time: WallClockTime::new(9, 0, 0),
+                                end_time: WallClockTime::new(17, 0, 0),
+                            }),
+                            weekly_restriction_times: Vec::new(),
+                        },
+                        timezone: Some("UTC".to_string()),
+                    },
+                    layer_users: vec![
+                        StoredScheduleLayerUser {
+                            id: "e3000001-0000-4000-8000-000000000001".to_string(),
+                            user_id: ADMIN.to_string(),
+                            order: 1,
+                        },
+                        StoredScheduleLayerUser {
+                            id: "e3000001-0000-4000-8000-000000000002".to_string(),
+                            user_id: THIRD.to_string(),
+                            order: 2,
+                        },
+                    ],
+                    holiday_calendar_id: None,
+                },
+                StoredScheduleLayer {
+                    id: layer_fallback.to_string(),
+                    name: "Fallback".to_string(),
+                    order: 2,
+                    config: LayerConfig {
+                        start_date_time_of_layer: day1,
+                        hand_off_time: day1,
+                        rotation: RotationInterval::new(RotationUnit::Day, 1),
+                        restriction_times: RestrictionTimes::default(),
+                        timezone: Some("UTC".to_string()),
+                    },
+                    layer_users: vec![StoredScheduleLayerUser {
+                        id: "e3000001-0000-4000-8000-000000000003".to_string(),
+                        user_id: MEMBER.to_string(),
+                        order: 1,
+                    }],
+                    holiday_calendar_id: None,
+                },
+            ],
+            ..OnCallScheduleRecord::default()
+        })
+        .await?;
+
+    // Schedule 2: covers only active hours, with future roster_off_hours_until.
+    let future_until = t0() + Duration::hours(72);
+    w.store
+        .upsert_schedule(OnCallScheduleRecord {
+            id: sched_office.to_string(),
+            project_id: PROJ.to_string(),
+            name: "2 Office hours".to_string(),
+            timezone: Some("UTC".to_string()),
+            covers_only_active_hours: true,
+            roster_off_hours_until: Some(future_until),
+            layers: vec![StoredScheduleLayer {
+                id: layer_office.to_string(),
+                name: "Office".to_string(),
+                order: 1,
+                config: LayerConfig {
+                    start_date_time_of_layer: day1,
+                    hand_off_time: day1,
+                    rotation: RotationInterval::new(RotationUnit::Day, 1),
+                    restriction_times: RestrictionTimes {
+                        restriction_type: RestrictionType::Daily,
+                        day_restriction_times: Some(DailyRestriction {
+                            start_time: WallClockTime::new(8, 0, 0),
+                            end_time: WallClockTime::new(16, 0, 0),
+                        }),
+                        weekly_restriction_times: Vec::new(),
+                    },
+                    timezone: Some("UTC".to_string()),
+                },
+                layer_users: vec![StoredScheduleLayerUser {
+                    id: "e3000001-0000-4000-8000-000000000004".to_string(),
+                    user_id: ADMIN.to_string(),
+                    order: 1,
+                }],
+                holiday_calendar_id: None,
+            }],
+            ..OnCallScheduleRecord::default()
+        })
+        .await?;
+
+    // Schedule 3: covers only active hours with 0 layers and expired roster_off_hours_until.
+    w.store
+        .upsert_schedule(OnCallScheduleRecord {
+            id: sched_past.to_string(),
+            project_id: PROJ.to_string(),
+            name: "3 Past off hours".to_string(),
+            timezone: Some("UTC".to_string()),
+            covers_only_active_hours: true,
+            roster_off_hours_until: Some(t0() - Duration::hours(1)),
+            ..OnCallScheduleRecord::default()
+        })
+        .await?;
+
+    // Global cover: Bob covers Alice on Day 1 11:00..14:00.
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: "e4000001-0000-4000-8000-000000000001".to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: ADMIN.to_string(),
+                route_alerts_to_user_id: Some(MEMBER.to_string()),
+                on_call_duty_policy_id: None,
+                starts_at: day1 + Duration::hours(11),
+                ends_at: day1 + Duration::hours(14),
+            },
+        })
+        .await?;
+    // Global skip: THIRD skipped on Day 2 09:00..17:00 -> handed to Alice with isSkip: true.
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: "e4000001-0000-4000-8000-000000000002".to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: THIRD.to_string(),
+                route_alerts_to_user_id: None,
+                on_call_duty_policy_id: None,
+                starts_at: day2 + Duration::hours(9),
+                ends_at: day2 + Duration::hours(17),
+            },
+        })
+        .await?;
+    // Policy-scoped override: must NOT affect the schedule timeline's base resolution.
+    w.policy(0).await?;
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: "e4000001-0000-4000-8000-000000000003".to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: MEMBER.to_string(),
+                route_alerts_to_user_id: Some(THIRD.to_string()),
+                on_call_duty_policy_id: Some(POLICY.to_string()),
+                starts_at: day1,
+                ends_at: day1 + Duration::hours(9),
+            },
+        })
+        .await?;
+
+    let uri = format!(
+        "/on-call-schedule-timeline?from={}&to={}",
+        iso_ms(day1),
+        iso_ms(day3)
+    );
+    let (status, body) = w.get(&uri, Who::Admin).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["totalScheduleCount"], 3);
+
+    let s1 = &body["schedules"][0];
+    assert_eq!(s1["scheduleId"], sched_clock);
+    assert!(s1.get("onCallHours").is_none());
+    assert!(s1.get("offHoursUntil").is_none());
+    let shifts = s1["shifts"].as_array().ok_or("s1 shifts")?;
+    assert_eq!(shifts.len(), 8, "shifts={shifts:?}");
+
+    // Verify exact 8 wire keys on shift objects (no contentHash, no policies).
+    let mut keys: Vec<&str> = shifts[0]
+        .as_object()
+        .ok_or("shift obj")?
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "end",
+            "layerId",
+            "layerName",
+            "override",
+            "shiftKey",
+            "start",
+            "userId",
+            "userName",
+        ]
+    );
+
+    // Shift 0: Fallback 00:00..09:00 (snapped from 08:59:59, policy-scoped override ignored).
+    assert_eq!(shifts[0]["userId"], MEMBER);
+    assert_eq!(shifts[0]["userName"], "Bob Berg");
+    assert_eq!(shifts[0]["start"], iso_ms(day1));
+    assert_eq!(shifts[0]["end"], iso_ms(day1 + Duration::hours(9)));
+    assert_eq!(shifts[0]["layerId"], layer_fallback);
+    assert_eq!(shifts[0]["layerName"], "Fallback");
+    assert!(shifts[0]["override"].is_null());
+    assert_eq!(
+        shifts[0]["shiftKey"],
+        format!("{sched_clock}:{}", day1.timestamp())
+    );
+
+    // Shift 2: Global cover 11:00..14:00 (Bob covering Alice; no `isSkip` key).
+    assert_eq!(shifts[2]["userId"], MEMBER);
+    assert_eq!(shifts[2]["userName"], "Bob Berg");
+    assert_eq!(shifts[2]["start"], iso_ms(day1 + Duration::hours(11)));
+    assert_eq!(shifts[2]["end"], iso_ms(day1 + Duration::hours(14)));
+    assert_eq!(shifts[2]["layerId"], layer_daytime);
+    assert_eq!(shifts[2]["layerName"], "Daytime");
+    assert_eq!(
+        shifts[2]["override"],
+        json!({
+            "originalUserId": ADMIN,
+            "originalUserName": "Alice Andersson",
+            "overrideStartsAt": iso_ms(day1 + Duration::hours(11)),
+            "overrideEndsAt": iso_ms(day1 + Duration::hours(14)),
+            "onCallDutyPolicyId": Value::Null,
+        })
+    );
+    assert!(shifts[2]["override"].get("isSkip").is_none());
+
+    // Shift 6: Day 2 09:00..17:00 global skip (THIRD skipped -> Alice with isSkip: true).
+    assert_eq!(shifts[6]["userId"], ADMIN);
+    assert_eq!(shifts[6]["userName"], "Alice Andersson");
+    assert_eq!(shifts[6]["start"], iso_ms(day2 + Duration::hours(9)));
+    assert_eq!(shifts[6]["end"], iso_ms(day2 + Duration::hours(17)));
+    assert_eq!(
+        shifts[6]["override"],
+        json!({
+            "originalUserId": THIRD,
+            "originalUserName": "Unnamed user",
+            "overrideStartsAt": iso_ms(day2 + Duration::hours(9)),
+            "overrideEndsAt": iso_ms(day2 + Duration::hours(17)),
+            "onCallDutyPolicyId": Value::Null,
+            "isSkip": true,
+        })
+    );
+
+    // Schedule 2: coversOnlyActiveHours = true carries clipped onCallHours and future offHoursUntil.
+    let s2 = &body["schedules"][1];
+    assert_eq!(s2["scheduleId"], sched_office);
+    assert_eq!(
+        s2["onCallHours"],
+        json!([
+            {
+                "start": iso_ms(day1 + Duration::hours(8)),
+                "end": iso_ms(day1 + Duration::hours(16)),
+            },
+            {
+                "start": iso_ms(day2 + Duration::hours(8)),
+                "end": iso_ms(day2 + Duration::hours(16)),
+            },
+        ])
+    );
+    assert_eq!(s2["offHoursUntil"], iso_ms(future_until));
+
+    // Schedule 3: 0 layers -> empty onCallHours list, and expired offHoursUntil is omitted.
+    let s3 = &body["schedules"][2];
+    assert_eq!(s3["scheduleId"], sched_past);
+    assert_eq!(s3["onCallHours"], json!([]));
+    assert!(s3.get("offHoursUntil").is_none());
+
+    // Caller with a team BLOCK on reading overrides still sees Bob's covering shift, but with
+    // override provenance stripped to null.
+    let no_ov_uid = "d3000001-0000-4000-8000-000000000001";
+    w.auth.set_user_global_permissions(
+        no_ov_uid,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJ.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    w.auth.set_user_tenant_permissions(
+        no_ov_uid,
+        PROJ,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectMember"),
+                UserPermission::block("ReadOnCallDutyPolicyUserOverride"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        Vec::new(),
+    );
+    let no_ov_jwt = w.auth.sign_user_jwt(&UserSessionClaims {
+        user_id: no_ov_uid.to_string(),
+        session_id: Some("session-no-ov".to_string()),
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let (status, restricted) = w
+        .get_with_headers(
+            &uri,
+            &[
+                ("authorization", &format!("Bearer {no_ov_jwt}")),
+                (HEADER_PROJECT_ID, PROJ),
+            ],
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{restricted}");
+    assert_eq!(restricted["schedules"][0]["shifts"][2]["userId"], MEMBER);
+    assert_eq!(
+        restricted["schedules"][0]["shifts"][2]["userName"],
+        "Bob Berg"
+    );
+    assert!(restricted["schedules"][0]["shifts"][2]["override"].is_null());
+    assert!(restricted["schedules"][0]["shifts"][6]["override"].is_null());
+    Ok(())
+}
+
+/// Past `TIMELINE_MAX_SCHEDULES` (250), only the first 250 schedules by name are returned,
+/// `totalScheduleCount` reports the full readable count, and `schedulesTruncated` is `true`.
+#[tokio::test]
+async fn the_timeline_caps_schedules_at_250_and_reports_total_count() -> TestResult {
+    ou_domain_incidents::testing::in_memory(async {
+        let w = world().await?;
+        for idx in 0..252usize {
+            w.store
+                .upsert_schedule(OnCallScheduleRecord {
+                    id: format!("f9000000-0000-4000-8000-{idx:012}"),
+                    project_id: PROJ.to_string(),
+                    name: format!("Schedule {idx:03}"),
+                    ..OnCallScheduleRecord::default()
+                })
+                .await?;
+        }
+        let (status, body) = w
+            .get(
+                "/on-call-schedule-timeline?from=2026-06-01T00:00:00Z&to=2026-06-02T00:00:00Z",
+                Who::Member,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["schedules"].as_array().map(Vec::len), Some(250));
+        assert_eq!(body["totalScheduleCount"], 252);
+        assert_eq!(body["schedulesTruncated"], true);
+        assert_eq!(body["schedules"][0]["scheduleName"], "Schedule 000");
+        assert_eq!(body["schedules"][249]["scheduleName"], "Schedule 249");
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+    .await
+}
+
 ou_domain_incidents::twin_tests!(
     a_test_page_is_acknowledged_only_by_its_own_person_signed_in,
     a_test_page_is_written_before_it_is_sent_and_says_whom_it_reached,
@@ -6121,4 +7030,7 @@ ou_domain_incidents::twin_tests!(
     keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_health,
     link_pages_render_branded_html_record_details_levels_already_acked_and_observer_pages,
     fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_walks_escalation,
+    the_timeline_enforces_auth_plan_and_table_permissions,
+    the_timeline_returns_empty_project_and_sorted_schedules_with_teams_and_roster,
+    the_timeline_resolves_shifts_overrides_seam_normalization_and_on_call_hours,
 );

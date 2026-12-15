@@ -578,23 +578,25 @@ async fn refresh_k8s_compliance_summaries(
         return Ok(0);
     }
     let now = Utc::now();
+    // Matches Node's KUBERNETES_COMPLIANCE_SUMMARY_MAX_AGE_MINUTES (360m); column is NOT NULL.
+    let next_due_at = now + ChronoDuration::minutes(360);
     let res = sqlx::query(
         r#"UPDATE "KubernetesCluster"
            SET "complianceSummaryRefreshedAt" = $1,
-               "complianceSummaryDueAt" = NULL,
-               "updatedAt" = $1
+               "complianceSummaryDueAt" = $3
            WHERE "_id" IN (
                SELECT "_id"
                FROM "KubernetesCluster"
-               WHERE "deletedAt" IS NULL
-                 AND "complianceSummaryDueAt" IS NOT NULL
+               WHERE "isArchived" = FALSE
+                 AND "deletedAt" IS NULL
                  AND "complianceSummaryDueAt" <= $1
-               ORDER BY "_id" ASC
+               ORDER BY "complianceSummaryDueAt" ASC, "_id" ASC
                LIMIT $2
            )"#,
     )
     .bind(now)
     .bind(BATCH_LIMIT)
+    .bind(next_due_at)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;

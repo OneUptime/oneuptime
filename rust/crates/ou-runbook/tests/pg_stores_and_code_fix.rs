@@ -905,3 +905,79 @@ async fn pg_runbook_decrypts_encrypted_global_runner_key_on_heartbeat() -> TestR
     assert_eq!(body["isGlobalRunner"], json!(true));
     Ok(())
 }
+
+#[tokio::test]
+async fn pg_runbook_store_encrypts_and_decrypts_webhook_secret_key() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+    let encryption_secret = "test-runbook-webhook-encryption-secret";
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Project" (version, name, slug) VALUES (1, 'Webhook Proj', $1) RETURNING _id"#,
+    )
+    .bind(format!("webhook-proj-{}", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await?;
+
+    let runbook_id = Uuid::new_v4();
+    let raw_key = ou_runbook::generate_webhook_secret_key();
+    let encrypted_key = ou_crypto::encrypt(&raw_key, encryption_secret);
+    assert!(encrypted_key.starts_with("U2FsdGVkX1"));
+
+    // Seed a runbook with PgService-style SaltedAES ciphertext in webhookSecretKey.
+    sqlx::query(
+        r#"INSERT INTO "Runbook" (
+               "_id", "createdAt", "updatedAt", "version", "projectId",
+               "name", "slug", "isEnabled", "isWebhookEnabled", "webhookSecretKey", "steps"
+           ) VALUES ($1, NOW(), NOW(), 1, $2, 'Webhook Runbook', $3, TRUE, TRUE, $4, $5)"#,
+    )
+    .bind(runbook_id)
+    .bind(project_id)
+    .bind(format!("webhook-rb-{}", runbook_id.simple()))
+    .bind(&encrypted_key)
+    .bind(json!([{
+        "id": "step-1",
+        "name": "Manual check",
+        "stepType": "Manual",
+        "order": 1,
+        "instructions": "Verify disk usage"
+    }]))
+    .execute(&pool)
+    .await?;
+
+    let store = Arc::new(
+        PgRunbookStore::new(pool.clone()).with_encryption_secrets(encryption_secret, None),
+    );
+
+    // get_runbook decrypts ciphertext back to the raw 43-char key.
+    let loaded = store
+        .get_runbook(runbook_id)
+        .await?
+        .ok_or("expected seeded runbook")?;
+    assert_eq!(loaded.webhook_secret_key.as_deref(), Some(raw_key.as_str()));
+
+    // update_webhook_secret stores ciphertext at rest and round-trips through get_runbook.
+    let rotated = ou_runbook::generate_webhook_secret_key();
+    assert!(
+        store
+            .update_webhook_secret(runbook_id, project_id, &rotated)
+            .await?
+    );
+    let stored_raw: String =
+        sqlx::query_scalar(r#"SELECT "webhookSecretKey" FROM "Runbook" WHERE "_id" = $1"#)
+            .bind(runbook_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        stored_raw.starts_with("U2FsdGVkX1"),
+        "expected encrypted webhookSecretKey in Postgres, got {stored_raw}"
+    );
+    let reloaded = store
+        .get_runbook(runbook_id)
+        .await?
+        .ok_or("expected reloaded runbook")?;
+    assert_eq!(
+        reloaded.webhook_secret_key.as_deref(),
+        Some(rotated.as_str())
+    );
+    Ok(())
+}

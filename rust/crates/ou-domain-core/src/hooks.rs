@@ -11,6 +11,7 @@ use crate::billing_projects::{
     recharge_if_balance_is_low, AI_AUTO_RECHARGE_FAILED_PREFIX, DIRECT_PLAN_UPDATE_REFUSED_MESSAGE,
     SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
 };
+use crate::monitors_parity::validate_monitor_steps_sync_fields;
 use crate::monitors_probes::{
     KEPT_STATUS_HISTORY_DAYS, MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE,
     MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
@@ -18,13 +19,18 @@ use crate::monitors_probes::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_auth::default_notification_settings::seed_default_notification_settings_via_service;
-use ou_billing::{BillingProvider, SubscriptionPlans};
+use ou_billing::{
+    BillingError, BillingProvider, BillingService, BillingSettings, MeteredPlanPrice,
+    MeteredPlanReportOptions, NewCustomer, ProductType, ServerMeteredPlan, SubscribeToPlan,
+    SubscriptionPlans, Trial,
+};
 use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, HookRegistryError,
-    InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PermissionRefreshRelay,
-    PermissionRefresher, PgHookRegistry, PgRow, PlanType, UpdateBy,
+    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
+    DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnFind, OnUpdate, PermissionRefreshRelay, PermissionRefresher, PgHookRegistry, PgRow,
+    PlanType, UpdateBy,
 };
 use ou_security::malware_scan::MalwareScanner;
 use serde_json::{json, Map, Value};
@@ -73,10 +79,24 @@ pub const TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE: &str = "You have reac
 pub const TEAM_MEMBER_ALREADY_INVITED_MESSAGE: &str =
     "This user has already been invited to this team.";
 
+/// Refusal when turning on `Project.requireSsoForLogin` while no enabled SSO
+/// provider can sign people in to the project (`SsoRequirementChanges.ts`).
+pub const NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE: &str =
+    "No SSO provider can sign people in to this project yet, so requiring SSO would lock everyone out of it, you included. Turn on an SSO provider for it and test it first.";
+
+/// Refusal when pinning `Project.requireSsoWithSsoProviderId` to a provider
+/// that is disabled, deleted, or does not reach the project (`SsoRequirementChanges.ts`).
+pub const REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE: &str =
+    "The SSO provider this project would require cannot sign people in to it: it is off, it was deleted, or it does not sign people in to this project. Turn it on first, or require another provider.";
+
 /// Registers the hooks of `File`, `Project`, `TableView`, `MonitorStatusTimeline`,
 /// `TeamMember`, and `TeamPermission` into `registry`.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-    register_model_hooks_with_permissions(registry, PermissionRefreshRelay::new())
+    register_model_hooks_with_relays(
+        registry,
+        PermissionRefreshRelay::new(),
+        AccessChangeRelay::new(),
+    )
 }
 
 /// Same as [`register_model_hooks`], wiring `permissions` so project creation,
@@ -87,16 +107,78 @@ pub fn register_model_hooks_with_permissions(
     registry: &mut PgHookRegistry,
     permissions: PermissionRefreshRelay,
 ) -> Result<(), HookRegistryError> {
+    register_model_hooks_with_relays(registry, permissions, AccessChangeRelay::new())
+}
+
+/// Billing configuration wired into [`ProjectHooks`] so project creation,
+/// updates, and deletion execute the SaaS billing lifecycle.
+#[derive(Clone, Default)]
+pub struct ProjectBillingConfig {
+    /// Whether `BILLING_ENABLED=true`.
+    pub billing_enabled: bool,
+    /// Payment provider settings (`BILLING_ENABLED`, test key flag, watched-table price).
+    pub billing_settings: BillingSettings,
+    /// Configured subscription plans (`SUBSCRIPTION_PLAN_*`).
+    pub subscription_plans: SubscriptionPlans,
+    /// Live (or relay-backed) payment provider.
+    pub billing_provider: Option<Arc<dyn BillingProvider>>,
+    /// Shared cache backend (Valkey or single-node local cache).
+    pub cache: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for ProjectBillingConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProjectBillingConfig")
+            .field("billing_enabled", &self.billing_enabled)
+            .field("billing_settings", &self.billing_settings)
+            .field("plans_count", &self.subscription_plans.plans().len())
+            .field("has_billing_provider", &self.billing_provider.is_some())
+            .field("has_cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+/// Same as [`register_model_hooks_with_permissions`], also wiring `access_changes`
+/// so `Project` sign-in rule and block updates immediately invalidate cached
+/// project standing (`RealtimeAccessChanges`).
+pub fn register_model_hooks_with_relays(
+    registry: &mut PgHookRegistry,
+    permissions: PermissionRefreshRelay,
+    access_changes: AccessChangeRelay,
+) -> Result<(), HookRegistryError> {
+    register_model_hooks_with_billing(
+        registry,
+        permissions,
+        access_changes,
+        ProjectBillingConfig::default(),
+    )
+}
+
+/// Same as [`register_model_hooks_with_relays`], also wiring `billing` so
+/// `Project` creates, updates, and deletes execute the SaaS billing lifecycle
+/// (`ProjectService.onBeforeCreate` / `onCreateSuccess` / `onBeforeUpdate` /
+/// `onBeforeDelete` / `onDeleteSuccess`).
+pub fn register_model_hooks_with_billing(
+    registry: &mut PgHookRegistry,
+    permissions: PermissionRefreshRelay,
+    access_changes: AccessChangeRelay,
+    billing: ProjectBillingConfig,
+) -> Result<(), HookRegistryError> {
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
     registry.register(
         "Project",
-        Arc::new(ProjectHooks::default().with_permissions(permissions.clone())),
+        Arc::new(
+            ProjectHooks::with_billing_config(billing)
+                .with_permissions(permissions.clone())
+                .with_access_changes(access_changes),
+        ),
     )?;
     registry.register("TableView", Arc::new(TableViewHooks))?;
     registry.register(
         "MonitorStatusTimeline",
         Arc::new(MonitorStatusTimelineHooks),
     )?;
+    registry.register_additional("MonitorTemplate", Arc::new(MonitorTemplateHooks))?;
     registry.register(
         "TeamMember",
         Arc::new(TeamMemberHooks::default().with_permissions(permissions.clone())),
@@ -190,15 +272,20 @@ impl ModelHooks for FileHooks {
 #[derive(Clone, Default)]
 pub struct ProjectHooks {
     billing_enabled: bool,
+    billing_settings: BillingSettings,
+    subscription_plans: SubscriptionPlans,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     cache: Option<Arc<dyn CacheBackend>>,
     permissions: PermissionRefreshRelay,
+    access_changes: AccessChangeRelay,
 }
 
 impl std::fmt::Debug for ProjectHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProjectHooks")
             .field("billing_enabled", &self.billing_enabled)
+            .field("billing_settings", &self.billing_settings)
+            .field("plans_count", &self.subscription_plans.plans().len())
             .field("has_billing_provider", &self.billing_provider.is_some())
             .field("has_cache", &self.cache.is_some())
             .finish()
@@ -214,11 +301,29 @@ impl ProjectHooks {
         billing_provider: Option<Arc<dyn BillingProvider>>,
         cache: Option<Arc<dyn CacheBackend>>,
     ) -> Self {
-        Self {
+        Self::with_billing_config(ProjectBillingConfig {
             billing_enabled,
+            billing_settings: BillingSettings {
+                enabled: billing_enabled,
+                ..BillingSettings::default()
+            },
+            subscription_plans: SubscriptionPlans::default(),
             billing_provider,
             cache,
+        })
+    }
+
+    /// Builds `ProjectHooks` from a full [`ProjectBillingConfig`] (plans, settings,
+    /// payment provider, and cache) for SaaS project billing lifecycle hooks.
+    pub fn with_billing_config(config: ProjectBillingConfig) -> Self {
+        Self {
+            billing_enabled: config.billing_enabled,
+            billing_settings: config.billing_settings,
+            subscription_plans: config.subscription_plans,
+            billing_provider: config.billing_provider,
+            cache: config.cache,
             permissions: PermissionRefreshRelay::new(),
+            access_changes: AccessChangeRelay::new(),
         }
     }
 
@@ -228,6 +333,259 @@ impl ProjectHooks {
         self.permissions = permissions;
         self
     }
+
+    /// Attaches an `AccessChangeRelay` so `requireSsoForLogin`,
+    /// `requireSsoWithSsoProviderId`, and `isBlocked` updates invalidate cached
+    /// project standing immediately across replicas.
+    pub fn with_access_changes(mut self, access_changes: AccessChangeRelay) -> Self {
+        self.access_changes = access_changes;
+        self
+    }
+
+    async fn cancel_deleted_project_subscriptions(
+        &self,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) {
+        if !self.billing_enabled {
+            return;
+        }
+        let Some(provider) = self.billing_provider.as_ref() else {
+            return;
+        };
+        let Some(DeletedProjectBillingCarry(snapshots)) =
+            on_delete.carry_forward.take::<DeletedProjectBillingCarry>()
+        else {
+            return;
+        };
+        let deleted_set: HashSet<String> = deleted_ids
+            .iter()
+            .map(|id| id.to_string().to_ascii_lowercase())
+            .collect();
+        for snapshot in snapshots {
+            if !deleted_set.contains(&snapshot.id.to_ascii_lowercase()) {
+                continue;
+            }
+            if let Some(sub_id) = snapshot.subscription_id.as_deref() {
+                if let Err(err) = provider.cancel_subscription(sub_id).await {
+                    warn!(
+                        project_id = %snapshot.id,
+                        subscription_id = %sub_id,
+                        error = %err,
+                        "failed to cancel flat-fee subscription after project deletion"
+                    );
+                }
+            }
+            if let Some(metered_sub_id) = snapshot.metered_subscription_id.as_deref() {
+                if let Err(err) = provider.cancel_subscription(metered_sub_id).await {
+                    warn!(
+                        project_id = %snapshot.id,
+                        subscription_id = %metered_sub_id,
+                        error = %err,
+                        "failed to cancel metered subscription after project deletion"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Static [`ServerMeteredPlan`] carrying a product's metered price for initial
+/// project subscription creation (`ProjectService.onCreateSuccess`): a new
+/// project has no usage yet, so `report_quantity_to_billing_provider` is a no-op.
+#[derive(Debug, Clone)]
+struct InitialMeteredPlan {
+    price: MeteredPlanPrice,
+}
+
+#[async_trait]
+impl ServerMeteredPlan for InitialMeteredPlan {
+    fn price(&self) -> MeteredPlanPrice {
+        self.price.clone()
+    }
+
+    async fn report_quantity_to_billing_provider(
+        &self,
+        _project_id: &str,
+        _options: MeteredPlanReportOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DeletedProjectBillingSnapshot {
+    id: String,
+    subscription_id: Option<String>,
+    metered_subscription_id: Option<String>,
+}
+
+#[derive(Debug)]
+struct DeletedProjectBillingCarry(Vec<DeletedProjectBillingSnapshot>);
+
+fn billing_error_to_db_error(err: BillingError) -> DbError {
+    match err {
+        BillingError::NotEnabled => DbError::BadData(ou_billing::BILLING_NOT_ENABLED.to_string()),
+        BillingError::BadData(msg) | BillingError::InvalidInput(msg) => DbError::BadData(msg),
+        BillingError::PaymentRequired(msg) => DbError::PaymentRequired(msg),
+        BillingError::ServiceUnavailable(msg) | BillingError::UsageWriteOutcomeUnknown(msg) => {
+            DbError::ServiceUnavailable(msg)
+        }
+        BillingError::StripeApi { message, .. } => DbError::BadData(message),
+        other => DbError::Database(other.to_string()),
+    }
+}
+
+fn read_text_field(row: &PgRow, key: &str) -> Option<String> {
+    let val = row.get(key)?;
+    let raw = val
+        .as_str()
+        .or_else(|| val.as_object().and_then(|obj| obj.get("value")?.as_str()))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Returns the lowercase UUIDs of every enabled SSO provider (`ProjectSSO`,
+/// `ProjectOIDC`, `GlobalSSO`, `GlobalOIDC`) that can sign people in to
+/// `project_id` (or to a brand-new project when `project_id` is `None`).
+async fn reaching_sso_provider_ids(
+    service: &ou_db_pg::PgService,
+    project_id: Option<&str>,
+) -> Result<HashSet<String>, DbError> {
+    let mut ids: HashSet<String> = HashSet::new();
+    let id_select: Map<String, Value> = [("_id".to_string(), Value::Bool(true))]
+        .into_iter()
+        .collect();
+    let root = root_no_hooks();
+
+    if let Some(pid) = project_id {
+        for table_name in ["ProjectSSO", "ProjectOIDC"] {
+            if let Some(table) = find_table(table_name) {
+                let mut query = Map::new();
+                query.insert("projectId".to_string(), Value::String(pid.to_string()));
+                query.insert("isEnabled".to_string(), Value::Bool(true));
+                let rows = service
+                    .find_by(table, query, Some(&id_select), None, 0, 1_000, &root, false)
+                    .await?
+                    .rows;
+                for row in rows {
+                    if let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) {
+                        ids.insert(id.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+    }
+
+    let global_select: Map<String, Value> = [
+        ("_id".to_string(), Value::Bool(true)),
+        ("restrictToAttachedProjects".to_string(), Value::Bool(true)),
+    ]
+    .into_iter()
+    .collect();
+
+    for (global_table_name, link_table_name, link_col) in [
+        ("GlobalSSO", "GlobalSSOProject", "globalSsoId"),
+        ("GlobalOIDC", "GlobalOIDCProject", "globalOidcId"),
+    ] {
+        let Some(global_table) = find_table(global_table_name) else {
+            continue;
+        };
+        let mut query = Map::new();
+        query.insert("isEnabled".to_string(), Value::Bool(true));
+        let rows = service
+            .find_by(
+                global_table,
+                query,
+                Some(&global_select),
+                None,
+                0,
+                1_000,
+                &root,
+                false,
+            )
+            .await?
+            .rows;
+        let mut restricted: HashSet<String> = HashSet::new();
+        for row in rows {
+            let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let is_restricted = row
+                .get("restrictToAttachedProjects")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if is_restricted {
+                restricted.insert(id.to_ascii_lowercase());
+            } else {
+                ids.insert(id.to_ascii_lowercase());
+            }
+        }
+
+        if !restricted.is_empty() {
+            if let (Some(pid), Some(link_table)) = (project_id, find_table(link_table_name)) {
+                let mut lq = Map::new();
+                lq.insert("projectId".to_string(), Value::String(pid.to_string()));
+                lq.insert("isEnabled".to_string(), Value::Bool(true));
+                let link_select: Map<String, Value> = [(link_col.to_string(), Value::Bool(true))]
+                    .into_iter()
+                    .collect();
+                let links = service
+                    .find_by(
+                        link_table,
+                        lq,
+                        Some(&link_select),
+                        None,
+                        0,
+                        1_000,
+                        &root,
+                        false,
+                    )
+                    .await?
+                    .rows;
+                for link in links {
+                    if let Some(gid) = link.get(link_col).and_then(ou_db_pg::relation_id::read) {
+                        let key = gid.to_ascii_lowercase();
+                        if restricted.contains(&key) {
+                            ids.insert(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(ids)
+}
+
+/// Validates that requiring SSO (or pinning a required provider) will not lock
+/// everyone out of the project (`SsoRequirementChanges.ts`).
+async fn assert_project_sso_requirement_valid(
+    service: &ou_db_pg::PgService,
+    project_id: Option<&str>,
+    require_sso: bool,
+    required_provider_id: Option<&str>,
+) -> Result<(), DbError> {
+    if !require_sso {
+        return Ok(());
+    }
+    let reaching = reaching_sso_provider_ids(service, project_id).await?;
+    if let Some(req_id) = required_provider_id {
+        if !reaching.contains(&req_id.to_ascii_lowercase()) {
+            return Err(DbError::BadData(
+                REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string(),
+            ));
+        }
+    } else if reaching.is_empty() {
+        return Err(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn read_i64_field(row: &PgRow, key: &str) -> Option<i64> {
@@ -240,6 +598,83 @@ fn read_i64_field(row: &PgRow, key: &str) -> Option<i64> {
 
 #[async_trait]
 impl ModelHooks for ProjectHooks {
+    /// Refuses creating a project with `requireSsoForLogin: true` when no enabled
+    /// unrestricted global SSO provider can sign people in to it
+    /// (`ProjectService.onBeforeCreate` -> `SsoRequirementChanges.beforeProjectCreate`).
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if self.billing_enabled && !create_by.props.is_root && !create_by.props.ignore_hooks {
+            let plan_id =
+                read_text_field(&create_by.data, "paymentProviderPlanId").ok_or_else(|| {
+                    DbError::BadData("Plan required to create the project.".to_string())
+                })?;
+            let plan = self
+                .subscription_plans
+                .by_id(&plan_id)
+                .ok_or_else(|| DbError::BadData("Invalid plan.".to_string()))?;
+            if let Some(plan_type) = PlanType::parse(plan.name()) {
+                create_by.props.current_plan = Some(plan_type);
+            }
+            create_by.props.is_subscription_unpaid = false;
+
+            if let (Some(promo_code), Some(provider)) = (
+                read_text_field(&create_by.data, "paymentProviderPromoCode"),
+                self.billing_provider.as_ref(),
+            ) {
+                let valid = provider
+                    .is_promo_code_valid(&promo_code)
+                    .await
+                    .map_err(billing_error_to_db_error)?;
+                if !valid {
+                    return Err(DbError::BadData("Invalid promo code.".to_string()));
+                }
+            }
+        }
+        if !create_by.props.is_root && !create_by.props.ignore_hooks {
+            let require_sso = create_by
+                .data
+                .get("requireSsoForLogin")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let required_provider = create_by
+                .data
+                .get("requireSsoWithSsoProviderId")
+                .and_then(ou_db_pg::relation_id::read);
+            if require_sso || required_provider.is_some() {
+                assert_project_sso_requirement_valid(
+                    ctx.service,
+                    None,
+                    require_sso,
+                    required_provider.as_deref(),
+                )
+                .await?;
+            }
+        }
+        // Match ProjectService.onBeforeCreate (#6803): a new project never had the
+        // checklist before this one, so it starts with `{ "startedWithOutcomes": true }`
+        // and no caller-provided `goals`.
+        if !create_by.props.is_root {
+            create_by.data.insert(
+                "welcomeChecklistState".to_string(),
+                json!({ "startedWithOutcomes": true }),
+            );
+            create_by.data.remove("goals");
+        } else if create_by
+            .data
+            .get("welcomeChecklistState")
+            .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "welcomeChecklistState".to_string(),
+                json!({ "startedWithOutcomes": true }),
+            );
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
     /// A caller who belongs to no project reads none, unless OneUptime
     /// itself or a master admin: the read goes on as OneUptime's, for the
     /// project no ID names (`ProjectService.onBeforeFind`).
@@ -281,6 +716,65 @@ impl ModelHooks for ProjectHooks {
             return Err(DbError::BadData(
                 DIRECT_PLAN_UPDATE_REFUSED_MESSAGE.to_string(),
             ));
+        }
+
+        if !update_by.props.is_root && !update_by.props.ignore_hooks {
+            let sets_require_sso_true =
+                update_by.data.get("requireSsoForLogin") == Some(&Value::Bool(true));
+            let sets_required_provider = update_by
+                .data
+                .get("requireSsoWithSsoProviderId")
+                .and_then(ou_db_pg::relation_id::read)
+                .is_some();
+
+            if sets_require_sso_true || sets_required_provider {
+                let sso_select: Map<String, Value> = [
+                    ("_id".to_string(), Value::Bool(true)),
+                    ("requireSsoForLogin".to_string(), Value::Bool(true)),
+                    ("requireSsoWithSsoProviderId".to_string(), Value::Bool(true)),
+                ]
+                .into_iter()
+                .collect();
+                let projects = ctx
+                    .service
+                    .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &sso_select)
+                    .await?;
+
+                let explicit_require_sso = update_by
+                    .data
+                    .get("requireSsoForLogin")
+                    .and_then(Value::as_bool);
+                let has_provider_key = update_by.data.contains_key("requireSsoWithSsoProviderId");
+                let explicit_provider = update_by
+                    .data
+                    .get("requireSsoWithSsoProviderId")
+                    .and_then(ou_db_pg::relation_id::read);
+
+                for row in &projects {
+                    let Some(project_id) = row.get("_id").and_then(ou_db_pg::relation_id::read)
+                    else {
+                        continue;
+                    };
+                    let effective_require_sso = explicit_require_sso.unwrap_or_else(|| {
+                        row.get("requireSsoForLogin")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    });
+                    let effective_provider = if has_provider_key {
+                        explicit_provider.clone()
+                    } else {
+                        row.get("requireSsoWithSsoProviderId")
+                            .and_then(ou_db_pg::relation_id::read)
+                    };
+                    assert_project_sso_requirement_valid(
+                        ctx.service,
+                        Some(&project_id),
+                        effective_require_sso,
+                        effective_provider.as_deref(),
+                    )
+                    .await?;
+                }
+            }
         }
 
         let enable_sms =
@@ -445,22 +939,225 @@ impl ModelHooks for ProjectHooks {
         Ok(OnUpdate::new(update_by))
     }
 
-    /// Seeds default project lookup rows (`MonitorStatus`, `IncidentState`,
-    /// `IncidentSeverity`, `AlertState`, `AlertSeverity`,
-    /// `ScheduledMaintenanceState`, `IncidentPostmortemStatus`, `IncidentRole`,
-    /// `SecurityCasePriority`, `SecurityCaseStatus`), default `Team` / `TeamPermission`
-    /// / creator `TeamMember` rows, and default `UserNotificationSetting` rows
-    /// (`ProjectService.onCreateSuccess`, #14336).
+    /// Announces `SignInRulesChanged` / `ProjectBlockChanged` so cached project
+    /// standing (`PgAuthResolver`) immediately reflects `requireSsoForLogin`,
+    /// `requireSsoWithSsoProviderId`, and `isBlocked` updates.
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let sign_in_changed = on_update.update_by.data.contains_key("requireSsoForLogin")
+            || on_update
+                .update_by
+                .data
+                .contains_key("requireSsoWithSsoProviderId");
+        let block_changed = on_update.update_by.data.contains_key("isBlocked");
+
+        if sign_in_changed || block_changed {
+            for id in updated_ids {
+                let project_id = id.to_string();
+                if sign_in_changed {
+                    self.access_changes
+                        .announce(AccessChange::SignInRulesChanged {
+                            project_id: Some(project_id.clone()),
+                        })
+                        .await;
+                }
+                if block_changed {
+                    self.access_changes
+                        .announce(AccessChange::ProjectBlockChanged { project_id })
+                        .await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates the Stripe customer & flat-fee/metered subscriptions when billing is
+    /// enabled (`ProjectService.onCreateSuccess`), then seeds default project lookup
+    /// rows (`MonitorStatus`, `IncidentState`, `IncidentSeverity`, `AlertState`,
+    /// `AlertSeverity`, `ScheduledMaintenanceState`, `IncidentPostmortemStatus`,
+    /// `IncidentRole`, `SecurityCasePriority`, `SecurityCaseStatus`), default
+    /// `Team` / `TeamPermission` / creator `TeamMember` rows, and default
+    /// `UserNotificationSetting` rows (`#14336`).
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created: PgRow,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let project_id = created.get("_id").and_then(ou_db_pg::relation_id::read);
         let creator_id = created
             .get("createdByUserId")
             .and_then(ou_db_pg::relation_id::read);
+
+        if self.billing_enabled {
+            let billing_marketplace = read_text_field(&created, "billingMarketplace");
+            let plan_id = read_text_field(&created, "paymentProviderPlanId");
+            let plan = plan_id
+                .as_deref()
+                .and_then(|id| self.subscription_plans.by_id(id));
+
+            if let (None, Some(project_id_str), Some(provider), Some(plan_id_str), Some(plan)) = (
+                billing_marketplace.as_deref(),
+                project_id.as_deref(),
+                self.billing_provider.as_ref(),
+                plan_id.as_deref(),
+                plan,
+            ) {
+                let mut owner_email = read_text_field(&created, "createdOwnerEmail");
+                let mut owner_name = read_text_field(&created, "createdOwnerName");
+                let owner_user_id =
+                    creator_id
+                        .as_deref()
+                        .or(on_create.create_by.props.user_id.as_deref());
+
+                if let (true, Some(uid), Some(user_table)) = (
+                    owner_email.is_none() || owner_name.is_none(),
+                    owner_user_id,
+                    find_table("User"),
+                ) {
+                    if let Ok(user_uuid) = Uuid::parse_str(uid) {
+                        let mut uselect = Map::new();
+                        uselect.insert("email".to_string(), Value::Bool(true));
+                        uselect.insert("name".to_string(), Value::Bool(true));
+                        if let Some(user_row) = ctx
+                            .service
+                            .find_one_by_id(user_table, user_uuid, Some(&uselect), &root_no_hooks())
+                            .await?
+                        {
+                            if owner_email.is_none() {
+                                owner_email = read_text_field(&user_row, "email");
+                            }
+                            if owner_name.is_none() {
+                                owner_name = read_text_field(&user_row, "name");
+                            }
+                        }
+                    }
+                }
+
+                let project_name = read_text_field(&created, "name").unwrap_or_default();
+                let customer_id = provider
+                    .create_customer(NewCustomer {
+                        name: &project_name,
+                        id: project_id_str,
+                        email: owner_email.as_deref().unwrap_or_default(),
+                    })
+                    .await
+                    .map_err(billing_error_to_db_error)?;
+
+                let mut customer_update = Map::new();
+                customer_update.insert(
+                    "paymentProviderCustomerId".to_string(),
+                    Value::String(customer_id.clone()),
+                );
+                customer_update.insert(
+                    "planName".to_string(),
+                    Value::String(plan.name().to_string()),
+                );
+                if let Some(ref email) = owner_email {
+                    customer_update.insert(
+                        "createdOwnerEmail".to_string(),
+                        Value::String(email.clone()),
+                    );
+                }
+                if let Some(ref name) = owner_name {
+                    customer_update
+                        .insert("createdOwnerName".to_string(), Value::String(name.clone()));
+                }
+                let mut q1 = Map::new();
+                q1.insert("_id".to_string(), Value::String(project_id_str.to_string()));
+                let mut u1 = UpdateBy::new(q1, customer_update, root_no_hooks());
+                u1.limit = 1;
+                ctx.service.update_by(ctx.table, u1).await?;
+
+                let billing_service =
+                    BillingService::new(self.billing_settings.clone(), Some(Arc::clone(provider)));
+                let metered_plans: Vec<Arc<dyn ServerMeteredPlan>> = ProductType::ALL
+                    .into_iter()
+                    .map(|pt| {
+                        Arc::new(InitialMeteredPlan {
+                            price: billing_service.metered_plan(pt),
+                        }) as Arc<dyn ServerMeteredPlan>
+                    })
+                    .collect();
+
+                let promo_code = read_text_field(&created, "paymentProviderPromoCode");
+                let is_yearly = plan.yearly_plan_id() == Some(plan_id_str);
+                let subscription = provider
+                    .subscribe_to_plan(SubscribeToPlan {
+                        project_id: project_id_str,
+                        customer_id: &customer_id,
+                        server_metered_plans: &metered_plans,
+                        plan,
+                        quantity: 1,
+                        is_yearly,
+                        trial: Trial::PlansTrial,
+                        default_payment_method_id: None,
+                        promo_code: promo_code.as_deref(),
+                    })
+                    .await
+                    .map_err(billing_error_to_db_error)?;
+
+                let trial_ends_at_value = subscription
+                    .trial_ends_at
+                    .map(|dt| Value::String(dt.to_rfc3339()))
+                    .unwrap_or(Value::Null);
+
+                let mut sub_update = Map::new();
+                sub_update.insert(
+                    "paymentProviderCustomerId".to_string(),
+                    Value::String(customer_id.clone()),
+                );
+                sub_update.insert(
+                    "paymentProviderSubscriptionId".to_string(),
+                    Value::String(subscription.subscription_id.clone()),
+                );
+                sub_update.insert(
+                    "paymentProviderMeteredSubscriptionId".to_string(),
+                    Value::String(subscription.metered_subscription_id.clone()),
+                );
+                sub_update.insert("paymentProviderSubscriptionSeats".to_string(), json!(1));
+                sub_update.insert("trialEndsAt".to_string(), trial_ends_at_value.clone());
+                sub_update.insert(
+                    "planName".to_string(),
+                    Value::String(plan.name().to_string()),
+                );
+                let mut q2 = Map::new();
+                q2.insert("_id".to_string(), Value::String(project_id_str.to_string()));
+                let mut u2 = UpdateBy::new(q2, sub_update, root_no_hooks());
+                u2.limit = 1;
+                ctx.service.update_by(ctx.table, u2).await?;
+
+                created.insert(
+                    "paymentProviderCustomerId".to_string(),
+                    Value::String(customer_id),
+                );
+                created.insert(
+                    "paymentProviderSubscriptionId".to_string(),
+                    Value::String(subscription.subscription_id),
+                );
+                created.insert(
+                    "paymentProviderMeteredSubscriptionId".to_string(),
+                    Value::String(subscription.metered_subscription_id),
+                );
+                created.insert("paymentProviderSubscriptionSeats".to_string(), json!(1));
+                created.insert("trialEndsAt".to_string(), trial_ends_at_value);
+                created.insert(
+                    "planName".to_string(),
+                    Value::String(plan.name().to_string()),
+                );
+                if let Some(email) = owner_email {
+                    created.insert("createdOwnerEmail".to_string(), Value::String(email));
+                }
+                if let Some(name) = owner_name {
+                    created.insert("createdOwnerName".to_string(), Value::String(name));
+                }
+            }
+        }
+
         if let Some(ref project_id) = project_id {
             crate::project_defaults::seed_project_defaults(
                 ctx.service,
@@ -487,6 +1184,86 @@ impl ModelHooks for ProjectHooks {
             }
         }
         Ok(created)
+    }
+
+    /// Snapshots subscription IDs on projects about to be deleted so
+    /// [`Self::on_delete_success`] can cancel their Stripe subscriptions
+    /// (`ProjectService.onBeforeDelete`).
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !self.billing_enabled || self.billing_provider.is_none() {
+            return Ok(OnDelete::new(delete_by));
+        }
+        let select: Map<String, Value> = [
+            ("_id".to_string(), Value::Bool(true)),
+            (
+                "paymentProviderSubscriptionId".to_string(),
+                Value::Bool(true),
+            ),
+            (
+                "paymentProviderMeteredSubscriptionId".to_string(),
+                Value::Bool(true),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let snapshots: Vec<DeletedProjectBillingSnapshot> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
+                let subscription_id = read_text_field(&row, "paymentProviderSubscriptionId");
+                let metered_subscription_id =
+                    read_text_field(&row, "paymentProviderMeteredSubscriptionId");
+                if subscription_id.is_none() && metered_subscription_id.is_none() {
+                    return None;
+                }
+                Some(DeletedProjectBillingSnapshot {
+                    id,
+                    subscription_id,
+                    metered_subscription_id,
+                })
+            })
+            .collect();
+        if snapshots.is_empty() {
+            Ok(OnDelete::new(delete_by))
+        } else {
+            Ok(OnDelete::with_carry_forward(
+                delete_by,
+                CarryForward::new(DeletedProjectBillingCarry(snapshots)),
+            ))
+        }
+    }
+
+    /// Cancels flat-fee and metered subscriptions for deleted projects, logging
+    /// any provider errors non-fatally so project deletion never gets stuck
+    /// (`ProjectService.onDeleteSuccess`).
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.cancel_deleted_project_subscriptions(on_delete, deleted_ids)
+            .await;
+        Ok(())
+    }
+
+    async fn on_hard_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        self.cancel_deleted_project_subscriptions(on_delete, deleted_ids)
+            .await;
+        Ok(())
     }
 }
 
@@ -1834,5 +2611,64 @@ impl ModelHooks for TeamPermissionHooks {
             self.invalidate_team_members(ctx, &teams).await;
         }
         Ok(())
+    }
+}
+
+/// `MonitorTemplate` hooks validating per-step `doNotSyncFields` against the template's
+/// `monitorType` on create and update (`MonitorTemplateService.validateSyncFields`).
+#[derive(Debug, Clone, Default)]
+pub struct MonitorTemplateHooks;
+
+#[async_trait]
+impl ModelHooks for MonitorTemplateHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let monitor_type = create_by.data.get("monitorType").and_then(Value::as_str);
+        let monitor_steps = create_by.data.get("monitorSteps");
+        validate_monitor_steps_sync_fields(monitor_steps, monitor_type)
+            .map_err(|err| DbError::BadData(err.to_string()))?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let updates_steps = update_by.data.contains_key("monitorSteps");
+        let updates_type = update_by.data.contains_key("monitorType");
+        if !updates_steps && !updates_type {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let select: Map<String, Value> = [
+            ("_id".to_string(), Value::Bool(true)),
+            ("monitorSteps".to_string(), Value::Bool(true)),
+            ("monitorType".to_string(), Value::Bool(true)),
+        ]
+        .into_iter()
+        .collect();
+        let templates = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+
+        let updated_steps = update_by.data.get("monitorSteps");
+        let updated_type = update_by.data.get("monitorType").and_then(Value::as_str);
+        for row in &templates {
+            let effective_steps = if updates_steps {
+                updated_steps
+            } else {
+                row.get("monitorSteps")
+            };
+            let effective_type =
+                updated_type.or_else(|| row.get("monitorType").and_then(Value::as_str));
+            validate_monitor_steps_sync_fields(effective_steps, effective_type)
+                .map_err(|err| DbError::BadData(err.to_string()))?;
+        }
+        Ok(OnUpdate::new(update_by))
     }
 }

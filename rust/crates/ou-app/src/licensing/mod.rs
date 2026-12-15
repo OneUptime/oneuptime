@@ -10,6 +10,7 @@
 //! `EnterpriseEdition.getLicenseSnapshot` and `getSeatUsage` do: a failure is
 //! logged and never reaches the caller.
 
+mod edition_gate;
 mod marketplace;
 mod release;
 mod response;
@@ -22,6 +23,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::DbError;
 
+pub use edition_gate::{
+    AppEditionWriteGate, LicensingRelay, COMMUNITY_EDITION_MESSAGE, LICENSE_REQUIRED_MESSAGE,
+};
 pub use marketplace::EnterpriseMarketplaceBillingState;
 pub use release::{is_update_available, ReleaseChannel};
 pub use response::{

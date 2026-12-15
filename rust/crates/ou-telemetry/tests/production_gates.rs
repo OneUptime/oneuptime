@@ -117,6 +117,7 @@ fn sample_plans() -> SubscriptionPlans {
 #[derive(Debug)]
 struct MockBillingProvider {
     has_methods: AtomicBool,
+    fail_unavailable: AtomicBool,
     calls: AtomicUsize,
 }
 
@@ -124,6 +125,7 @@ impl MockBillingProvider {
     fn new(has_methods: bool) -> Self {
         Self {
             has_methods: AtomicBool::new(has_methods),
+            fail_unavailable: AtomicBool::new(false),
             calls: AtomicUsize::new(0),
         }
     }
@@ -205,6 +207,11 @@ impl BillingProvider for MockBillingProvider {
     }
     async fn has_payment_methods(&self, _customer_id: &str) -> Result<bool, BillingError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.fail_unavailable.load(Ordering::SeqCst) {
+            return Err(BillingError::ServiceUnavailable(
+                "Stripe API temporarily unavailable".to_string(),
+            ));
+        }
         Ok(self.has_methods.load(Ordering::SeqCst))
     }
     async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
@@ -761,6 +768,111 @@ async fn pg_billing_project_admission_enforces_payg_rules() -> TestResult {
 
     // Cleanup Valkey keys.
     for pid in [free_no_card, paid, mkt, reseller_proj, fresh_card] {
+        let s = pid.to_string();
+        let _ = cache.delete(&shared_verdict_key(&s)).await;
+        let _ = cache.delete(&shared_generation_key(&s)).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_billing_project_admission_require_live_skips_stale_denial_caches() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(valkey_backend().await?);
+    let cache: Arc<dyn CacheBackend> = Arc::clone(&valkey) as Arc<dyn CacheBackend>;
+    let clock = ManualClock::new();
+    let plans = sample_plans();
+
+    let provider = Arc::new(MockBillingProvider::new(false));
+    let billing_svc = Arc::new(BillingService::new(
+        BillingSettings::new(true, "sk_test_live", ""),
+        Some(provider.clone()),
+    ));
+    let admission = PgBillingProjectAdmission::new(
+        pool.clone(),
+        true,
+        plans,
+        Some(billing_svc),
+        Some(Arc::clone(&cache)),
+        clock,
+    );
+
+    // 1. Free project without card -> require_live returns 402 PaymentRequired and populates caches.
+    let free_proj = insert_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_free_m', "paymentProviderCustomerId" = 'cus_live_1' WHERE "_id" = $1"#,
+    )
+    .bind(free_proj)
+    .execute(&pool)
+    .await?;
+
+    let t0 = Utc::now();
+    let err = admission
+        .require_live_at(&free_proj.to_string(), t0)
+        .await
+        .err()
+        .ok_or("expected PaymentRequired for free project without card")?;
+    assert_eq!(
+        err,
+        IngestionKeyError::PaymentRequired(PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string())
+    );
+    assert!(err.to_string().contains("Add a payment method"));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+    // 2. User adds a card in Stripe WITHOUT invalidating local/Valkey/PG caches:
+    //    - cached ingest admission (`require`) still serves the short stale denial without hitting Stripe;
+    //    - `require_live` bypasses local denial cache, Valkey denial cache, AND PG kept `false`,
+    //      calls Stripe live, unblocks immediately, and persists `hasPaymentMethod = true`!
+    provider.has_methods.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        admission.require(&free_proj.to_string()).await,
+        Err(IngestionKeyError::PaymentRequired(_))
+    ));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+    admission
+        .require_live_at(&free_proj.to_string(), t0 + ChronoDuration::seconds(1))
+        .await?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    let kept: Option<bool> = sqlx::query_scalar(
+        r#"SELECT "paymentProviderHasPaymentMethod" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(free_proj)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept, Some(true));
+
+    // 3. Growth plan without card -> require_live admits without touching provider.
+    let growth_proj = insert_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_growth_m' WHERE "_id" = $1"#,
+    )
+    .bind(growth_proj)
+    .execute(&pool)
+    .await?;
+    admission.require_live(&growth_proj.to_string()).await?;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+    // 4. Provider ServiceUnavailable maps to IngestionKeyError::Unavailable.
+    let unavail_proj = insert_project(&pool).await?;
+    sqlx::query(
+        r#"UPDATE "Project" SET "paymentProviderPlanId" = 'price_free_m', "paymentProviderCustomerId" = 'cus_unavail' WHERE "_id" = $1"#,
+    )
+    .bind(unavail_proj)
+    .execute(&pool)
+    .await?;
+    provider.fail_unavailable.store(true, Ordering::SeqCst);
+    let unavail_err = admission
+        .require_live(&unavail_proj.to_string())
+        .await
+        .err()
+        .ok_or("expected Unavailable when provider returns ServiceUnavailable")?;
+    assert_eq!(
+        unavail_err,
+        IngestionKeyError::Unavailable("Stripe API temporarily unavailable".to_string())
+    );
+
+    for pid in [free_proj, growth_proj, unavail_proj] {
         let s = pid.to_string();
         let _ = cache.delete(&shared_verdict_key(&s)).await;
         let _ = cache.delete(&shared_generation_key(&s)).await;

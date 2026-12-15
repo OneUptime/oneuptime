@@ -520,6 +520,15 @@ pub enum DbError {
     /// Invalid request data, malformed UUID, bad filter/sort/select, or SQLSTATE 23503/22P02 (`400`).
     #[error("{0}")]
     BadData(String),
+    /// Sensitive action requires recent reauthentication confirmation (`400` with
+    /// `refusalCode: "reauthentication_required"` and `reauthenticationPurpose`).
+    #[error("{message}")]
+    ReauthenticationRequired {
+        /// Human-readable message shown to the user.
+        message: String,
+        /// Reauthentication purpose key (`OwnSignIn`, `AdminChange`, etc.).
+        purpose: String,
+    },
     /// A unique index holding a record's `name` refused a write (`400`, answered as
     /// `NameTakenException`: `refusalCode: "name_taken"`).
     #[error("{message}")]
@@ -587,9 +596,10 @@ impl DbError {
     /// Exact OneUptime `ExceptionCode` for this error.
     pub const fn exception_code(&self) -> ExceptionCode {
         match self {
-            Self::BadData(_) | Self::NameTaken { .. } | Self::ValueTaken { .. } => {
-                ExceptionCode::BadDataException
-            }
+            Self::BadData(_)
+            | Self::ReauthenticationRequired { .. }
+            | Self::NameTaken { .. }
+            | Self::ValueTaken { .. } => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
             Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
@@ -616,6 +626,13 @@ impl DbError {
         match self {
             // NameTakenException / ValueTakenException: the code a program tells a taken
             // name or value by; the index and its columns stay on the server.
+            Self::ReauthenticationRequired { purpose, .. } => {
+                details.insert(
+                    "refusalCode".to_string(),
+                    json!("reauthentication_required"),
+                );
+                details.insert("reauthenticationPurpose".to_string(), json!(purpose));
+            }
             Self::NameTaken { .. } => {
                 details.insert("refusalCode".to_string(), json!("name_taken"));
             }

@@ -1588,6 +1588,16 @@ fn map_db_error(err: DbError) -> DomainError {
         DbError::PaymentRequired(m) => DomainError::PaymentRequired(m),
         DbError::NotFound(m) | DbError::TenantNotFound(m) => DomainError::NotFound(m),
         DbError::TooManyRequests(m) => DomainError::TooManyRequests(m),
+        DbError::ReauthenticationRequired { message, purpose } => DomainError::Refused {
+            message,
+            details: serde_json::Map::from_iter([
+                (
+                    crate::REFUSAL_CODE_FIELD.to_string(),
+                    Value::from("reauthentication_required"),
+                ),
+                ("reauthenticationPurpose".to_string(), Value::from(purpose)),
+            ]),
+        },
         DbError::BadData(m)
         | DbError::SsoRequired(m)
         | DbError::Conflict(m)

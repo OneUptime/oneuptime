@@ -19,9 +19,10 @@ use ou_db_pg::InteractionProps;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, DomainError, GlobalProbeMove,
-    InMemoryCoreStore, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
-    MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
-    MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, SeriesOpenRecord,
+    GlobalRunnerRecord, InMemoryCoreStore, MonitorGroupRecord, MonitorProbeTelemetry,
+    MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore,
+    MonitorTemplateChangeRecord, MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord,
+    SeriesOpenRecord,
 };
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -860,6 +861,13 @@ impl MonitorStore for TwinStore {
         };
         let probes = pg.list_probes().await?;
         Ok(probes.into_iter().map(|p| self.overlay_probe(p)).collect())
+    }
+
+    async fn list_global_runners(&self) -> Result<Vec<GlobalRunnerRecord>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.list_global_runners().await,
+            None => self.memory.list_global_runners().await,
+        }
     }
 
     async fn get_probe_device_poll_demand(

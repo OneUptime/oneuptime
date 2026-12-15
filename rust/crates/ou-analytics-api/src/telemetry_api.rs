@@ -2135,14 +2135,17 @@ async fn rum_replay_list(
         .unwrap_or(25)
         .clamp(1, 500);
     let mut stmt = Statement::from_sql(
-        "SELECT sessionId, any(rumApplicationId) AS rumApplicationId, min(startTime) AS startTime, \
-        max(endTime) AS endTime, max(durationMs) AS durationMs, count() AS updates FROM ",
+        "SELECT sessionId, rumApplicationId, sessionStartTime AS startTime, \
+        sessionEndTime AS endTime, durationMs, updates FROM (\
+        SELECT sessionId, any(rumApplicationId) AS rumApplicationId, \
+        min(startTime) AS sessionStartTime, max(endTime) AS sessionEndTime, \
+        max(durationMs) AS durationMs, count() AS updates FROM ",
     );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".RumSessionV1");
     append_common_where(&mut stmt, SIG_RUM_SESSION, &req)?;
     stmt.push_sql(&format!(
-        " GROUP BY sessionId ORDER BY startTime DESC LIMIT {limit}"
+        " GROUP BY sessionId ORDER BY sessionStartTime DESC LIMIT {limit})"
     ));
     let rows = st
         .client
@@ -2166,7 +2169,8 @@ async fn rum_replay_summaries(
         return Ok((StatusCode::OK, Json(json!({ "summaries": [] }))).into_response());
     }
     let mut stmt = Statement::from_sql(
-        "SELECT sessionId, min(startTime) AS startTime, max(durationMs) AS durationMs FROM ",
+        "SELECT sessionId, sessionStartTime AS startTime, durationMs FROM (\
+        SELECT sessionId, min(startTime) AS sessionStartTime, max(durationMs) AS durationMs FROM ",
     );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".RumSessionV1 WHERE projectId = ");
@@ -2176,7 +2180,7 @@ async fn rum_replay_summaries(
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
         .append_to_statement(&mut stmt, "primaryEntityId");
-    stmt.push_sql(" GROUP BY sessionId");
+    stmt.push_sql(" GROUP BY sessionId)");
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())

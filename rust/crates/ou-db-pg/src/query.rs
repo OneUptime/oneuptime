@@ -23,7 +23,7 @@ use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use uuid::Uuid;
 
 /// Example UUID cited in malformed UUID validation errors.
@@ -532,6 +532,18 @@ pub fn compile_sort(
     alias: &str,
     raw_sort: Option<&Map<String, Value>>,
 ) -> Result<(Vec<SortItem>, String), DbError> {
+    compile_sort_with_order(table, alias, raw_sort, None)
+}
+
+/// Like [`compile_sort`], honoring `sort_keys` so multi-key JSON `sort` objects
+/// (such as `{"order": "ASC", "createdAt": "ASC"}`) keep their wire key order
+/// instead of `serde_json::Map`'s alphabetical `BTreeMap` order.
+pub fn compile_sort_with_order(
+    table: &PgTableDescriptor,
+    alias: &str,
+    raw_sort: Option<&Map<String, Value>>,
+    sort_keys: Option<&[String]>,
+) -> Result<(Vec<SortItem>, String), DbError> {
     let empty = Map::new();
     let cleaned = sanitize_retired_sort(table, raw_sort.unwrap_or(&empty));
 
@@ -555,7 +567,28 @@ pub fn compile_sort(
             });
         }
     } else {
-        for (col_name, dir_val) in &cleaned {
+        let mut ordered_entries: Vec<(&str, &Value)> = Vec::with_capacity(cleaned.len());
+        if let Some(keys) = sort_keys {
+            let mut seen: HashSet<&str> = HashSet::with_capacity(keys.len());
+            for key in keys {
+                if let Some((col_name, dir_val)) = cleaned.get_key_value(key.as_str()) {
+                    if seen.insert(col_name.as_str()) {
+                        ordered_entries.push((col_name.as_str(), dir_val));
+                    }
+                }
+            }
+            for (col_name, dir_val) in &cleaned {
+                if !seen.contains(col_name.as_str()) {
+                    ordered_entries.push((col_name.as_str(), dir_val));
+                }
+            }
+        } else {
+            for (col_name, dir_val) in &cleaned {
+                ordered_entries.push((col_name.as_str(), dir_val));
+            }
+        }
+
+        for (col_name, dir_val) in ordered_entries {
             if find_column(table, col_name).is_none() {
                 return Err(DbError::BadData(format!(
                     "Unknown sort column '{col_name}' on '{}'.",
@@ -564,7 +597,7 @@ pub fn compile_sort(
             }
             let direction = SortDirection::parse(dir_val)?;
             items.push(SortItem {
-                column: col_name.clone(),
+                column: col_name.to_string(),
                 direction,
             });
         }
@@ -2541,8 +2574,34 @@ pub fn compile_paged_find(
     props: &InteractionProps,
     include_deleted: bool,
 ) -> Result<PagedFindPlan, DbError> {
+    compile_paged_find_with_sort_keys(
+        table,
+        branches,
+        raw_select,
+        raw_sort,
+        None,
+        skip,
+        limit,
+        props,
+        include_deleted,
+    )
+}
+
+/// Like [`compile_paged_find`], honoring wire-ordered `sort_keys` when provided.
+#[allow(clippy::too_many_arguments)]
+pub fn compile_paged_find_with_sort_keys(
+    table: &PgTableDescriptor,
+    branches: &[ScopedQueryBranch],
+    raw_select: Option<&Map<String, Value>>,
+    raw_sort: Option<&Map<String, Value>>,
+    sort_keys: Option<&[String]>,
+    skip: u64,
+    limit: u32,
+    props: &InteractionProps,
+    include_deleted: bool,
+) -> Result<PagedFindPlan, DbError> {
     let select_plan = sanitize_select(table, raw_select)?;
-    let (sort_items, order_by_sql) = compile_sort(table, "t0", raw_sort)?;
+    let (sort_items, order_by_sql) = compile_sort_with_order(table, "t0", raw_sort, sort_keys)?;
 
     let strategy = match select_plan.m2m_relations.len() {
         0 => {
@@ -2764,7 +2823,11 @@ pub fn compile_update(
     })
 }
 
-/// Compiles a parameterized soft-delete (`UPDATE ... SET "deletedAt" = NOW()`) or hard-delete (`DELETE FROM`).
+/// Compiles a parameterized `DELETE FROM` statement matching Node's `DatabaseService`:
+/// - `hard_delete == false` (`delete_by`): filters `"deletedAt" IS NULL` so already-soft-deleted
+///   legacy rows are not matched, and deletes live rows outright (freeing non-partial unique
+///   indexes and firing PostgreSQL `ON DELETE CASCADE` / `RESTRICT` constraints).
+/// - `hard_delete == true` (`hard_delete_by`): purges rows regardless of `deletedAt`.
 pub fn compile_delete(
     table: &PgTableDescriptor,
     branches: &[ScopedQueryBranch],
@@ -2773,14 +2836,8 @@ pub fn compile_delete(
 ) -> Result<CompiledSql, DbError> {
     let q_table = quote_ident(table.table_name)?;
     let mut binder = ParamBinder::new();
-    let where_sql = compile_branches_where(table, "t0", branches, props, false, &mut binder)?;
-    let sql = if !hard_delete && find_column(table, "deletedAt").is_some() {
-        format!(
-            "UPDATE {q_table} t0 SET \"deletedAt\" = NOW(), \"updatedAt\" = {MONOTONIC_UPDATED_AT_SQL} WHERE {where_sql}"
-        )
-    } else {
-        format!("DELETE FROM {q_table} t0 WHERE {where_sql}")
-    };
+    let where_sql = compile_branches_where(table, "t0", branches, props, hard_delete, &mut binder)?;
+    let sql = format!("DELETE FROM {q_table} t0 WHERE {where_sql}");
     Ok(CompiledSql {
         sql,
         params: binder.into_params(),
@@ -3302,10 +3359,12 @@ mod tests {
         let by_id = [branch(json!({"_id": U1}))];
         let upd = compile_update(incident, &by_id, patch.as_object().ok_or("obj")?, &props)?;
         assert!(upd.sql.contains("clock_timestamp()"));
-        let del_soft = compile_delete(incident, &[branch(json!({"_id": U1}))], false, &props)?;
-        assert!(del_soft.sql.contains("SET \"deletedAt\" = NOW()"));
+        let del_live = compile_delete(incident, &[branch(json!({"_id": U1}))], false, &props)?;
+        assert!(del_live.sql.starts_with("DELETE FROM \"Incident\""));
+        assert!(del_live.sql.contains("\"deletedAt\" IS NULL"));
         let del_hard = compile_delete(incident, &[branch(json!({"_id": U1}))], true, &props)?;
         assert!(del_hard.sql.starts_with("DELETE FROM \"Incident\""));
+        assert!(!del_hard.sql.contains("\"deletedAt\" IS NULL"));
         let ids = [validate_uuid(U1)?];
         let m2m_read = compile_m2m_batch_read("IncidentLabel", "incidentId", "labelId", &ids)?;
         assert!(m2m_read.sql.contains("IncidentLabel"));

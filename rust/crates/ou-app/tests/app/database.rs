@@ -2,20 +2,33 @@
 //! built from, with every crate's model hooks, and the service the stores
 //! share, on the app's own pool.
 
-use ou_app::database::{model_hook_deps, register_model_hooks, workflow_hook_deps, AppDatabase};
+use async_trait::async_trait;
+use ou_app::database::{
+    model_hook_deps, register_model_hooks, workflow_hook_deps, AppDatabase, BillingProviderRelay,
+};
 use ou_app::datastores::Datastores;
+use ou_billing::{
+    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::{
-    find_table, AccessChange, AccessChangeAnnouncer, HookRegistryError, InteractionProps,
+    find_table, AccessChange, AccessChangeAnnouncer, DbError, HookRegistryError, InteractionProps,
     PgHookRegistry,
 };
 use ou_model_hooks::ModelHookDeps;
-use serde_json::{json, Map};
+use ou_telemetry::{shared_generation_key, shared_verdict_key};
+use parking_lot::Mutex as SyncMutex;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 use crate::support::{composition, Services, TestResult, LIMIT};
 
@@ -407,5 +420,529 @@ async fn project_ai_daily_limits_hook_refuses_invalid_limits_via_shared_service(
         err.to_string().contains("daily AI token limit"),
         "unexpected error: {err}"
     );
+    Ok(())
+}
+
+#[derive(Debug)]
+struct MockAppBillingProvider {
+    has_methods: AtomicBool,
+    has_method_calls: AtomicUsize,
+    created_customers: SyncMutex<Vec<String>>,
+    cancelled_subscriptions: SyncMutex<Vec<String>>,
+}
+
+impl MockAppBillingProvider {
+    fn new(has_methods: bool) -> Self {
+        Self {
+            has_methods: AtomicBool::new(has_methods),
+            has_method_calls: AtomicUsize::new(0),
+            created_customers: SyncMutex::new(Vec::new()),
+            cancelled_subscriptions: SyncMutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl BillingProvider for MockAppBillingProvider {
+    async fn create_customer(&self, customer: NewCustomer<'_>) -> Result<String, BillingError> {
+        let mut guard = self.created_customers.lock();
+        let next = guard.len() + 1;
+        guard.push(customer.id.to_string());
+        Ok(format!("cus_app_{next}"))
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        _request: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        Ok(PlanSubscription {
+            subscription_id: "sub_app_flat".to_string(),
+            metered_subscription_id: "sub_app_metered".to_string(),
+            trial_ends_at: None,
+        })
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn is_promo_code_valid(&self, promo_code: &str) -> Result<bool, BillingError> {
+        Ok(promo_code == "VALID")
+    }
+
+    async fn change_plan(
+        &self,
+        _: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn extend_trial(&self, _: &str, _: u32, _: i64) -> Result<i64, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
+        self.cancelled_subscriptions
+            .lock()
+            .push(subscription_id.to_string());
+        Ok(())
+    }
+
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Ok(42)
+    }
+
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        self.has_method_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.has_methods.load(Ordering::SeqCst))
+    }
+
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        _: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+}
+
+/// `BillingProviderRelay` returns `BillingError::NotEnabled` until installed,
+/// and delegates every call to the installed provider once wired.
+#[tokio::test]
+async fn billing_provider_relay_refuses_until_wired_then_delegates() -> TestResult {
+    let relay = BillingProviderRelay::new();
+    assert_eq!(
+        relay.get_customer_balance("cus_1").await,
+        Err(BillingError::NotEnabled)
+    );
+    assert_eq!(
+        relay.has_payment_methods("cus_1").await,
+        Err(BillingError::NotEnabled)
+    );
+    assert_eq!(
+        relay.is_promo_code_valid("VALID").await,
+        Err(BillingError::NotEnabled)
+    );
+
+    let mock = Arc::new(MockAppBillingProvider::new(true));
+    relay.set(Arc::clone(&mock) as Arc<dyn BillingProvider>);
+    assert_eq!(relay.get_customer_balance("cus_1").await, Ok(42));
+    assert_eq!(relay.has_payment_methods("cus_1").await, Ok(true));
+    assert_eq!(relay.is_promo_code_valid("VALID").await, Ok(true));
+    assert_eq!(relay.is_promo_code_valid("NOPE").await, Ok(false));
+    Ok(())
+}
+
+/// With `BILLING_ENABLED=true`, `AppDatabase` wires `BillingProviderRelay` into
+/// `ProjectHooks` (create/delete lifecycle) and registers PAYG `402 PaymentRequired`
+/// CRUD gates on `TelemetryIngestionKey` and non-`Manual` `Monitor` rows.
+#[tokio::test]
+async fn app_database_enforces_payg_crud_gates_and_project_billing_lifecycle() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[
+        ("BILLING_ENABLED", "true"),
+        ("BILLING_PRIVATE_KEY", "sk_test_app_db"),
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free_m,price_free_y,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,22,220,2,14",
+        ),
+    ]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let database = AppDatabase::new(&env, &datastores)?;
+    let mock = Arc::new(MockAppBillingProvider::new(false));
+    database.set_billing_provider(Arc::clone(&mock) as Arc<dyn BillingProvider>);
+
+    let svc = database.service();
+    let project_table = find_table("Project").ok_or("Project table")?;
+    let key_table = find_table("TelemetryIngestionKey").ok_or("TelemetryIngestionKey table")?;
+    let monitor_table = find_table("Monitor").ok_or("Monitor table")?;
+
+    // 1. Create a Free project through AppDatabase -> provisions Stripe customer/subscriptions
+    //    and seeds default operational MonitorStatus rows.
+    let free_project = svc
+        .create(
+            project_table,
+            json!({
+                "name": "Free Payg Co",
+                "paymentProviderPlanId": "price_free_m",
+                "createdOwnerEmail": "owner@free.test"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let free_pid = free_project
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("free project _id")?;
+    assert_eq!(
+        free_project.get("planName").and_then(Value::as_str),
+        Some("Free")
+    );
+    assert_eq!(
+        free_project
+            .get("paymentProviderCustomerId")
+            .and_then(Value::as_str),
+        Some("cus_app_1")
+    );
+
+    let tenant_props = InteractionProps {
+        tenant_id: Some(free_pid.clone()),
+        ..InteractionProps::root()
+    };
+
+    // 2. Without a payment method on file:
+    //    - TelemetryIngestionKey create -> 402 PaymentRequired ("Add a payment method...")
+    let key_err = svc
+        .create(
+            key_table,
+            json!({
+                "projectId": free_pid,
+                "name": "Blocked Key",
+                "keyType": "Server"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &tenant_props,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected PaymentRequired on TelemetryIngestionKey create")?;
+    assert!(
+        matches!(&key_err, DbError::PaymentRequired(msg) if msg.contains("Add a payment method")),
+        "unexpected error: {key_err:?}"
+    );
+
+    //    - Active (API) Monitor create -> 402 PaymentRequired
+    let api_mon_err = svc
+        .create(
+            monitor_table,
+            json!({
+                "projectId": free_pid,
+                "name": "Blocked API Monitor",
+                "monitorType": "API"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &tenant_props,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected PaymentRequired on API Monitor create")?;
+    assert!(
+        matches!(&api_mon_err, DbError::PaymentRequired(msg) if msg.contains("Add a payment method")),
+        "unexpected error: {api_mon_err:?}"
+    );
+
+    //    - Manual Monitor create -> allowed on Free plan without a card!
+    let manual_mon = svc
+        .create(
+            monitor_table,
+            json!({
+                "projectId": free_pid,
+                "name": "Free Manual Monitor",
+                "monitorType": "Manual"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &tenant_props,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let manual_mon_id = Uuid::parse_str(
+        manual_mon
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .ok_or("manual monitor _id")?
+            .as_str(),
+    )?;
+
+    //    - Unarchiving a Manual monitor stays allowed; switching it to API is refused with 402!
+    svc.update_one_by_id(
+        monitor_table,
+        manual_mon_id,
+        json!({ "isArchived": false })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        None,
+        &tenant_props,
+    )
+    .await?;
+    let mon_upgrade_err = svc
+        .update_one_by_id(
+            monitor_table,
+            manual_mon_id,
+            json!({ "monitorType": "API" })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            None,
+            &tenant_props,
+        )
+        .await
+        .err()
+        .ok_or("expected PaymentRequired when changing Manual monitor to API")?;
+    assert!(matches!(mon_upgrade_err, DbError::PaymentRequired(_)));
+
+    //    - Enabling a previously disabled TelemetryIngestionKey is refused with 402!
+    let mut seed_props = tenant_props.clone();
+    seed_props.ignore_hooks = true;
+    let disabled_key = svc
+        .create(
+            key_table,
+            json!({
+                "projectId": free_pid,
+                "name": "Disabled Key",
+                "secretKey": Uuid::new_v4().to_string(),
+                "keyType": "Server",
+                "isEnabled": false
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &seed_props,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let disabled_key_id = Uuid::parse_str(
+        disabled_key
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .ok_or("disabled key _id")?
+            .as_str(),
+    )?;
+    let enable_key_err = svc
+        .update_one_by_id(
+            key_table,
+            disabled_key_id,
+            json!({ "isEnabled": true })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            None,
+            &tenant_props,
+        )
+        .await
+        .err()
+        .ok_or("expected PaymentRequired when enabling TelemetryIngestionKey")?;
+    assert!(matches!(enable_key_err, DbError::PaymentRequired(_)));
+
+    // 3. Adding a payment method unblocks TelemetryIngestionKey and active Monitor CRUD
+    //    immediately even though denial caches were just populated (require_live)!
+    mock.has_methods.store(true, Ordering::SeqCst);
+    svc.create(
+        key_table,
+        json!({
+            "projectId": free_pid,
+            "name": "Unblocked Key",
+            "keyType": "Server"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        &tenant_props,
+        Vec::new(),
+    )
+    .await?;
+    svc.update_one_by_id(
+        key_table,
+        disabled_key_id,
+        json!({ "isEnabled": true })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        None,
+        &tenant_props,
+    )
+    .await?;
+    svc.create(
+        monitor_table,
+        json!({
+            "projectId": free_pid,
+            "name": "Unblocked API Monitor",
+            "monitorType": "API"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        &tenant_props,
+        Vec::new(),
+    )
+    .await?;
+    svc.update_one_by_id(
+        monitor_table,
+        manual_mon_id,
+        json!({ "monitorType": "API" })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        None,
+        &tenant_props,
+    )
+    .await?;
+
+    // 4. Paid Growth project without card is admitted without querying has_payment_methods.
+    mock.has_methods.store(false, Ordering::SeqCst);
+    let calls_before_growth = mock.has_method_calls.load(Ordering::SeqCst);
+    let growth_project = svc
+        .create(
+            project_table,
+            json!({
+                "name": "Growth Co",
+                "paymentProviderPlanId": "price_growth_m",
+                "createdOwnerEmail": "owner@growth.test"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let growth_pid = growth_project
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("growth project _id")?;
+    let growth_props = InteractionProps {
+        tenant_id: Some(growth_pid.clone()),
+        ..InteractionProps::root()
+    };
+    svc.create(
+        key_table,
+        json!({
+            "projectId": growth_pid,
+            "name": "Growth Key",
+            "keyType": "Server"
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        &growth_props,
+        Vec::new(),
+    )
+    .await?;
+    assert_eq!(
+        mock.has_method_calls.load(Ordering::SeqCst),
+        calls_before_growth
+    );
+
+    // 5. Deleting the Free project cancels both flat-fee and metered subscriptions!
+    let free_uuid = Uuid::parse_str(&free_pid)?;
+    svc.delete_one_by_id(project_table, free_uuid, false, &InteractionProps::root())
+        .await?;
+    assert_eq!(
+        mock.cancelled_subscriptions.lock().clone(),
+        vec!["sub_app_flat".to_string(), "sub_app_metered".to_string()]
+    );
+
+    // Cleanup shared Valkey keys created by this test.
+    let cache = datastores.cache_backend();
+    for pid in [free_pid, growth_pid] {
+        let _ = cache.delete(&shared_verdict_key(&pid)).await;
+        let _ = cache.delete(&shared_generation_key(&pid)).await;
+    }
     Ok(())
 }

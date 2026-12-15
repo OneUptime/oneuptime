@@ -270,6 +270,7 @@ pub fn billing_settings_from_env(env: &EnvSource) -> BillingSettings {
 pub fn subscription_plans_from_env(env: &EnvSource) -> SubscriptionPlans {
     let vars: Vec<(String, String)> = [
         "SUBSCRIPTION_PLAN_FREE",
+        "SUBSCRIPTION_PLAN_BASIC",
         "SUBSCRIPTION_PLAN_GROWTH",
         "SUBSCRIPTION_PLAN_SCALE",
         "SUBSCRIPTION_PLAN_ENTERPRISE",

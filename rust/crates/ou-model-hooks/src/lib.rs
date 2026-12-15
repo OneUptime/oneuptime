@@ -19,9 +19,11 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+pub mod dashboard;
 pub mod data_alert;
 pub mod deps;
 pub mod feed;
+pub mod form;
 pub mod global_config;
 pub mod incident_episode_feed;
 pub mod incident_feed;
@@ -37,6 +39,7 @@ pub mod owner_picks;
 pub mod recommendation;
 pub mod required_tags;
 pub mod resource_defaults;
+pub mod runbook;
 pub mod runbook_execution;
 pub mod runner;
 pub mod runner_job;
@@ -48,6 +51,7 @@ pub mod state_order_guard;
 pub mod telemetry_exception;
 pub mod telemetry_source_map;
 pub mod user_totp_auth;
+pub mod user_web_authn;
 pub mod views;
 pub mod workflow;
 pub mod workspace_project_auth_token;
@@ -110,7 +114,26 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             "MonitorProbe",
             Arc::new(monitor_probe::MonitorProbeHooks::new(deps.cache.clone())),
         ),
-        ("UserTotpAuth", Arc::new(user_totp_auth::UserTotpAuthHooks)),
+        (
+            "UserTotpAuth",
+            Arc::new(user_totp_auth::UserTotpAuthHooks::new(deps.cache.clone())),
+        ),
+        (
+            "UserWebAuthn",
+            Arc::new(user_web_authn::UserWebAuthnHooks::new(deps.cache.clone())),
+        ),
+        (
+            "Dashboard",
+            Arc::new(dashboard::DashboardHooks::new(deps.billing_enabled)),
+        ),
+        (
+            "Form",
+            Arc::new(form::FormHooks::new(deps.postgres.clone())),
+        ),
+        (
+            "Runbook",
+            Arc::new(runbook::RunbookHooks::new(deps.postgres.clone())),
+        ),
         (
             "BackupSetting",
             Arc::new(backup_setting::BackupSettingHooks),
@@ -143,6 +166,14 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(resource_defaults::ScheduledMaintenanceHooks::new(
                 deps.postgres.clone(),
             )),
+        ),
+        (
+            "ServiceLevelObjective",
+            Arc::new(resource_defaults::ServiceLevelObjectiveHooks),
+        ),
+        (
+            "MonitorSecret",
+            Arc::new(resource_defaults::MonitorSecretHooks),
         ),
         ("Probe", Arc::new(resource_defaults::ProbeHooks)),
         (
@@ -249,6 +280,10 @@ mod tests {
             "RunnerJob",
             "MonitorProbe",
             "UserTotpAuth",
+            "UserWebAuthn",
+            "Dashboard",
+            "Form",
+            "Runbook",
             "BackupSetting",
             "DataAlert",
             "MetricType",
@@ -258,7 +293,9 @@ mod tests {
             // Resource default / identity hooks
             "Domain",
             "Monitor",
+            "MonitorSecret",
             "ScheduledMaintenance",
+            "ServiceLevelObjective",
             "Probe",
             "TelemetryIngestionKey",
             "OnCallDutyPolicyScheduleLayer",

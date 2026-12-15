@@ -10,6 +10,7 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use axum::Router;
+use chrono::{Duration, Utc};
 use common::{
     api_key_headers, bearer, labelled_member_headers, member_headers, outsider_headers,
     project_api_key_headers, resolver, send, send_json, user_headers, HttpResponse, TestResult,
@@ -19,7 +20,7 @@ use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEn
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::dashboards_integrations::{
     INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ, MATTERMOST_NOT_SERVED,
-    SERVICE_NAMES_READ, TOPOLOGY_NOT_SERVED,
+    SERVICE_NAMES_READ,
 };
 use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
@@ -270,7 +271,6 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
     let mattermost = || sent(StatusCode::BAD_REQUEST, MATTERMOST_NOT_SERVED);
     let mattermost_refused = |message: &str| sent(StatusCode::UNPROCESSABLE_ENTITY, message);
     let not_a_member = || not_authorized(NOT_AUTHORIZED_FOR_PROJECT);
-    let topology = || not_served(TOPOLOGY_NOT_SERVED);
     let traces_refused =
         || not_authorized("You do not have permission to read traces for this project.");
     let connect_refused = "You do not have permission to connect this project to Mattermost. Ask a Project Admin to connect it.";
@@ -378,21 +378,49 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
         ));
     }
     let inventory_refused = not_authorized(INVENTORY_READ_REFUSED);
-    for uri in [
-        "/api/telemetry/topology/service-map",
-        "/api/telemetry/topology/infrastructure",
-        "/api/telemetry/topology/infrastructure/collection",
-        "/api/telemetry/topology/infrastructure/collection-search",
-        "/api/telemetry/topology/entity",
-        "/api/telemetry/topology/entity/connections",
-        "/api/telemetry/topology/entity/all-time",
-        "/api/telemetry/topology/entity/all-time/connections",
+    // Topology routes are now served: anonymous and roleless callers are still
+    // refused in Node's words before body validation, while authorized owners
+    // and API keys reach request validation (400 on an empty body).
+    for (uri, empty_body_error) in [
+        (
+            "/api/telemetry/topology/service-map",
+            "rangeStart must be an ISO 8601 date-time",
+        ),
+        (
+            "/api/telemetry/topology/infrastructure",
+            "rangeStart must be an ISO 8601 date-time",
+        ),
+        (
+            "/api/telemetry/topology/infrastructure/collection",
+            "rangeStart must be an ISO 8601 date-time",
+        ),
+        (
+            "/api/telemetry/topology/infrastructure/collection-search",
+            "types must be an array",
+        ),
+        (
+            "/api/telemetry/topology/entity",
+            "rangeStart must be an ISO 8601 date-time",
+        ),
+        (
+            "/api/telemetry/topology/entity/connections",
+            "rangeStart must be an ISO 8601 date-time",
+        ),
+        (
+            "/api/telemetry/topology/entity/all-time",
+            "entityKey must be a string",
+        ),
+        (
+            "/api/telemetry/topology/entity/all-time/connections",
+            "entityKey must be a string",
+        ),
     ] {
+        let bad_body = thrown(StatusCode::BAD_REQUEST, empty_body_error);
         routes.push(Route::post(uri).answers(
-            topology(),
+            bad_body.clone(),
             credentials_required(),
             inventory_refused.clone(),
-            topology(),
+            bad_body,
         ));
     }
     assert_routes(&router, &who, &routes).await?;
@@ -559,18 +587,28 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })
         )
     );
-    // A master admin reads any project.
-    assert_eq!(
-        ask(
-            &router,
-            Method::POST,
-            "/api/telemetry/topology/service-map",
-            &master_admin_session(project)?,
-            None
-        )
-        .await?,
-        topology()
-    );
+    // A master admin reads any project (served with empty topology for a fresh project).
+    let range_start = (Utc::now() - Duration::hours(1)).to_rfc3339();
+    let topo_resp = ask(
+        &router,
+        Method::POST,
+        "/api/telemetry/topology/service-map",
+        &master_admin_session(project)?,
+        Some(&json!({ "rangeStart": range_start })),
+    )
+    .await?;
+    match topo_resp {
+        Answer::Json(status, body) => {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["formatVersion"], json!(1));
+            assert_eq!(body["entities"], json!([]));
+            assert_eq!(body["dependencies"], json!([]));
+            assert_eq!(body["runsOn"], json!([]));
+            assert_eq!(body["entityTruncation"], Value::Null);
+            assert_eq!(body["dependencyTruncation"], Value::Null);
+        }
+        other => return Err(format!("expected JSON response, got {other:?}").into()),
+    }
     Ok(())
 }
 

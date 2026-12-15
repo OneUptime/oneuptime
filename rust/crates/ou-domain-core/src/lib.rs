@@ -25,6 +25,7 @@ pub mod server_config;
 pub mod shown_image_access;
 pub mod state;
 pub mod users;
+pub mod welcome_checklist;
 
 pub use custom_domains::{
     CustomDomainCertificateRow, CustomDomainCertificateStatus, CustomDomainDnsCheckResult,
@@ -54,20 +55,22 @@ pub use state::{
     DomainRecord, DomainVerifier, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
     GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
     GitHubPullRequestTrackUpdate, GitHubUserInstallation, GlobalConfigState, GlobalConfigStore,
-    GlobalProbeMove, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
-    InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore, InMemoryDnsChecker,
-    InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, InMemorySslOrderer,
-    MemberOnboardingState, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
-    MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
+    GlobalProbeMove, GlobalRunnerRecord, HostLogSessionRecord, HostRecord,
+    InMemoryAiQueryConverter, InMemoryCloudConnectionClient, InMemoryControllerProber,
+    InMemoryCoreStore, InMemoryDnsChecker, InMemoryDomainVerifier, InMemoryGitHubClient,
+    InMemoryProbeNotifier, InMemorySslOrderer, LegacyChecklistCounts, MemberOnboardingState,
+    MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord, MonitorStatusRecord,
+    MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
     MonitorTemplateChangeSettings, MonitorTemplateRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
     NetworkSiteRecord, NotificationChannelRecord, NotificationDeletionImpact,
     OpenStackNoticeRecord, PacketCaptureRecord, PasswordRehash, ProbeNotifier, ProbeRecord,
     ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig,
-    ProjectStore, ProjectTelemetryLimits, PushDeviceRecord, ResourceAiAgentRecord,
-    SeriesOpenRecord, ServerAlertDestination, ServerEmailLogEntry, SettingsStore, SslOrderer,
-    StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord,
-    UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
+    ProjectStore, ProjectTelemetryLimits, ProjectWelcomeChecklistRow, PushDeviceRecord,
+    ResourceAiAgentRecord, SeriesOpenRecord, ServerAlertDestination, ServerEmailLogEntry,
+    SettingsStore, SslOrderer, StoredFileRecord, TeamMemberRecord, TeamRecord,
+    TelegramChannelRecord, TestableChannelRecord, UserRecord, UserStore, UserTotpAuthenticator,
+    UserWebAuthnCredential, VerificationChannelKind, WelcomeChecklistMutation,
 };
 
 use axum::body::Bytes;
@@ -206,6 +209,16 @@ impl From<DbError> for DomainError {
     /// `field` when the index holds one beside the project).
     fn from(err: DbError) -> Self {
         match err {
+            DbError::ReauthenticationRequired { message, purpose } => Self::Refused {
+                message,
+                details: Map::from_iter([
+                    (
+                        REFUSAL_CODE_FIELD.to_string(),
+                        Value::from("reauthentication_required"),
+                    ),
+                    ("reauthenticationPurpose".to_string(), Value::from(purpose)),
+                ]),
+            },
             DbError::NameTaken { message, .. } => Self::Refused {
                 message,
                 details: Map::from_iter([(
@@ -271,7 +284,8 @@ pub fn build_router_without_webauthn(state: Arc<CoreDomainState>) -> Router {
         .merge(users::routes_without_webauthn())
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
-        .merge(network_inventory::routes());
+        .merge(network_inventory::routes())
+        .merge(welcome_checklist::routes());
     Router::new()
         .nest("/api", api)
         .merge(files_settings::root_routes())
@@ -285,6 +299,7 @@ fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
+        .merge(welcome_checklist::routes())
 }
 
 // ============================================================================

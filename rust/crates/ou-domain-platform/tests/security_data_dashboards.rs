@@ -597,6 +597,32 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
     let mut stored_q = BTreeMap::new();
     stored_q.insert("w-1".to_string(), "up{job=\"api\"}".to_string());
 
+    let slo_chart_comp_id = Uuid::new_v4().to_string();
+    let seeded_slo_id = Uuid::new_v4().to_string();
+    store.seed_slo(SloRecord {
+        id: seeded_slo_id.clone(),
+        project_id: project_id.clone(),
+        name: "Public API SLO".to_string(),
+        sli_type: SliType::MonitorUptime,
+        target_percentage: 99.9,
+        window_type: SloWindowType::Rolling,
+        window_days: Some(30),
+        timezone: None,
+        multi_monitor_mode: SloMultiMonitorMode::AnyDown,
+        monitor_ids: Vec::new(),
+        monitor_names: BTreeMap::new(),
+        downtime_status_ids: Vec::new(),
+        monitor_timelines: Vec::new(),
+        monitor_first_measured_at: BTreeMap::new(),
+        event_buckets: Vec::new(),
+        metric_query_config: None,
+        status: SloStatus::Healthy,
+        at_risk_threshold_percentage: 20.0,
+        active_policy_tier_id: None,
+        active_policy_tier_name: None,
+        deployments_allowed: true,
+        deployments_frozen_at: None,
+    });
     store.seed_dashboard(DashboardRecord {
         id: pub_dash_id.clone(),
         project_id: project_id.clone(),
@@ -607,8 +633,22 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         is_archived: false,
         master_password: Some(common::hashed("dash-pass")),
         stored_promql_queries: stored_q,
-        view_config: json!({ "widgets": ["w-1"] }),
+        view_config: json!({
+            "components": [
+                {
+                    "componentId": slo_chart_comp_id,
+                    "componentType": "Slo",
+                    "arguments": {
+                        "serviceLevelObjectiveId": seeded_slo_id,
+                        "sloMetric": "Sli",
+                        "displayType": "Chart",
+                        "widgetTitle": "API SLI Chart"
+                    }
+                }
+            ]
+        }),
         assets: dash_assets,
+        ..DashboardRecord::default()
     });
 
     store.seed_dashboard(DashboardRecord {
@@ -623,6 +663,7 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         stored_promql_queries: BTreeMap::new(),
         view_config: json!({}),
         assets: BTreeMap::new(),
+        ..DashboardRecord::default()
     });
 
     let router = common::router(Arc::clone(&state));
@@ -813,7 +854,6 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         format!("/api/dashboard/attribute-values/{pub_dash_id}"),
         format!("/api/dashboard/metric-types/{pub_dash_id}"),
         format!("/api/dashboard/metrics-aggregate/{pub_dash_id}"),
-        format!("/api/dashboard/slo-history-aggregate/{pub_dash_id}"),
         format!("/api/dashboard/resource-list/{pub_dash_id}/monitor"),
     ] {
         assert_eq!(
@@ -821,6 +861,24 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
             StatusCode::OK
         );
     }
+    assert_eq!(
+        send_json(
+            &router,
+            Method::POST,
+            &format!("/api/dashboard/slo-history-aggregate/{pub_dash_id}"),
+            &[],
+            &json!({
+                "componentId": slo_chart_comp_id,
+                "aggregateBy": {
+                    "startTimestamp": "2026-03-01T00:00:00Z",
+                    "endTimestamp": "2026-03-02T00:00:00Z"
+                }
+            })
+        )
+        .await?
+        .status,
+        StatusCode::OK
+    );
     assert_eq!(
         send_json(
             &router,
@@ -1036,6 +1094,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         stored_promql_queries: BTreeMap::new(),
         view_config: json!({}),
         assets: BTreeMap::new(),
+        ..DashboardRecord::default()
     });
 
     store.seed_dashboard(DashboardRecord {
@@ -1050,6 +1109,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         stored_promql_queries: BTreeMap::new(),
         view_config: json!({}),
         assets: BTreeMap::new(),
+        ..DashboardRecord::default()
     });
 
     let router = common::router(Arc::clone(&state));
@@ -1690,6 +1750,7 @@ async fn custom_domain_form_invalid_json_and_playbook_validation_edges() -> Test
         is_enabled: true,
         require_sign_in: false,
         ip_allowlist: vec![],
+        ..ou_domain_platform::state::FormRecord::default()
     });
 
     state
@@ -1841,6 +1902,7 @@ fn dashboard(project_id: &str, description: &str) -> DashboardRecord {
         stored_promql_queries: BTreeMap::new(),
         view_config: json!({}),
         assets: BTreeMap::new(),
+        ..DashboardRecord::default()
     }
 }
 
@@ -2487,6 +2549,7 @@ async fn dashboard_resource_list_and_home_overview_contract() -> TestResult {
         stored_promql_queries: BTreeMap::new(),
         view_config: json!({}),
         assets: BTreeMap::new(),
+        ..DashboardRecord::default()
     });
     store.seed_slo(SloRecord {
         id: Uuid::new_v4().to_string(),

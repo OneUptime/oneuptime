@@ -1098,6 +1098,15 @@ async fn read_replay_body(headers: &HeaderMap, mut body: Body) -> Result<Vec<u8>
 /// server waits for a request (`requestTimeout`).
 const REFUSED_BODY_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// Cap for draining an unauthenticated refused body in O(1) memory: slightly
+/// above Nginx's 4 MiB `client_max_body_size` so upstream keep-alive writes
+/// finish cleanly and the proxy forwards the `401` rather than turning a TCP
+/// reset into `502 Bad Gateway`, while still bounding unauthenticated I/O.
+const UNAUTH_REFUSED_BODY_DRAIN_LIMIT: usize = 5 * 1024 * 1024;
+
+/// Maximum time spent draining an unauthenticated refused body.
+const UNAUTH_REFUSED_BODY_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Reads what is left of a refused body and drops it, as Node's
 /// `req.resume()` does once its 413 is sent: the connection stays usable,
 /// and the recorder reads the 413 rather than a reset it would retry.
@@ -1105,6 +1114,26 @@ fn drain_in_background(mut body: Body) {
     tokio::spawn(async move {
         let drain = async { while let Some(Ok(_)) = body.frame().await {} };
         let _ = tokio::time::timeout(REFUSED_BODY_DRAIN_TIMEOUT, drain).await;
+    });
+}
+
+/// Drops up to `max_bytes` of an early-refused body in O(1) memory without
+/// buffering so reverse proxies (Nginx) finishing a large `writev()` read the
+/// HTTP `401`/`200` status instead of hitting TCP RST (`502 Bad Gateway`).
+fn drain_in_background_bounded(mut body: Body, max_bytes: usize) {
+    tokio::spawn(async move {
+        let drain = async {
+            let mut drained: usize = 0;
+            while let Some(Ok(frame)) = body.frame().await {
+                if let Some(data) = frame.data_ref() {
+                    drained = drained.saturating_add(data.len());
+                    if drained >= max_bytes {
+                        break;
+                    }
+                }
+            }
+        };
+        let _ = tokio::time::timeout(UNAUTH_REFUSED_BODY_DRAIN_TIMEOUT, drain).await;
     });
 }
 
@@ -1126,6 +1155,7 @@ async fn session_replay_chunk(
     body: Body,
 ) -> Response {
     if state.settings.telemetry_ingestion_disabled {
+        drain_in_background_bounded(body, UNAUTH_REFUSED_BODY_DRAIN_LIMIT);
         return (StatusCode::OK, Json(json!({}))).into_response();
     }
     let token = read_oneuptime_token(&headers);
@@ -1138,7 +1168,10 @@ async fn session_replay_chunk(
     .await
     {
         Ok(p) => p,
-        Err(refusal) => return refusal.into_response(),
+        Err(refusal) => {
+            drain_in_background_bounded(body, UNAUTH_REFUSED_BODY_DRAIN_LIMIT);
+            return refusal.into_response();
+        }
     };
     let body = match read_replay_body(&headers, body).await {
         Ok(body) => body,

@@ -295,8 +295,12 @@ impl McpToolBackend for PgMcpBackend {
     ) -> Result<Value, String> {
         // Always-Ask Data Security writes guard
         if let Some(ref table_name) = tool.table_name {
-            let data = arguments.get("data").and_then(Value::as_object);
-            check_always_ask_writes(table_name, tool.operation, data)?;
+            let create_data = if tool.operation == McpOperation::Create {
+                crate::catalog::extract_create_data(arguments)
+            } else {
+                arguments.get("data").and_then(Value::as_object).cloned()
+            };
+            check_always_ask_writes(table_name, tool.operation, create_data.as_ref())?;
         }
 
         // Built-in discovery & helper tools
@@ -331,14 +335,82 @@ impl McpToolBackend for PgMcpBackend {
                     .ok_or_else(|| format!("Unknown resource table '{tbl}'"));
             }
             "oneuptime_whoami" => {
-                return Ok(json!({
+                let mut projects: Vec<Value> = Vec::new();
+                if let Some(project_table) = find_table("Project") {
+                    if let Ok(props) = self.build_interaction_props(tool, ctx).await {
+                        let mut q = Map::new();
+                        if let Some(ref pid) = ctx.project_id {
+                            q.insert("_id".to_owned(), Value::String(pid.clone()));
+                        }
+                        let sel: Map<String, Value> = [
+                            ("_id".to_owned(), Value::Bool(true)),
+                            ("name".to_owned(), Value::Bool(true)),
+                        ]
+                        .into_iter()
+                        .collect();
+                        if let Ok(found) = self
+                            .service
+                            .find_by(project_table, q, Some(&sel), None, 0, 10, &props, false)
+                            .await
+                        {
+                            for row in found.rows {
+                                if let Some(pid) = row.get("_id").and_then(Value::as_str) {
+                                    let pname =
+                                        row.get("name").and_then(Value::as_str).unwrap_or("");
+                                    projects.push(json!({
+                                        "projectId": pid,
+                                        "projectName": pname,
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+                if projects.is_empty() {
+                    if let Some(ref pid) = ctx.project_id {
+                        projects.push(json!({
+                            "projectId": pid,
+                            "projectName": "",
+                        }));
+                    }
+                }
+                let mut res = json!({
+                    "success": true,
+                    "operation": "oneuptime_whoami",
+                    "projects": projects,
                     "projectId": ctx.project_id,
                     "userId": ctx.user_id,
                     "canWrite": ctx.can_write,
                     "mcpClientId": ctx.mcp_client_id,
                     "mcpClientName": ctx.mcp_client_name,
-                    "hasDelegationToken": ctx.delegation_token.is_some()
-                }));
+                    "hasDelegationToken": ctx.delegation_token.is_some(),
+                    "message": "Authenticated with OneUptime."
+                });
+                if ctx.is_oauth {
+                    if let Some(obj) = res.as_object_mut() {
+                        obj.insert("authentication".to_owned(), json!("oauth"));
+                        obj.insert(
+                            "client".to_owned(),
+                            json!(ctx.mcp_client_name.as_deref().unwrap_or("")),
+                        );
+                        obj.insert(
+                            "access".to_owned(),
+                            json!(if ctx.can_write {
+                                "read-and-write"
+                            } else {
+                                "read-only"
+                            }),
+                        );
+                        obj.insert(
+                            "signedInAs".to_owned(),
+                            json!({
+                                "email": ctx.user_email.as_deref().unwrap_or(""),
+                                "name": ctx.user_name.as_deref().unwrap_or(""),
+                            }),
+                        );
+                    }
+                }
+                return Ok(res);
             }
             "search_docs" => {
                 let q = arguments.get("query").and_then(Value::as_str).unwrap_or("");
@@ -383,10 +455,7 @@ impl McpToolBackend for PgMcpBackend {
 
         match tool.operation {
             McpOperation::Create => {
-                let mut data = arguments
-                    .get("data")
-                    .and_then(Value::as_object)
-                    .cloned()
+                let mut data = crate::catalog::extract_create_data(arguments)
                     .ok_or_else(|| "data object is required".to_owned())?;
                 if let (Some(tenant_col), Some(project_id)) = (table.tenant_column, &ctx.project_id)
                 {
@@ -469,7 +538,7 @@ impl McpToolBackend for PgMcpBackend {
                             match service
                                 .find_by(
                                     table,
-                                    query,
+                                    query.clone(),
                                     sel.as_ref(),
                                     sort.as_ref(),
                                     skip as u64,
@@ -483,9 +552,21 @@ impl McpToolBackend for PgMcpBackend {
                                     let items: Vec<Value> =
                                         found.rows.into_iter().map(Value::Object).collect();
                                     let count = items.len();
+                                    let total_count = service
+                                        .count_by(table, query.clone(), None, &props, false)
+                                        .await
+                                        .map(|c| c.count as usize)
+                                        .unwrap_or(count);
+                                    let has_more = skip.saturating_add(count) < total_count;
                                     Ok(json!({
+                                        "success": true,
+                                        "operation": "list",
+                                        "resourceType": table.table_name,
                                         "data": items,
                                         "count": count,
+                                        "returnedCount": count,
+                                        "totalCount": total_count,
+                                        "hasMore": has_more,
                                         "limit": limit,
                                         "skip": skip
                                     }))

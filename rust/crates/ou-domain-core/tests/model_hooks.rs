@@ -4,21 +4,26 @@
 //! the ones Node's services hand them, and what a caller may not write of
 //! files and saved views is refused as Node's services refuse it.
 
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    BillingError, BillingProvider, BillingSettings, BillingSubscription, Invoice, InvoiceCharge,
     InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
-    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+    NewCustomer, PaymentMethod, PlanSubscription, ProductType, SubscribeToMeteredPlan,
+    SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
+    SubscriptionStatusPage, Trial,
 };
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
-    DbError, HookRegistryError, InteractionProps, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
+    InteractionProps, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_core::billing_projects::DIRECT_PLAN_UPDATE_REFUSED_MESSAGE;
 use ou_domain_core::hooks::{
-    register_model_hooks, ProjectHooks, FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE,
+    register_model_hooks, register_model_hooks_with_billing, register_model_hooks_with_relays,
+    ProjectBillingConfig, ProjectHooks, FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE,
+    NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE, REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE,
     VIEW_DELETE_REFUSED_MESSAGE, VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
 };
 use ou_domain_core::monitors_probes::{
@@ -281,6 +286,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
         [
             "File",
             "MonitorStatusTimeline",
+            "MonitorTemplate",
             "Project",
             "TableView",
             "TeamMember",
@@ -1374,6 +1380,889 @@ async fn project_create_seeds_defaults_and_team_member_resolves_email() -> TestR
         .ok_or("newcomer userId")?;
     assert!(Uuid::parse_str(newcomer_uid).is_ok());
     assert_ne!(newcomer_uid, creator_id.to_string());
+
+    Ok(())
+}
+
+#[derive(Default)]
+struct RecordingAccessAnnouncer {
+    changes: Mutex<Vec<AccessChange>>,
+}
+
+#[async_trait::async_trait]
+impl AccessChangeAnnouncer for RecordingAccessAnnouncer {
+    async fn announce(&self, change: AccessChange) {
+        self.changes.lock().push(change);
+    }
+}
+
+/// `ProjectHooks` refuses turning on `requireSsoForLogin` (or pinning a provider)
+/// when no enabled SSO provider can sign people in to the project, accepts it once
+/// an enabled provider reaches the project (project-level or global), and announces
+/// `SignInRulesChanged` / `ProjectBlockChanged` so `PgAuthResolver` immediately
+/// drops stale cached project standing.
+#[tokio::test]
+async fn project_hooks_enforce_sso_lockout_guard_and_announce_access_changes() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let recorded = Arc::new(RecordingAccessAnnouncer::default());
+    let access_relay = AccessChangeRelay::new();
+    access_relay.relay_to(Arc::clone(&recorded) as Arc<dyn AccessChangeAnnouncer>);
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks_with_relays(&mut hooks, PermissionRefreshRelay::new(), access_relay)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..Default::default()
+        },
+    );
+
+    // 1. Creating a project with requireSsoForLogin = true without an enabled global provider fails.
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+    let mut create_props = InteractionProps::for_user(ADA, None::<&str>);
+    create_props.is_multi_tenant_request = true;
+    create_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    let create_err = svc
+        .create(
+            project_table,
+            json!({ "name": "Locked Out", "requireSsoForLogin": true })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &create_props,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        create_err.err(),
+        Some(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+        ))
+    );
+
+    // 2. Updating Project.requireSsoForLogin = true without any provider is refused.
+    let no_provider = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "requireSsoForLogin": true }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        no_provider,
+        Err(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+        ))
+    );
+
+    // 3. A disabled ProjectSSO still refuses requiring SSO and refuses pinning it.
+    let sso_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectSSO"
+           ("_id", "projectId", "name", "description", "signatureMethod", "digestMethod",
+            "signOnURL", "issuerURL", "publicCertificate", "isEnabled", "version")
+           VALUES ($1, $2::uuid, 'SAML', 'desc', 'RSA-SHA256', 'SHA256',
+                   'https://idp.example.com/saml', 'https://idp.example.com', 'cert', false, 1)"#,
+    )
+    .bind(sso_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let disabled_err = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "requireSsoForLogin": true }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        disabled_err,
+        Err(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+        ))
+    );
+
+    let pinned_disabled = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "requireSsoForLogin": true,
+            "requireSsoWithSsoProviderId": sso_id.to_string(),
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        pinned_disabled,
+        Err(DbError::BadData(
+            REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string()
+        ))
+    );
+
+    // 4. Enabling ProjectSSO lets the update succeed AND announces SignInRulesChanged!
+    sqlx::query(r#"UPDATE "ProjectSSO" SET "isEnabled" = true WHERE "_id" = $1"#)
+        .bind(sso_id)
+        .execute(&pool)
+        .await?;
+
+    let enabled_ok = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "requireSsoForLogin": true,
+            "requireSsoWithSsoProviderId": sso_id.to_string(),
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(enabled_ok, Ok(1));
+    assert_eq!(
+        recorded.changes.lock().clone(),
+        vec![AccessChange::SignInRulesChanged {
+            project_id: Some(PROJECT.to_string()),
+        }]
+    );
+
+    // 5. Turning requireSsoForLogin off works even after disabling ProjectSSO, and announces again.
+    sqlx::query(r#"UPDATE "ProjectSSO" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(sso_id)
+        .execute(&pool)
+        .await?;
+    recorded.changes.lock().clear();
+    let turned_off = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "requireSsoForLogin": false,
+            "requireSsoWithSsoProviderId": Value::Null,
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(turned_off, Ok(1));
+    assert_eq!(
+        recorded.changes.lock().clone(),
+        vec![AccessChange::SignInRulesChanged {
+            project_id: Some(PROJECT.to_string()),
+        }]
+    );
+
+    // 6. Restricted GlobalSSO does not reach the project until an enabled GlobalSSOProject attaches it.
+    let global_sso_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "GlobalSSO"
+           ("_id", "name", "description", "signatureMethod", "digestMethod",
+            "signOnURL", "issuerURL", "publicCertificate", "isEnabled",
+            "restrictToAttachedProjects", "version")
+           VALUES ($1, 'Global SAML', 'desc', 'RSA-SHA256', 'SHA256',
+                   'https://idp.example.com/global', 'https://idp.example.com', 'cert', true, true, 1)"#,
+    )
+    .bind(global_sso_id)
+    .execute(&pool)
+    .await?;
+
+    let restricted_unattached = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "requireSsoForLogin": true }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        restricted_unattached,
+        Err(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+        ))
+    );
+
+    sqlx::query(
+        r#"INSERT INTO "GlobalSSOProject" ("_id", "globalSsoId", "projectId", "isEnabled", "version")
+           VALUES ($1, $2, $3::uuid, true, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(global_sso_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let attached_ok = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "requireSsoForLogin": true,
+            "requireSsoWithSsoProviderId": global_sso_id.to_string(),
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(attached_ok, Ok(1));
+
+    // 7. Blocking a project announces ProjectBlockChanged.
+    recorded.changes.lock().clear();
+    let blocked = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "isBlocked": true }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(blocked, Ok(1));
+    assert_eq!(
+        recorded.changes.lock().clone(),
+        vec![AccessChange::ProjectBlockChanged {
+            project_id: PROJECT.to_string(),
+        }]
+    );
+
+    Ok(())
+}
+
+/// Creating a `Project` initializes `welcomeChecklistState` to `{ "startedWithOutcomes": true }`
+/// and strips caller-provided `goals` for non-root callers (`ProjectService.ts:1443-1446`).
+#[tokio::test]
+async fn project_hooks_initialize_welcome_checklist_state_and_strip_goals() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+
+    // Regular user creating a project: forged welcomeChecklistState is overwritten.
+    let mut create_props = InteractionProps::for_user(ADA, None::<&str>);
+    create_props.is_multi_tenant_request = true;
+    create_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    let created = svc
+        .create(
+            project_table,
+            object(json!({
+                "name": "Fresh Project",
+                "welcomeChecklistState": { "finishedAt": "2026-01-01T00:00:00.000Z" }
+            })),
+            &create_props,
+            Vec::new(),
+        )
+        .await?;
+    let project_id = created
+        .record
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("created project id")?;
+
+    let (stored_goals, stored_state): (Option<Value>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "goals", "welcomeChecklistState" FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_goals, None);
+    assert_eq!(stored_state, Some(json!({ "startedWithOutcomes": true })));
+
+    // Master admin creating a project: caller-supplied goals are stripped too.
+    let mut master_props = master_admin();
+    master_props.tenant_id = None;
+    master_props.is_multi_tenant_request = true;
+    let master_created = svc
+        .create(
+            project_table,
+            object(json!({
+                "name": "Master Project",
+                "goals": ["uptime"],
+                "welcomeChecklistState": { "finishedAt": "2026-01-01T00:00:00.000Z" }
+            })),
+            &master_props,
+            Vec::new(),
+        )
+        .await?;
+    let master_project_id = master_created
+        .record
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("master project id")?;
+    let (master_goals, master_state): (Option<Value>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "goals", "welcomeChecklistState" FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&master_project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(master_goals, None);
+    assert_eq!(master_state, Some(json!({ "startedWithOutcomes": true })));
+
+    Ok(())
+}
+
+/// `MonitorTemplateHooks` rejects unsupported `doNotSyncFields` values on create and update
+/// (`MonitorTemplateService.validateSyncFields`).
+#[tokio::test]
+async fn monitor_template_hooks_reject_unsupported_do_not_sync_fields() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let template_table =
+        ou_db_pg::metadata::find_table("MonitorTemplate").ok_or("MonitorTemplate table")?;
+
+    let valid_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "doNotSyncFields": ["monitorDestination", "requestHeaders"]
+                }
+            }]
+        }
+    });
+    let invalid_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "doNotSyncFields": ["monitorCriteria"]
+                }
+            }]
+        }
+    });
+
+    let bad_create = create(
+        &svc,
+        "MonitorTemplate",
+        json!({
+            "projectId": PROJECT,
+            "templateName": "Bad API Template",
+            "monitorType": "API",
+            "monitorSteps": invalid_steps
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert!(
+        matches!(bad_create, Err(DbError::BadData(m)) if m.contains("Unsupported do not sync field"))
+    );
+
+    let created = svc
+        .create(
+            template_table,
+            object(json!({
+                "projectId": PROJECT,
+                "templateName": "Good API Template",
+                "monitorType": "API",
+                "monitorSteps": valid_steps
+            })),
+            &owner(ADA),
+            Vec::new(),
+        )
+        .await?;
+    let template_id = created
+        .record
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("created template id")?;
+
+    let wrong_type_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "doNotSyncFields": ["databaseMonitor.connection"]
+                }
+            }]
+        }
+    });
+    let bad_update = update(
+        &svc,
+        "MonitorTemplate",
+        &template_id,
+        json!({ "monitorSteps": wrong_type_steps }),
+        &owner(ADA),
+    )
+    .await?;
+    assert!(
+        matches!(bad_update, Err(DbError::BadData(m)) if m.contains("Unsupported do not sync field"))
+    );
+
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecordedSubscribe {
+    project_id: String,
+    customer_id: String,
+    plan_name: String,
+    is_yearly: bool,
+    quantity: u64,
+    trial_is_plans_trial: bool,
+    promo_code: Option<String>,
+    metered_plan_count: usize,
+    priced_metered_plan_count: usize,
+}
+
+#[derive(Debug)]
+struct RecordingLifecycleBilling {
+    valid_promo_codes: Vec<String>,
+    trial_ends_at: Option<chrono::DateTime<Utc>>,
+    fail_cancel_for: Mutex<Option<String>>,
+    created_customers: Mutex<Vec<(String, String, String)>>,
+    subscriptions: Mutex<Vec<RecordedSubscribe>>,
+    cancelled_subscriptions: Mutex<Vec<String>>,
+}
+
+impl RecordingLifecycleBilling {
+    fn new(valid_promo_codes: &[&str], trial_ends_at: Option<chrono::DateTime<Utc>>) -> Self {
+        Self {
+            valid_promo_codes: valid_promo_codes.iter().map(|s| (*s).to_string()).collect(),
+            trial_ends_at,
+            fail_cancel_for: Mutex::new(None),
+            created_customers: Mutex::new(Vec::new()),
+            subscriptions: Mutex::new(Vec::new()),
+            cancelled_subscriptions: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl BillingProvider for RecordingLifecycleBilling {
+    async fn create_customer(&self, customer: NewCustomer<'_>) -> Result<String, BillingError> {
+        let mut guard = self.created_customers.lock();
+        let next = guard.len() + 1;
+        guard.push((
+            customer.id.to_string(),
+            customer.name.to_string(),
+            customer.email.to_string(),
+        ));
+        Ok(format!("cus_created_{next}"))
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        request: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        let mut guard = self.subscriptions.lock();
+        let next = guard.len() + 1;
+        let priced_count = request
+            .server_metered_plans
+            .iter()
+            .filter(|p| p.price().has_price_id())
+            .count();
+        guard.push(RecordedSubscribe {
+            project_id: request.project_id.to_string(),
+            customer_id: request.customer_id.to_string(),
+            plan_name: request.plan.name().to_string(),
+            is_yearly: request.is_yearly,
+            quantity: request.quantity,
+            trial_is_plans_trial: request.trial == Trial::PlansTrial,
+            promo_code: request.promo_code.map(ToString::to_string),
+            metered_plan_count: request.server_metered_plans.len(),
+            priced_metered_plan_count: priced_count,
+        });
+        Ok(PlanSubscription {
+            subscription_id: format!("sub_flat_{next}"),
+            metered_subscription_id: format!("sub_metered_{next}"),
+            trial_ends_at: self.trial_ends_at,
+        })
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn is_promo_code_valid(&self, promo_code: &str) -> Result<bool, BillingError> {
+        Ok(self.valid_promo_codes.iter().any(|c| c == promo_code))
+    }
+
+    async fn change_plan(
+        &self,
+        _: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn extend_trial(&self, _: &str, _: u32, _: i64) -> Result<i64, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
+        self.cancelled_subscriptions
+            .lock()
+            .push(subscription_id.to_string());
+        if self.fail_cancel_for.lock().as_deref() == Some(subscription_id) {
+            return Err(BillingError::StripeApi {
+                status: 404,
+                message: "already canceled".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(true)
+    }
+
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        _: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+}
+
+/// `ProjectHooks` enforces SaaS plan/promo validation on create, provisions Stripe
+/// customer & flat-fee/metered subscriptions in `on_create_success`, persists
+/// `planName` and subscription IDs without triggering 403 on `Project.planName`,
+/// skips Stripe for marketplace projects, and cancels both subscriptions on delete.
+#[tokio::test]
+async fn project_hooks_run_saas_billing_lifecycle_on_create_and_delete() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    sqlx::query(r#"UPDATE "User" SET "name" = 'Ada Lovelace' WHERE "_id" = $1::uuid"#)
+        .bind(ADA)
+        .execute(&pool)
+        .await?;
+
+    let trial_end = Utc::now() + ChronoDuration::days(14);
+    let billing = Arc::new(RecordingLifecycleBilling::new(&["SAVE20"], Some(trial_end)));
+    let plans = SubscriptionPlans::from_env([
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free_m,price_free_y,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_BASIC",
+            "Basic,price_basic_m,price_basic_y,10,100,2,7",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,22,220,3,14",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_SCALE",
+            "Scale,price_scale_m,price_scale_y,99,990,4,14",
+        ),
+    ]);
+    let billing_config = ProjectBillingConfig {
+        billing_enabled: true,
+        billing_settings: BillingSettings::new(true, "sk_test_lifecycle", ""),
+        subscription_plans: plans,
+        billing_provider: Some(Arc::clone(&billing) as Arc<dyn BillingProvider>),
+        cache: Some(Arc::new(LocalCacheBackend::new(64))),
+    };
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks_with_billing(
+        &mut hooks,
+        PermissionRefreshRelay::new(),
+        AccessChangeRelay::new(),
+        billing_config,
+    )?;
+    let mut cfg = PgServiceConfig {
+        hooks,
+        ..PgServiceConfig::default()
+    };
+    cfg.rbac.is_billing_enabled = true;
+    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+
+    let mut create_props = InteractionProps::for_user(ADA, None::<&str>);
+    create_props.is_multi_tenant_request = true;
+    create_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+
+    // 1. Missing paymentProviderPlanId is rejected.
+    let missing_plan = svc
+        .create(
+            project_table,
+            object(json!({ "name": "No Plan" })),
+            &create_props,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        missing_plan.err(),
+        Some(DbError::BadData(
+            "Plan required to create the project.".to_string()
+        ))
+    );
+
+    // 2. Unknown paymentProviderPlanId is rejected.
+    let bad_plan = svc
+        .create(
+            project_table,
+            object(json!({
+                "name": "Bad Plan",
+                "paymentProviderPlanId": "price_unknown"
+            })),
+            &create_props,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        bad_plan.err(),
+        Some(DbError::BadData("Invalid plan.".to_string()))
+    );
+
+    // 3. Invalid promo code is rejected via BillingProvider::is_promo_code_valid.
+    let bad_promo = svc
+        .create(
+            project_table,
+            object(json!({
+                "name": "Bad Promo",
+                "paymentProviderPlanId": "price_growth_y",
+                "paymentProviderPromoCode": "EXPIRED"
+            })),
+            &create_props,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        bad_promo.err(),
+        Some(DbError::BadData("Invalid promo code.".to_string()))
+    );
+
+    // 4. Valid yearly Growth create provisions customer + flat-fee & metered subscriptions,
+    //    resolves owner email/name from User, persists planName/subscription IDs/trialEndsAt.
+    let created = svc
+        .create(
+            project_table,
+            object(json!({
+                "name": "Billed Co",
+                "paymentProviderPlanId": "price_growth_y",
+                "paymentProviderPromoCode": "SAVE20"
+            })),
+            &create_props,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_id = created
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("created project _id")?;
+    assert_eq!(
+        created
+            .get("paymentProviderCustomerId")
+            .and_then(Value::as_str),
+        Some("cus_created_1")
+    );
+    assert_eq!(
+        created
+            .get("paymentProviderSubscriptionId")
+            .and_then(Value::as_str),
+        Some("sub_flat_1")
+    );
+    assert_eq!(
+        created
+            .get("paymentProviderMeteredSubscriptionId")
+            .and_then(Value::as_str),
+        Some("sub_metered_1")
+    );
+    assert_eq!(
+        created.get("planName").and_then(Value::as_str),
+        Some("Growth")
+    );
+
+    assert_eq!(
+        billing.created_customers.lock().clone(),
+        vec![(
+            project_id.clone(),
+            "Billed Co".to_string(),
+            "ada@example.com".to_string()
+        )]
+    );
+    assert_eq!(
+        billing.subscriptions.lock().clone(),
+        vec![RecordedSubscribe {
+            project_id: project_id.clone(),
+            customer_id: "cus_created_1".to_string(),
+            plan_name: "Growth".to_string(),
+            is_yearly: true,
+            quantity: 1,
+            trial_is_plans_trial: true,
+            promo_code: Some("SAVE20".to_string()),
+            metered_plan_count: ProductType::ALL.len(),
+            priced_metered_plan_count: ProductType::ALL.len(),
+        }]
+    );
+
+    type ProjectBillingRow = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<chrono::DateTime<Utc>>,
+    );
+    let (
+        db_customer,
+        db_sub,
+        db_metered_sub,
+        db_seats,
+        db_plan_name,
+        db_owner_email,
+        db_owner_name,
+        db_trial_ends_at,
+    ): ProjectBillingRow = sqlx::query_as(
+        r#"SELECT "paymentProviderCustomerId",
+                  "paymentProviderSubscriptionId",
+                  "paymentProviderMeteredSubscriptionId",
+                  "paymentProviderSubscriptionSeats",
+                  "planName",
+                  "createdOwnerEmail",
+                  "createdOwnerName",
+                  "trialEndsAt"
+           FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(db_customer.as_deref(), Some("cus_created_1"));
+    assert_eq!(db_sub.as_deref(), Some("sub_flat_1"));
+    assert_eq!(db_metered_sub.as_deref(), Some("sub_metered_1"));
+    assert_eq!(db_seats, Some(1));
+    assert_eq!(db_plan_name.as_deref(), Some("Growth"));
+    assert_eq!(db_owner_email.as_deref(), Some("ada@example.com"));
+    assert_eq!(db_owner_name.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(
+        db_trial_ends_at.map(|dt| dt.timestamp()),
+        Some(trial_end.timestamp())
+    );
+
+    // 5. Marketplace project skips Stripe customer & subscription creation.
+    let mkt_created = svc
+        .create(
+            project_table,
+            object(json!({
+                "name": "Marketplace Co",
+                "paymentProviderPlanId": "price_growth_m",
+                "billingMarketplace": "aws"
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record;
+    assert!(mkt_created
+        .get("paymentProviderCustomerId")
+        .is_none_or(Value::is_null));
+    assert_eq!(billing.created_customers.lock().len(), 1);
+    assert_eq!(billing.subscriptions.lock().len(), 1);
+
+    // 6. Deleting the billed project cancels BOTH flat-fee and metered subscriptions;
+    //    provider errors are logged non-fatally so deletion completes.
+    *billing.fail_cancel_for.lock() = Some("sub_metered_1".to_string());
+    let deleted = delete(&svc, "Project", &project_id, &InteractionProps::root()).await?;
+    assert_eq!(deleted, Ok(1));
+    assert_eq!(
+        billing.cancelled_subscriptions.lock().clone(),
+        vec!["sub_flat_1".to_string(), "sub_metered_1".to_string()]
+    );
 
     Ok(())
 }

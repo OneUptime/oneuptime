@@ -1,0 +1,1116 @@
+//! Hooks for `Runbook` (Node's `RunbookService` + `RunbookScheduler.planNextRun`).
+//!
+//! - On create & update (before project reference checks):
+//!   - validates `steps` (rejects raw secrets in SSH/Kubernetes secret fields and rejects
+//!     removed `credentialId` references not already held by the row);
+//!   - validates and normalizes `scheduleCron` (<= 100 chars, valid 5-field cron expression
+//!     that produces at least one run within 8 years) and `scheduleTimezone` (valid IANA
+//!     timezone parsed with `chrono_tz::Tz`, defaulting to `"UTC"` on create when a schedule
+//!     is configured without a timezone);
+//!   - validates `scheduleOverlapPolicy` (`"Skip"` | `"RunAfter"`) and
+//!     `scheduleMissedRunPolicy` (`"RunOnce"` | `"Skip"`);
+//!   - enforces that an enabled schedule (`isScheduleEnabled == true`, checking merged state
+//!     with existing rows on update) has a non-empty valid `scheduleCron`.
+//! - On `on_update_permitted`: clears `scheduleNextRunAt` and `scheduleQueuedRunAt` whenever
+//!   an update actually changes any of `isEnabled`, `isScheduleEnabled`, `scheduleCron`, or
+//!   `scheduleTimezone`.
+//! - On `on_create_success` & `on_update_success`:
+//!   - plans `scheduleNextRunAt` (via SQL CAS `WHERE "scheduleNextRunAt" IS NULL`) when the
+//!     schedule is enabled and unplanned;
+//!   - ensures an encrypted 43-character base64url `webhookSecretKey` exists whenever
+//!     `isWebhookEnabled == true` (preserving any existing valid key).
+
+use crate::js;
+use async_trait::async_trait;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use chrono::{
+    DateTime, Datelike, Days, Duration as ChronoDuration, LocalResult, Offset, TimeZone, Utc,
+};
+use chrono_tz::Tz;
+use ou_db_pg::relation_id;
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow,
+    UpdateBy,
+};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde_json::{Map, Value};
+use sqlx::PgPool;
+use std::collections::{BTreeSet, HashSet};
+use uuid::Uuid;
+
+/// Default timezone used when a runbook schedule does not name one.
+pub const DEFAULT_RUNBOOK_SCHEDULE_TIMEZONE: &str = "UTC";
+
+/// Maximum permitted character length of `Runbook.scheduleCron`.
+pub const RUNBOOK_SCHEDULE_MAX_CRON_LENGTH: usize = 100;
+
+/// Columns whose change alters when a scheduled runbook runs next.
+pub const RUNBOOK_SCHEDULE_TIMING_COLUMNS: &[&str] = &[
+    "isEnabled",
+    "isScheduleEnabled",
+    "scheduleCron",
+    "scheduleTimezone",
+];
+
+/// Refusal when turning a runbook schedule on without a cron expression.
+pub const RUNBOOK_SCHEDULE_NEEDS_CRON_MESSAGE: &str =
+    "Set when the runbook runs (Schedule Cron) before turning its schedule on.";
+
+/// Number of random bytes used to mint a runbook webhook secret key (32 bytes -> 43 base64url chars).
+pub const RUNBOOK_WEBHOOK_SECRET_KEY_BYTES: usize = 32;
+
+/// Expected length of an encoded runbook webhook secret key.
+pub const RUNBOOK_WEBHOOK_SECRET_KEY_LENGTH: usize = 43;
+
+const STEP_SECRET_IN_STEP_MESSAGE: &str = "keeps a key, a password or a kubeconfig in the step itself, where everyone who may read this runbook could read it. Keep it in a secret runbook variable and pick that variable in the step.";
+
+const STEP_NAMES_REMOVED_CREDENTIAL_MESSAGE: &str = "names a runbook credential, and runbook credentials were removed. An SSH or kubectl step signs in with a secret runbook variable: give the step a script and pick the variable (for SSH, the host, user and the variable holding its key or password; for kubectl, the variable holding its kubeconfig). On the runbook's Steps page, Turn into a script step does this for a step written with a credential.";
+
+const MONTH_NAMES: &[&str] = &[
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+const DAY_NAMES: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+/// How far ahead a next run is searched: covers leap years even across non-leap century boundaries.
+const MAX_DAYS_SEARCHED: u64 = 366 * 8 + 2;
+
+const GLOBAL_VARIABLE_PREFIX: &str = "global.variables.";
+const LOCAL_VARIABLE_PREFIX: &str = "local.variables.";
+const LEGACY_RUNBOOK_SECRET_PREFIX: &str = "runbookSecrets.";
+const RUNBOOK_VARIABLE_NAME_MAX_LENGTH: usize = 100;
+
+/// Model hooks for `Runbook`.
+#[derive(Clone, Default)]
+pub struct RunbookHooks {
+    postgres: Option<PgPool>,
+}
+
+impl std::fmt::Debug for RunbookHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunbookHooks")
+            .field("postgres", &self.postgres.is_some())
+            .finish()
+    }
+}
+
+impl RunbookHooks {
+    /// Creates `RunbookHooks` backed by an optional PostgreSQL pool for atomic `scheduleNextRunAt` CAS.
+    pub fn new(postgres: Option<PgPool>) -> Self {
+        Self { postgres }
+    }
+
+    async fn plan_next_run(&self, ctx: HookContext<'_>, runbook_id: Uuid) -> Result<(), DbError> {
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("isEnabled".to_string(), Value::Bool(true)),
+            ("isScheduleEnabled".to_string(), Value::Bool(true)),
+            ("scheduleCron".to_string(), Value::Bool(true)),
+            ("scheduleTimezone".to_string(), Value::Bool(true)),
+            ("scheduleNextRunAt".to_string(), Value::Bool(true)),
+        ]);
+        let Some(runbook) = ctx
+            .service
+            .find_one_by_id(ctx.table, runbook_id, Some(&select), &root_no_hooks())
+            .await?
+        else {
+            return Ok(());
+        };
+
+        if runbook
+            .get("scheduleNextRunAt")
+            .is_some_and(|v| !v.is_null())
+        {
+            return Ok(());
+        }
+        if runbook.get("isEnabled") == Some(&Value::Bool(false))
+            || runbook.get("isScheduleEnabled") != Some(&Value::Bool(true))
+        {
+            return Ok(());
+        }
+        let Some(cron_raw) = runbook
+            .get("scheduleCron")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(());
+        };
+
+        let normalized = normalize_runbook_schedule_cron(cron_raw);
+        let Ok(parsed) = FiveFieldCron::parse(&normalized) else {
+            return Ok(());
+        };
+        let tz = runbook
+            .get("scheduleTimezone")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(parse_iana_timezone)
+            .unwrap_or(Tz::UTC);
+
+        let now = Utc::now();
+        let Some(next_run) = parsed.next_run_in_tz(now, tz) else {
+            return Ok(());
+        };
+
+        if let Some(pool) = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool())
+        {
+            sqlx::query(
+                r#"UPDATE "Runbook"
+                   SET "scheduleNextRunAt" = $2,
+                       "updatedAt" = $3
+                   WHERE "_id" = $1
+                     AND "scheduleNextRunAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(runbook_id)
+            .bind(next_run)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(|err| DbError::Database(err.to_string()))?;
+            return Ok(());
+        }
+
+        let mut patch = Map::new();
+        patch.insert(
+            "scheduleNextRunAt".to_string(),
+            Value::String(next_run.to_rfc3339()),
+        );
+        ctx.service
+            .update_one_by_id(ctx.table, runbook_id, patch, None, &root_no_hooks())
+            .await?;
+        Ok(())
+    }
+}
+
+fn parse_iana_timezone(raw: &str) -> Option<Tz> {
+    if let Ok(tz) = raw.parse::<Tz>() {
+        return Some(tz);
+    }
+    chrono_tz::TZ_VARIANTS
+        .iter()
+        .find(|zone| zone.name().eq_ignore_ascii_case(raw))
+        .copied()
+}
+
+fn root_no_hooks() -> InteractionProps {
+    let mut props = InteractionProps::root();
+    props.ignore_hooks = true;
+    props
+}
+
+/// Returns `true` when `key` has the exact shape of a server-minted runbook webhook secret key
+/// (`[A-Za-z0-9_-]{43}`).
+pub fn is_webhook_secret_key_shape(key: &str) -> bool {
+    key.len() == RUNBOOK_WEBHOOK_SECRET_KEY_LENGTH
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Generates a fresh 32-byte base64url (no padding) webhook secret key (43 characters).
+pub fn generate_webhook_secret_key() -> String {
+    let mut bytes = [0u8; RUNBOOK_WEBHOOK_SECRET_KEY_BYTES];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Ensures the runbook has a valid encrypted `webhookSecretKey` without overwriting an existing
+/// valid key (`RunbookService.ensureWebhookSecretKey`).
+async fn ensure_webhook_secret_key(ctx: HookContext<'_>, runbook_id: Uuid) -> Result<(), DbError> {
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("webhookSecretKey".to_string(), Value::Bool(true)),
+    ]);
+    let Some(runbook) = ctx
+        .service
+        .find_one_by_id(ctx.table, runbook_id, Some(&select), &root_no_hooks())
+        .await?
+    else {
+        return Ok(());
+    };
+
+    if runbook
+        .get("webhookSecretKey")
+        .and_then(Value::as_str)
+        .is_some_and(is_webhook_secret_key_shape)
+    {
+        return Ok(());
+    }
+
+    let mut patch = Map::new();
+    patch.insert(
+        "webhookSecretKey".to_string(),
+        Value::String(generate_webhook_secret_key()),
+    );
+    ctx.service
+        .update_one_by_id(ctx.table, runbook_id, patch, None, &root_no_hooks())
+        .await?;
+    Ok(())
+}
+
+/// Normalizes a cron expression so fields are separated by single ASCII spaces
+/// (`normalizeRunbookScheduleCron`).
+pub fn normalize_runbook_schedule_cron(cron: &str) -> String {
+    js::trim(cron)
+        .split(js::is_space)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Parsed 5-field cron expression (`minute hour day_of_month month day_of_week`) with wall-clock
+/// evaluation in an IANA timezone (`RunbookSchedule.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiveFieldCron {
+    minutes: BTreeSet<u32>,
+    hours: BTreeSet<u32>,
+    days_of_month: BTreeSet<u32>,
+    months: BTreeSet<u32>,
+    days_of_week: BTreeSet<u32>,
+    dom_is_wildcard: bool,
+    dow_is_wildcard: bool,
+}
+
+impl FiveFieldCron {
+    /// Parses a normalized 5-field cron expression.
+    pub fn parse(expression: &str) -> Result<Self, String> {
+        let normalized = normalize_runbook_schedule_cron(expression);
+        let fields: Vec<&str> = normalized.split(' ').filter(|s| !s.is_empty()).collect();
+        if fields.len() != 5 {
+            return Err(format!(
+                "A runbook schedule has five fields - minute, hour, day of month, month and day of week - and this one has {}. Runbooks run at most once a minute, so there is no seconds field.",
+                fields.len()
+            ));
+        }
+
+        let (minutes, _) = parse_cron_field(fields[0], 0, 59, "minute", None)?;
+        let (hours, _) = parse_cron_field(fields[1], 0, 23, "hour", None)?;
+        let (days_of_month, dom_is_wildcard) =
+            parse_cron_field(fields[2], 1, 31, "day of month", None)?;
+        let (months, _) = parse_cron_field(fields[3], 1, 12, "month", Some(MONTH_NAMES))?;
+        let (raw_dow, dow_is_wildcard) =
+            parse_cron_field(fields[4], 0, 7, "day of week", Some(DAY_NAMES))?;
+        let days_of_week: BTreeSet<u32> = raw_dow
+            .into_iter()
+            .map(|v| if v == 7 { 0 } else { v })
+            .collect();
+
+        Ok(Self {
+            minutes,
+            hours,
+            days_of_month,
+            months,
+            days_of_week,
+            dom_is_wildcard,
+            dow_is_wildcard,
+        })
+    }
+
+    fn matches_day(&self, day_of_month: u32, day_of_week: u32) -> bool {
+        let dom_ok = self.days_of_month.contains(&day_of_month);
+        let dow_ok = self.days_of_week.contains(&day_of_week);
+        if !self.dom_is_wildcard && !self.dow_is_wildcard {
+            dom_ok || dow_ok
+        } else {
+            dom_ok && dow_ok
+        }
+    }
+
+    /// Computes the earliest UTC instant strictly after `after` matching this 5-field cron on
+    /// `tz`'s wall clock (`getNextRunbookRun`).
+    pub fn next_run_in_tz(&self, after: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
+        let runs_every_hour = self.hours.len() == 24;
+        let first_date = after
+            .with_timezone(&tz)
+            .date_naive()
+            .checked_sub_days(Days::new(1))?;
+
+        let mut best: Option<DateTime<Utc>> = None;
+
+        for day_offset in 0..MAX_DAYS_SEARCHED {
+            let Some(date) = first_date.checked_add_days(Days::new(day_offset)) else {
+                break;
+            };
+
+            if let Some(best_utc) = best {
+                if let Some(limit_date) = best_utc
+                    .with_timezone(&tz)
+                    .date_naive()
+                    .checked_add_days(Days::new(1))
+                {
+                    if date > limit_date {
+                        break;
+                    }
+                }
+            }
+
+            if !self.months.contains(&date.month())
+                || !self.matches_day(date.day(), date.weekday().num_days_from_sunday())
+            {
+                continue;
+            }
+
+            for &hour in &self.hours {
+                for &minute in &self.minutes {
+                    let Some(naive) = date.and_hms_opt(hour, minute, 0) else {
+                        continue;
+                    };
+
+                    let mut consider = |inst: DateTime<Utc>| {
+                        if inst > after && best.is_none_or(|b| inst < b) {
+                            best = Some(inst);
+                        }
+                    };
+
+                    match tz.from_local_datetime(&naive) {
+                        LocalResult::Single(dt) => consider(dt.with_timezone(&Utc)),
+                        LocalResult::Ambiguous(earliest, latest) => {
+                            consider(earliest.with_timezone(&Utc));
+                            if runs_every_hour {
+                                consider(latest.with_timezone(&Utc));
+                            }
+                        }
+                        LocalResult::None => {
+                            // Skipped by spring-forward: evaluate with the pre-jump offset so
+                            // e.g. 02:30 in Berlin on spring-forward runs once at 03:30 CEST.
+                            let day_before = naive
+                                .checked_sub_signed(ChronoDuration::days(1))
+                                .unwrap_or(naive);
+                            let before = tz.offset_from_utc_datetime(&day_before).fix();
+                            if let Some(utc_naive) = naive.checked_sub_offset(before) {
+                                consider(DateTime::<Utc>::from_naive_utc_and_offset(
+                                    utc_naive, Utc,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        best
+    }
+}
+
+fn is_digits_only(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_cron_value(
+    raw: &str,
+    min: u32,
+    max: u32,
+    field_name: &str,
+    names: Option<&[&str]>,
+) -> Result<u32, String> {
+    let token = js::trim(raw).to_ascii_lowercase();
+    let value = if is_digits_only(&token) {
+        token.parse::<u32>().map_err(|_| {
+            format!("Invalid {field_name} field: \"{raw}\" is out of range ({min}-{max}).")
+        })?
+    } else if let Some(names) = names {
+        let prefix: String = token.chars().take(3).collect();
+        let idx = names
+            .iter()
+            .position(|&name| name == prefix)
+            .ok_or_else(|| {
+                format!("Invalid {field_name} field: \"{raw}\" is not a recognized value.")
+            })?;
+        u32::try_from(idx)
+            .ok()
+            .and_then(|i| i.checked_add(min))
+            .ok_or_else(|| {
+                format!("Invalid {field_name} field: \"{raw}\" is not a recognized value.")
+            })?
+    } else {
+        return Err(format!(
+            "Invalid {field_name} field: \"{raw}\" is not a number."
+        ));
+    };
+
+    if value < min || value > max {
+        return Err(format!(
+            "Invalid {field_name} field: \"{value}\" is out of range ({min}-{max})."
+        ));
+    }
+
+    Ok(value)
+}
+
+fn parse_cron_field(
+    field: &str,
+    min: u32,
+    max: u32,
+    field_name: &str,
+    names: Option<&[&str]>,
+) -> Result<(BTreeSet<u32>, bool), String> {
+    let is_wildcard = field == "*";
+    let mut values = BTreeSet::new();
+
+    for raw_term in field.split(',') {
+        let term = js::trim(raw_term);
+        if term.is_empty() {
+            return Err(format!(
+                "Invalid {field_name} field: empty value in \"{field}\"."
+            ));
+        }
+
+        let parts: Vec<&str> = term.split('/').collect();
+        if parts.len() > 2 {
+            return Err(format!(
+                "Invalid {field_name} field: \"{term}\" has too many \"/\" separators."
+            ));
+        }
+        let range_part = parts[0];
+        let step_part = parts.get(1).copied();
+
+        let step = match step_part {
+            None => 1u32,
+            Some(raw_step) => {
+                if !is_digits_only(raw_step) {
+                    return Err(format!(
+                        "Invalid {field_name} field: step \"{raw_step}\" must be a positive number."
+                    ));
+                }
+                let parsed = raw_step.parse::<u32>().unwrap_or(0);
+                if parsed == 0 {
+                    return Err(format!(
+                        "Invalid {field_name} field: step must be greater than 0."
+                    ));
+                }
+                parsed
+            }
+        };
+
+        let (range_start, range_end) = if range_part == "*" {
+            (min, max)
+        } else if range_part.contains('-') {
+            let bounds: Vec<&str> = range_part.split('-').collect();
+            if bounds.len() != 2 {
+                return Err(format!(
+                    "Invalid {field_name} field: malformed range \"{range_part}\"."
+                ));
+            }
+            let start = parse_cron_value(bounds[0], min, max, field_name, names)?;
+            let end = parse_cron_value(bounds[1], min, max, field_name, names)?;
+            if start > end {
+                return Err(format!(
+                    "Invalid {field_name} field: range start ({start}) is greater than range end ({end})."
+                ));
+            }
+            (start, end)
+        } else {
+            let start = parse_cron_value(range_part, min, max, field_name, names)?;
+            let end = if step_part.is_some() { max } else { start };
+            (start, end)
+        };
+
+        let mut v = range_start;
+        while v <= range_end {
+            values.insert(v);
+            match v.checked_add(step) {
+                Some(next) => v = next,
+                None => break,
+            }
+        }
+    }
+
+    if values.is_empty() {
+        return Err(format!("Invalid {field_name} field: \"{field}\"."));
+    }
+
+    Ok((values, is_wildcard))
+}
+
+/// Validates a `scheduleCron` JSON value and returns its normalized 5-field expression
+/// (`getRunbookScheduleCronError` + `normalizeRunbookScheduleCron`).
+pub fn validate_and_normalize_cron(value: &Value) -> Result<String, DbError> {
+    let Some(raw) = value.as_str() else {
+        return Err(DbError::BadData(
+            "Enter a cron expression, such as \"0 9 * * 1-5\" (09:00 on weekdays).".to_string(),
+        ));
+    };
+    if js::trim(raw).is_empty() {
+        return Err(DbError::BadData(
+            "Enter a cron expression, such as \"0 9 * * 1-5\" (09:00 on weekdays).".to_string(),
+        ));
+    }
+    if js::length(raw) > RUNBOOK_SCHEDULE_MAX_CRON_LENGTH {
+        return Err(DbError::BadData(format!(
+            "A cron expression is at most {RUNBOOK_SCHEDULE_MAX_CRON_LENGTH} characters long."
+        )));
+    }
+
+    let normalized = normalize_runbook_schedule_cron(raw);
+    let parsed = FiveFieldCron::parse(&normalized).map_err(DbError::BadData)?;
+
+    let Some(anchor) = Utc.with_ymd_and_hms(2000, 1, 1, 0, 0, 0).single() else {
+        return Err(DbError::Database(
+            "Failed to construct schedule validation anchor.".to_string(),
+        ));
+    };
+    if parsed.next_run_in_tz(anchor, Tz::UTC).is_none() {
+        return Err(DbError::BadData(
+            "This schedule never runs: no date matches it, such as the 31st of February."
+                .to_string(),
+        ));
+    }
+
+    Ok(normalized)
+}
+
+/// Validates trigger columns present in `data`, normalizing `scheduleCron` and `scheduleTimezone`
+/// in place (`RunbookService.checkTriggerSettings`).
+pub fn check_trigger_settings(data: &mut PgRow) -> Result<(), DbError> {
+    if let Some(cron_val) = data.get("scheduleCron").filter(|v| !v.is_null()).cloned() {
+        let normalized = validate_and_normalize_cron(&cron_val)?;
+        data.insert("scheduleCron".to_string(), Value::String(normalized));
+    }
+
+    if let Some(tz_val) = data
+        .get("scheduleTimezone")
+        .filter(|v| !v.is_null())
+        .cloned()
+    {
+        let valid_trimmed = tz_val
+            .as_str()
+            .map(js::trim)
+            .filter(|s| !s.is_empty() && parse_iana_timezone(s).is_some())
+            .map(ToString::to_string);
+        let Some(trimmed) = valid_trimmed else {
+            return Err(DbError::BadData(format!(
+                "\"{}\" is not a time zone. Use an IANA time zone, such as Europe/London or America/New_York.",
+                js::to_string(&tz_val)
+            )));
+        };
+        data.insert("scheduleTimezone".to_string(), Value::String(trimmed));
+    }
+
+    if let Some(overlap) = data.get("scheduleOverlapPolicy").filter(|v| !v.is_null()) {
+        if !matches!(overlap.as_str(), Some("Skip" | "RunAfter")) {
+            return Err(DbError::BadData(
+                "What a schedule does while a run is still going must be \"Skip\" or \"RunAfter\"."
+                    .to_string(),
+            ));
+        }
+    }
+
+    if let Some(missed) = data.get("scheduleMissedRunPolicy").filter(|v| !v.is_null()) {
+        if !matches!(missed.as_str(), Some("RunOnce" | "Skip")) {
+            return Err(DbError::BadData(
+                "What a schedule does with runs OneUptime missed must be \"RunOnce\" or \"Skip\"."
+                    .to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn has_cron(row: &PgRow) -> bool {
+    row.get("scheduleCron")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !js::trim(s).is_empty())
+}
+
+fn is_valid_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= RUNBOOK_VARIABLE_NAME_MAX_LENGTH
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_single_variable_reference(text: &str) -> bool {
+    let trimmed = js::trim(text);
+    let Some(rest) = trimmed.strip_prefix("{{") else {
+        return false;
+    };
+    let Some(inner) = rest.strip_suffix("}}") else {
+        return false;
+    };
+    if inner.contains("{{") || inner.contains("}}") {
+        return false;
+    }
+    let inner = js::trim(inner);
+    let name = inner
+        .strip_prefix(GLOBAL_VARIABLE_PREFIX)
+        .or_else(|| inner.strip_prefix(LOCAL_VARIABLE_PREFIX))
+        .or_else(|| inner.strip_prefix(LEGACY_RUNBOOK_SECRET_PREFIX));
+    name.is_some_and(is_valid_variable_name)
+}
+
+fn step_display_name(step: &Map<String, Value>) -> String {
+    if let Some(title) = step
+        .get("title")
+        .and_then(Value::as_str)
+        .map(js::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("\"{}\"", js::slice(title, 80));
+    }
+    let ty = step
+        .get("type")
+        .map(js::to_string)
+        .unwrap_or_else(|| "undefined".to_string());
+    format!("of type {ty}")
+}
+
+fn get_step_secret_field_refusal(steps: &Value) -> Option<String> {
+    let items = steps.as_array()?;
+    for step in items {
+        let Some(obj) = step.as_object() else {
+            continue;
+        };
+        let Some(step_type) = obj.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(config) = obj.get("config").and_then(Value::as_object) else {
+            continue;
+        };
+        let secret_fields: &[&str] = match step_type {
+            "SSH" => &["signIn", "passphrase"],
+            "Kubernetes" => &["kubeconfig"],
+            _ => continue,
+        };
+        for field in secret_fields {
+            let Some(val) = config.get(*field).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let ok = val
+                .as_str()
+                .is_some_and(|s| js::trim(s).is_empty() || is_single_variable_reference(s));
+            if !ok {
+                return Some(format!(
+                    "The step {} {STEP_SECRET_IN_STEP_MESSAGE}",
+                    step_display_name(obj)
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn get_step_credential_id(step: &Map<String, Value>) -> Option<String> {
+    let step_type = step.get("type").and_then(Value::as_str)?;
+    if !matches!(step_type, "SSH" | "Kubernetes") {
+        return None;
+    }
+    let config = step.get("config").and_then(Value::as_object)?;
+    let raw = config.get("credentialId")?;
+    let id = relation_id::read(raw)?;
+    let trimmed = js::trim(&id);
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn get_step_credential_ids(steps: &Value) -> Vec<String> {
+    let Some(items) = steps.as_array() else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for step in items {
+        let Some(obj) = step.as_object() else {
+            continue;
+        };
+        if let Some(id) = get_step_credential_id(obj) {
+            if seen.insert(id.to_ascii_lowercase()) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+fn get_removed_credential_refusal(steps: &Value, held_ids: &[HashSet<String>]) -> Option<String> {
+    let items = steps.as_array()?;
+    for step in items {
+        let Some(obj) = step.as_object() else {
+            continue;
+        };
+        let Some(id) = get_step_credential_id(obj) else {
+            continue;
+        };
+        let normalized = id.to_ascii_lowercase();
+        let already_held = !held_ids.is_empty() && held_ids.iter().all(|s| s.contains(&normalized));
+        if !already_held {
+            return Some(format!(
+                "The step {} {STEP_NAMES_REMOVED_CREDENTIAL_MESSAGE}",
+                step_display_name(obj)
+            ));
+        }
+    }
+    None
+}
+
+#[async_trait]
+impl ModelHooks for RunbookHooks {
+    async fn check_create_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: &mut CreateBy,
+    ) -> Result<(), DbError> {
+        if let Some(steps) = create_by.data.get("steps") {
+            if let Some(refusal) = get_step_secret_field_refusal(steps) {
+                return Err(DbError::BadData(refusal));
+            }
+            if let Some(refusal) = get_removed_credential_refusal(steps, &[]) {
+                return Err(DbError::BadData(refusal));
+            }
+        }
+
+        check_trigger_settings(&mut create_by.data)?;
+
+        let schedule_enabled = create_by.data.get("isScheduleEnabled") == Some(&Value::Bool(true));
+        if schedule_enabled && !has_cron(&create_by.data) {
+            return Err(DbError::BadData(
+                RUNBOOK_SCHEDULE_NEEDS_CRON_MESSAGE.to_string(),
+            ));
+        }
+
+        if (schedule_enabled || has_cron(&create_by.data))
+            && create_by
+                .data
+                .get("scheduleTimezone")
+                .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "scheduleTimezone".to_string(),
+                Value::String(DEFAULT_RUNBOOK_SCHEDULE_TIMEZONE.to_string()),
+            );
+        }
+
+        Ok(())
+    }
+
+    async fn check_update_before_references(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(steps) = update_by.data.get("steps").cloned() {
+            if let Some(refusal) = get_step_secret_field_refusal(&steps) {
+                return Err(DbError::BadData(refusal));
+            }
+            if !get_step_credential_ids(&steps).is_empty() {
+                let select = Map::from_iter([
+                    ("_id".to_string(), Value::Bool(true)),
+                    ("steps".to_string(), Value::Bool(true)),
+                ]);
+                let rows = ctx
+                    .service
+                    .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+                    .await?;
+                let held_ids: Vec<HashSet<String>> = rows
+                    .iter()
+                    .map(|row| {
+                        row.get("steps")
+                            .map(get_step_credential_ids)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|id| id.to_ascii_lowercase())
+                            .collect()
+                    })
+                    .collect();
+                if let Some(refusal) = get_removed_credential_refusal(&steps, &held_ids) {
+                    return Err(DbError::BadData(refusal));
+                }
+            }
+        }
+
+        check_trigger_settings(&mut update_by.data)?;
+
+        let turns_on_without_cron = update_by.data.get("isScheduleEnabled")
+            == Some(&Value::Bool(true))
+            && !has_cron(&update_by.data);
+        let clears_cron = update_by
+            .data
+            .get("scheduleCron")
+            .is_some_and(Value::is_null)
+            && update_by.data.get("isScheduleEnabled") != Some(&Value::Bool(false));
+
+        if turns_on_without_cron || clears_cron {
+            let select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("isScheduleEnabled".to_string(), Value::Bool(true)),
+                ("scheduleCron".to_string(), Value::Bool(true)),
+            ]);
+            let rows = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+                .await?;
+            let data_has_cron_key = update_by.data.contains_key("scheduleCron");
+            let data_has_cron = has_cron(&update_by.data);
+            for row in &rows {
+                let effective_enabled = update_by
+                    .data
+                    .get("isScheduleEnabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| {
+                        row.get("isScheduleEnabled")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    });
+                let effective_has_cron = if data_has_cron_key {
+                    data_has_cron
+                } else {
+                    has_cron(row)
+                };
+                if effective_enabled && !effective_has_cron {
+                    return Err(DbError::BadData(
+                        RUNBOOK_SCHEDULE_NEEDS_CRON_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn on_update_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        let written_timing_cols: Vec<&str> = RUNBOOK_SCHEDULE_TIMING_COLUMNS
+            .iter()
+            .copied()
+            .filter(|col| update_by.data.contains_key(*col))
+            .collect();
+
+        if written_timing_cols.is_empty() {
+            return Ok(());
+        }
+
+        let select = Map::from_iter([
+            ("_id".to_string(), Value::Bool(true)),
+            ("isEnabled".to_string(), Value::Bool(true)),
+            ("isScheduleEnabled".to_string(), Value::Bool(true)),
+            ("scheduleCron".to_string(), Value::Bool(true)),
+            ("scheduleTimezone".to_string(), Value::Bool(true)),
+        ]);
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+
+        let moves = rows.iter().any(|row| {
+            written_timing_cols.iter().any(|col| {
+                let held = row.get(*col).unwrap_or(&Value::Null);
+                let incoming = update_by.data.get(*col).unwrap_or(&Value::Null);
+                held != incoming
+            })
+        });
+
+        if moves {
+            update_by
+                .data
+                .insert("scheduleNextRunAt".to_string(), Value::Null);
+            update_by
+                .data
+                .insert("scheduleQueuedRunAt".to_string(), Value::Null);
+        }
+
+        Ok(())
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(runbook_id) = created
+            .get("_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            if created.get("isScheduleEnabled") == Some(&Value::Bool(true)) {
+                if let Err(err) = self.plan_next_run(ctx, runbook_id).await {
+                    tracing::error!(
+                        runbook_id = %runbook_id,
+                        error = %err,
+                        "RunbookHooks: could not plan scheduleNextRunAt for new runbook"
+                    );
+                }
+            }
+
+            if created.get("isWebhookEnabled") == Some(&Value::Bool(true)) {
+                if let Err(err) = ensure_webhook_secret_key(ctx, runbook_id).await {
+                    tracing::error!(
+                        runbook_id = %runbook_id,
+                        error = %err,
+                        "RunbookHooks: could not generate webhookSecretKey for new runbook"
+                    );
+                }
+            }
+        }
+
+        Ok(created)
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let writes_timing = RUNBOOK_SCHEDULE_TIMING_COLUMNS
+            .iter()
+            .any(|col| on_update.update_by.data.contains_key(*col));
+        let turns_webhook_on =
+            on_update.update_by.data.get("isWebhookEnabled") == Some(&Value::Bool(true));
+
+        if !writes_timing && !turns_webhook_on {
+            return Ok(());
+        }
+
+        for &runbook_id in updated_ids {
+            if writes_timing {
+                if let Err(err) = self.plan_next_run(ctx, runbook_id).await {
+                    tracing::error!(
+                        runbook_id = %runbook_id,
+                        error = %err,
+                        "RunbookHooks: could not plan scheduleNextRunAt after update"
+                    );
+                }
+            }
+
+            if turns_webhook_on {
+                if let Err(err) = ensure_webhook_secret_key(ctx, runbook_id).await {
+                    tracing::error!(
+                        runbook_id = %runbook_id,
+                        error = %err,
+                        "RunbookHooks: could not generate webhookSecretKey after update"
+                    );
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn cron_validation_and_next_run_handles_dst_and_impossible_dates() -> TestResult {
+        // Normalization & basic validity
+        assert_eq!(
+            validate_and_normalize_cron(&json!("  0   9 * *   mon-fri "))?,
+            "0 9 * * mon-fri"
+        );
+        // 6-field expression refused
+        assert!(validate_and_normalize_cron(&json!("0 * * * * *")).is_err());
+        // Over 100 chars refused
+        let too_long = format!("{} * * * *", "0,".repeat(60));
+        assert!(validate_and_normalize_cron(&Value::String(too_long)).is_err());
+        // Feb 31 never runs -> refused
+        assert!(validate_and_normalize_cron(&json!("0 0 31 2 *")).is_err());
+        // Feb 29 runs within 8 years -> accepted
+        assert_eq!(
+            validate_and_normalize_cron(&json!("0 0 29 2 *"))?,
+            "0 0 29 2 *"
+        );
+
+        // Spring-forward in Europe/Berlin (2026-03-29 clocks skip 02:00 -> 03:00 CEST):
+        // 02:30 runs once at 03:30 CEST (01:30 UTC).
+        let cron = FiveFieldCron::parse("30 2 * * *")?;
+        let berlin: Tz = "Europe/Berlin".parse()?;
+        let after = Utc
+            .with_ymd_and_hms(2026, 3, 29, 0, 0, 0)
+            .single()
+            .ok_or("anchor")?;
+        let next = cron
+            .next_run_in_tz(after, berlin)
+            .ok_or("next spring-forward run")?;
+        assert_eq!(
+            next,
+            Utc.with_ymd_and_hms(2026, 3, 29, 1, 30, 0)
+                .single()
+                .ok_or("expected spring-forward instant")?
+        );
+
+        // Fall-back in Europe/Berlin (2026-10-25 02:30 happens twice: 00:30 UTC & 01:30 UTC):
+        // Fixed hour runs first pass only; every-hour runs both passes.
+        let fixed_after = Utc
+            .with_ymd_and_hms(2026, 10, 25, 0, 30, 0)
+            .single()
+            .ok_or("fall-back after")?;
+        let next_fixed = cron
+            .next_run_in_tz(fixed_after, berlin)
+            .ok_or("next fixed fall-back run")?;
+        // Skips second 02:30 on Oct 25, jumps to Oct 26 02:30 CET (01:30 UTC).
+        assert_eq!(
+            next_fixed,
+            Utc.with_ymd_and_hms(2026, 10, 26, 1, 30, 0)
+                .single()
+                .ok_or("expected next day instant")?
+        );
+
+        let every_hour = FiveFieldCron::parse("30 * * * *")?;
+        let next_hourly = every_hour
+            .next_run_in_tz(fixed_after, berlin)
+            .ok_or("next hourly fall-back run")?;
+        // Runs at the second 02:30 on Oct 25 (01:30 UTC).
+        assert_eq!(
+            next_hourly,
+            Utc.with_ymd_and_hms(2026, 10, 25, 1, 30, 0)
+                .single()
+                .ok_or("expected second pass instant")?
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn webhook_secret_key_shape_and_step_secret_checks() {
+        let key = generate_webhook_secret_key();
+        assert_eq!(key.len(), RUNBOOK_WEBHOOK_SECRET_KEY_LENGTH);
+        assert!(is_webhook_secret_key_shape(&key));
+        assert!(!is_webhook_secret_key_shape("too-short"));
+        assert!(!is_webhook_secret_key_shape(&"=".repeat(43)));
+
+        assert!(is_single_variable_reference("{{global.variables.SSH_KEY}}"));
+        assert!(is_single_variable_reference(
+            " {{ local.variables.TOKEN_1 }} "
+        ));
+        assert!(!is_single_variable_reference("raw-secret-password"));
+        assert!(!is_single_variable_reference(
+            "prefix {{global.variables.SSH_KEY}}"
+        ));
+
+        let bad_steps = json!([{
+            "type": "SSH",
+            "title": "Deploy",
+            "config": { "signIn": "-----BEGIN PRIVATE KEY-----" }
+        }]);
+        assert!(get_step_secret_field_refusal(&bad_steps).is_some());
+
+        let good_steps = json!([{
+            "type": "SSH",
+            "title": "Deploy",
+            "config": { "signIn": "{{global.variables.DEPLOY_KEY}}" }
+        }]);
+        assert_eq!(get_step_secret_field_refusal(&good_steps), None);
+
+        let cred_steps = json!([{
+            "type": "Kubernetes",
+            "title": "Rollout",
+            "config": { "credentialId": Uuid::new_v4().to_string() }
+        }]);
+        assert!(get_removed_credential_refusal(&cred_steps, &[]).is_some());
+    }
+}

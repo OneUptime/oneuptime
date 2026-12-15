@@ -48,10 +48,15 @@ impl WorkflowJobExecutor {
     }
 
     /// Registers this executor on `runtime` for [`WORKFLOW_RUN_JOB_NAME`] (`"Workflow:Run"`)
-    /// and marks [`QueueName::Workflow`] as worked by `runtime`.
+    /// and the queue name fallback (`"Workflow"`), and marks [`QueueName::Workflow`] as worked.
     pub fn register_on(self: &Arc<Self>, runtime: &WorkerRuntime) {
         runtime.dictionary().register_handler(
             WORKFLOW_RUN_JOB_NAME,
+            Some(self.timeout_ms),
+            Arc::clone(self) as Arc<dyn WorkerJobHandler>,
+        );
+        runtime.dictionary().register_handler(
+            crate::engine::WORKFLOW_QUEUE_NAME,
             Some(self.timeout_ms),
             Arc::clone(self) as Arc<dyn WorkerJobHandler>,
         );
@@ -61,10 +66,16 @@ impl WorkflowJobExecutor {
     /// Parses either a `WorkerRuntime` job envelope (`{ jobName: "Workflow:Run", data: { ... } }`)
     /// or a bare [`ExecuteWorkflowRequest`] JSON payload into an [`ExecuteWorkflowRequest`].
     pub fn parse_job_payload(payload: &Value) -> Result<ExecuteWorkflowRequest, HandlerError> {
-        let inner = payload
-            .get("data")
-            .filter(|v| v.is_object())
-            .unwrap_or(payload);
+        let is_envelope = payload.get("jobName").is_some()
+            || (payload.get("workflowId").is_none() && payload.get("workflow_id").is_none());
+        let inner = if is_envelope {
+            payload
+                .get("data")
+                .filter(|v| v.is_object())
+                .unwrap_or(payload)
+        } else {
+            payload
+        };
 
         // Try direct serde deserialization first (handles full ExecuteWorkflowRequest shapes).
         if let Ok(req) = serde_json::from_value::<ExecuteWorkflowRequest>(inner.clone()) {
@@ -148,19 +159,32 @@ impl WorkflowJobExecutor {
             .or_else(|| inner.get("timeout_ms"))
             .and_then(Value::as_u64);
 
+        let is_dry_run = inner
+            .get("isDryRun")
+            .or_else(|| inner.get("is_dry_run"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let started_by_user_id = inner
+            .get("startedByUserId")
+            .or_else(|| inner.get("started_by_user_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
         Ok(ExecuteWorkflowRequest {
             workflow_id,
             workflow_log_id,
             data,
             resume_state,
             is_test_run,
-            is_dry_run: false,
+            is_dry_run,
             pinned_step_outputs: Default::default(),
             call_chain,
             caller_run_as,
             run_only_component_id,
             timeout_ms,
-            started_by_user_id: None,
+            started_by_user_id,
         })
     }
 
@@ -201,5 +225,52 @@ impl DomainJobExecutor for WorkflowJobExecutor {
             records_processed: 1,
             summary,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{PgWorkflowQueue, QueuedWorkflowJob};
+    use serde_json::json;
+
+    #[test]
+    fn pg_workflow_queue_wraps_job_name_and_executor_parses_both_shapes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let req = ExecuteWorkflowRequest {
+            workflow_id: "11111111-1111-4111-8111-111111111111".to_owned(),
+            workflow_log_id: None,
+            data: json!({ "source": "manual" }),
+            resume_state: None,
+            is_test_run: true,
+            is_dry_run: false,
+            pinned_step_outputs: Default::default(),
+            call_chain: vec![],
+            caller_run_as: None,
+            run_only_component_id: None,
+            timeout_ms: None,
+            started_by_user_id: Some("22222222-2222-4222-8222-222222222222".to_owned()),
+        };
+        let enq = PgWorkflowQueue::build_enqueue_job(&QueuedWorkflowJob {
+            request: req.clone(),
+            delay_ms: 0,
+            idempotency_key: None,
+        });
+        assert_eq!(enq.payload["jobName"], WORKFLOW_RUN_JOB_NAME);
+        let parsed_wrapped =
+            WorkflowJobExecutor::parse_job_payload(&enq.payload).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(parsed_wrapped.workflow_id, req.workflow_id);
+        assert!(parsed_wrapped.is_test_run);
+        assert_eq!(parsed_wrapped.started_by_user_id, req.started_by_user_id);
+        assert_eq!(parsed_wrapped.data, json!({ "source": "manual" }));
+
+        // Bare ExecuteWorkflowRequest with an object `data` field must not unwrap into `data`.
+        let bare = serde_json::to_value(&req)?;
+        let parsed_bare =
+            WorkflowJobExecutor::parse_job_payload(&bare).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(parsed_bare.workflow_id, req.workflow_id);
+        assert!(parsed_bare.is_test_run);
+        assert_eq!(parsed_bare.started_by_user_id, req.started_by_user_id);
+        Ok(())
     }
 }

@@ -102,6 +102,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         is_enabled: true,
         require_sign_in: false,
         ip_allowlist: vec![],
+        ..FormRecord::default()
     });
 
     store.seed_status_page(StatusPageRecord {
@@ -687,6 +688,7 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         is_enabled: true,
         require_sign_in: false,
         ip_allowlist: vec!["203.0.113.0/24".to_string()],
+        ..FormRecord::default()
     });
 
     let router = common::router(Arc::clone(&state));
@@ -1109,6 +1111,7 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         is_enabled: true,
         require_sign_in: true,
         ip_allowlist: vec![],
+        ..FormRecord::default()
     });
 
     store.seed_scheduled_maintenance(ScheduledMaintenanceRecord {
@@ -1950,6 +1953,7 @@ async fn a_forms_allowlist_reads_the_address_the_proxy_wrote() -> TestResult {
             is_enabled: true,
             require_sign_in: false,
             ip_allowlist: vec!["203.0.113.10".to_string()],
+            ..FormRecord::default()
         })
         .await?;
     let router = common::router(state);
@@ -2043,6 +2047,7 @@ fn open_form(share_key: &str) -> FormRecord {
         is_enabled: true,
         require_sign_in: false,
         ip_allowlist: vec![],
+        ..FormRecord::default()
     }
 }
 
@@ -2156,6 +2161,7 @@ fn form_record(id: &str, project_id: &str, is_enabled: bool) -> FormRecord {
         is_enabled,
         require_sign_in: false,
         ip_allowlist: Vec::new(),
+        ..FormRecord::default()
     }
 }
 

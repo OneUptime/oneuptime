@@ -254,15 +254,59 @@ impl PgBillingProjectAdmission {
         project_id: &str,
         now: DateTime<Utc>,
     ) -> Result<bool, IngestionKeyError> {
+        self.can_use_pay_as_you_go_with_options(project_id, now, true)
+            .await
+    }
+
+    /// Evaluates live pay-as-you-go eligibility for user-facing CRUD gates
+    /// (creating or enabling `TelemetryIngestionKey` / active `Monitor` rows),
+    /// skipping stale denial caches so adding a payment method unblocks the
+    /// project immediately (Node's `PayAsYouGoBillingService.requirePayAsYouGo`
+    /// with `allowStaleDenial = false`).
+    pub async fn require_live(&self, project_id: &str) -> Result<(), IngestionKeyError> {
+        self.require_live_at(project_id, Utc::now()).await
+    }
+
+    /// Same as [`Self::require_live`] at an explicit `now` timestamp (for deterministic tests).
+    pub async fn require_live_at(
+        &self,
+        project_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), IngestionKeyError> {
+        if self
+            .can_use_pay_as_you_go_with_options(project_id, now, false)
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(IngestionKeyError::PaymentRequired(
+                PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string(),
+            ))
+        }
+    }
+
+    async fn can_use_pay_as_you_go_with_options(
+        &self,
+        project_id: &str,
+        now: DateTime<Utc>,
+        allow_stale_denial: bool,
+    ) -> Result<bool, IngestionKeyError> {
         if !self.billing_enabled {
             return Ok(true);
         }
         let key = project_id.trim().to_ascii_lowercase();
         if let Some(cached) = self.local_verdicts.lock().get(&key, self.clock.now()) {
-            return Ok(cached.is_some());
+            if cached.is_some() {
+                return Ok(true);
+            }
+            if allow_stale_denial {
+                return Ok(false);
+            }
         }
 
-        let authorization = self.check_through_shared_verdict(&key, now).await?;
+        let authorization = self
+            .check_through_shared_verdict(&key, now, allow_stale_denial)
+            .await?;
         let ttl = if authorization.is_some() {
             AUTHORIZATION_CACHE_TTL
         } else {
@@ -278,6 +322,7 @@ impl PgBillingProjectAdmission {
         &self,
         project_key: &str,
         now: DateTime<Utc>,
+        allow_stale_denial: bool,
     ) -> Result<Option<PaymentAuthorization>, IngestionKeyError> {
         let mut generation: Option<String> = None;
         if let Some(cache) = &self.cache {
@@ -287,14 +332,18 @@ impl PgBillingProjectAdmission {
                 let gen_str = gen_opt.unwrap_or_else(|| "0".to_string());
                 if let Some(raw) = val_opt {
                     if let Some(parsed) = parse_shared_verdict(&raw, &gen_str) {
-                        return Ok(parsed);
+                        if parsed.is_some() || allow_stale_denial {
+                            return Ok(parsed);
+                        }
                     }
                 }
                 generation = Some(gen_str);
             }
         }
 
-        let authorization = self.check_payment_authorization(project_key, now).await?;
+        let authorization = self
+            .check_payment_authorization(project_key, now, allow_stale_denial)
+            .await?;
 
         if let (Some(cache), Some(gen_str)) = (&self.cache, generation) {
             let verdict_str =
@@ -317,6 +366,7 @@ impl PgBillingProjectAdmission {
         &self,
         project_key: &str,
         now: DateTime<Utc>,
+        allow_stale_denial: bool,
     ) -> Result<Option<PaymentAuthorization>, IngestionKeyError> {
         let Ok(project_uuid) = Uuid::parse_str(project_key) else {
             return Ok(None);
@@ -378,9 +428,12 @@ impl PgBillingProjectAdmission {
             return Ok(None);
         };
 
-        if let Some(kept) =
-            usable_kept_payment_method(setup.has_payment_method, setup.payment_method_read_at, now)
-        {
+        if let Some(kept) = usable_kept_payment_method(
+            setup.has_payment_method,
+            setup.payment_method_read_at,
+            now,
+            allow_stale_denial,
+        ) {
             return Ok(kept.then_some(PaymentAuthorization::PaymentMethod));
         }
 
@@ -495,8 +548,12 @@ fn usable_kept_payment_method(
     has_payment_method: Option<bool>,
     read_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
+    allow_stale_denial: bool,
 ) -> Option<bool> {
     let has = has_payment_method?;
+    if !has && !allow_stale_denial {
+        return None;
+    }
     let read_at = read_at?;
     let age = now.signed_duration_since(read_at);
     let max_age = if has {
@@ -523,5 +580,40 @@ impl PayAsYouGo for PgBillingProjectAdmission {
                 PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string(),
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payg_message_prompts_user_to_add_a_payment_method() {
+        assert!(PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.contains("Add a payment method"));
+    }
+
+    #[test]
+    fn usable_kept_payment_method_skips_kept_denials_when_live() {
+        let now = Utc::now();
+        let five_mins_ago = now - ChronoDuration::minutes(5);
+        // Kept approval is honored in both cached and live modes.
+        assert_eq!(
+            usable_kept_payment_method(Some(true), Some(five_mins_ago), now, true),
+            Some(true)
+        );
+        assert_eq!(
+            usable_kept_payment_method(Some(true), Some(five_mins_ago), now, false),
+            Some(true)
+        );
+        // Kept denial is honored for ingest admission (allow_stale_denial = true),
+        // but ignored for live CRUD gates (allow_stale_denial = false).
+        assert_eq!(
+            usable_kept_payment_method(Some(false), Some(five_mins_ago), now, true),
+            Some(false)
+        );
+        assert_eq!(
+            usable_kept_payment_method(Some(false), Some(five_mins_ago), now, false),
+            None
+        );
     }
 }

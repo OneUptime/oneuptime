@@ -35,6 +35,54 @@ pub const ALLOWED_TEMPLATE_SYNC_FIELDS: &[&str] = &[
 /// Max lines returned in `MonitorTemplateChangeView` unless `?lines=all`.
 pub const TEMPLATE_CHANGE_DEFAULT_LINES_LIMIT: usize = 200;
 
+/// Refusal when syncing excluded fields from a template with no `monitorType`
+/// (`TEMPLATE_WITHOUT_TYPE_REFUSAL`).
+pub const TEMPLATE_WITHOUT_TYPE_REFUSAL: &str = "This monitor template has no monitor type, so its monitors cannot be synced. Create the template again with a monitor type.";
+
+/// Refusal when saving `doNotSyncFields` on a template with no `monitorType`
+/// (`SYNC_SETTINGS_WITHOUT_TYPE_REFUSAL`).
+pub const SYNC_SETTINGS_WITHOUT_TYPE_REFUSAL: &str = "Template sync settings need the template's monitor type. Choose the monitor type first, then choose the sync settings again.";
+
+/// Refusal when a protected template step cannot be matched to an existing monitor step.
+pub const STEP_MATCH_FAILED_REFUSAL: &str = "Cannot preserve fields because a template step cannot be matched to an existing monitor step. Match step IDs, or use a single-step template with a single-step monitor.";
+
+const ALL_MONITOR_TYPES_WITH_SYNC_FIELDS: &[&str] = &[
+    "Website",
+    "API",
+    "Ping",
+    "IP",
+    "Port",
+    "SSL Certificate",
+    "NTP",
+    "Synthetic Monitor",
+    "Custom JavaScript Code",
+    "DNS",
+    "Domain",
+    "DNSSEC",
+    "SQL Query",
+    "Database",
+    "External Status Page",
+    "Probe Status",
+    "Kubernetes",
+    "Docker",
+    "Host",
+    "Podman",
+    "Proxmox",
+    "OpenStack",
+    "XCP-ng",
+    "Docker Swarm",
+    "Ceph",
+    "Storage Array",
+    "IoT Device",
+    "Logs",
+    "Security Events",
+    "Traces",
+    "AI / LLM",
+    "Metrics",
+    "Exceptions",
+    "Profiles",
+];
+
 /// Validated recommendation coverage question.
 #[derive(Debug, Clone)]
 pub struct RecommendationQuestion {
@@ -523,17 +571,540 @@ pub fn parse_template_sync_fields(
     Ok(out)
 }
 
-/// Applies the requested `fields` from `template` onto `monitor`.
+/// Truncates an echoed invalid value to 80 characters matching `RefusedValue.ts`.
+fn refused_value(text: &str) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+/// Unwraps a `{ value: { ... } }` or `{ data: { ... } }` envelope, or returns the object itself.
+fn unwrap_step_container(val: &Value) -> Option<&Map<String, Value>> {
+    let obj = val.as_object()?;
+    if let Some(inner) = obj.get("value").and_then(Value::as_object) {
+        Some(inner)
+    } else if let Some(inner) = obj.get("data").and_then(Value::as_object) {
+        Some(inner)
+    } else {
+        Some(obj)
+    }
+}
+
+/// Mutably unwraps a `{ value: { ... } }` or `{ data: { ... } }` envelope, or returns the object.
+fn unwrap_step_container_mut(val: &mut Value) -> Option<&mut Map<String, Value>> {
+    let obj = val.as_object_mut()?;
+    if obj.get("value").is_some_and(Value::is_object) {
+        obj.get_mut("value").and_then(Value::as_object_mut)
+    } else if obj.get("data").is_some_and(Value::is_object) {
+        obj.get_mut("data").and_then(Value::as_object_mut)
+    } else {
+        Some(obj)
+    }
+}
+
+fn step_id(step: &Value) -> Option<&str> {
+    unwrap_step_container(step)?
+        .get("id")
+        .and_then(Value::as_str)
+}
+
+/// Returns every supported `doNotSyncFields` key for `monitor_type`
+/// (exact port of `MonitorTemplateSyncFieldUtil.getFields`).
+pub fn allowed_sync_fields_for_monitor_type(monitor_type: &str) -> Vec<&'static str> {
+    let mut fields = Vec::new();
+
+    if matches!(
+        monitor_type,
+        "Website" | "API" | "Ping" | "IP" | "Port" | "SSL Certificate" | "NTP"
+    ) {
+        fields.extend(["monitorDestination", "requestTimeoutInMs", "retryCount"]);
+    }
+
+    if monitor_type == "API" {
+        fields.extend(["requestHeaders", "requestType", "requestBody"]);
+    }
+
+    if matches!(monitor_type, "Website" | "API") {
+        fields.extend([
+            "doNotFollowRedirects",
+            "allowSelfSignedCertificates",
+            "tlsClientAuthentication",
+        ]);
+    }
+
+    if matches!(monitor_type, "Port" | "NTP") {
+        fields.push("monitorDestinationPort");
+    }
+
+    if matches!(monitor_type, "Synthetic Monitor" | "Custom JavaScript Code") {
+        fields.push("customCode");
+    }
+
+    if monitor_type == "Synthetic Monitor" {
+        fields.extend(["browserTypes", "screenSizeTypes", "retryCountOnError"]);
+    }
+
+    match monitor_type {
+        "DNS" => fields.extend([
+            "dnsMonitor.queryName",
+            "dnsMonitor.recordType",
+            "dnsMonitor.resolver",
+            "dnsMonitor.timeout",
+            "dnsMonitor.retries",
+        ]),
+        "Domain" => fields.extend([
+            "domainMonitor.domainName",
+            "domainMonitor.lookupMethod",
+            "domainMonitor.timeout",
+            "domainMonitor.retries",
+        ]),
+        "DNSSEC" => fields.extend([
+            "dnssecMonitor.domainName",
+            "dnssecMonitor.resolvers",
+            "dnssecMonitor.checkNameserverConsistency",
+            "dnssecMonitor.signatureExpiryWarningDays",
+            "dnssecMonitor.timeout",
+            "dnssecMonitor.retries",
+        ]),
+        "SQL Query" => fields.extend([
+            "sqlMonitor.connection",
+            "sqlMonitor.connectionTimeoutInMs",
+            "sqlMonitor.statementTimeoutInMs",
+            "sqlMonitor.query",
+            "sqlMonitor.maxRows",
+        ]),
+        "Database" => fields.extend([
+            "databaseMonitor.connection",
+            "databaseMonitor.connectionTimeoutInMs",
+            "databaseMonitor.statementTimeoutInMs",
+            "databaseMonitor.enabledMetricGroups",
+        ]),
+        "External Status Page" => fields.extend([
+            "externalStatusPageMonitor.statusPageUrl",
+            "externalStatusPageMonitor.provider",
+            "externalStatusPageMonitor.components",
+            "externalStatusPageMonitor.timeout",
+            "externalStatusPageMonitor.retries",
+        ]),
+        "Probe Status" => fields.push("probeStatusMonitor.probeIds"),
+        "Kubernetes" => fields.extend([
+            "kubernetesMonitor.clusterIdentifier",
+            "kubernetesMonitor.resources",
+            "kubernetesMonitor.metricViewConfig",
+            "kubernetesMonitor.rollingTime",
+        ]),
+        "Docker" => fields.extend([
+            "dockerMonitor.hostIdentifier",
+            "dockerMonitor.containerFilters",
+            "dockerMonitor.metricViewConfig",
+            "dockerMonitor.rollingTime",
+        ]),
+        "Host" => fields.extend([
+            "hostMonitor.hostIdentifier",
+            "hostMonitor.metricViewConfig",
+            "hostMonitor.rollingTime",
+        ]),
+        "Podman" => fields.extend([
+            "podmanMonitor.hostIdentifier",
+            "podmanMonitor.containerFilters",
+            "podmanMonitor.metricViewConfig",
+            "podmanMonitor.rollingTime",
+        ]),
+        "Proxmox" => fields.extend([
+            "proxmoxMonitor.clusterIdentifier",
+            "proxmoxMonitor.resourceFilters",
+            "proxmoxMonitor.metricViewConfig",
+            "proxmoxMonitor.rollingTime",
+        ]),
+        "OpenStack" => fields.extend([
+            "openstackMonitor.cloudIdentifier",
+            "openstackMonitor.resourceFilters",
+            "openstackMonitor.metricViewConfig",
+            "openstackMonitor.rollingTime",
+        ]),
+        "XCP-ng" => fields.extend([
+            "xcpNgMonitor.poolIdentifier",
+            "xcpNgMonitor.resourceFilters",
+            "xcpNgMonitor.metricViewConfig",
+            "xcpNgMonitor.rollingTime",
+        ]),
+        "Docker Swarm" => fields.extend([
+            "dockerSwarmMonitor.clusterIdentifier",
+            "dockerSwarmMonitor.resourceFilters",
+            "dockerSwarmMonitor.metricViewConfig",
+            "dockerSwarmMonitor.rollingTime",
+        ]),
+        "Ceph" => fields.extend([
+            "cephMonitor.clusterIdentifier",
+            "cephMonitor.resourceFilters",
+            "cephMonitor.metricViewConfig",
+            "cephMonitor.rollingTime",
+        ]),
+        "Storage Array" => fields.extend([
+            "storageArrayMonitor.arrayIdentifier",
+            "storageArrayMonitor.resourceFilters",
+            "storageArrayMonitor.metricViewConfig",
+            "storageArrayMonitor.rollingTime",
+        ]),
+        "IoT Device" => fields.extend([
+            "iotMonitor.fleetIdentifier",
+            "iotMonitor.resourceFilters",
+            "iotMonitor.metricViewConfig",
+            "iotMonitor.rollingTime",
+        ]),
+        "Logs" => fields.push("logMonitor"),
+        "Security Events" => fields.push("securityEventsMonitor"),
+        "Traces" => fields.push("traceMonitor"),
+        "AI / LLM" => fields.push("llmMonitor"),
+        "Metrics" => fields.push("metricMonitor"),
+        "Exceptions" => fields.push("exceptionMonitor"),
+        "Profiles" => fields.push("profileMonitor"),
+        _ => {}
+    }
+
+    fields
+}
+
+/// Validates and deduplicates a step's `doNotSyncFields` array (`MonitorTemplateSyncFieldUtil.parse`).
+pub fn parse_do_not_sync_fields(
+    value: Option<&Value>,
+    monitor_type: Option<&str>,
+) -> Result<Option<Vec<String>>, DomainError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let Some(items) = raw.as_array() else {
+        return Err(DomainError::BadData(
+            "Do not sync fields must be an array of supported field names.".to_string(),
+        ));
+    };
+
+    let mut allowed: HashSet<&'static str> = HashSet::new();
+    match monitor_type {
+        Some(mt) => {
+            allowed.extend(allowed_sync_fields_for_monitor_type(mt));
+        }
+        None => {
+            for mt in ALL_MONITOR_TYPES_WITH_SYNC_FIELDS {
+                allowed.extend(allowed_sync_fields_for_monitor_type(mt));
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = HashSet::with_capacity(items.len());
+    for item in items {
+        let Some(path) = item.as_str() else {
+            return Err(DomainError::BadData(
+                "Do not sync fields must be an array of supported field names.".to_string(),
+            ));
+        };
+        if !allowed.contains(path) {
+            return Err(DomainError::BadData(format!(
+                "Unsupported do not sync field: {}.",
+                refused_value(path)
+            )));
+        }
+        if seen.insert(path) {
+            out.push(path.to_string());
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Expands a validated sync field key into the exact step property paths it protects
+/// (`MonitorTemplateSyncFieldUtil.getPaths`).
+pub fn get_sync_field_paths(field: &str) -> Result<Vec<String>, DomainError> {
+    let probe = Value::Array(vec![Value::String(field.to_string())]);
+    parse_do_not_sync_fields(Some(&probe), None)?;
+
+    match field {
+        "requestBody" => Ok(vec![
+            "requestBody".to_string(),
+            "requestBodyFormat".to_string(),
+        ]),
+        "tlsClientAuthentication" => Ok(vec![
+            "tlsClientCertificate".to_string(),
+            "tlsClientKey".to_string(),
+            "tlsClientKeyPassphrase".to_string(),
+        ]),
+        "dnsMonitor.resolver" => Ok(vec![
+            "dnsMonitor.hostname".to_string(),
+            "dnsMonitor.port".to_string(),
+        ]),
+        "sqlMonitor.connection" | "databaseMonitor.connection" => {
+            let prefix = field.split('.').next().unwrap_or(field);
+            Ok([
+                "databaseType",
+                "host",
+                "port",
+                "databaseName",
+                "username",
+                "password",
+                "useWindowsIntegratedAuthentication",
+                "useSsl",
+                "rejectUnauthorizedSsl",
+            ]
+            .iter()
+            .map(|key| format!("{prefix}.{key}"))
+            .collect())
+        }
+        "externalStatusPageMonitor.components" => Ok(vec![
+            "externalStatusPageMonitor.componentGroupName".to_string(),
+            "externalStatusPageMonitor.componentNames".to_string(),
+            "externalStatusPageMonitor.componentName".to_string(),
+        ]),
+        "kubernetesMonitor.resources" => Ok(vec![
+            "kubernetesMonitor.resourceScope".to_string(),
+            "kubernetesMonitor.resourceFilters".to_string(),
+        ]),
+        "storageArrayMonitor.arrayIdentifier" => Ok(vec![
+            "storageArrayMonitor.arrayIdentifier".to_string(),
+            "storageArrayMonitor.storageSystem".to_string(),
+        ]),
+        _ => Ok(vec![field.to_string()]),
+    }
+}
+
+/// Returns whether any step inside `steps` configures one or more `doNotSyncFields`
+/// (`MonitorTemplateSyncUtil.hasExcludedFields`).
+pub fn has_excluded_sync_fields(steps: Option<&Value>) -> Result<bool, DomainError> {
+    let Some(container) = steps.and_then(unwrap_step_container) else {
+        return Ok(false);
+    };
+    let Some(arr) = container
+        .get("monitorStepsInstanceArray")
+        .and_then(Value::as_array)
+    else {
+        return Ok(false);
+    };
+    for step in arr {
+        let Some(step_data) = unwrap_step_container(step) else {
+            continue;
+        };
+        if let Some(fields) = parse_do_not_sync_fields(step_data.get("doNotSyncFields"), None)? {
+            if !fields.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Validates every step's `doNotSyncFields` in `steps` against `monitor_type`
+/// (`MonitorTemplateService.validateSyncFields`).
+pub fn validate_monitor_steps_sync_fields(
+    steps: Option<&Value>,
+    monitor_type: Option<&str>,
+) -> Result<(), DomainError> {
+    let Some(container) = steps.and_then(unwrap_step_container) else {
+        return Ok(());
+    };
+    let Some(arr) = container
+        .get("monitorStepsInstanceArray")
+        .and_then(Value::as_array)
+    else {
+        return Ok(());
+    };
+    let effective_type = monitor_type.map(str::trim).filter(|s| !s.is_empty());
+    for step in arr {
+        let Some(step_data) = unwrap_step_container(step) else {
+            continue;
+        };
+        let fields = parse_do_not_sync_fields(step_data.get("doNotSyncFields"), effective_type)?;
+        if fields.as_ref().is_some_and(|list| !list.is_empty()) && effective_type.is_none() {
+            return Err(DomainError::BadData(
+                SYNC_SETTINGS_WITHOUT_TYPE_REFUSAL.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn preserve_path(target: &mut Map<String, Value>, source: &Map<String, Value>, path: &[&str]) {
+    let Some(&key) = path.first() else {
+        return;
+    };
+    if path.len() == 1 {
+        if let Some(val) = source.get(key) {
+            target.insert(key.to_string(), val.clone());
+        } else {
+            target.remove(key);
+        }
+        return;
+    }
+
+    let source_child = source.get(key).and_then(Value::as_object);
+    let target_is_object = target.get(key).is_some_and(Value::is_object);
+    if !target_is_object {
+        if source_child.is_none() {
+            return;
+        }
+        target.insert(key.to_string(), Value::Object(Map::new()));
+    }
+
+    let empty = Map::new();
+    let src_map = source_child.unwrap_or(&empty);
+    if let Some(target_child) = target.get_mut(key).and_then(Value::as_object_mut) {
+        preserve_path(target_child, src_map, &path[1..]);
+    }
+}
+
+/// Builds synced `monitorSteps` from `template_monitor_steps`, preserving every field path
+/// listed in each step's `doNotSyncFields` from the matching step of `current_monitor_steps`
+/// (`MonitorTemplateSyncUtil.buildSyncedMonitorSteps`).
+pub fn build_synced_monitor_steps(
+    template_monitor_steps: Option<&Value>,
+    current_monitor_steps: Option<&Value>,
+    monitor_type: &str,
+) -> Result<Value, DomainError> {
+    let Some(template_val) = template_monitor_steps else {
+        return Err(DomainError::BadData(
+            "Monitor template steps are required to sync criteria.".to_string(),
+        ));
+    };
+    let Some(template_container) = unwrap_step_container(template_val) else {
+        return Err(DomainError::BadData(
+            "Monitor template steps are required to sync criteria.".to_string(),
+        ));
+    };
+    let Some(template_steps) = template_container
+        .get("monitorStepsInstanceArray")
+        .and_then(Value::as_array)
+    else {
+        return Err(DomainError::BadData(
+            "Monitor template steps are required to sync criteria.".to_string(),
+        ));
+    };
+
+    let empty_current: Vec<Value> = Vec::new();
+    let current_steps: &[Value] = current_monitor_steps
+        .and_then(unwrap_step_container)
+        .and_then(|c| c.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+        .map_or(&empty_current, Vec::as_slice);
+
+    let mut result = template_val.clone();
+    let Some(result_steps) = unwrap_step_container_mut(&mut result)
+        .and_then(|c| c.get_mut("monitorStepsInstanceArray"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Err(DomainError::BadData(
+            "Monitor template steps are required to sync criteria.".to_string(),
+        ));
+    };
+
+    for (index, step_val) in result_steps.iter_mut().enumerate() {
+        let Some(step_data) = unwrap_step_container_mut(step_val) else {
+            continue;
+        };
+        let excluded_fields =
+            parse_do_not_sync_fields(step_data.get("doNotSyncFields"), Some(monitor_type))?
+                .unwrap_or_default();
+
+        // Template policy only: never persisted onto individual monitor steps.
+        step_data.remove("doNotSyncFields");
+        if excluded_fields.is_empty() {
+            continue;
+        }
+
+        let Some(template_step) = template_steps.get(index) else {
+            return Err(DomainError::BadData(STEP_MATCH_FAILED_REFUSAL.to_string()));
+        };
+        let tid = step_id(template_step).filter(|id| !id.trim().is_empty());
+        let has_unique_template_id = tid.is_some_and(|id| {
+            template_steps
+                .iter()
+                .filter(|candidate| step_id(candidate) == Some(id))
+                .count()
+                == 1
+        });
+
+        let matches: Vec<&Value> = current_steps
+            .iter()
+            .filter(|current| tid.is_some() && step_id(current) == tid)
+            .collect();
+        let matching_step: Option<&Value> = if matches.len() == 1 {
+            Some(matches[0])
+        } else if matches.is_empty() && template_steps.len() == 1 && current_steps.len() == 1 {
+            current_steps.first()
+        } else {
+            None
+        };
+
+        let matching_has_id = matching_step
+            .and_then(step_id)
+            .is_some_and(|id| !id.trim().is_empty());
+        let Some(matching_data) = matching_step.and_then(unwrap_step_container) else {
+            return Err(DomainError::BadData(STEP_MATCH_FAILED_REFUSAL.to_string()));
+        };
+        if !has_unique_template_id || !matching_has_id {
+            return Err(DomainError::BadData(STEP_MATCH_FAILED_REFUSAL.to_string()));
+        }
+
+        for field in &excluded_fields {
+            for path in get_sync_field_paths(field)? {
+                let segments: Vec<&str> = path.split('.').collect();
+                preserve_path(step_data, matching_data, &segments);
+            }
+        }
+    }
+
+    Ok(result)
+}
+
+fn strip_do_not_sync_fields_from_steps(steps: &Value) -> Value {
+    let mut cloned = steps.clone();
+    if let Some(arr) = unwrap_step_container_mut(&mut cloned)
+        .and_then(|c| c.get_mut("monitorStepsInstanceArray"))
+        .and_then(Value::as_array_mut)
+    {
+        for step in arr {
+            if let Some(step_data) = unwrap_step_container_mut(step) {
+                step_data.remove("doNotSyncFields");
+            }
+        }
+    }
+    cloned
+}
+
+/// Applies the requested `fields` from `template` onto `monitor`, preserving excluded
+/// step fields declared in `doNotSyncFields` (`MonitorTemplateService.buildMonitorStepsUpdate`).
 pub fn apply_template_fields_to_monitor(
     template: &MonitorTemplateRecord,
     monitor: &mut MonitorRecord,
     fields: &[String],
-) {
+) -> Result<(), DomainError> {
     for field in fields {
         match field.as_str() {
             "monitorSteps" => {
                 if let Some(steps) = &template.monitor_steps {
-                    monitor.monitor_steps = Some(steps.clone());
+                    let has_steps_array = unwrap_step_container(steps)
+                        .and_then(|c| c.get("monitorStepsInstanceArray"))
+                        .is_some_and(Value::is_array);
+                    if has_steps_array {
+                        if has_excluded_sync_fields(Some(steps))? {
+                            if template.monitor_type.trim().is_empty() {
+                                return Err(DomainError::BadData(
+                                    TEMPLATE_WITHOUT_TYPE_REFUSAL.to_string(),
+                                ));
+                            }
+                            monitor.monitor_steps = Some(build_synced_monitor_steps(
+                                Some(steps),
+                                monitor.monitor_steps.as_ref(),
+                                &template.monitor_type,
+                            )?);
+                        } else {
+                            monitor.monitor_steps =
+                                Some(strip_do_not_sync_fields_from_steps(steps));
+                        }
+                    } else {
+                        monitor.monitor_steps = Some(steps.clone());
+                    }
                 }
             }
             "monitoringInterval" => {
@@ -559,6 +1130,7 @@ pub fn apply_template_fields_to_monitor(
             _ => {}
         }
     }
+    Ok(())
 }
 
 /// Parses & validates `MonitorTemplateChangeSettings` matching Node's `assertMonitorTemplateChangeSettings`.
@@ -947,4 +1519,343 @@ pub fn parse_list_telemetry_monitor_ids(
         out.push(u.to_string());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn api_steps_wire(
+        step_id: &str,
+        url: &str,
+        headers: Option<Value>,
+        timeout_ms: i64,
+        criteria_desc: &str,
+        do_not_sync: Option<Value>,
+    ) -> Value {
+        let mut step_val = json!({
+            "id": step_id,
+            "monitorDestination": { "_type": "URL", "value": url },
+            "requestType": "GET",
+            "requestBody": "template-body",
+            "requestBodyFormat": "JSON",
+            "requestTimeoutInMs": timeout_ms,
+            "retryCount": 0,
+            "monitorCriteria": {
+                "_type": "MonitorCriteria",
+                "value": {
+                    "monitorCriteriaInstanceArray": [{
+                        "_type": "MonitorCriteriaInstance",
+                        "value": { "id": "crit-1", "description": criteria_desc }
+                    }]
+                }
+            }
+        });
+        if let Some(obj) = step_val.as_object_mut() {
+            if let Some(h) = headers {
+                obj.insert("requestHeaders".to_string(), h);
+            }
+            if let Some(ex) = do_not_sync {
+                obj.insert("doNotSyncFields".to_string(), ex);
+            }
+        }
+        json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "defaultMonitorStatusId": "status-1",
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": step_val
+                }]
+            }
+        })
+    }
+
+    #[test]
+    fn build_synced_monitor_steps_preserves_destination_and_headers_on_single_step_fallback(
+    ) -> TestResult {
+        let template_steps = api_steps_wire(
+            "tpl-step-1",
+            "https://template-default.example.com",
+            Some(json!({ "X-Environment": "template-default" })),
+            17000,
+            "Criteria for template-default",
+            Some(json!(["monitorDestination", "requestHeaders"])),
+        );
+        let prod_steps = api_steps_wire(
+            "prod-step-1",
+            "https://production-api.example.com",
+            Some(json!({ "X-Environment": "production-api" })),
+            5000,
+            "Criteria for production-api",
+            None,
+        );
+
+        let synced = build_synced_monitor_steps(Some(&template_steps), Some(&prod_steps), "API")?;
+        let step = &synced["value"]["monitorStepsInstanceArray"][0]["value"];
+        assert_eq!(
+            step["monitorDestination"]["value"],
+            "https://production-api.example.com"
+        );
+        assert_eq!(
+            step["requestHeaders"],
+            json!({ "X-Environment": "production-api" })
+        );
+        assert_eq!(step["requestTimeoutInMs"], 17000);
+        assert_eq!(
+            step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"]
+                ["description"],
+            "Criteria for template-default"
+        );
+        assert!(step.get("doNotSyncFields").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn build_synced_monitor_steps_preserves_empty_headers_and_absent_properties() -> TestResult {
+        let template_steps = api_steps_wire(
+            "tpl-step",
+            "https://template.example.com",
+            Some(json!({ "Authorization": "secret" })),
+            17000,
+            "shared",
+            Some(json!(["requestHeaders", "requestBody"])),
+        );
+        let mut current_steps = api_steps_wire(
+            "mon-step",
+            "https://prod.example.com",
+            Some(json!({})),
+            5000,
+            "old",
+            None,
+        );
+        if let Some(obj) =
+            current_steps["value"]["monitorStepsInstanceArray"][0]["value"].as_object_mut()
+        {
+            obj.remove("requestBody");
+            obj.remove("requestBodyFormat");
+        }
+
+        let synced =
+            build_synced_monitor_steps(Some(&template_steps), Some(&current_steps), "API")?;
+        let step = &synced["value"]["monitorStepsInstanceArray"][0]["value"];
+        assert_eq!(step["requestHeaders"], json!({}));
+        assert!(step.get("requestBody").is_none());
+        assert!(step.get("requestBodyFormat").is_none());
+        assert_eq!(
+            step["monitorDestination"]["value"],
+            "https://template.example.com"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn build_synced_monitor_steps_matches_reordered_multi_steps_by_id() -> TestResult {
+        let template = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [
+                    {
+                        "_type": "MonitorStep",
+                        "value": {
+                            "id": "step-a",
+                            "requestHeaders": { "Authorization": "tpl-a" },
+                            "doNotSyncFields": ["requestHeaders"]
+                        }
+                    },
+                    {
+                        "_type": "MonitorStep",
+                        "value": {
+                            "id": "step-b",
+                            "monitorDestination": { "_type": "URL", "value": "https://tpl-b.example.com" },
+                            "doNotSyncFields": ["monitorDestination"]
+                        }
+                    }
+                ]
+            }
+        });
+        let current = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [
+                    {
+                        "_type": "MonitorStep",
+                        "value": {
+                            "id": "step-b",
+                            "monitorDestination": { "_type": "URL", "value": "https://prod-b.example.com" }
+                        }
+                    },
+                    {
+                        "_type": "MonitorStep",
+                        "value": {
+                            "id": "step-a",
+                            "requestHeaders": { "Authorization": "prod-a" }
+                        }
+                    }
+                ]
+            }
+        });
+
+        let synced = build_synced_monitor_steps(Some(&template), Some(&current), "API")?;
+        let arr = &synced["value"]["monitorStepsInstanceArray"];
+        assert_eq!(
+            arr[0]["value"]["requestHeaders"],
+            json!({ "Authorization": "prod-a" })
+        );
+        assert_eq!(
+            arr[1]["value"]["monitorDestination"]["value"],
+            "https://prod-b.example.com"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn build_synced_monitor_steps_preserves_nested_compound_paths() -> TestResult {
+        let template = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "id": "dns-1",
+                        "doNotSyncFields": ["dnsMonitor.queryName", "dnsMonitor.resolver"],
+                        "dnsMonitor": {
+                            "queryName": "tpl.example.com",
+                            "hostname": "1.1.1.1",
+                            "port": 53,
+                            "timeout": 9000
+                        }
+                    }
+                }]
+            }
+        });
+        let current = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [{
+                    "_type": "MonitorStep",
+                    "value": {
+                        "id": "dns-cur",
+                        "dnsMonitor": {
+                            "queryName": "prod.example.com",
+                            "hostname": "192.0.2.53",
+                            "port": 5353,
+                            "timeout": 1000
+                        }
+                    }
+                }]
+            }
+        });
+
+        let synced = build_synced_monitor_steps(Some(&template), Some(&current), "DNS")?;
+        let dns = &synced["value"]["monitorStepsInstanceArray"][0]["value"]["dnsMonitor"];
+        assert_eq!(dns["queryName"], "prod.example.com");
+        assert_eq!(dns["hostname"], "192.0.2.53");
+        assert_eq!(dns["port"], 5353);
+        assert_eq!(dns["timeout"], 9000);
+        Ok(())
+    }
+
+    #[test]
+    fn build_synced_monitor_steps_rejects_unmatched_and_unsupported_fields() {
+        let multi_template = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [
+                    { "_type": "MonitorStep", "value": { "id": "a", "doNotSyncFields": ["requestHeaders"] } },
+                    { "_type": "MonitorStep", "value": { "id": "b" } }
+                ]
+            }
+        });
+        let unmatched_current = json!({
+            "_type": "MonitorSteps",
+            "value": {
+                "monitorStepsInstanceArray": [
+                    { "_type": "MonitorStep", "value": { "id": "x" } },
+                    { "_type": "MonitorStep", "value": { "id": "y" } }
+                ]
+            }
+        });
+        assert!(matches!(
+            build_synced_monitor_steps(Some(&multi_template), Some(&unmatched_current), "API"),
+            Err(DomainError::BadData(msg)) if msg.contains("cannot be matched")
+        ));
+
+        let bad_field_steps = api_steps_wire(
+            "step-1",
+            "https://tpl.example.com",
+            None,
+            5000,
+            "c",
+            Some(json!(["monitorCriteria"])),
+        );
+        assert!(matches!(
+            validate_monitor_steps_sync_fields(Some(&bad_field_steps), Some("API")),
+            Err(DomainError::BadData(msg)) if msg.contains("Unsupported do not sync field")
+        ));
+
+        let wrong_type_steps = api_steps_wire(
+            "step-1",
+            "https://tpl.example.com",
+            None,
+            5000,
+            "c",
+            Some(json!(["databaseMonitor.connection"])),
+        );
+        assert!(matches!(
+            validate_monitor_steps_sync_fields(Some(&wrong_type_steps), Some("API")),
+            Err(DomainError::BadData(msg)) if msg.contains("Unsupported do not sync field")
+        ));
+    }
+
+    #[test]
+    fn apply_template_fields_to_monitor_uses_build_synced_monitor_steps() -> TestResult {
+        let template = MonitorTemplateRecord {
+            id: "tpl-1".to_string(),
+            project_id: "proj-1".to_string(),
+            name: "API template".to_string(),
+            monitor_type: "API".to_string(),
+            monitor_steps: Some(api_steps_wire(
+                "tpl-step",
+                "https://template.example.com",
+                Some(json!({ "X-Env": "template" })),
+                17000,
+                "Updated criteria",
+                Some(json!(["monitorDestination", "requestHeaders"])),
+            )),
+            monitoring_interval: Some("*/10 * * * *".to_string()),
+            ..MonitorTemplateRecord::default()
+        };
+        let mut monitor = MonitorRecord {
+            id: "mon-1".to_string(),
+            project_id: "proj-1".to_string(),
+            name: "Prod API".to_string(),
+            monitor_type: "API".to_string(),
+            monitor_steps: Some(api_steps_wire(
+                "mon-step",
+                "https://prod.example.com",
+                Some(json!({ "X-Env": "prod" })),
+                5000,
+                "Old criteria",
+                None,
+            )),
+            monitoring_interval: Some("*/5 * * * *".to_string()),
+            ..MonitorRecord::default()
+        };
+
+        apply_template_fields_to_monitor(&template, &mut monitor, &["monitorSteps".to_string()])?;
+        let step = &monitor.monitor_steps.as_ref().ok_or("missing steps")?["value"]
+            ["monitorStepsInstanceArray"][0]["value"];
+        assert_eq!(
+            step["monitorDestination"]["value"],
+            "https://prod.example.com"
+        );
+        assert_eq!(step["requestHeaders"], json!({ "X-Env": "prod" }));
+        assert_eq!(step["requestTimeoutInMs"], 17000);
+        assert_eq!(monitor.monitoring_interval.as_deref(), Some("*/5 * * * *"));
+        assert!(step.get("doNotSyncFields").is_none());
+        Ok(())
+    }
 }

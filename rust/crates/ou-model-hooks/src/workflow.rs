@@ -6,7 +6,8 @@
 //! - Normalizes `runAs` (`Default`, `ProjectOwner`, `CustomRole`), clears `runAsCustomRoleId` when
 //!   not `CustomRole`, strips caller `runAsGiven*` columns, and stamps `runAsGivenAt` /
 //!   `runAsGivenByUserId` / `runAsGivenByApiKeyId` when raised.
-//! - Generates `webhookSecretKey` (UUID v4) and its SHA-256 hex `webhookSecretKeyHash` on create.
+//! - Generates `webhookSecretKey` (UUID v4) on create (`PgService::protect_write_columns`
+//!   computes the keyed `webhookSecretKeyHash` and `incomingEmailSecretKeyHash` lookup hashes).
 //! - Denormalizes `triggerId` and `triggerArguments` from `graph`.
 //! - Increments `graphRevision` when `graph` is updated and enforces optimistic concurrency via
 //!   `misc_data_props.graphRevision` (`409 Conflict` on mismatch).
@@ -22,7 +23,6 @@ use ou_db_pg::{
     PgRow, UpdateBy,
 };
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Prefix required on Standard Webhooks signing secrets.
@@ -40,6 +40,7 @@ const SERVER_ONLY_WORKFLOW_COLUMNS: &[&str] = &[
     "runAsGivenByApiKeyId",
     "runAsGivenByApiKey",
     "webhookSecretKeyHash",
+    "incomingEmailSecretKeyHash",
     "triggerId",
     "triggerArguments",
 ];
@@ -50,7 +51,6 @@ const VALID_RUN_AS: &[&str] = &["Default", "ProjectOwner", "CustomRole"];
 struct WorkflowCreateCarry {
     is_webhook_signing_secret_set: bool,
     webhook_secret_key: String,
-    webhook_secret_key_hash: String,
     run_as: String,
     graph_trigger: Option<(Option<String>, Value)>,
 }
@@ -63,12 +63,6 @@ fn root_no_hooks() -> InteractionProps {
     let mut props = InteractionProps::root();
     props.ignore_hooks = true;
     props
-}
-
-fn sha256_hex(raw: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(raw.as_bytes());
-    hex::encode(hasher.finalize())
 }
 
 fn strip_server_managed_columns(data: &mut PgRow) {
@@ -290,7 +284,6 @@ impl ModelHooks for WorkflowHooks {
             None
         };
         let webhook_secret_key = supplied_secret.unwrap_or_else(|| Uuid::new_v4().to_string());
-        let webhook_secret_key_hash = sha256_hex(&webhook_secret_key);
 
         let graph_trigger = create_by
             .data
@@ -300,7 +293,6 @@ impl ModelHooks for WorkflowHooks {
         let carry = WorkflowCreateCarry {
             is_webhook_signing_secret_set,
             webhook_secret_key,
-            webhook_secret_key_hash,
             run_as,
             graph_trigger,
         };
@@ -334,10 +326,6 @@ impl ModelHooks for WorkflowHooks {
         data.insert(
             "webhookSecretKey".to_string(),
             Value::String(carry.webhook_secret_key),
-        );
-        data.insert(
-            "webhookSecretKeyHash".to_string(),
-            Value::String(carry.webhook_secret_key_hash),
         );
 
         if carry.run_as != "Default" {
@@ -476,19 +464,6 @@ impl ModelHooks for WorkflowHooks {
             update_by.data.insert(
                 "isWebhookSigningSecretSet".to_string(),
                 Value::Bool(!secret_val.is_null()),
-            );
-        }
-
-        if let Some(secret_key) = update_by
-            .data
-            .get("webhookSecretKey")
-            .and_then(Value::as_str)
-            .map(js::trim)
-            .filter(|s| !s.is_empty())
-        {
-            update_by.data.insert(
-                "webhookSecretKeyHash".to_string(),
-                Value::String(sha256_hex(secret_key)),
             );
         }
 

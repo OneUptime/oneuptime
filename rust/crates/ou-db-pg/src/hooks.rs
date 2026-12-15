@@ -107,6 +107,9 @@ pub struct FindBy {
     pub select: Option<Map<String, Value>>,
     /// Their order.
     pub sort: Option<Map<String, Value>>,
+    /// Wire-order sequence of top-level keys in `sort` (when preserved from raw JSON,
+    /// since `serde_json::Map` without `preserve_order` sorts keys alphabetically).
+    pub sort_keys: Option<Vec<String>>,
     /// How many to pass over.
     pub skip: u64,
     /// How many to read at most.
@@ -129,6 +132,7 @@ impl FindBy {
             query,
             select: None,
             sort: None,
+            sort_keys: None,
             skip: 0,
             limit: LIMIT_MAX,
             props,

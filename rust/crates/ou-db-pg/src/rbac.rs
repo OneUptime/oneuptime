@@ -26,6 +26,7 @@ use ou_schema_ir::{
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Minimum SCIM bearer token length permitted during tighten-only rotation without Enterprise license.
@@ -584,6 +585,28 @@ pub fn plan_required_message(plan: PlanType) -> String {
     )
 }
 
+/// Synchronous Enterprise Edition & license write gate checked by
+/// [`RbacEngine::check_edition_permissions`] (Node's `EditionPermissions` ->
+/// `EnterpriseEdition.assertFeatureAvailableSync`).
+///
+/// Kept behind a trait in `ou-db-pg` so core crates never depend on `ee/`, while
+/// `ou-app` wires the live cached `EnterpriseLicenseSnapshot` (failing closed on
+/// lapsed/missing licenses with `402 PaymentRequired` and Node's exact Community
+/// vs License refusal messages).
+pub trait EditionWriteGate: Send + Sync + std::fmt::Debug {
+    /// Checks whether a create or non-tighten-only update on an Enterprise-gated
+    /// table (`@TableEditionAccessControl`) is permitted.
+    fn check_table_write(&self, table_name: &str) -> Result<(), DbError>;
+
+    /// Checks whether setting any Enterprise-gated column in `data` on `table_name`
+    /// is permitted (clearing a column to its default is always allowed).
+    fn check_column_writes(
+        &self,
+        table_name: &str,
+        data: &Map<String, Value>,
+    ) -> Result<(), DbError>;
+}
+
 /// Complete RBAC evaluator holding optional billing plan gate configuration.
 #[derive(Debug, Clone, Default)]
 pub struct RbacEngine {
@@ -592,6 +615,8 @@ pub struct RbacEngine {
     /// Node's `IsBillingEnabled` (`BILLING_ENABLED`): whether this install is OneUptime's
     /// hosted service, which bills its projects. Off unless the app turns it on.
     pub is_billing_enabled: bool,
+    /// Optional live Enterprise Edition / license write gate (wired by `ou-app`).
+    pub edition_gate: Option<Arc<dyn EditionWriteGate>>,
 }
 
 impl RbacEngine {
@@ -603,6 +628,12 @@ impl RbacEngine {
     /// The engine of an install that bills its projects (`BILLING_ENABLED`), or not.
     pub fn with_billing_enabled(mut self, is_billing_enabled: bool) -> Self {
         self.is_billing_enabled = is_billing_enabled;
+        self
+    }
+
+    /// Attaches the live Enterprise Edition / license write gate (`EditionPermissions`).
+    pub fn with_edition_gate(mut self, gate: Arc<dyn EditionWriteGate>) -> Self {
+        self.edition_gate = Some(gate);
         self
     }
 
@@ -641,40 +672,53 @@ impl RbacEngine {
         }
     }
 
-    /// Checks `EditionPermissions` (`@TableEditionAccessControl`).
-    /// Enforced even for `is_master_admin` (bypassed only by `is_root`).
+    /// Checks `EditionPermissions` (`@TableEditionAccessControl` and enterprise-gated columns).
+    /// Enforced even for `is_master_admin` (bypassed only by `is_root`, or when billing is
+    /// enabled where plan gates apply instead).
     pub fn check_edition_permissions(
         &self,
         table: &PgTableDescriptor,
         props: &InteractionProps,
         op: DatabaseRequestType,
-        update_data: Option<&Map<String, Value>>,
+        write_data: Option<&Map<String, Value>>,
     ) -> Result<(), DbError> {
         if props.is_root || !op.is_write() || op == DatabaseRequestType::Delete {
             return Ok(());
         }
-        if !table.requires_enterprise || props.is_enterprise_edition {
+        // On OneUptime Cloud / billing-enabled deployments, plan gates enforce these
+        // features instead (matching Node's `EditionPermission.ts`).
+        if self.is_billing_enabled && self.edition_gate.is_some() {
             return Ok(());
         }
-        // Tighten-only exception: rotating a leaked SCIM bearerToken (>= 32 chars) without a license.
-        if op == DatabaseRequestType::Update
-            && matches!(table.table_name, "ProjectSCIM" | "StatusPageSCIM")
-        {
-            if let Some(data) = update_data {
-                if data.len() == 1 {
-                    if let Some(token) = data.get("bearerToken").and_then(Value::as_str) {
-                        if token.trim().len() >= MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH {
-                            return Ok(());
-                        }
-                    }
+
+        if table.requires_enterprise {
+            let is_tighten_only =
+                op == DatabaseRequestType::Update
+                    && matches!(table.table_name, "ProjectSCIM" | "StatusPageSCIM")
+                    && write_data.is_some_and(|data| {
+                        data.len() == 1
+                            && data.get("bearerToken").and_then(Value::as_str).is_some_and(
+                                |token| token.trim().len() >= MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH,
+                            )
+                    });
+            if !is_tighten_only {
+                if let Some(gate) = &self.edition_gate {
+                    gate.check_table_write(table.table_name)?;
+                } else if !props.is_enterprise_edition {
+                    return Err(DbError::PaymentRequired(format!(
+                        "{} requires an active OneUptime Enterprise Edition license to {}.",
+                        table.singular_name,
+                        op.verb()
+                    )));
                 }
             }
         }
-        Err(DbError::PaymentRequired(format!(
-            "{} requires an active OneUptime Enterprise Edition license to {}.",
-            table.singular_name,
-            op.verb()
-        )))
+
+        if let (Some(gate), Some(data)) = (&self.edition_gate, write_data) {
+            gate.check_column_writes(table.table_name, data)?;
+        }
+
+        Ok(())
     }
 
     /// Checks `BillingPermission` (unpaid subscription + plan tier gate + downgrade-leftovers rule),
@@ -2170,7 +2214,7 @@ impl RbacEngine {
         props: &InteractionProps,
         initial_fields_left_out: Vec<String>,
     ) -> Result<RbacCreateResult, DbError> {
-        self.check_edition_permissions(table, props, DatabaseRequestType::Create, None)?;
+        self.check_edition_permissions(table, props, DatabaseRequestType::Create, Some(raw_data))?;
 
         let mut fields_left_out = initial_fields_left_out;
         let mut data = Map::new();
@@ -4794,6 +4838,130 @@ mod tests {
             .err()
             .ok_or("expected 422")?;
         assert_eq!(delete_err.http_status(), 422);
+
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct TestEditionGate {
+        table_err: Option<&'static str>,
+        column_err: Option<&'static str>,
+    }
+
+    impl EditionWriteGate for TestEditionGate {
+        fn check_table_write(&self, _table_name: &str) -> Result<(), DbError> {
+            match self.table_err {
+                Some(msg) => Err(DbError::PaymentRequired(msg.to_string())),
+                None => Ok(()),
+            }
+        }
+
+        fn check_column_writes(
+            &self,
+            table_name: &str,
+            data: &Map<String, Value>,
+        ) -> Result<(), DbError> {
+            if table_name == "StatusPage"
+                && data.get("hidePoweredByOneUptimeBranding") == Some(&Value::Bool(true))
+            {
+                if let Some(msg) = self.column_err {
+                    return Err(DbError::PaymentRequired(msg.to_string()));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn edition_write_gate_enforces_table_and_column_writes_with_tighten_only_and_billing_bypass(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let scim = find_table("ProjectSCIM").ok_or("ProjectSCIM")?;
+        let status_page = find_table("StatusPage").ok_or("StatusPage")?;
+        let gate = Arc::new(TestEditionGate {
+            table_err: Some("license required"),
+            column_err: Some("column license required"),
+        });
+
+        let rbac =
+            RbacEngine::new().with_edition_gate(Arc::clone(&gate) as Arc<dyn EditionWriteGate>);
+        let mut owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        // Even with static is_enterprise_edition = true (enterprise binary), a lapsed gate refuses!
+        owner.is_enterprise_edition = true;
+
+        // 1. Create and ordinary update on ProjectSCIM are refused with 402 from the gate.
+        let create_err = rbac
+            .check_edition_permissions(
+                scim,
+                &owner,
+                DatabaseRequestType::Create,
+                Some(&object(json!({"name": "Okta"}))),
+            )
+            .err()
+            .ok_or("expected 402 on create")?;
+        assert_eq!(
+            create_err,
+            DbError::PaymentRequired("license required".to_string())
+        );
+
+        let update_err = rbac
+            .check_edition_permissions(
+                scim,
+                &owner,
+                DatabaseRequestType::Update,
+                Some(&object(json!({"name": "Renamed"}))),
+            )
+            .err()
+            .ok_or("expected 402 on update")?;
+        assert_eq!(
+            update_err,
+            DbError::PaymentRequired("license required".to_string())
+        );
+
+        // 2. Tighten-only SCIM bearerToken rotation (>= 32 chars) bypasses the table gate.
+        rbac.check_edition_permissions(
+            scim,
+            &owner,
+            DatabaseRequestType::Update,
+            Some(&object(
+                json!({"bearerToken": "0123456789abcdef0123456789abcdef"}),
+            )),
+        )?;
+
+        // 3. Reads and deletes bypass the edition write gate.
+        rbac.check_edition_permissions(scim, &owner, DatabaseRequestType::Read, None)?;
+        rbac.check_edition_permissions(scim, &owner, DatabaseRequestType::Delete, None)?;
+
+        // 4. Column-level write gate refuses setting gated columns and allows clearing them.
+        let col_err = rbac
+            .check_edition_permissions(
+                status_page,
+                &owner,
+                DatabaseRequestType::Update,
+                Some(&object(json!({"hidePoweredByOneUptimeBranding": true}))),
+            )
+            .err()
+            .ok_or("expected 402 on gated column")?;
+        assert_eq!(
+            col_err,
+            DbError::PaymentRequired("column license required".to_string())
+        );
+        rbac.check_edition_permissions(
+            status_page,
+            &owner,
+            DatabaseRequestType::Update,
+            Some(&object(json!({"hidePoweredByOneUptimeBranding": false}))),
+        )?;
+
+        // 5. Billing-enabled deployments delegate to plan gates instead of the edition gate.
+        let hosted = RbacEngine::new()
+            .with_billing_enabled(true)
+            .with_edition_gate(gate);
+        hosted.check_edition_permissions(
+            scim,
+            &owner,
+            DatabaseRequestType::Create,
+            Some(&object(json!({"name": "Okta"}))),
+        )?;
 
         Ok(())
     }

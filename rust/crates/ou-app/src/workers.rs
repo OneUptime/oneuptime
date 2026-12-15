@@ -49,7 +49,10 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_runbook::{PgRunbookServerState, RunbookJobExecutor};
+use ou_runbook::{
+    DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RunbookJobExecutor,
+    ServerSecurityConfig,
+};
 use ou_runtime::{GateState, StartupGate};
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -289,8 +292,18 @@ pub async fn start_with_auth(
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
-    let pg_runbook =
-        PgRunbookServerState::new(pool.clone(), Some(auth_resolver), Some(runbook_limits));
+    let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()).with_encryption_secrets(
+        crate::keys::encryption_secret(&composition.env),
+        composition.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+    ));
+    let pg_runbook = PgRunbookServerState::with_store(
+        runbook_store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        Some(auth_resolver),
+        Some(runbook_limits),
+        "runbook:",
+    );
     let runbook_executor = Arc::new(RunbookJobExecutor::with_pg_store(
         pg_runbook.engine(),
         pg_runbook.store(),

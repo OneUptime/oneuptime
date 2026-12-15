@@ -14,6 +14,11 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::state::*;
 use ou_domain_platform::testing::TwinStore;
+use ou_domain_platform::topology::{
+    TopologyCollectionRequest, TopologyCollectionSearchRequest,
+    TopologyEntityAllTimeConnectionsRequest, TopologyEntityAllTimeRequest,
+    TopologyEntityConnectionsRequest, TopologyEntityRequest,
+};
 use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
@@ -378,6 +383,33 @@ impl PlatformStore for ScriptedStore {
         self.inner.find_status_page_domains(status_page_id).await
     }
 
+    async fn has_verified_status_page_custom_domain(
+        &self,
+        status_page_id: &str,
+        normalized_host: &str,
+    ) -> StoreResult<bool> {
+        self.gate("has_verified_status_page_custom_domain")?;
+        self.inner
+            .has_verified_status_page_custom_domain(status_page_id, normalized_host)
+            .await
+    }
+
+    async fn get_status_page_master_page(
+        &self,
+        status_page_id: &str,
+        include_customizations: bool,
+        include_image_files: bool,
+    ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
+        self.gate("get_status_page_master_page")?;
+        self.inner
+            .get_status_page_master_page(
+                status_page_id,
+                include_customizations,
+                include_image_files,
+            )
+            .await
+    }
+
     async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
         self.gate("find_acme_challenge")?;
         self.inner.find_acme_challenge(token).await
@@ -740,6 +772,102 @@ impl PlatformStore for ScriptedStore {
     async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
         self.gate("upsert_tool_import_run")?;
         self.inner.upsert_tool_import_run(record).await
+    }
+
+    async fn topology_service_map(
+        &self,
+        project_id: &str,
+        range_start: DateTime<Utc>,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.gate("topology_service_map")?;
+        self.inner
+            .topology_service_map(project_id, range_start, generated_at)
+            .await
+    }
+
+    async fn topology_infrastructure(
+        &self,
+        project_id: &str,
+        range_start: DateTime<Utc>,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.gate("topology_infrastructure")?;
+        self.inner
+            .topology_infrastructure(project_id, range_start, generated_at)
+            .await
+    }
+
+    async fn topology_collection_page(
+        &self,
+        project_id: &str,
+        req: &TopologyCollectionRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.gate("topology_collection_page")?;
+        self.inner
+            .topology_collection_page(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_collection_search(
+        &self,
+        project_id: &str,
+        req: &TopologyCollectionSearchRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.gate("topology_collection_search")?;
+        self.inner
+            .topology_collection_search(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_entity(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.gate("topology_entity")?;
+        self.inner
+            .topology_entity(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_entity_connections(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityConnectionsRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.gate("topology_entity_connections")?;
+        self.inner
+            .topology_entity_connections(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_entity_all_time(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityAllTimeRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.gate("topology_entity_all_time")?;
+        self.inner
+            .topology_entity_all_time(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_entity_all_time_connections(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityAllTimeConnectionsRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.gate("topology_entity_all_time_connections")?;
+        self.inner
+            .topology_entity_all_time_connections(project_id, req, generated_at)
+            .await
     }
 }
 

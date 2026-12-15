@@ -900,7 +900,7 @@ fn preset_shown_products(preset: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-fn compute_server_products_off(
+pub(crate) fn compute_server_products_off(
     state: &CoreDomainState,
     global: &crate::state::GlobalConfigState,
 ) -> BTreeMap<ProductKey, ServerProductOffReason> {

@@ -1217,21 +1217,33 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
 
-    // 7. Schedule timeline.
+    // 7. Schedule timeline (project-wide legacy parity: ?from=&to=[&teamId=]).
     let (st, tl) = send_json(
         &app,
         Method::GET,
-        &format!(
-            "/on-call-schedule-timeline?scheduleId={SCHED_ID}&startsAt=2026-06-01T00:00:00Z&endsAt=2026-06-03T00:00:00Z&policyId={POL_ID}"
-        ),
+        "/on-call-schedule-timeline?from=2026-06-01T00:00:00Z&to=2026-06-03T00:00:00Z",
         admin,
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    // Day 1 is A's turn and day 2 B's. The ended override was B's, for hours of day 1, so
-    // it cuts neither turn: a cover cuts only its own person's turns (splitEventByOverride).
-    assert_eq!(tl["events"].as_array().map(Vec::len), Some(2));
+    assert_eq!(st, StatusCode::OK, "{tl}");
+    assert_eq!(tl["totalScheduleCount"], 1);
+    assert_eq!(tl["schedulesTruncated"], false);
+    assert_eq!(tl["schedules"][0]["scheduleId"], SCHED_ID);
+    assert_eq!(tl["schedules"][0]["isCurrentUserOnRoster"], true);
+    assert_eq!(tl["schedules"][0]["ownerTeamIds"], json!([TEAM_1]));
+    // Day 1 is A's turn and day 2 B's. The policy-scoped override does not appear on the
+    // timeline's base resolution, so both daily shifts remain intact.
+    assert_eq!(
+        tl["schedules"][0]["shifts"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(tl["schedules"][0]["shifts"][0]["userId"], USER_A);
+    assert_eq!(tl["schedules"][0]["shifts"][0]["userName"], "Alice");
+    assert_eq!(tl["schedules"][0]["shifts"][1]["userId"], USER_B);
+    assert_eq!(tl["teams"][0]["teamId"], TEAM_1);
+    assert_eq!(tl["teams"][0]["teamName"], "SRE");
+    assert_eq!(tl["teams"][0]["isCurrentUserMember"], true);
 
     // 8. Test Page + Fire Drill + DTMF & Web Timeline Ack/Pass-On.
     let (st, _) = send_json(

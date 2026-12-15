@@ -2,24 +2,30 @@
 //! invariants matching Node's `DatabaseService` subclasses for:
 //!
 //! - `Domain` (`DomainService`)
-//! - `Monitor` (`MonitorService`: default operational status, secret keys, `monitorSteps` IDs)
-//! - `ScheduledMaintenance` (`ScheduledMaintenanceService`: scheduled state, atomic counter/prefix)
+//! - `Monitor` (`MonitorService`: default operational status, secret keys, `monitorSteps` IDs, probe attachment)
+//! - `ScheduledMaintenance` (`ScheduledMaintenanceService`: scheduled state, atomic counter/prefix, initial timeline row)
+//! - `ServiceLevelObjective` (`ServiceLevelObjectiveService`: downtime statuses, numeric coercion, `nextEvaluationAt`, 3 recommended burn-rate rules)
+//! - `MonitorSecret` (`MonitorSecretService`: `monitorAccess` validation and unused list clearing)
 //! - `Probe` (`ProbeService`: default `key` and `probeVersion`)
-//! - `TelemetryIngestionKey` (`TelemetryIngestionKeyService`: default `secretKey`, `keyType`, `allowedOrigins`)
+//! - `TelemetryIngestionKey` (`TelemetryIngestionKeyService`: default `secretKey`, `keyType`, `allowedOrigins`, update guards)
 //! - `OnCallDutyPolicyScheduleLayer` (`OnCallDutyPolicyScheduleLayerService`: default `rotation`, `restrictionTimes`, append `order`)
 //! - `OnCallDutyPolicyScheduleLayerUser`, `StatusPageGroup`, `StatusPageResource` (append `order` on create)
 //! - `IncidentCustomField` (`IncidentCustomFieldService`: unique `variableKey` generation + immutability)
 //! - `WorkspaceNotificationRule` (`WorkspaceNotificationRuleService`: default `updatesToPost` for On-Call rules)
 
 use crate::js;
+use crate::monitor_probe::is_probable_monitor;
 use crate::monitor_steps_identity::assign_monitor_steps_ids;
+use crate::service_references::check_create_for_table;
 use async_trait::async_trait;
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
-    OnDelete, OnUpdate, PgRow, UpdateBy,
+    resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
+    DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow,
+    ProjectScopedReference, UpdateBy,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -29,6 +35,47 @@ const CUSTOM_FIELD_KEY_MAX_LEN: usize = 64;
 
 fn root_props() -> InteractionProps {
     InteractionProps::root()
+}
+
+fn root_no_hooks() -> InteractionProps {
+    let mut props = InteractionProps::root();
+    props.ignore_hooks = true;
+    props
+}
+
+fn parse_timestamp(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let text = match value? {
+        Value::String(s) => s.as_str(),
+        Value::Object(obj)
+            if matches!(
+                obj.get("_type").and_then(Value::as_str),
+                Some("Date" | "DateTime")
+            ) =>
+        {
+            obj.get("value")?.as_str()?
+        }
+        _ => return None,
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M",
+    ]
+    .iter()
+    .find_map(|fmt| NaiveDateTime::parse_from_str(trimmed, fmt).ok())
+    .or_else(|| {
+        NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+    })
+    .map(|dt| dt.and_utc())
 }
 
 fn project_id_of(data: &PgRow, props: &InteractionProps) -> Option<String> {
@@ -177,6 +224,225 @@ async fn find_default_operational_status_id(
         .and_then(|row| row.get("_id").and_then(ou_db_pg::relation_id::read)))
 }
 
+/// Extracts explicit probe IDs from `create_by.misc_data_props["probes"]`
+/// (`MonitorService.getSelectedProbeIdsFromMiscDataProps`).
+///
+/// Returns `None` when `"probes"` is absent or not a JSON array (fall back to
+/// project/global defaults), and `Some(vec)` (including `Some(vec![])`) when an
+/// explicit selection array was passed.
+pub fn selected_probe_ids_from_misc_data(
+    misc_data_props: &Map<String, Value>,
+) -> Option<Vec<String>> {
+    let Value::Array(raw_ids) = misc_data_props.get("probes")? else {
+        return None;
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in raw_ids {
+        let extracted = ou_db_pg::relation_id::read(item).or_else(|| {
+            item.as_object()
+                .and_then(|obj| obj.get("value"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        });
+        let Some(id) = extracted else {
+            continue;
+        };
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// Returns `true` for a global probe that is `"Disconnected"` and whose
+/// `lastAlive` is older than 24 hours (`MonitorProbeSelectionUtil.isGoneGlobalProbe`).
+pub fn is_gone_global_probe(row: &PgRow, now: DateTime<Utc>) -> bool {
+    if row.get("connectionStatus").and_then(Value::as_str) != Some("Disconnected") {
+        return false;
+    }
+    let Some(last_alive) = parse_timestamp(row.get("lastAlive")) else {
+        return false;
+    };
+    now.signed_duration_since(last_alive) > ChronoDuration::hours(24)
+}
+
+async fn resolve_probe_ids_for_new_monitor(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    selected_probe_ids: Option<Vec<String>>,
+) -> Result<Vec<String>, DbError> {
+    let Some(probe_table) = find_table("Probe") else {
+        return Ok(Vec::new());
+    };
+    let no_hooks = root_no_hooks();
+
+    if let Some(selected) = selected_probe_ids {
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
+        let valid_uuids: Vec<String> = selected
+            .iter()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .cloned()
+            .collect();
+        if valid_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = Map::new();
+        query.insert(
+            "_id".to_string(),
+            json!({ "_type": "Includes", "value": valid_uuids }),
+        );
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("isGlobalProbe".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+
+        let rows = ctx
+            .service
+            .find_by(
+                probe_table,
+                query,
+                Some(&select),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &no_hooks,
+                false,
+            )
+            .await?
+            .rows;
+
+        let mut allowed = HashSet::new();
+        for row in rows {
+            let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) else {
+                continue;
+            };
+            let is_global = row
+                .get("isGlobalProbe")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let same_project = row
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read)
+                .is_some_and(|pid| pid.eq_ignore_ascii_case(project_id));
+            if is_global || same_project {
+                allowed.insert(id.to_ascii_lowercase());
+            }
+        }
+
+        return Ok(selected
+            .into_iter()
+            .filter(|id| allowed.contains(&id.to_ascii_lowercase()))
+            .collect());
+    }
+
+    let skip_global = if let Some(project_table) = find_table("Project") {
+        let mut pq = Map::new();
+        pq.insert("_id".to_string(), Value::String(project_id.to_string()));
+        let mut psel = Map::new();
+        psel.insert("_id".to_string(), Value::Bool(true));
+        psel.insert(
+            "doNotAddGlobalProbesByDefaultOnNewMonitors".to_string(),
+            Value::Bool(true),
+        );
+        ctx.service
+            .find_by(project_table, pq, Some(&psel), None, 0, 1, &no_hooks, false)
+            .await?
+            .rows
+            .first()
+            .and_then(|row| row.get("doNotAddGlobalProbesByDefaultOnNewMonitors"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    let mut probe_ids = Vec::new();
+    let mut seen = HashSet::new();
+
+    if !skip_global {
+        let mut gq = Map::new();
+        gq.insert("isGlobalProbe".to_string(), Value::Bool(true));
+        gq.insert(
+            "shouldAutoEnableProbeOnNewMonitors".to_string(),
+            Value::Bool(true),
+        );
+        let mut gsel = Map::new();
+        gsel.insert("_id".to_string(), Value::Bool(true));
+        gsel.insert("connectionStatus".to_string(), Value::Bool(true));
+        gsel.insert("lastAlive".to_string(), Value::Bool(true));
+
+        let global_rows = ctx
+            .service
+            .find_by(
+                probe_table,
+                gq,
+                Some(&gsel),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &no_hooks,
+                false,
+            )
+            .await?
+            .rows;
+        let now = Utc::now();
+        for row in global_rows {
+            if is_gone_global_probe(&row, now) {
+                continue;
+            }
+            if let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) {
+                if seen.insert(id.to_ascii_lowercase()) {
+                    probe_ids.push(id);
+                }
+            }
+        }
+    }
+
+    let mut pq = Map::new();
+    pq.insert("isGlobalProbe".to_string(), Value::Bool(false));
+    pq.insert(
+        "shouldAutoEnableProbeOnNewMonitors".to_string(),
+        Value::Bool(true),
+    );
+    pq.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    let mut psel = Map::new();
+    psel.insert("_id".to_string(), Value::Bool(true));
+
+    let project_rows = ctx
+        .service
+        .find_by(
+            probe_table,
+            pq,
+            Some(&psel),
+            None,
+            0,
+            LIMIT_PER_PROJECT,
+            &no_hooks,
+            false,
+        )
+        .await?
+        .rows;
+    for row in project_rows {
+        if let Some(id) = row.get("_id").and_then(ou_db_pg::relation_id::read) {
+            if seen.insert(id.to_ascii_lowercase()) {
+                probe_ids.push(id);
+            }
+        }
+    }
+
+    Ok(probe_ids)
+}
+
 #[async_trait]
 impl ModelHooks for MonitorHooks {
     async fn on_before_create(
@@ -241,6 +507,77 @@ impl ModelHooks for MonitorHooks {
         }
 
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(monitor_type) = extract_str(created.get("monitorType")) else {
+            return Ok(created);
+        };
+        if !is_probable_monitor(&monitor_type) {
+            return Ok(created);
+        }
+
+        let Some(project_id) = created
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id())
+        else {
+            return Ok(created);
+        };
+        let Some(monitor_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            return Ok(created);
+        };
+        let Some(monitor_probe_table) = find_table("MonitorProbe") else {
+            return Ok(created);
+        };
+
+        let selected = selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
+        let probe_ids = match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
+            Ok(ids) => ids,
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    monitor_id = %monitor_id,
+                    error = %err,
+                    "Add probes failed in MonitorHooks::on_create_success"
+                );
+                return Ok(created);
+            }
+        };
+
+        for probe_id in probe_ids {
+            let mut mp_data = PgRow::new();
+            mp_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+            mp_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
+            mp_data.insert("probeId".to_string(), Value::String(probe_id.clone()));
+            mp_data.insert("isEnabled".to_string(), Value::Bool(true));
+
+            let mut mp_create = CreateBy::new(mp_data, root_props());
+            mp_create
+                .misc_data_props
+                .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
+
+            if let Err(err) = ctx
+                .service
+                .create_with(monitor_probe_table, mp_create)
+                .await
+            {
+                tracing::error!(
+                    project_id = %project_id,
+                    monitor_id = %monitor_id,
+                    probe_id = %probe_id,
+                    error = %err,
+                    "Failed to attach probe in MonitorHooks::on_create_success"
+                );
+            }
+        }
+
+        Ok(created)
     }
 
     async fn on_before_update(
@@ -417,6 +754,726 @@ impl ModelHooks for ScheduledMaintenanceHooks {
 
         Ok(OnCreate::new(create_by))
     }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(timeline_table) = find_table("ScheduledMaintenanceStateTimeline") else {
+            return Ok(created);
+        };
+        let Some(project_id) = created
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id())
+        else {
+            return Ok(created);
+        };
+        let Some(sm_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            return Ok(created);
+        };
+        let Some(state_id) = created
+            .get("currentScheduledMaintenanceStateId")
+            .and_then(ou_db_pg::relation_id::read)
+        else {
+            return Ok(created);
+        };
+
+        let notify =
+            !js::is_falsy(created.get("shouldStatusPageSubscribersBeNotifiedOnEventCreated"));
+        let status = if notify { "Success" } else { "Pending" };
+
+        let mut timeline_data = PgRow::new();
+        timeline_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+        timeline_data.insert(
+            "scheduledMaintenanceId".to_string(),
+            Value::String(sm_id.clone()),
+        );
+        timeline_data.insert(
+            "scheduledMaintenanceStateId".to_string(),
+            Value::String(state_id),
+        );
+        timeline_data.insert("isOwnerNotified".to_string(), Value::Bool(true));
+        timeline_data.insert(
+            "shouldStatusPageSubscribersBeNotified".to_string(),
+            Value::Bool(notify),
+        );
+        timeline_data.insert(
+            "subscriberNotificationStatus".to_string(),
+            Value::String(status.to_string()),
+        );
+        timeline_data.insert(
+            "startsAt".to_string(),
+            Value::String(Utc::now().to_rfc3339()),
+        );
+
+        if let Err(err) = ctx
+            .service
+            .create(timeline_table, timeline_data, &root_props(), Vec::new())
+            .await
+        {
+            tracing::error!(
+                project_id = %project_id,
+                scheduled_maintenance_id = %sm_id,
+                error = %err,
+                "Create scheduled maintenance state timeline failed in ScheduledMaintenanceHooks::on_create_success"
+            );
+        }
+
+        Ok(created)
+    }
+}
+
+// ============================================================================
+// ServiceLevelObjectiveHooks
+// ============================================================================
+
+const SLO_MAX_LATENCY_THRESHOLD_IN_MILLISECONDS: i64 = 3_600_000;
+const SLO_LATENCY_THRESHOLD_ERROR_MESSAGE: &str =
+    "The latency threshold must be a whole number of milliseconds from 1 to 3600000 (one hour).";
+const SLO_LATENCY_THRESHOLD_REQUIRED_ERROR_MESSAGE: &str = "A Request Latency SLO needs a latency threshold: the milliseconds within which a request counts as good. Set latencyThresholdInMilliseconds, such as 300.";
+
+#[derive(Debug, Clone, Default)]
+struct SloCreateCarry {
+    on_call_duty_policy_ids: Vec<String>,
+}
+
+/// A recommended multi-window SLO burn-rate rule (`SloRecommendedBurnRateRules.ts`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SloRecommendedBurnRateRule {
+    pub name: &'static str,
+    pub burn_rate_threshold: f64,
+    pub long_window_in_minutes: i64,
+    pub short_window_in_minutes: i64,
+    pub refire_suppression_minutes: Option<i64>,
+    pub is_least_severe: bool,
+}
+
+fn normalize_slo_numeric_input(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                trimmed.parse::<f64>().ok().filter(|f| f.is_finite())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn normalize_slo_integer(value: &Value) -> Option<i64> {
+    let n = normalize_slo_numeric_input(value)?;
+    (n.fract() == 0.0 && n.abs() < 9e15).then_some(n as i64)
+}
+
+fn validate_slo_target_percentage(value: Option<&Value>) -> Result<Value, DbError> {
+    let target = value.and_then(normalize_slo_numeric_input);
+    let Some(target) = target else {
+        return Err(DbError::BadData(
+            "SLO target must be greater than 0 and at most 99.999. A 100% target leaves no error budget.".to_string(),
+        ));
+    };
+    if target <= 0.0 || target > 99.999 {
+        return Err(DbError::BadData(
+            "SLO target must be greater than 0 and at most 99.999. A 100% target leaves no error budget.".to_string(),
+        ));
+    }
+    let num = Number::from_f64(target).ok_or_else(|| {
+        DbError::BadData(
+            "SLO target must be greater than 0 and at most 99.999. A 100% target leaves no error budget.".to_string(),
+        )
+    })?;
+    Ok(Value::Number(num))
+}
+
+fn validate_slo_window_days(value: &Value) -> Result<i64, DbError> {
+    let Some(days) = normalize_slo_integer(value) else {
+        return Err(DbError::BadData(
+            "SLO window must be a whole number of days between 1 and 366.".to_string(),
+        ));
+    };
+    if !(1..=366).contains(&days) {
+        return Err(DbError::BadData(
+            "SLO window must be a whole number of days between 1 and 366.".to_string(),
+        ));
+    }
+    Ok(days)
+}
+
+fn validate_slo_at_risk_threshold(value: &Value) -> Result<i64, DbError> {
+    let Some(pct) = normalize_slo_integer(value) else {
+        return Err(DbError::BadData(
+            "SLO at-risk threshold must be a whole percentage between 0 and 100.".to_string(),
+        ));
+    };
+    if !(0..=100).contains(&pct) {
+        return Err(DbError::BadData(
+            "SLO at-risk threshold must be a whole percentage between 0 and 100.".to_string(),
+        ));
+    }
+    Ok(pct)
+}
+
+fn validate_slo_latency_threshold(value: &Value) -> Result<i64, DbError> {
+    let Some(ms) = normalize_slo_integer(value) else {
+        return Err(DbError::BadData(
+            SLO_LATENCY_THRESHOLD_ERROR_MESSAGE.to_string(),
+        ));
+    };
+    if !(1..=SLO_MAX_LATENCY_THRESHOLD_IN_MILLISECONDS).contains(&ms) {
+        return Err(DbError::BadData(
+            SLO_LATENCY_THRESHOLD_ERROR_MESSAGE.to_string(),
+        ));
+    }
+    Ok(ms)
+}
+
+/// Computes the 3 recommended multi-window burn-rate rules for an SLO
+/// (`SloRecommendedBurnRateRules.getSloRecommendedBurnRateRules`).
+pub fn compute_slo_recommended_burn_rate_rules(
+    window_type: Option<&str>,
+    window_days: Option<f64>,
+) -> [SloRecommendedBurnRateRule; 3] {
+    let window_hours = if matches!(window_type, Some("Calendar Month" | "CalendarMonth")) {
+        720.0
+    } else {
+        window_days
+            .filter(|d| d.is_finite() && *d > 0.0)
+            .unwrap_or(30.0)
+            * 24.0
+    };
+    let threshold = |pct: f64, long_min: i64| -> f64 {
+        ((pct / 100.0) * window_hours / (long_min as f64 / 60.0) * 100.0).round() / 100.0
+    };
+    let slow_leak_long = (window_hours * 60.0 * 0.1).round().clamp(1.0, 4320.0) as i64;
+    let slow_leak_short = ((slow_leak_long as f64) / 12.0).round().max(1.0) as i64;
+
+    [
+        SloRecommendedBurnRateRule {
+            name: "Fast burn",
+            burn_rate_threshold: threshold(2.0, 60),
+            long_window_in_minutes: 60,
+            short_window_in_minutes: 5,
+            refire_suppression_minutes: None,
+            is_least_severe: false,
+        },
+        SloRecommendedBurnRateRule {
+            name: "Slow burn",
+            burn_rate_threshold: threshold(5.0, 360),
+            long_window_in_minutes: 360,
+            short_window_in_minutes: 30,
+            refire_suppression_minutes: None,
+            is_least_severe: false,
+        },
+        SloRecommendedBurnRateRule {
+            name: "Slow leak",
+            burn_rate_threshold: threshold(10.0, slow_leak_long),
+            long_window_in_minutes: slow_leak_long,
+            short_window_in_minutes: slow_leak_short,
+            refire_suppression_minutes: Some(slow_leak_long.min(1440)),
+            is_least_severe: true,
+        },
+    ]
+}
+
+/// Picks `(most_severe, least_severe)` alert severity IDs from non-archived
+/// `AlertSeverity` rows (`pickSloRecommendedAlertSeverities`).
+pub fn pick_recommended_alert_severities(rows: &[PgRow]) -> (Option<String>, Option<String>) {
+    let mut candidates: Vec<(String, Option<f64>)> = rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("_id").and_then(ou_db_pg::relation_id::read)?;
+            let order = row
+                .get("order")
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite());
+            Some((id, order))
+        })
+        .collect();
+    candidates.sort_by(|(_, a), (_, b)| match (a, b) {
+        (Some(oa), Some(ob)) => oa.total_cmp(ob),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+    let most_severe = candidates.first().map(|(id, _)| id.clone());
+    let least_severe = candidates
+        .iter()
+        .rev()
+        .find(|(_, order)| order.is_some())
+        .map(|(id, _)| id.clone())
+        .or_else(|| most_severe.clone());
+    (most_severe, least_severe)
+}
+
+fn dedupe_reference_ids(raw: Option<&Value>) -> Vec<String> {
+    let Some(value) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for id in resolve_reference_ids(value) {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// `ServiceLevelObjective` hooks (`ServiceLevelObjectiveService`):
+/// - On create: defaults `downtimeMonitorStatuses` to non-operational `MonitorStatus` rows,
+///   coerces & validates numeric fields, validates optional `miscDataProps.onCallDutyPolicies`,
+///   and carries them forward.
+/// - On create success: stamps `nextEvaluationAt = now` and seeds the 3 recommended
+///   `ServiceLevelObjectiveBurnRateRule` rows (`Fast burn`, `Slow burn`, `Slow leak`).
+/// - On update: coerces & validates numeric fields when present.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ServiceLevelObjectiveHooks;
+
+#[async_trait]
+impl ModelHooks for ServiceLevelObjectiveHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
+            return Err(DbError::BadData("projectId is required".to_string()));
+        };
+
+        let target = validate_slo_target_percentage(create_by.data.get("targetPercentage"))?;
+        create_by
+            .data
+            .insert("targetPercentage".to_string(), target);
+
+        if let Some(val) = create_by
+            .data
+            .get("windowDays")
+            .filter(|v| !v.is_null())
+            .cloned()
+        {
+            let days = validate_slo_window_days(&val)?;
+            create_by.data.insert("windowDays".to_string(), json!(days));
+        }
+
+        if let Some(val) = create_by
+            .data
+            .get("atRiskThresholdPercentage")
+            .filter(|v| !v.is_null())
+            .cloned()
+        {
+            let pct = validate_slo_at_risk_threshold(&val)?;
+            create_by
+                .data
+                .insert("atRiskThresholdPercentage".to_string(), json!(pct));
+        }
+
+        if let Some(val) = create_by
+            .data
+            .get("latencyThresholdInMilliseconds")
+            .filter(|v| !v.is_null())
+            .cloned()
+        {
+            let ms = validate_slo_latency_threshold(&val)?;
+            create_by
+                .data
+                .insert("latencyThresholdInMilliseconds".to_string(), json!(ms));
+        }
+
+        if extract_str(create_by.data.get("sliType")).as_deref() == Some("Request Latency")
+            && create_by
+                .data
+                .get("latencyThresholdInMilliseconds")
+                .is_none_or(Value::is_null)
+        {
+            return Err(DbError::BadData(
+                SLO_LATENCY_THRESHOLD_REQUIRED_ERROR_MESSAGE.to_string(),
+            ));
+        }
+
+        if create_by
+            .data
+            .get("downtimeMonitorStatuses")
+            .is_none_or(Value::is_null)
+        {
+            if let Some(status_table) = find_table("MonitorStatus") {
+                let mut q = Map::new();
+                q.insert("projectId".to_string(), Value::String(project_id.clone()));
+                let mut sel = Map::new();
+                sel.insert("_id".to_string(), Value::Bool(true));
+                sel.insert("isOperationalState".to_string(), Value::Bool(true));
+
+                let rows = ctx
+                    .service
+                    .find_by(
+                        status_table,
+                        q,
+                        Some(&sel),
+                        None,
+                        0,
+                        LIMIT_PER_PROJECT,
+                        &root_no_hooks(),
+                        false,
+                    )
+                    .await?
+                    .rows;
+                let non_operational: Vec<Value> = rows
+                    .into_iter()
+                    .filter(|row| {
+                        row.get("isOperationalState").and_then(Value::as_bool) != Some(true)
+                    })
+                    .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+                    .map(Value::String)
+                    .collect();
+                create_by.data.insert(
+                    "downtimeMonitorStatuses".to_string(),
+                    Value::Array(non_operational),
+                );
+            }
+        }
+
+        let on_call_duty_policy_ids =
+            dedupe_reference_ids(create_by.misc_data_props.get("onCallDutyPolicies"));
+        if !on_call_duty_policy_ids.is_empty() {
+            let refs: Vec<ProjectScopedReference> = on_call_duty_policy_ids
+                .iter()
+                .map(|id| {
+                    ProjectScopedReference::new("On-Call Policy", id.clone(), "OnCallDutyPolicy")
+                })
+                .collect();
+            validate_references_belong_to_project(
+                ctx.service,
+                Some(&project_id),
+                &refs,
+                Some("service level objective"),
+            )
+            .await?;
+        }
+
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(SloCreateCarry {
+                on_call_duty_policy_ids,
+            }),
+        ))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(val) = update_by
+            .data
+            .get("targetPercentage")
+            .filter(|v| !v.is_null())
+            .cloned()
+        {
+            let target = validate_slo_target_percentage(Some(&val))?;
+            update_by
+                .data
+                .insert("targetPercentage".to_string(), target);
+        }
+
+        if let Some(val) = update_by
+            .data
+            .get("windowDays")
+            .filter(|v| !v.is_null())
+            .cloned()
+        {
+            let days = validate_slo_window_days(&val)?;
+            update_by.data.insert("windowDays".to_string(), json!(days));
+        }
+
+        if let Some(val) = update_by
+            .data
+            .get("atRiskThresholdPercentage")
+            .filter(|v| !v.is_null())
+            .cloned()
+        {
+            let pct = validate_slo_at_risk_threshold(&val)?;
+            update_by
+                .data
+                .insert("atRiskThresholdPercentage".to_string(), json!(pct));
+        }
+
+        if let Some(val) = update_by
+            .data
+            .get("latencyThresholdInMilliseconds")
+            .filter(|v| !v.is_null())
+            .cloned()
+        {
+            let ms = validate_slo_latency_threshold(&val)?;
+            update_by
+                .data
+                .insert("latencyThresholdInMilliseconds".to_string(), json!(ms));
+        }
+
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(slo_id_str) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            return Ok(created);
+        };
+        let Some(project_id) = created
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id())
+        else {
+            return Ok(created);
+        };
+
+        if let Ok(slo_uuid) = Uuid::parse_str(&slo_id_str) {
+            let mut patch = PgRow::new();
+            patch.insert(
+                "nextEvaluationAt".to_string(),
+                Value::String(Utc::now().to_rfc3339()),
+            );
+            if let Err(err) = ctx
+                .service
+                .update_one_by_id(ctx.table, slo_uuid, patch, None, &root_no_hooks())
+                .await
+            {
+                tracing::error!(
+                    project_id = %project_id,
+                    slo_id = %slo_id_str,
+                    error = %err,
+                    "Error setting nextEvaluationAt for SLO"
+                );
+            }
+        }
+
+        let Some(rule_table) = find_table("ServiceLevelObjectiveBurnRateRule") else {
+            return Ok(created);
+        };
+
+        let (most_severe, least_severe) = if let Some(sev_table) = find_table("AlertSeverity") {
+            let mut sq = Map::new();
+            sq.insert("projectId".to_string(), Value::String(project_id.clone()));
+            sq.insert("isArchived".to_string(), Value::Bool(false));
+            let mut ssel = Map::new();
+            ssel.insert("_id".to_string(), Value::Bool(true));
+            ssel.insert("order".to_string(), Value::Bool(true));
+            let mut ssort = Map::new();
+            ssort.insert("order".to_string(), Value::String("ASC".to_string()));
+            match ctx
+                .service
+                .find_by(
+                    sev_table,
+                    sq,
+                    Some(&ssel),
+                    Some(&ssort),
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await
+            {
+                Ok(found) => pick_recommended_alert_severities(&found.rows),
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        slo_id = %slo_id_str,
+                        error = %err,
+                        "Could not look up default alert severities for SLO; seeding burn rate rules without them"
+                    );
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+
+        let on_call_duty_policy_ids = on_create
+            .carry_forward
+            .take::<SloCreateCarry>()
+            .map(|carry| carry.on_call_duty_policy_ids)
+            .unwrap_or_else(|| {
+                dedupe_reference_ids(
+                    on_create
+                        .create_by
+                        .misc_data_props
+                        .get("onCallDutyPolicies"),
+                )
+            });
+
+        let window_type = extract_str(created.get("windowType"));
+        let window_days = created
+            .get("windowDays")
+            .and_then(normalize_slo_numeric_input);
+        let rules = compute_slo_recommended_burn_rate_rules(window_type.as_deref(), window_days);
+
+        for rule in rules {
+            let mut rule_data = PgRow::new();
+            rule_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+            rule_data.insert(
+                "serviceLevelObjectiveId".to_string(),
+                Value::String(slo_id_str.clone()),
+            );
+            rule_data.insert("name".to_string(), Value::String(rule.name.to_string()));
+            rule_data.insert("isEnabled".to_string(), Value::Bool(true));
+            rule_data.insert(
+                "burnRateThreshold".to_string(),
+                json!(rule.burn_rate_threshold),
+            );
+            rule_data.insert(
+                "longWindowInMinutes".to_string(),
+                json!(rule.long_window_in_minutes),
+            );
+            rule_data.insert(
+                "shortWindowInMinutes".to_string(),
+                json!(rule.short_window_in_minutes),
+            );
+            if let Some(refire) = rule.refire_suppression_minutes {
+                rule_data.insert("refireSuppressionMinutes".to_string(), json!(refire));
+            }
+            let severity_id = if rule.is_least_severe {
+                least_severe.as_ref()
+            } else {
+                most_severe.as_ref()
+            };
+            if let Some(sev_id) = severity_id {
+                rule_data.insert("alertSeverityId".to_string(), Value::String(sev_id.clone()));
+            }
+            if !rule.is_least_severe && !on_call_duty_policy_ids.is_empty() {
+                rule_data.insert(
+                    "onCallDutyPolicies".to_string(),
+                    Value::Array(
+                        on_call_duty_policy_ids
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    ),
+                );
+            }
+
+            if let Err(err) = ctx
+                .service
+                .create(rule_table, rule_data, &root_props(), Vec::new())
+                .await
+            {
+                tracing::error!(
+                    project_id = %project_id,
+                    slo_id = %slo_id_str,
+                    rule_name = rule.name,
+                    error = %err,
+                    "Error seeding default burn rate rule for SLO"
+                );
+            }
+        }
+
+        Ok(created)
+    }
+}
+
+// ============================================================================
+// MonitorSecretHooks
+// ============================================================================
+
+const DEFAULT_MONITOR_SECRET_ACCESS: &str = "Specific Monitors";
+const INVALID_MONITOR_ACCESS_MESSAGE: &str =
+    "Monitor access must be one of: All Monitors, Specific Monitors, Monitors With Labels.";
+
+fn read_monitor_access(value: &Value) -> Result<&'static str, DbError> {
+    match value.as_str() {
+        Some("All Monitors") => Ok("All Monitors"),
+        Some("Specific Monitors") => Ok("Specific Monitors"),
+        Some("Monitors With Labels") => Ok("Monitors With Labels"),
+        _ => Err(DbError::BadData(INVALID_MONITOR_ACCESS_MESSAGE.to_string())),
+    }
+}
+
+fn unused_lists_for_monitor_access(access: &str) -> &'static [&'static str] {
+    match access {
+        "All Monitors" => &["monitors", "labels"],
+        "Specific Monitors" => &["labels"],
+        "Monitors With Labels" => &["monitors"],
+        _ => &[],
+    }
+}
+
+fn apply_monitor_access_create(data: &mut PgRow) -> Result<(), DbError> {
+    let access = match data.get("monitorAccess") {
+        None | Some(Value::Null) => DEFAULT_MONITOR_SECRET_ACCESS,
+        Some(val) => read_monitor_access(val)?,
+    };
+    data.insert(
+        "monitorAccess".to_string(),
+        Value::String(access.to_string()),
+    );
+    for &unused in unused_lists_for_monitor_access(access) {
+        data.remove(unused);
+    }
+    Ok(())
+}
+
+fn apply_monitor_access_update(data: &mut PgRow) -> Result<(), DbError> {
+    if let Some(val) = data.get("monitorAccess").cloned() {
+        let access = read_monitor_access(&val)?;
+        data.insert(
+            "monitorAccess".to_string(),
+            Value::String(access.to_string()),
+        );
+        for &unused in unused_lists_for_monitor_access(access) {
+            data.insert(unused.to_string(), Value::Array(Vec::new()));
+        }
+    }
+    Ok(())
+}
+
+/// `MonitorSecret` hooks (`MonitorSecretService`): validates `monitorAccess`
+/// (`All Monitors`, `Specific Monitors`, `Monitors With Labels`), defaults it
+/// to `Specific Monitors` on create, removes unused M2M lists on create, and
+/// empties unused M2M lists on update so `PgService` clears join rows.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MonitorSecretHooks;
+
+#[async_trait]
+impl ModelHooks for MonitorSecretHooks {
+    fn takes_over_base_on_before_create(&self) -> bool {
+        true
+    }
+
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        apply_monitor_access_create(&mut create_by.data)?;
+        check_create_for_table(ctx, &create_by).await?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn check_update_before_references(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        apply_monitor_access_update(&mut update_by.data)
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        apply_monitor_access_update(&mut update_by.data)?;
+        Ok(OnUpdate::new(update_by))
+    }
 }
 
 // ============================================================================
@@ -454,9 +1511,343 @@ impl ModelHooks for ProbeHooks {
 // TelemetryIngestionKeyHooks
 // ============================================================================
 
-/// `TelemetryIngestionKey` hooks (`TelemetryIngestionKeyService.onBeforeCreate`):
-/// defaults `secretKey`, `keyType`, and `allowedOrigins`, and requires at least
-/// one allowed origin for `Browser` keys.
+const TELEMETRY_KEY_MAX_REQUESTS_PER_MINUTE_LIMIT: i64 = 2_147_483_647;
+const TELEMETRY_KEY_MAX_PINNED_SERVICE_NAME_LEN: usize = 100;
+const MOBILE_APP_IDENTIFIER_MAX_LEN: usize = 255;
+
+fn resolve_ingestion_key_type_for_create(value: Option<&Value>) -> Result<&'static str, DbError> {
+    match value {
+        None | Some(Value::Null) => Ok("Server"),
+        Some(Value::String(s)) if s.is_empty() => Ok("Server"),
+        Some(Value::String(s)) if s == "Server" => Ok("Server"),
+        Some(Value::String(s)) if s == "Browser" => Ok("Browser"),
+        Some(Value::String(s)) if s == "Mobile" => Ok("Mobile"),
+        Some(other) => {
+            let repr = js::to_string(other);
+            Err(DbError::BadData(format!(
+                "\"{repr}\" is not a valid ingestion key type. Use \"Server\", \"Browser\" or \"Mobile\"."
+            )))
+        }
+    }
+}
+
+fn validate_mobile_app_identifier(identifier: &str) -> Result<(), String> {
+    let trimmed = identifier.trim();
+    if trimmed.is_empty() {
+        return Err("Mobile app identifier cannot be empty.".to_string());
+    }
+    if trimmed.chars().count() > MOBILE_APP_IDENTIFIER_MAX_LEN {
+        return Err(format!(
+            "Mobile app identifier cannot exceed {MOBILE_APP_IDENTIFIER_MAX_LEN} characters."
+        ));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("Mobile app identifier cannot contain spaces.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let labels: Vec<&str> = lower.split('.').collect();
+    if labels.len() < 2 {
+        return Err(
+            "Mobile app identifier must use at least two reverse-DNS labels, for example com.example.app.".to_string(),
+        );
+    }
+    for label in labels {
+        if label.is_empty() {
+            return Err("Mobile app identifier cannot contain an empty label.".to_string());
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(
+                "Mobile app identifier may contain only letters, digits, hyphens, underscores and dots.".to_string(),
+            );
+        }
+        if label.starts_with('-')
+            || label.ends_with('-')
+            || label.starts_with('_')
+            || label.ends_with('_')
+        {
+            return Err(
+                "Each mobile app identifier label must start and end with a letter or digit."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Validates a single origin allowlist pattern (`OriginAllowList.validateOriginPattern`).
+pub fn validate_origin_pattern(pattern: &str) -> Result<(), String> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return Err("Origin cannot be empty.".to_string());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "\"{trimmed}\" cannot contain spaces. Enter one origin per entry."
+        ));
+    }
+    let value = trimmed.to_ascii_lowercase();
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return Err(format!(
+            "\"{trimmed}\" must start with http://, https:// or app://."
+        ));
+    };
+
+    if scheme == "app" {
+        let identifier = rest.strip_suffix('/').unwrap_or(rest);
+        if identifier.contains('*') {
+            return Err(format!(
+                "\"{trimmed}\" cannot wildcard a mobile app identifier. List each app:// identifier exactly."
+            ));
+        }
+        if identifier.contains('/') {
+            return Err(format!(
+                "\"{trimmed}\" must not contain a path. Use only app:// followed by the bundle or package identifier."
+            ));
+        }
+        if identifier.contains('?') {
+            return Err(format!("\"{trimmed}\" must not contain a query string."));
+        }
+        if identifier.contains('#') {
+            return Err(format!("\"{trimmed}\" must not contain a fragment."));
+        }
+        if identifier.contains('@') {
+            return Err(format!(
+                "\"{trimmed}\" must not contain a username or password."
+            ));
+        }
+        if identifier.contains(':') {
+            return Err(format!(
+                "\"{trimmed}\" must not contain a port. Mobile app identifiers are exact."
+            ));
+        }
+        if let Err(err) = validate_mobile_app_identifier(identifier) {
+            return Err(format!(
+                "\"{trimmed}\" is not a valid mobile app origin. {err}"
+            ));
+        }
+        return Ok(());
+    }
+
+    if scheme != "http" && scheme != "https" {
+        return Err(format!(
+            "\"{trimmed}\" must use the http://, https:// or app:// scheme."
+        ));
+    }
+
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.is_empty() {
+        return Err(format!("\"{trimmed}\" is missing a host."));
+    }
+    if authority.contains('/') {
+        return Err(format!(
+            "\"{trimmed}\" must not contain a path. Use just the origin, for example https://app.example.com."
+        ));
+    }
+    if authority.contains('?') {
+        return Err(format!("\"{trimmed}\" must not contain a query string."));
+    }
+    if authority.contains('#') {
+        return Err(format!("\"{trimmed}\" must not contain a fragment."));
+    }
+    if authority.contains('@') {
+        return Err(format!(
+            "\"{trimmed}\" must not contain a username or password."
+        ));
+    }
+
+    let host = if let Some((h, port_text)) = authority.rsplit_once(':') {
+        if port_text.is_empty() || !port_text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "\"{trimmed}\" has an invalid port. The port must be a number between 1 and 65535."
+            ));
+        }
+        let port = port_text.parse::<u32>().ok().unwrap_or(0);
+        if !(1..=65535).contains(&port) {
+            return Err(format!(
+                "\"{trimmed}\" has a port outside the valid range 1-65535."
+            ));
+        }
+        h
+    } else {
+        authority
+    };
+
+    if host.is_empty() {
+        return Err(format!("\"{trimmed}\" is missing a host."));
+    }
+
+    let host_without_wildcard = if let Some(after_wc) = host.strip_prefix("*.") {
+        if after_wc.is_empty() {
+            return Err(format!(
+                "\"{trimmed}\" needs a domain after the wildcard, for example https://*.example.com."
+            ));
+        }
+        after_wc
+    } else {
+        host
+    };
+
+    if host_without_wildcard.contains('*') {
+        return Err(format!(
+            "\"{trimmed}\" may only use a wildcard as the first label, written as \"*.\" - for example https://*.example.com."
+        ));
+    }
+
+    for label in host_without_wildcard.split('.') {
+        if label.is_empty() {
+            return Err(format!("\"{trimmed}\" has an empty part in its host name."));
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(format!(
+                "\"{trimmed}\" contains a character that is not valid in a host name."
+            ));
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return Err(format!(
+                "\"{trimmed}\" has a host name part that starts or ends with \"-\"."
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Canonicalizes a valid origin (`OriginAllowList.normalizeOrigin`).
+pub fn normalize_origin(origin: &str) -> String {
+    origin
+        .trim()
+        .to_ascii_lowercase()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn validate_allowed_origins(value: Option<&Value>) -> Result<Vec<String>, DbError> {
+    let Some(val) = value else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(entries) = val.as_array() else {
+        return Err(DbError::BadData(
+            "Allowed origins must be a list of origins, for example [\"https://app.example.com\"]."
+                .to_string(),
+        ));
+    };
+    let mut normalized = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in entries {
+        let Some(raw) = entry.as_str() else {
+            return Err(DbError::BadData(
+                "Every allowed origin must be text, with one origin per entry.".to_string(),
+            ));
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        validate_origin_pattern(raw).map_err(DbError::BadData)?;
+        let canonical = normalize_origin(raw);
+        if seen.insert(canonical.clone()) {
+            normalized.push(canonical);
+        }
+    }
+    Ok(normalized)
+}
+
+fn validate_pinned_service_name(value: Option<&Value>) -> Result<Option<String>, DbError> {
+    let Some(val) = value else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw) = val.as_str() else {
+        return Err(DbError::BadData(
+            "The pinned service name must be text.".to_string(),
+        ));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > TELEMETRY_KEY_MAX_PINNED_SERVICE_NAME_LEN {
+        return Err(DbError::BadData(format!(
+            "The pinned service name cannot be longer than {TELEMETRY_KEY_MAX_PINNED_SERVICE_NAME_LEN} characters."
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_requests_per_minute_limit(value: Option<&Value>) -> Result<Option<i64>, DbError> {
+    let Some(val) = value else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    if val.as_str() == Some("") {
+        return Ok(None);
+    }
+    let parsed = match val {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Some(0.0)
+            } else {
+                trimmed.parse::<f64>().ok()
+            }
+        }
+        _ => None,
+    };
+    let Some(limit_f) = parsed.filter(|n| n.is_finite() && n.fract() == 0.0 && *n > 0.0) else {
+        return Err(DbError::BadData(
+            "The requests per minute limit must be a whole number greater than 0. Leave it empty to use the default for the key type.".to_string(),
+        ));
+    };
+    if limit_f > TELEMETRY_KEY_MAX_REQUESTS_PER_MINUTE_LIMIT as f64 {
+        return Err(DbError::BadData(format!(
+            "The requests per minute limit cannot be greater than {TELEMETRY_KEY_MAX_REQUESTS_PER_MINUTE_LIMIT}."
+        )));
+    }
+    Ok(Some(limit_f as i64))
+}
+
+fn validate_expires_at(value: Option<&Value>) -> Result<Option<String>, DbError> {
+    let Some(val) = value else {
+        return Ok(None);
+    };
+    if val.is_null() || val.as_str() == Some("") {
+        return Ok(None);
+    }
+    let Some(expires_at) = parse_timestamp(Some(val)) else {
+        return Err(DbError::BadData(
+            "The expiry date is not a valid date.".to_string(),
+        ));
+    };
+    if expires_at <= Utc::now() {
+        return Err(DbError::BadData(
+            "The expiry date must be in the future. A key that expires in the past would stop accepting telemetry as soon as it is saved.".to_string(),
+        ));
+    }
+    Ok(Some(
+        expires_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+    ))
+}
+
+/// `TelemetryIngestionKey` hooks (`TelemetryIngestionKeyService`):
+/// - On create: defaults `secretKey`, `keyType` (`Server`, `Browser`, `Mobile`), validates
+///   `allowedOrigins`, `pinnedServiceName`, `requestsPerMinuteLimit`, and `expiresAt`, and
+///   enforces Browser origin and Mobile pin invariants.
+/// - On update: forbids `keyType` changes, validates `allowedOrigins` (forbidding emptying a
+///   `Browser` key's list), trims/nulls `pinnedServiceName` (forbidding unpinning `Mobile` keys),
+///   and coerces/validates `requestsPerMinuteLimit` and `expiresAt`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TelemetryIngestionKeyHooks;
 
@@ -474,26 +1865,12 @@ impl ModelHooks for TelemetryIngestionKeyHooks {
             );
         }
 
-        let key_type =
-            extract_str(create_by.data.get("keyType")).unwrap_or_else(|| "Server".to_string());
-        if key_type != "Server" && key_type != "Browser" {
-            return Err(DbError::BadData(format!(
-                "Invalid ingestion key type \"{key_type}\". Allowed values are Server and Browser."
-            )));
-        }
+        let key_type = resolve_ingestion_key_type_for_create(create_by.data.get("keyType"))?;
         create_by
             .data
-            .insert("keyType".to_string(), Value::String(key_type.clone()));
+            .insert("keyType".to_string(), Value::String(key_type.to_string()));
 
-        let allowed_origins = match create_by.data.get("allowedOrigins") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(arr)) => arr.clone(),
-            Some(_) => {
-                return Err(DbError::BadData(
-                    "allowedOrigins must be an array of origin strings.".to_string(),
-                ));
-            }
-        };
+        let allowed_origins = validate_allowed_origins(create_by.data.get("allowedOrigins"))?;
 
         if key_type == "Browser" && allowed_origins.is_empty() {
             return Err(DbError::BadData(
@@ -501,11 +1878,130 @@ impl ModelHooks for TelemetryIngestionKeyHooks {
             ));
         }
 
-        create_by
-            .data
-            .insert("allowedOrigins".to_string(), Value::Array(allowed_origins));
+        if key_type == "Mobile" {
+            if !allowed_origins.is_empty() {
+                return Err(DbError::BadData(
+                    "A Mobile ingestion key has no allowed origins, because a mobile app sends no Origin header. Leave Allowed Origins empty, or create a Browser key for a web page.".to_string(),
+                ));
+            }
+            if validate_pinned_service_name(create_by.data.get("pinnedServiceName"))?.is_none() {
+                return Err(DbError::BadData(
+                    "A Mobile ingestion key must be pinned to its app's service name. Set Pinned Service Name to the service.name your app sends, so a key copied out of the app can only write that app's telemetry.".to_string(),
+                ));
+            }
+        }
+
+        create_by.data.insert(
+            "allowedOrigins".to_string(),
+            Value::Array(allowed_origins.into_iter().map(Value::String).collect()),
+        );
+
+        if create_by.data.contains_key("pinnedServiceName") {
+            let pinned = validate_pinned_service_name(create_by.data.get("pinnedServiceName"))?;
+            create_by.data.insert(
+                "pinnedServiceName".to_string(),
+                pinned.map_or(Value::Null, Value::String),
+            );
+        }
+
+        if create_by.data.contains_key("requestsPerMinuteLimit") {
+            let rpm =
+                validate_requests_per_minute_limit(create_by.data.get("requestsPerMinuteLimit"))?;
+            create_by.data.insert(
+                "requestsPerMinuteLimit".to_string(),
+                rpm.map_or(Value::Null, |v| json!(v)),
+            );
+        }
+
+        if create_by.data.contains_key("expiresAt") {
+            let exp = validate_expires_at(create_by.data.get("expiresAt"))?;
+            create_by.data.insert(
+                "expiresAt".to_string(),
+                exp.map_or(Value::Null, Value::String),
+            );
+        }
 
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.contains_key("keyType") {
+            return Err(DbError::BadData(
+                "The key type cannot be changed after the key is created. Create a new ingestion key instead.".to_string(),
+            ));
+        }
+
+        if update_by.data.contains_key("allowedOrigins") {
+            let allowed_origins = validate_allowed_origins(update_by.data.get("allowedOrigins"))?;
+            if allowed_origins.is_empty() {
+                let mut select = Map::new();
+                select.insert("_id".to_string(), Value::Bool(true));
+                select.insert("keyType".to_string(), Value::Bool(true));
+                let affected = ctx
+                    .service
+                    .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                    .await?;
+                for row in &affected {
+                    if row.get("keyType").and_then(Value::as_str) == Some("Browser") {
+                        let key_id = row.get("_id").and_then(Value::as_str).unwrap_or("");
+                        return Err(DbError::BadData(format!(
+                            "A Browser ingestion key must keep at least one allowed origin. Clearing the list would stop the key accepting any telemetry - turn the key off or delete it instead. The key's ID is {key_id}."
+                        )));
+                    }
+                }
+            }
+            update_by.data.insert(
+                "allowedOrigins".to_string(),
+                Value::Array(allowed_origins.into_iter().map(Value::String).collect()),
+            );
+        }
+
+        if update_by.data.contains_key("pinnedServiceName") {
+            let pinned = validate_pinned_service_name(update_by.data.get("pinnedServiceName"))?;
+            if pinned.is_none() {
+                let mut select = Map::new();
+                select.insert("_id".to_string(), Value::Bool(true));
+                select.insert("keyType".to_string(), Value::Bool(true));
+                let affected = ctx
+                    .service
+                    .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                    .await?;
+                for row in &affected {
+                    if row.get("keyType").and_then(Value::as_str) == Some("Mobile") {
+                        return Err(DbError::BadData(
+                            "A Mobile ingestion key must stay pinned to its app's service name, so a key copied out of the app can only write that app's telemetry. To retire the key, turn it off or delete it.".to_string(),
+                        ));
+                    }
+                }
+            }
+            update_by.data.insert(
+                "pinnedServiceName".to_string(),
+                pinned.map_or(Value::Null, Value::String),
+            );
+        }
+
+        if update_by.data.contains_key("requestsPerMinuteLimit") {
+            let rpm =
+                validate_requests_per_minute_limit(update_by.data.get("requestsPerMinuteLimit"))?;
+            update_by.data.insert(
+                "requestsPerMinuteLimit".to_string(),
+                rpm.map_or(Value::Null, |v| json!(v)),
+            );
+        }
+
+        if update_by.data.contains_key("expiresAt") {
+            let exp = validate_expires_at(update_by.data.get("expiresAt"))?;
+            update_by.data.insert(
+                "expiresAt".to_string(),
+                exp.map_or(Value::Null, Value::String),
+            );
+        }
+
+        Ok(OnUpdate::new(update_by))
     }
 }
 
@@ -1469,5 +2965,275 @@ mod tests {
             normalize_and_validate_subdomain(Some("-bad"), CustomDomainTableKind::StatusPage)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn selected_probe_ids_from_misc_data_handles_shapes_and_empty_array() {
+        let empty_map = Map::new();
+        assert_eq!(selected_probe_ids_from_misc_data(&empty_map), None);
+
+        let mut non_array = Map::new();
+        non_array.insert("probes".to_string(), json!("p1"));
+        assert_eq!(selected_probe_ids_from_misc_data(&non_array), None);
+
+        let mut explicit_empty = Map::new();
+        explicit_empty.insert("probes".to_string(), json!([]));
+        assert_eq!(
+            selected_probe_ids_from_misc_data(&explicit_empty),
+            Some(Vec::new())
+        );
+
+        let mut mixed = Map::new();
+        mixed.insert(
+            "probes".to_string(),
+            json!([
+                "  p1  ",
+                { "value": "p2" },
+                { "_type": "ObjectID", "value": "P1" },
+                { "_id": "p3" },
+                "",
+                null,
+                "p2"
+            ]),
+        );
+        assert_eq!(
+            selected_probe_ids_from_misc_data(&mixed),
+            Some(vec!["p1".to_string(), "p2".to_string(), "p3".to_string()])
+        );
+    }
+
+    #[test]
+    fn gone_global_probe_requires_disconnected_and_over_24h_stale() {
+        let now = Utc::now();
+        let stale = (now - ChronoDuration::hours(25)).to_rfc3339();
+        let recent = (now - ChronoDuration::hours(23)).to_rfc3339();
+
+        let make = |status: &str, last_alive: Option<String>| {
+            let mut row = PgRow::new();
+            row.insert("connectionStatus".to_string(), json!(status));
+            if let Some(ts) = last_alive {
+                row.insert("lastAlive".to_string(), json!(ts));
+            }
+            row
+        };
+
+        assert!(is_gone_global_probe(
+            &make("Disconnected", Some(stale.clone())),
+            now
+        ));
+        assert!(!is_gone_global_probe(
+            &make("Disconnected", Some(recent)),
+            now
+        ));
+        assert!(!is_gone_global_probe(&make("Disconnected", None), now));
+        assert!(!is_gone_global_probe(&make("Connected", Some(stale)), now));
+    }
+
+    #[test]
+    fn slo_recommended_burn_rate_rules_match_sre_workbook_for_windows() {
+        let thirty_day = compute_slo_recommended_burn_rate_rules(Some("Rolling"), Some(30.0));
+        assert_eq!(thirty_day[0].name, "Fast burn");
+        assert_eq!(thirty_day[0].burn_rate_threshold, 14.4);
+        assert_eq!(thirty_day[0].long_window_in_minutes, 60);
+        assert_eq!(thirty_day[0].short_window_in_minutes, 5);
+        assert_eq!(thirty_day[0].refire_suppression_minutes, None);
+        assert!(!thirty_day[0].is_least_severe);
+
+        assert_eq!(thirty_day[1].name, "Slow burn");
+        assert_eq!(thirty_day[1].burn_rate_threshold, 6.0);
+        assert_eq!(thirty_day[1].long_window_in_minutes, 360);
+        assert_eq!(thirty_day[1].short_window_in_minutes, 30);
+        assert_eq!(thirty_day[1].refire_suppression_minutes, None);
+        assert!(!thirty_day[1].is_least_severe);
+
+        assert_eq!(thirty_day[2].name, "Slow leak");
+        assert_eq!(thirty_day[2].burn_rate_threshold, 1.0);
+        assert_eq!(thirty_day[2].long_window_in_minutes, 4320);
+        assert_eq!(thirty_day[2].short_window_in_minutes, 360);
+        assert_eq!(thirty_day[2].refire_suppression_minutes, Some(1440));
+        assert!(thirty_day[2].is_least_severe);
+
+        let seven_day = compute_slo_recommended_burn_rate_rules(Some("Rolling"), Some(7.0));
+        assert_eq!(seven_day[2].burn_rate_threshold, 1.0);
+        assert_eq!(seven_day[2].long_window_in_minutes, 1008);
+        assert_eq!(seven_day[2].short_window_in_minutes, 84);
+        assert_eq!(seven_day[2].refire_suppression_minutes, Some(1008));
+
+        let ninety_day = compute_slo_recommended_burn_rate_rules(Some("Rolling"), Some(90.0));
+        assert_eq!(ninety_day[2].burn_rate_threshold, 3.0);
+        assert_eq!(ninety_day[2].long_window_in_minutes, 4320);
+        assert_eq!(ninety_day[2].short_window_in_minutes, 360);
+        assert_eq!(ninety_day[2].refire_suppression_minutes, Some(1440));
+
+        let cal = compute_slo_recommended_burn_rate_rules(Some("Calendar Month"), Some(7.0));
+        assert_eq!(cal, thirty_day);
+        let cal_compact = compute_slo_recommended_burn_rate_rules(Some("CalendarMonth"), Some(7.0));
+        assert_eq!(cal_compact, thirty_day);
+    }
+
+    #[test]
+    fn pick_recommended_alert_severities_selects_most_and_least_severe() {
+        let make = |id: &str, order: Option<i64>| {
+            let mut row = PgRow::new();
+            row.insert("_id".to_string(), json!(id));
+            if let Some(o) = order {
+                row.insert("order".to_string(), json!(o));
+            }
+            row
+        };
+
+        assert_eq!(pick_recommended_alert_severities(&[]), (None, None));
+        assert_eq!(
+            pick_recommended_alert_severities(&[
+                make("s3", Some(3)),
+                make("s1", Some(1)),
+                make("s2", Some(2)),
+            ]),
+            (Some("s1".to_string()), Some("s3".to_string()))
+        );
+        assert_eq!(
+            pick_recommended_alert_severities(&[make("s-unord", None), make("s1", Some(1))]),
+            (Some("s1".to_string()), Some("s1".to_string()))
+        );
+        assert_eq!(
+            pick_recommended_alert_severities(&[make("u1", None), make("u2", None)]),
+            (Some("u1".to_string()), Some("u1".to_string()))
+        );
+    }
+
+    #[test]
+    fn slo_numeric_coercion_and_bounds() {
+        assert_eq!(
+            validate_slo_target_percentage(Some(&json!(" 99.95 "))).ok(),
+            Some(json!(99.95))
+        );
+        assert!(validate_slo_target_percentage(Some(&json!(100))).is_err());
+        assert!(validate_slo_target_percentage(Some(&json!(0))).is_err());
+        assert!(validate_slo_target_percentage(None).is_err());
+
+        assert_eq!(validate_slo_window_days(&json!("30")).ok(), Some(30));
+        assert!(validate_slo_window_days(&json!(30.5)).is_err());
+        assert!(validate_slo_window_days(&json!(367)).is_err());
+
+        assert_eq!(validate_slo_at_risk_threshold(&json!("25")).ok(), Some(25));
+        assert!(validate_slo_at_risk_threshold(&json!(-1)).is_err());
+        assert!(validate_slo_at_risk_threshold(&json!(101)).is_err());
+
+        assert_eq!(
+            validate_slo_latency_threshold(&json!("250")).ok(),
+            Some(250)
+        );
+        assert!(validate_slo_latency_threshold(&json!(0)).is_err());
+        assert!(validate_slo_latency_threshold(&json!(3_600_001)).is_err());
+    }
+
+    #[test]
+    fn monitor_secret_access_create_and_update_clear_unused_lists() {
+        let mut create_default = PgRow::new();
+        create_default.insert("monitors".to_string(), json!(["m1"]));
+        create_default.insert("labels".to_string(), json!(["l1"]));
+        assert!(apply_monitor_access_create(&mut create_default).is_ok());
+        assert_eq!(create_default["monitorAccess"], json!("Specific Monitors"));
+        assert!(create_default.contains_key("monitors"));
+        assert!(!create_default.contains_key("labels"));
+
+        let mut create_all = PgRow::new();
+        create_all.insert("monitorAccess".to_string(), json!("All Monitors"));
+        create_all.insert("monitors".to_string(), json!(["m1"]));
+        create_all.insert("labels".to_string(), json!(["l1"]));
+        assert!(apply_monitor_access_create(&mut create_all).is_ok());
+        assert!(!create_all.contains_key("monitors"));
+        assert!(!create_all.contains_key("labels"));
+
+        let mut bad = PgRow::new();
+        bad.insert("monitorAccess".to_string(), json!("Invalid"));
+        assert_eq!(
+            apply_monitor_access_create(&mut bad),
+            Err(DbError::BadData(INVALID_MONITOR_ACCESS_MESSAGE.to_string()))
+        );
+
+        let mut upd_labels = PgRow::new();
+        upd_labels.insert("monitorAccess".to_string(), json!("Monitors With Labels"));
+        assert!(apply_monitor_access_update(&mut upd_labels).is_ok());
+        assert_eq!(upd_labels.get("monitors"), Some(&json!([])));
+        assert!(!upd_labels.contains_key("labels"));
+
+        let mut upd_without_access = PgRow::new();
+        upd_without_access.insert("name".to_string(), json!("Renamed"));
+        assert!(apply_monitor_access_update(&mut upd_without_access).is_ok());
+        assert!(!upd_without_access.contains_key("monitors"));
+        assert!(!upd_without_access.contains_key("labels"));
+    }
+
+    #[test]
+    fn telemetry_ingestion_key_validators_match_node_rules() {
+        assert_eq!(
+            resolve_ingestion_key_type_for_create(None).ok(),
+            Some("Server")
+        );
+        assert_eq!(
+            resolve_ingestion_key_type_for_create(Some(&json!("Mobile"))).ok(),
+            Some("Mobile")
+        );
+        assert!(resolve_ingestion_key_type_for_create(Some(&json!("Desktop"))).is_err());
+
+        assert_eq!(
+            validate_allowed_origins(Some(&json!([
+                " HTTPS://App.Example.COM/ ",
+                "https://app.example.com",
+                "https://*.example.com:8443",
+                "app://com.example.checkout",
+                "   "
+            ])))
+            .ok(),
+            Some(vec![
+                "https://app.example.com".to_string(),
+                "https://*.example.com:8443".to_string(),
+                "app://com.example.checkout".to_string(),
+            ])
+        );
+        for bad_origin in [
+            "app.example.com",
+            "ftp://example.com",
+            "https://example.com/path",
+            "https://*",
+            "https://a.*.example.com",
+            "https://example.com:0",
+            "https://example.com:70000",
+            "app://*.example.com",
+            "app://singlelabel",
+        ] {
+            assert!(
+                validate_origin_pattern(bad_origin).is_err(),
+                "expected error for {bad_origin}"
+            );
+        }
+
+        assert_eq!(
+            validate_pinned_service_name(Some(&json!("  checkout-ios  "))).ok(),
+            Some(Some("checkout-ios".to_string()))
+        );
+        assert_eq!(
+            validate_pinned_service_name(Some(&json!("   "))).ok(),
+            Some(None)
+        );
+        assert!(validate_pinned_service_name(Some(&json!("a".repeat(101)))).is_err());
+
+        assert_eq!(
+            validate_requests_per_minute_limit(Some(&json!(""))).ok(),
+            Some(None)
+        );
+        assert_eq!(
+            validate_requests_per_minute_limit(Some(&json!("500"))).ok(),
+            Some(Some(500))
+        );
+        assert!(validate_requests_per_minute_limit(Some(&json!(0))).is_err());
+        assert!(validate_requests_per_minute_limit(Some(&json!(12.5))).is_err());
+
+        assert_eq!(validate_expires_at(Some(&json!(""))).ok(), Some(None));
+        assert!(validate_expires_at(Some(&json!("not-a-date"))).is_err());
+        assert!(validate_expires_at(Some(&json!("2020-01-01T00:00:00Z"))).is_err());
+        let future = (Utc::now() + ChronoDuration::hours(24)).to_rfc3339();
+        assert!(validate_expires_at(Some(&json!(future))).is_ok());
     }
 }

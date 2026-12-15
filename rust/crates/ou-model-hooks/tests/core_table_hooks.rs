@@ -9,7 +9,9 @@
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use chrono::Utc;
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
+use ou_crypto::legacy_hash_bare;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, DeleteBy, InteractionProps,
     PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy, UserPermission,
@@ -1026,6 +1028,84 @@ async fn workflow_signing_secret_run_as_trigger_denorm_and_graph_revision() -> T
             .await?;
     assert_eq!(cleared_giver, None);
 
+    // Keyed lookup hash: PgService::protect_write_columns writes legacy_hash_bare
+    // using encryption_secret (not unkeyed SHA-256) on create and secret rotation.
+    let enc_secret = "test-workflow-encryption-secret";
+    let mut keyed_hooks = PgHookRegistry::new();
+    register_model_hooks(
+        &mut keyed_hooks,
+        &ModelHookDeps::new()
+            .with_postgres(pool.clone())
+            .with_cache(Arc::clone(&h.cache)),
+    )?;
+    let keyed_service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: keyed_hooks,
+            encryption_secret: enc_secret.to_string(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let root = InteractionProps::root();
+    let initial_key = Uuid::new_v4().to_string();
+    let keyed_wf = keyed_service
+        .create(
+            tbl,
+            row(json!({
+                "projectId": h.project_id.to_string(),
+                "name": "Keyed Hash Flow",
+                "webhookSecretKey": initial_key,
+            })),
+            &root,
+            vec![],
+        )
+        .await?;
+    let keyed_wf_id = Uuid::parse_str(
+        keyed_wf
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing keyed wf _id")?,
+    )?;
+    let (stored_create_hash,): (Option<String>,) =
+        sqlx::query_as("SELECT \"webhookSecretKeyHash\" FROM \"Workflow\" WHERE _id = $1")
+            .bind(keyed_wf_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        stored_create_hash.as_deref(),
+        Some(legacy_hash_bare(&initial_key, enc_secret).as_str())
+    );
+    assert_ne!(
+        stored_create_hash.as_deref(),
+        Some(sha256_hex(&initial_key).as_str())
+    );
+
+    let rotated_key = Uuid::new_v4().to_string();
+    keyed_service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                keyed_wf_id,
+                row(json!({ "webhookSecretKey": rotated_key })),
+                root,
+            ),
+        )
+        .await?;
+    let (stored_rotated_hash,): (Option<String>,) =
+        sqlx::query_as("SELECT \"webhookSecretKeyHash\" FROM \"Workflow\" WHERE _id = $1")
+            .bind(keyed_wf_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        stored_rotated_hash.as_deref(),
+        Some(legacy_hash_bare(&rotated_key, enc_secret).as_str())
+    );
+    assert_ne!(
+        stored_rotated_hash.as_deref(),
+        Some(sha256_hex(&rotated_key).as_str())
+    );
+
     Ok(())
 }
 
@@ -1570,6 +1650,56 @@ async fn user_totp_auth_secret_generation_read_hiding_and_last_method_guard() ->
         global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
     });
 
+    // Non-root create without a session is refused with BadData.
+    let no_session_create = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "name": "No Session Auth" })),
+            &alice_props,
+            vec![],
+        )
+        .await;
+    assert!(matches!(no_session_create, Err(DbError::BadData(_))));
+
+    // Non-root create with a session but without confirmed reauth returns ReauthenticationRequired.
+    let alice_session_id = Uuid::new_v4().to_string();
+    alice_props.session_id = Some(alice_session_id.clone());
+    let unconfirmed_create = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "name": "Unconfirmed Auth" })),
+            &alice_props,
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        unconfirmed_create.err(),
+        Some(DbError::ReauthenticationRequired {
+            message: "Confirm it's you before you change how you sign in, then try again."
+                .to_string(),
+            purpose: "OwnSignIn".to_string(),
+        })
+    );
+
+    // Seed confirmed reauthentication for Alice's session.
+    let alice_reauth_key = format!(
+        "reauthentication:confirmed:{}",
+        alice_session_id.to_ascii_lowercase()
+    );
+    h.cache
+        .set(
+            &alice_reauth_key,
+            json!({
+                "userId": h.user_id.to_string().to_ascii_lowercase(),
+                "confirmedAt": Utc::now().timestamp_millis(),
+            })
+            .to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+
     // Non-root create generates base32 secret & otpauth URL, forces isVerified = false
     let created = h
         .service
@@ -1639,7 +1769,7 @@ async fn user_totp_auth_secret_generation_read_hiding_and_last_method_guard() ->
 
     // Non-root cannot directly update isVerified or secret (test with master_admin since
     // column ACL blocks regular user update before hook)
-    let admin_self = InteractionProps::master_admin(Some(h.user_id.to_string()));
+    let mut admin_self = InteractionProps::master_admin(Some(h.user_id.to_string()));
     let bad_upd = h
         .service
         .update_by(
@@ -1652,6 +1782,55 @@ async fn user_totp_auth_secret_generation_read_hiding_and_last_method_guard() ->
         )
         .await;
     assert!(matches!(bad_upd, Err(DbError::NotAuthorized(_))));
+
+    // Master admin updating a non-protected field requires AdminChange reauthentication.
+    let admin_session_id = Uuid::new_v4().to_string();
+    admin_self.session_id = Some(admin_session_id.clone());
+    let unconfirmed_admin_upd = h
+        .service
+        .update_by(
+            tbl,
+            UpdateBy::by_id(
+                totp_id,
+                row(json!({ "name": "Renamed Authenticator" })),
+                admin_self.clone(),
+            ),
+        )
+        .await;
+    assert_eq!(
+        unconfirmed_admin_upd.err(),
+        Some(DbError::ReauthenticationRequired {
+            message: "Confirm it's you before you make this change, then try again.".to_string(),
+            purpose: "AdminChange".to_string(),
+        })
+    );
+    h.cache
+        .set(
+            &format!(
+                "reauthentication:confirmed:{}",
+                admin_session_id.to_ascii_lowercase()
+            ),
+            json!({
+                "userId": h.user_id.to_string().to_ascii_lowercase(),
+                "confirmedAt": Utc::now().timestamp_millis(),
+            })
+            .to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+    assert_eq!(
+        h.service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(
+                    totp_id,
+                    row(json!({ "name": "Renamed Authenticator" })),
+                    admin_self,
+                ),
+            )
+            .await?,
+        1
+    );
 
     // Root sets isVerified = true -> automatically clears twoFactorOtpUrl to ""
     h.service
@@ -1682,7 +1861,44 @@ async fn user_totp_auth_secret_generation_read_hiding_and_last_method_guard() ->
         Err(DbError::BadData(msg)) if msg.contains("last verified two-factor")
     ));
 
-    // Add a second verified TOTP method -> now deleting the first one succeeds!
+    // Deleting an unverified TOTP row does NOT require confirmed reauthentication.
+    let unverified_row = h
+        .service
+        .create(
+            tbl,
+            row(json!({ "name": "Unfinished Setup" })),
+            &alice_props,
+            vec![],
+        )
+        .await?;
+    let unverified_id = Uuid::parse_str(
+        unverified_row
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("missing unverified totp _id")?,
+    )?;
+    h.cache.delete(&alice_reauth_key).await?;
+    assert_eq!(
+        h.service
+            .delete_by(tbl, DeleteBy::by_id(unverified_id, alice_props.clone()))
+            .await?,
+        1
+    );
+
+    // Re-confirm Alice, add a second verified TOTP method, then verify deleting the first
+    // verified method requires OwnSignIn reauthentication.
+    h.cache
+        .set(
+            &alice_reauth_key,
+            json!({
+                "userId": h.user_id.to_string().to_ascii_lowercase(),
+                "confirmedAt": Utc::now().timestamp_millis(),
+            })
+            .to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
     let second = h
         .service
         .create(
@@ -1706,6 +1922,32 @@ async fn user_totp_auth_secret_generation_read_hiding_and_last_method_guard() ->
         )
         .await?;
 
+    // Clearing reauth blocks deleting a verified method.
+    h.cache.delete(&alice_reauth_key).await?;
+    assert_eq!(
+        h.service
+            .delete_by(tbl, DeleteBy::by_id(totp_id, alice_props.clone()))
+            .await
+            .err(),
+        Some(DbError::ReauthenticationRequired {
+            message: "Confirm it's you before you change how you sign in, then try again."
+                .to_string(),
+            purpose: "OwnSignIn".to_string(),
+        })
+    );
+
+    // Re-confirming allows deleting the first verified method.
+    h.cache
+        .set(
+            &alice_reauth_key,
+            json!({
+                "userId": h.user_id.to_string().to_ascii_lowercase(),
+                "confirmedAt": Utc::now().timestamp_millis(),
+            })
+            .to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
     assert_eq!(
         h.service
             .delete_by(tbl, DeleteBy::by_id(totp_id, alice_props))

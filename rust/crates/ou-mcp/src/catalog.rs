@@ -1703,12 +1703,18 @@ where
 }
 
 /// Authenticated execution context passed to `McpToolBackend::execute_tool`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ToolExecutionContext {
     /// Acting project UUID (empty for public tools).
     pub project_id: Option<String>,
     /// Acting user UUID (set for OAuth principals).
     pub user_id: Option<String>,
+    /// Acting user email (set for OAuth principals).
+    pub user_email: Option<String>,
+    /// Acting user display name (set for OAuth principals).
+    pub user_name: Option<String>,
+    /// True when authenticated via MCP OAuth (`oumcp_at_`), false for API keys/anonymous.
+    pub is_oauth: bool,
     /// 60-second signed delegation token (for OAuth calls; NEVER raw `oumcp_at_`).
     pub delegation_token: Option<String>,
     /// OAuth client ID for audit logging.
@@ -1721,6 +1727,26 @@ pub struct ToolExecutionContext {
     pub can_write: bool,
     /// True if caller is an API key master admin.
     pub is_master_admin: bool,
+}
+
+/// Extracts create payload from either `{ "data": { ... } }` or flat top-level tool arguments
+/// (matching Node's `OneUptimeApiService.buildCreateData`).
+pub fn extract_create_data(arguments: &Map<String, Value>) -> Option<Map<String, Value>> {
+    if let Some(obj) = arguments.get("data").and_then(Value::as_object) {
+        return Some(obj.clone());
+    }
+    const RESERVED: &[&str] = &["id", "query", "select", "skip", "limit", "sort"];
+    let mut flat = Map::new();
+    for (k, v) in arguments {
+        if !RESERVED.contains(&k.as_str()) {
+            flat.insert(k.clone(), v.clone());
+        }
+    }
+    if flat.is_empty() {
+        None
+    } else {
+        Some(flat)
+    }
 }
 
 /// Pluggable backend that executes cataloged MCP tools against OneUptime APIs/storage.
@@ -1815,8 +1841,12 @@ impl McpToolBackend for InMemoryMcpBackend {
 
         // Always-Ask Data Security writes guard
         if let Some(ref table_name) = tool.table_name {
-            let data = arguments.get("data").and_then(Value::as_object);
-            check_always_ask_writes(table_name, tool.operation, data)?;
+            let create_data = if tool.operation == McpOperation::Create {
+                extract_create_data(arguments)
+            } else {
+                arguments.get("data").and_then(Value::as_object).cloned()
+            };
+            check_always_ask_writes(table_name, tool.operation, create_data.as_ref())?;
         }
 
         // Built-in discovery & meta tools
@@ -1851,14 +1881,48 @@ impl McpToolBackend for InMemoryMcpBackend {
                     .ok_or_else(|| format!("Unknown resource table '{tbl}'"));
             }
             "oneuptime_whoami" => {
-                return Ok(json!({
+                let projects: Vec<Value> = ctx
+                    .project_id
+                    .as_ref()
+                    .map(|pid| vec![json!({ "projectId": pid, "projectName": "" })])
+                    .unwrap_or_default();
+                let mut res = json!({
+                    "success": true,
+                    "operation": "oneuptime_whoami",
+                    "projects": projects,
                     "projectId": ctx.project_id,
                     "userId": ctx.user_id,
                     "canWrite": ctx.can_write,
                     "mcpClientId": ctx.mcp_client_id,
                     "mcpClientName": ctx.mcp_client_name,
-                    "hasDelegationToken": ctx.delegation_token.is_some()
-                }));
+                    "hasDelegationToken": ctx.delegation_token.is_some(),
+                    "message": "Authenticated with OneUptime."
+                });
+                if ctx.is_oauth {
+                    if let Some(obj) = res.as_object_mut() {
+                        obj.insert("authentication".to_string(), json!("oauth"));
+                        obj.insert(
+                            "client".to_string(),
+                            json!(ctx.mcp_client_name.as_deref().unwrap_or("")),
+                        );
+                        obj.insert(
+                            "access".to_string(),
+                            json!(if ctx.can_write {
+                                "read-and-write"
+                            } else {
+                                "read-only"
+                            }),
+                        );
+                        obj.insert(
+                            "signedInAs".to_string(),
+                            json!({
+                                "email": ctx.user_email.as_deref().unwrap_or(""),
+                                "name": ctx.user_name.as_deref().unwrap_or(""),
+                            }),
+                        );
+                    }
+                }
+                return Ok(res);
             }
             "search_docs" => {
                 let q = arguments.get("query").and_then(Value::as_str).unwrap_or("");
@@ -1903,10 +1967,7 @@ impl McpToolBackend for InMemoryMcpBackend {
 
         match tool.operation {
             McpOperation::Create => {
-                let mut obj = arguments
-                    .get("data")
-                    .and_then(Value::as_object)
-                    .cloned()
+                let mut obj = extract_create_data(arguments)
                     .ok_or_else(|| "data object is required".to_string())?;
                 let id = uuid::Uuid::new_v4().to_string();
                 obj.insert("_id".to_string(), Value::String(id.clone()));
@@ -1979,6 +2040,7 @@ impl McpToolBackend for InMemoryMcpBackend {
                     .and_then(Value::as_u64)
                     .and_then(|n| usize::try_from(n).ok())
                     .unwrap_or(0);
+                let all_len = self.records.read().get(&key).map_or(0, BTreeMap::len);
                 let items: Vec<Value> = self
                     .records
                     .read()
@@ -1986,7 +2048,19 @@ impl McpToolBackend for InMemoryMcpBackend {
                     .map(|m| m.values().skip(skip).take(limit).cloned().collect())
                     .unwrap_or_default();
                 let count = items.len();
-                Ok(json!({ "data": items, "count": count, "limit": limit, "skip": skip }))
+                let has_more = skip.saturating_add(count) < all_len;
+                Ok(json!({
+                    "success": true,
+                    "operation": "list",
+                    "resourceType": table_name,
+                    "data": items,
+                    "count": count,
+                    "returnedCount": count,
+                    "totalCount": all_len,
+                    "hasMore": has_more,
+                    "limit": limit,
+                    "skip": skip
+                }))
             }
             McpOperation::Count => {
                 let count = self.records.read().get(&key).map_or(0, BTreeMap::len);

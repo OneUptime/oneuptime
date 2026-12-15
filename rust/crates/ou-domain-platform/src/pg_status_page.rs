@@ -1,9 +1,13 @@
 //! PostgreSQL computation of [`StatusPageContent`] from Node's status page,
 //! monitor, incident, episode, scheduled maintenance, and announcement tables.
 
-use crate::pg_store::{failed, id_of, PgPlatformStore};
-use crate::state::{StatusPageContent, StoreResult};
+use crate::pg_store::{failed, id_of, id_text, PgPlatformStore};
+use crate::state::{
+    StatusPageContent, StatusPageMasterPageForm, StatusPageMasterPageImage,
+    StatusPageMasterPageLink, StatusPageMasterPageRecord, StoreResult,
+};
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::PlanType;
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -660,6 +664,433 @@ impl PgPlatformStore {
         } else {
             Ok((((total_ms - down_ms) / total_ms) * 100.0).clamp(0.0, 100.0))
         }
+    }
+
+    pub(crate) async fn pg_has_verified_status_page_custom_domain(
+        &self,
+        status_page_id: &str,
+        normalized_host: &str,
+    ) -> StoreResult<bool> {
+        let Some(page_id) = id_of(status_page_id) else {
+            return Ok(false);
+        };
+        let found: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1
+               FROM "StatusPageDomain" spd
+               JOIN "Domain" d ON d."_id" = spd."domainId" AND d."deletedAt" IS NULL
+               WHERE spd."statusPageId" = $1
+                 AND lower(spd."fullDomain") = $2
+                 AND spd."isCnameVerified" = true
+                 AND d."isVerified" = true
+                 AND spd."deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(page_id)
+        .bind(normalized_host.to_ascii_lowercase())
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(found.is_some())
+    }
+
+    pub(crate) async fn pg_get_status_page_master_page(
+        &self,
+        status_page_id: &str,
+        include_customizations: bool,
+        include_image_files: bool,
+    ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
+        let Some(page_id) = id_of(status_page_id) else {
+            return Ok(None);
+        };
+
+        let custom_cols = if include_customizations {
+            r#", sp."customCSS", sp."customJavaScript", sp."headerHTML", sp."footerHTML""#
+        } else {
+            ""
+        };
+        let sql = format!(
+            r#"SELECT sp."_id",
+                      sp."projectId",
+                      sp."name",
+                      sp."slug",
+                      sp."isArchived",
+                      sp."coverImageFileId",
+                      sp."logoFileId",
+                      sp."darkThemeLogoFileId",
+                      sp."faviconFileId",
+                      sp."logoAltText",
+                      sp."coverImageAltText",
+                      sp."pageTitle",
+                      sp."pageDescription",
+                      sp."copyrightText",
+                      sp."hidePoweredByOneUptimeBranding",
+                      sp."enableEmailSubscribers",
+                      sp."enableSlackSubscribers",
+                      sp."enableMicrosoftTeamsSubscribers",
+                      sp."enableWebhookSubscribers",
+                      sp."enableSmsSubscribers",
+                      sp."isPublicStatusPage",
+                      sp."enableMasterPassword",
+                      sp."masterPassword",
+                      sp."allowSubscribersToChooseResources",
+                      sp."allowSubscribersToChooseEventTypes",
+                      sp."limitSubscribersToPrivateUsers",
+                      sp."requireSsoForLogin",
+                      sp."enableMagicLinkLogin",
+                      sp."showIncidentsOnStatusPage",
+                      sp."showAnnouncementsOnStatusPage",
+                      sp."showScheduledMaintenanceEventsOnStatusPage",
+                      sp."showSubscriberPageOnStatusPage",
+                      sp."defaultLanguage",
+                      sp."enabledLanguages",
+                      sp."theme",
+                      sp."visualTheme",
+                      sp."ipWhitelist",
+                      COALESCE(p."isBlocked", false) AS "isProjectBlocked",
+                      p."paymentProviderPlanId",
+                      p."paymentProviderSubscriptionStatus",
+                      p."paymentProviderMeteredSubscriptionStatus"{custom_cols}
+               FROM "StatusPage" sp
+               LEFT JOIN "Project" p
+                 ON p."_id" = sp."projectId" AND p."deletedAt" IS NULL
+               WHERE sp."_id" = $1 AND sp."deletedAt" IS NULL
+               LIMIT 1"#
+        );
+
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(page_id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+
+        let is_project_blocked: bool = row.try_get("isProjectBlocked").map_err(failed)?;
+        if is_project_blocked {
+            return Ok(None);
+        }
+
+        let is_archived: bool = row
+            .try_get::<Option<bool>, _>("isArchived")
+            .map_err(failed)?
+            .unwrap_or(false);
+        let id = id_text(&row, "_id").map_err(failed)?;
+        let project_id = id_text(&row, "projectId").map_err(failed)?;
+        let name: String = row.try_get("name").map_err(failed)?;
+        let slug: Option<String> = row.try_get("slug").map_err(failed)?;
+
+        if is_archived {
+            return Ok(Some(StatusPageMasterPageRecord {
+                id,
+                project_id,
+                is_archived: true,
+                name,
+                slug,
+                ..StatusPageMasterPageRecord::default()
+            }));
+        }
+
+        let plan_id: Option<String> = row.try_get("paymentProviderPlanId").map_err(failed)?;
+        let sub_status: Option<String> = row
+            .try_get("paymentProviderSubscriptionStatus")
+            .map_err(failed)?;
+        let metered_status: Option<String> = row
+            .try_get("paymentProviderMeteredSubscriptionStatus")
+            .map_err(failed)?;
+        let project_on_forms_plan = self.project_satisfies_plan(
+            PlanType::Growth,
+            plan_id.as_deref(),
+            sub_status.as_deref(),
+            metered_status.as_deref(),
+        );
+
+        let cover_image_file_uuid: Option<Uuid> =
+            row.try_get("coverImageFileId").map_err(failed)?;
+        let logo_file_uuid: Option<Uuid> = row.try_get("logoFileId").map_err(failed)?;
+        let dark_theme_logo_file_uuid: Option<Uuid> =
+            row.try_get("darkThemeLogoFileId").map_err(failed)?;
+        let favicon_file_uuid: Option<Uuid> = row.try_get("faviconFileId").map_err(failed)?;
+
+        let mut file_uuids: Vec<Uuid> = Vec::new();
+        for uuid in [
+            cover_image_file_uuid,
+            logo_file_uuid,
+            dark_theme_logo_file_uuid,
+            favicon_file_uuid,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !file_uuids.contains(&uuid) {
+                file_uuids.push(uuid);
+            }
+        }
+
+        let mut images_by_id: HashMap<Uuid, StatusPageMasterPageImage> = HashMap::new();
+        if !file_uuids.is_empty() {
+            if include_image_files {
+                let file_rows = sqlx::query(
+                    r#"SELECT "_id", "projectId", "name", "fileType", "file"
+                       FROM "File"
+                       WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+                )
+                .bind(&file_uuids)
+                .fetch_all(self.pool())
+                .await
+                .map_err(failed)?;
+                for frow in &file_rows {
+                    let fid: Uuid = frow.try_get("_id").map_err(failed)?;
+                    let fproj: Option<Uuid> = frow.try_get("projectId").map_err(failed)?;
+                    let fname: String = frow.try_get("name").map_err(failed)?;
+                    let ftype: String = frow.try_get("fileType").map_err(failed)?;
+                    let bytes: Vec<u8> = frow.try_get("file").map_err(failed)?;
+                    images_by_id.insert(
+                        fid,
+                        StatusPageMasterPageImage {
+                            id: fid.to_string(),
+                            project_id: fproj.map(|u| u.to_string()),
+                            name: fname,
+                            file_type: ftype,
+                            bytes: Some(bytes),
+                        },
+                    );
+                }
+            } else {
+                let file_rows = sqlx::query(
+                    r#"SELECT "_id", "projectId"
+                       FROM "File"
+                       WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+                )
+                .bind(&file_uuids)
+                .fetch_all(self.pool())
+                .await
+                .map_err(failed)?;
+                for frow in &file_rows {
+                    let fid: Uuid = frow.try_get("_id").map_err(failed)?;
+                    let fproj: Option<Uuid> = frow.try_get("projectId").map_err(failed)?;
+                    images_by_id.insert(
+                        fid,
+                        StatusPageMasterPageImage {
+                            id: fid.to_string(),
+                            project_id: fproj.map(|u| u.to_string()),
+                            name: String::new(),
+                            file_type: String::new(),
+                            bytes: None,
+                        },
+                    );
+                }
+            }
+        }
+
+        let sso_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint
+               FROM "StatusPageSSO"
+               WHERE "statusPageId" = $1
+                 AND "isEnabled" = true
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page_id)
+        .fetch_one(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let header_rows = sqlx::query(
+            r#"SELECT "_id", "title", "link", "order"
+               FROM "StatusPageHeaderLink"
+               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC
+               LIMIT 10000"#,
+        )
+        .bind(page_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let header_links: Vec<StatusPageMasterPageLink> = header_rows
+            .iter()
+            .map(|r| -> Result<StatusPageMasterPageLink, sqlx::Error> {
+                Ok(StatusPageMasterPageLink {
+                    id: id_text(r, "_id")?,
+                    title: r.try_get("title")?,
+                    link: r.try_get("link")?,
+                    order: r.try_get("order")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+
+        let footer_rows = sqlx::query(
+            r#"SELECT "_id", "title", "link", "order"
+               FROM "StatusPageFooterLink"
+               WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC
+               LIMIT 10000"#,
+        )
+        .bind(page_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let footer_links: Vec<StatusPageMasterPageLink> = footer_rows
+            .iter()
+            .map(|r| -> Result<StatusPageMasterPageLink, sqlx::Error> {
+                Ok(StatusPageMasterPageLink {
+                    id: id_text(r, "_id")?,
+                    title: r.try_get("title")?,
+                    link: r.try_get("link")?,
+                    order: r.try_get("order")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+
+        let form_rows = sqlx::query(
+            r#"SELECT f."_id",
+                      f."projectId",
+                      f."isEnabled",
+                      COALESCE(f."requireSignIn", false) AS "requireSignIn"
+               FROM "StatusPageForm" spf
+               JOIN "Form" f
+                 ON f."_id" = spf."formId" AND f."deletedAt" IS NULL
+               WHERE spf."statusPageId" = $1"#,
+        )
+        .bind(page_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let forms: Vec<StatusPageMasterPageForm> = form_rows
+            .iter()
+            .map(|r| -> Result<StatusPageMasterPageForm, sqlx::Error> {
+                Ok(StatusPageMasterPageForm {
+                    id: id_text(r, "_id")?,
+                    project_id: id_text(r, "projectId")?,
+                    is_enabled: r.try_get("isEnabled")?,
+                    require_sign_in: r.try_get("requireSignIn")?,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+
+        let master_password_raw: Option<String> = row.try_get("masterPassword").map_err(failed)?;
+        let has_master_password = master_password_raw
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+
+        let (custom_css, custom_javascript, header_html, footer_html) = if include_customizations {
+            (
+                row.try_get("customCSS").map_err(failed)?,
+                row.try_get("customJavaScript").map_err(failed)?,
+                row.try_get("headerHTML").map_err(failed)?,
+                row.try_get("footerHTML").map_err(failed)?,
+            )
+        } else {
+            (None, None, None, None)
+        };
+
+        Ok(Some(StatusPageMasterPageRecord {
+            id,
+            project_id,
+            is_project_blocked: false,
+            project_on_forms_plan,
+            is_archived: false,
+            name,
+            slug,
+            cover_image_file_id: cover_image_file_uuid.map(|u| u.to_string()),
+            logo_file_id: logo_file_uuid.map(|u| u.to_string()),
+            dark_theme_logo_file_id: dark_theme_logo_file_uuid.map(|u| u.to_string()),
+            favicon_file_id: favicon_file_uuid.map(|u| u.to_string()),
+            cover_image_file: cover_image_file_uuid.and_then(|u| images_by_id.get(&u).cloned()),
+            logo_file: logo_file_uuid.and_then(|u| images_by_id.get(&u).cloned()),
+            dark_theme_logo_file: dark_theme_logo_file_uuid
+                .and_then(|u| images_by_id.get(&u).cloned()),
+            favicon_file: favicon_file_uuid.and_then(|u| images_by_id.get(&u).cloned()),
+            logo_alt_text: row.try_get("logoAltText").map_err(failed)?,
+            cover_image_alt_text: row.try_get("coverImageAltText").map_err(failed)?,
+            page_title: row.try_get("pageTitle").map_err(failed)?,
+            page_description: row.try_get("pageDescription").map_err(failed)?,
+            copyright_text: row.try_get("copyrightText").map_err(failed)?,
+            hide_powered_by_oneuptime_branding: row
+                .try_get::<Option<bool>, _>("hidePoweredByOneUptimeBranding")
+                .map_err(failed)?
+                .unwrap_or(false),
+            enable_email_subscribers: row
+                .try_get::<Option<bool>, _>("enableEmailSubscribers")
+                .map_err(failed)?
+                .unwrap_or(true),
+            enable_slack_subscribers: row
+                .try_get::<Option<bool>, _>("enableSlackSubscribers")
+                .map_err(failed)?
+                .unwrap_or(false),
+            enable_microsoft_teams_subscribers: row
+                .try_get::<Option<bool>, _>("enableMicrosoftTeamsSubscribers")
+                .map_err(failed)?
+                .unwrap_or(false),
+            enable_webhook_subscribers: row
+                .try_get::<Option<bool>, _>("enableWebhookSubscribers")
+                .map_err(failed)?
+                .unwrap_or(false),
+            enable_sms_subscribers: row
+                .try_get::<Option<bool>, _>("enableSmsSubscribers")
+                .map_err(failed)?
+                .unwrap_or(false),
+            is_public_status_page: row
+                .try_get::<Option<bool>, _>("isPublicStatusPage")
+                .map_err(failed)?
+                .unwrap_or(true),
+            enable_master_password: row
+                .try_get::<Option<bool>, _>("enableMasterPassword")
+                .map_err(failed)?
+                .unwrap_or(false),
+            has_master_password,
+            allow_subscribers_to_choose_resources: row
+                .try_get::<Option<bool>, _>("allowSubscribersToChooseResources")
+                .map_err(failed)?
+                .unwrap_or(false),
+            allow_subscribers_to_choose_event_types: row
+                .try_get::<Option<bool>, _>("allowSubscribersToChooseEventTypes")
+                .map_err(failed)?
+                .unwrap_or(false),
+            limit_subscribers_to_private_users: row
+                .try_get::<Option<bool>, _>("limitSubscribersToPrivateUsers")
+                .map_err(failed)?
+                .unwrap_or(false),
+            require_sso_for_login: row
+                .try_get::<Option<bool>, _>("requireSsoForLogin")
+                .map_err(failed)?
+                .unwrap_or(false),
+            enable_magic_link_login: row
+                .try_get::<Option<bool>, _>("enableMagicLinkLogin")
+                .map_err(failed)?
+                .unwrap_or(true),
+            show_incidents_on_status_page: row
+                .try_get::<Option<bool>, _>("showIncidentsOnStatusPage")
+                .map_err(failed)?
+                .unwrap_or(true),
+            show_announcements_on_status_page: row
+                .try_get::<Option<bool>, _>("showAnnouncementsOnStatusPage")
+                .map_err(failed)?
+                .unwrap_or(true),
+            show_scheduled_maintenance_events_on_status_page: row
+                .try_get::<Option<bool>, _>("showScheduledMaintenanceEventsOnStatusPage")
+                .map_err(failed)?
+                .unwrap_or(true),
+            show_subscriber_page_on_status_page: row
+                .try_get::<Option<bool>, _>("showSubscriberPageOnStatusPage")
+                .map_err(failed)?
+                .unwrap_or(true),
+            default_language: row.try_get("defaultLanguage").map_err(failed)?,
+            enabled_languages: row.try_get("enabledLanguages").map_err(failed)?,
+            theme: row.try_get("theme").map_err(failed)?,
+            visual_theme: row.try_get("visualTheme").map_err(failed)?,
+            ip_whitelist: row.try_get("ipWhitelist").map_err(failed)?,
+            custom_css,
+            custom_javascript,
+            header_html,
+            footer_html,
+            header_links,
+            footer_links,
+            has_enabled_sso: u64::try_from(sso_count).unwrap_or(0),
+            forms,
+        }))
     }
 }
 

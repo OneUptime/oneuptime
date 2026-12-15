@@ -1997,3 +1997,147 @@ async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets(
     assert_eq!(ds_row.1, Some(1));
     Ok(())
 }
+
+#[tokio::test]
+async fn runbook_start_scheduled_runs_plans_creates_execution_enqueues_and_requeues_lost(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+
+    let project_id = create_project(&pool, "Scheduled Runbook Project").await?;
+    let runbook_id = Uuid::new_v4();
+    let steps = json!([{
+        "id": "step-1",
+        "name": "Manual step",
+        "stepType": "Manual",
+        "order": 1,
+        "instructions": "Inspect service health"
+    }]);
+
+    // Seed an enabled scheduled runbook without scheduleNextRunAt (unplanned).
+    sqlx::query(
+        r#"INSERT INTO "Runbook" (
+               "_id", "createdAt", "updatedAt", "version", "projectId",
+               "name", "slug", "isEnabled", "steps",
+               "isScheduleEnabled", "scheduleCron", "scheduleTimezone",
+               "scheduleOverlapPolicy", "scheduleMissedRunPolicy"
+           ) VALUES ($1, NOW(), NOW(), 1, $2, 'Every Minute', $3, TRUE, $4, TRUE, '* * * * *', 'UTC', 'Skip', 'RunOnce')"#,
+    )
+    .bind(runbook_id)
+    .bind(project_id)
+    .bind(format!("every-minute-{}", runbook_id.simple()))
+    .bind(&steps)
+    .execute(&pool)
+    .await?;
+
+    let (worker_deps, _cache) = deps(&pool, Vec::new());
+
+    // Pass 1: plans scheduleNextRunAt.
+    let res1 = run_job(
+        &worker_deps,
+        "Runbook:StartScheduledRuns",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(res1.records_processed >= 1);
+    let planned_next: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "scheduleNextRunAt" FROM "Runbook" WHERE "_id" = $1"#)
+            .bind(runbook_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        planned_next.is_some(),
+        "expected scheduleNextRunAt to be planned"
+    );
+
+    // Move scheduleNextRunAt into the past (1 minute ago, within missed grace) so it is due now.
+    let due_at = Utc::now() - ChronoDuration::seconds(60);
+    sqlx::query(r#"UPDATE "Runbook" SET "scheduleNextRunAt" = $2 WHERE "_id" = $1"#)
+        .bind(runbook_id)
+        .bind(due_at)
+        .execute(&pool)
+        .await?;
+
+    // Pass 2: claims due run, inserts RunbookExecution (Schedule), advances scheduleNextRunAt, enqueues Runbook job.
+    let res2 = run_job(
+        &worker_deps,
+        "Runbook:StartScheduledRuns",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(res2.records_processed >= 1);
+
+    let exec_row: (Uuid, String, String, Option<serde_json::Value>) = sqlx::query_as(
+        r#"SELECT "_id", "status", "triggerType", "triggerDetails"
+           FROM "RunbookExecution"
+           WHERE "runbookId" = $1"#,
+    )
+    .bind(runbook_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(exec_row.1, "Scheduled");
+    assert_eq!(exec_row.2, "Schedule");
+    assert!(exec_row
+        .3
+        .as_ref()
+        .and_then(|v| v.get("scheduledFor"))
+        .is_some());
+
+    let queued_jobs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs"
+           WHERE "queue" = 'Runbook'
+             AND "status" = 'queued'
+             AND "payload"->>'runbookExecutionId' = $1"#,
+    )
+    .bind(exec_row.0.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(queued_jobs, 1);
+
+    let advanced_next: chrono::DateTime<Utc> =
+        sqlx::query_scalar(r#"SELECT "scheduleNextRunAt" FROM "Runbook" WHERE "_id" = $1"#)
+            .bind(runbook_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(advanced_next > Utc::now() - ChronoDuration::seconds(5));
+
+    // Simulate a lost queue job older than 5 minutes and verify Runbook:RequeueLostScheduledRuns re-enqueues it.
+    sqlx::query(r#"DELETE FROM "ou_jobs" WHERE "queue" = 'Runbook'"#)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "RunbookExecution"
+           SET "createdAt" = NOW() - INTERVAL '10 minutes'
+           WHERE "_id" = $1"#,
+    )
+    .bind(exec_row.0)
+    .execute(&pool)
+    .await?;
+
+    let requeued = run_job(
+        &worker_deps,
+        "Runbook:RequeueLostScheduledRuns",
+        JobDeadline::none(),
+    )
+    .await?;
+    assert!(requeued.records_processed >= 1);
+    let requeued_jobs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "ou_jobs"
+           WHERE "queue" = 'Runbook'
+             AND "status" = 'queued'
+             AND "payload"->>'runbookExecutionId' = $1"#,
+    )
+    .bind(exec_row.0.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(requeued_jobs, 1);
+    let requeue_count: i32 =
+        sqlx::query_scalar(r#"SELECT "requeueCount" FROM "RunbookExecution" WHERE "_id" = $1"#)
+            .bind(exec_row.0)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(requeue_count, 1);
+    Ok(())
+}

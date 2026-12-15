@@ -1,6 +1,9 @@
 //! Generic `BaseApiRouter` factory mounting CRUD HTTP routes for all 659 CRUD-enabled
 //! models (out of 707 Postgres tables in `ou-schema-ir::pg_tables()`).
 
+use crate::archivable_usage::{
+    count_bulk_usage, count_single_usage, is_archivable_value_table, ArchivableValuesUsage,
+};
 use crate::auth::{
     extract_request_id, resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy,
 };
@@ -19,7 +22,7 @@ use axum::Router;
 use ou_crypto::extract_inline_image_tokens;
 use ou_db_pg::{
     has_markdown_columns, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
-    CreateBy, DatabaseRequestType, DbError, DeleteBy, InteractionProps, OwnerTableRegistry,
+    CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, InteractionProps, OwnerTableRegistry,
     PgExecutor, PgHooks, PgService, PgServiceConfig, ReadReplicaRouter, UpdateBy,
 };
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
@@ -375,6 +378,53 @@ impl BaseApiRouter {
                     ),
                 );
             }
+
+            // Conditional: ArchivableValueAPI (POST|GET <path>/{id}/usage, POST <path>/usage)
+            if is_archivable_value_table(table.table_name) {
+                let single_usage_path = format!("{base}/{{id}}/usage");
+                let bulk_usage_path = format!("{base}/usage");
+                router = router
+                    .route(
+                        &single_usage_path,
+                        post(
+                            move |State(st): State<BaseApiState>,
+                                  Path(id): Path<String>,
+                                  headers: HeaderMap,
+                                  Query(qp): Query<HashMap<String, String>>,
+                                  body: Bytes| async move {
+                                handle_archivable_usage_single(&st, table, id, headers, qp, body)
+                                    .await
+                            },
+                        )
+                        .get(
+                            move |State(st): State<BaseApiState>,
+                                  Path(id): Path<String>,
+                                  headers: HeaderMap,
+                                  Query(qp): Query<HashMap<String, String>>| async move {
+                                handle_archivable_usage_single(
+                                    &st,
+                                    table,
+                                    id,
+                                    headers,
+                                    qp,
+                                    Bytes::new(),
+                                )
+                                .await
+                            },
+                        ),
+                    )
+                    .route(
+                        &bulk_usage_path,
+                        post(
+                            move |State(st): State<BaseApiState>,
+                                  headers: HeaderMap,
+                                  Query(qp): Query<HashMap<String, String>>,
+                                  body: Bytes| async move {
+                                handle_archivable_usage_bulk(&st, table, headers, qp, body).await
+                            },
+                        ),
+                    );
+            }
         }
 
         (router.with_state(state), summary)
@@ -400,6 +450,85 @@ fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, DbError> {
             "Request body must be a JSON object.".to_string(),
         )),
     }
+}
+
+/// Extracts top-level keys of `"sort"` in their exact JSON wire order so multi-key
+/// sorts (e.g. `{"order":"ASC","createdAt":"ASC"}`) do not get re-ordered alphabetically
+/// by `serde_json::Map`'s `BTreeMap`.
+fn extract_sort_keys(bytes: &Bytes) -> Option<Vec<String>> {
+    struct SortKeyCollector;
+    impl<'de> serde::de::Visitor<'de> for SortKeyCollector {
+        type Value = Vec<String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut keys = Vec::new();
+            while let Some((k, _)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
+                keys.push(k);
+            }
+            Ok(keys)
+        }
+    }
+
+    struct OrderedSortKeys(Vec<String>);
+    impl<'de> Deserialize<'de> for OrderedSortKeys {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer
+                .deserialize_map(SortKeyCollector)
+                .map(OrderedSortKeys)
+        }
+    }
+
+    struct RootVisitor;
+    impl<'de> serde::de::Visitor<'de> for RootVisitor {
+        type Value = Option<Vec<String>>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON object")
+        }
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut found = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == "sort" {
+                    found = map
+                        .next_value::<Option<OrderedSortKeys>>()
+                        .ok()
+                        .flatten()
+                        .map(|o| o.0);
+                } else {
+                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    struct Root(Option<Vec<String>>);
+    impl<'de> Deserialize<'de> for Root {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_map(RootVisitor).map(Root)
+        }
+    }
+
+    if bytes.is_empty() {
+        return None;
+    }
+    serde_json::from_slice::<Root>(bytes)
+        .ok()
+        .and_then(|r| r.0)
+        .filter(|keys| !keys.is_empty())
 }
 
 fn json_response(
@@ -704,6 +833,7 @@ async fn handle_get_list(
         .unwrap_or_default();
     let mut select = body.get("select").and_then(Value::as_object).cloned();
     let sort = body.get("sort").and_then(Value::as_object).cloned();
+    let sort_keys = extract_sort_keys(&raw_body);
 
     let readable_only = parse_bool_param(&qp, &body, "readableColumnsOnly");
     if readable_only {
@@ -720,20 +850,15 @@ async fn handle_get_list(
     let skip_count = parse_bool_param(&qp, &body, "skipCount");
     props.use_read_replica = ReadReplicaRouter::reads_lists_from_replica(table.table_name);
 
+    let mut find_by = FindBy::new(query.clone(), props.clone());
+    find_by.select = select;
+    find_by.sort = sort;
+    find_by.sort_keys = sort_keys;
+    find_by.skip = pagination.skip;
+    find_by.limit = pagination.limit;
+
     let (list_res, count_res) = if skip_count {
-        let lr = state
-            .service
-            .find_by(
-                table,
-                query,
-                select.as_ref(),
-                sort.as_ref(),
-                pagination.skip,
-                pagination.limit,
-                &props,
-                false,
-            )
-            .await;
+        let lr = state.service.find_with(table, find_by).await;
         (
             lr,
             Ok(ou_db_pg::CountResult {
@@ -745,16 +870,7 @@ async fn handle_get_list(
         let mut count_props = props.clone();
         count_props.use_read_replica = true;
         tokio::join!(
-            state.service.find_by(
-                table,
-                query.clone(),
-                select.as_ref(),
-                sort.as_ref(),
-                pagination.skip,
-                pagination.limit,
-                &props,
-                false,
-            ),
+            state.service.find_with(table, find_by),
             state
                 .service
                 .count_by(table, query, count_cap, &count_props, false)
@@ -872,6 +988,22 @@ async fn handle_count_by_group(
     }
 }
 
+/// Parses the `{id}` path segment of a CRUD item route.
+///
+/// Axum's `matchit` matches an empty segment (`POST /api/label//get-item`) with `id_param == ""`,
+/// whereas Express's `/:id/get-item` never matches an empty segment and falls through to `404`.
+/// Crossplane/Upjet relies on that `404` when observing a new resource before its external name
+/// exists, so an empty `{id}` returns `NotFound` while non-empty malformed IDs return `BadData`.
+fn parse_route_id(table: &PgTableDescriptor, id_param: &str) -> Result<Uuid, DbError> {
+    if id_param.is_empty() {
+        return Err(DbError::NotFound(format!(
+            "{} not found.",
+            table.singular_name
+        )));
+    }
+    validate_uuid(id_param)
+}
+
 async fn handle_get_item(
     state: &BaseApiState,
     table: &'static PgTableDescriptor,
@@ -881,7 +1013,7 @@ async fn handle_get_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
-    let id = match validate_uuid(&id_param) {
+    let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -931,7 +1063,7 @@ async fn handle_update_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
-    let id = match validate_uuid(&id_param) {
+    let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -950,7 +1082,7 @@ async fn handle_update_item(
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
 
-    let data = match body.get("data") {
+    let mut data = match body.get("data") {
         None if list_changes.is_some() => Map::new(),
         Some(Value::Object(obj)) => obj.clone(),
         _ => {
@@ -963,6 +1095,12 @@ async fn handle_update_item(
             )
         }
     };
+    // Node's BaseAPI.updateItem (`readCrudUpdateData`) strips immutable identity/timestamp
+    // fields that ModelForm includes when submitting an edit dialog.
+    data.remove("_id");
+    data.remove("id");
+    data.remove("createdAt");
+    data.remove("updatedAt");
 
     if data.is_empty() && list_changes.is_none() {
         return error_response(
@@ -1002,7 +1140,7 @@ async fn handle_delete_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
-    let id = match validate_uuid(&id_param) {
+    let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -1243,7 +1381,7 @@ async fn handle_move_item(
             req_id.as_deref(),
         );
     }
-    let id = match validate_uuid(&id_param) {
+    let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -1271,6 +1409,252 @@ async fn handle_move_item(
         Ok(res) => json_response(StatusCode::OK, res.to_wire_json(), Vec::new()),
         Err(e) => error_response(&e, req_id.as_deref()),
     }
+}
+
+fn check_may_manage_archivable(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let archive_patch: Map<String, Value> = [("isArchived".to_string(), Value::Bool(true))]
+        .into_iter()
+        .collect();
+    let empty_q = Map::new();
+    match state.service.rbac().check_query_permissions(
+        table,
+        &empty_q,
+        None,
+        None,
+        props,
+        DatabaseRequestType::Update,
+        Some(&archive_patch),
+    ) {
+        Ok(_) => Ok(()),
+        Err(update_err) => match state.service.rbac().check_query_permissions(
+            table,
+            &empty_q,
+            None,
+            None,
+            props,
+            DatabaseRequestType::Delete,
+            None,
+        ) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(update_err),
+        },
+    }
+}
+
+async fn handle_archivable_usage_single(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    id_param: String,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = extract_request_id(&headers);
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let id = match parse_route_id(table, &id_param) {
+        Ok(u) => u,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let props = match auth_for(state, headers, qp, Some(body)).await {
+        Ok(p) => p,
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
+    };
+    if let Err(refusal) = require_user_authentication(&props) {
+        return refusal_response(&refusal, req_id.as_deref());
+    }
+    let project_id = match props
+        .normalized_tenant_id()
+        .and_then(|t| Uuid::parse_str(&t).ok())
+    {
+        Some(pid) => pid,
+        None => {
+            return error_response(
+                &DbError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()),
+                req_id.as_deref(),
+            )
+        }
+    };
+    if let Err(e) = check_may_manage_archivable(state, table, &props) {
+        return error_response(&e, req_id.as_deref());
+    }
+
+    let id_select: Map<String, Value> = [("_id".to_string(), Value::Bool(true))]
+        .into_iter()
+        .collect();
+    match state
+        .service
+        .find_one_by_id(table, id, Some(&id_select), &props)
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return error_response(
+                &DbError::NotFound(format!("{} not found.", table.singular_name)),
+                req_id.as_deref(),
+            )
+        }
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    }
+
+    let usage = match state.service.primary_pool() {
+        Some(pool) => match count_single_usage(pool, table.table_name, id, project_id).await {
+            Ok(items) => items,
+            Err(e) => return error_response(&e, req_id.as_deref()),
+        },
+        None => Vec::new(),
+    };
+    json_response(
+        StatusCode::OK,
+        json!({ "usage": usage }),
+        no_cache_headers(),
+    )
+}
+
+async fn handle_archivable_usage_bulk(
+    state: &BaseApiState,
+    table: &'static PgTableDescriptor,
+    headers: HeaderMap,
+    qp: HashMap<String, String>,
+    raw_body: Bytes,
+) -> Response {
+    let req_id = extract_request_id(&headers);
+    let body = match parse_sanitized_body(&raw_body) {
+        Ok(b) => b,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+    let is_delete_purpose = body
+        .get("purpose")
+        .and_then(Value::as_str)
+        .is_some_and(|p| p == "Delete");
+
+    let raw_ids = body
+        .get("ids")
+        .or_else(|| body.get("valueIds"))
+        .and_then(Value::as_array);
+    let Some(raw_ids) = raw_ids.filter(|arr| !arr.is_empty()) else {
+        return error_response(
+            &DbError::BadData("ids should be a list of value ids.".to_string()),
+            req_id.as_deref(),
+        );
+    };
+    if raw_ids.len() > usize::try_from(LIMIT_PER_PROJECT).unwrap_or(1000) {
+        return error_response(
+            &DbError::BadData(format!(
+                "Ask about at most {LIMIT_PER_PROJECT} values at once."
+            )),
+            req_id.as_deref(),
+        );
+    }
+
+    let mut asked_ids: Vec<Uuid> = Vec::with_capacity(raw_ids.len());
+    let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+    for entry in raw_ids {
+        let Some(s) = entry.as_str() else {
+            return error_response(
+                &DbError::BadData("ids should be a list of value ids.".to_string()),
+                req_id.as_deref(),
+            );
+        };
+        let u = match validate_uuid(s) {
+            Ok(u) => u,
+            Err(e) => return error_response(&e, req_id.as_deref()),
+        };
+        if seen.insert(u) {
+            asked_ids.push(u);
+        }
+    }
+
+    let props = match auth_for(state, headers, qp, Some(body)).await {
+        Ok(p) => p,
+        Err(e) => return refusal_response(&e, req_id.as_deref()),
+    };
+    if let Err(refusal) = require_user_authentication(&props) {
+        return refusal_response(&refusal, req_id.as_deref());
+    }
+    let project_id = match props
+        .normalized_tenant_id()
+        .and_then(|t| Uuid::parse_str(&t).ok())
+    {
+        Some(pid) => pid,
+        None => {
+            return error_response(
+                &DbError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()),
+                req_id.as_deref(),
+            )
+        }
+    };
+    if let Err(e) = check_may_manage_archivable(state, table, &props) {
+        return error_response(&e, req_id.as_deref());
+    }
+
+    let mut q = Map::new();
+    q.insert(
+        "_id".to_string(),
+        json!({
+            "_type": "Includes",
+            "value": asked_ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        }),
+    );
+    let id_select: Map<String, Value> = [("_id".to_string(), Value::Bool(true))]
+        .into_iter()
+        .collect();
+    let readable = match state
+        .service
+        .find_by(
+            table,
+            q,
+            Some(&id_select),
+            None,
+            0,
+            u32::try_from(asked_ids.len()).unwrap_or(LIMIT_PER_PROJECT),
+            &props,
+            false,
+        )
+        .await
+    {
+        Ok(res) => res.rows,
+        Err(e) => return error_response(&e, req_id.as_deref()),
+    };
+
+    let readable_ids: Vec<Uuid> = readable
+        .iter()
+        .filter_map(|row| row.get("_id").and_then(Value::as_str))
+        .filter_map(|s| Uuid::parse_str(s).ok())
+        .collect();
+    if readable_ids.is_empty() {
+        return error_response(
+            &DbError::NotFound(format!("{} not found.", table.plural_name)),
+            req_id.as_deref(),
+        );
+    }
+
+    let answer = match state.service.primary_pool() {
+        Some(pool) => match count_bulk_usage(
+            pool,
+            table.table_name,
+            &readable_ids,
+            project_id,
+            is_delete_purpose,
+        )
+        .await
+        {
+            Ok(a) => a,
+            Err(e) => return error_response(&e, req_id.as_deref()),
+        },
+        None => ArchivableValuesUsage {
+            usage: Vec::new(),
+            refused_value_ids: Vec::new(),
+            refused_usage: Vec::new(),
+        },
+    };
+    json_response(StatusCode::OK, answer, no_cache_headers())
 }
 
 /// Renders rows for `?output-type=csv` as Node's `JsonToCsv.ToCsv` does (json2csv 5): the first
@@ -2968,6 +3352,29 @@ mod tests {
             created_key["expiresAt"]["value"],
             json!("2027-12-14T00:00:00.000Z")
         );
+
+        // Empty `{id}` path segment (`POST /api/label//get-item`, sent by Crossplane/Upjet when
+        // observing a resource with no external-name yet) must return 404 (matching Express),
+        // while a non-empty invalid UUID still returns 400 Bad Request.
+        let (empty_status, _, _) = send_req(
+            &test_app.app,
+            Method::POST,
+            "/api/label//get-item",
+            &borrowed(&user),
+            Some(json!({ "select": { "_id": true } })),
+        )
+        .await?;
+        assert_eq!(empty_status, StatusCode::NOT_FOUND);
+
+        let (invalid_status, _, _) = send_req(
+            &test_app.app,
+            Method::POST,
+            "/api/label/not-a-uuid/get-item",
+            &borrowed(&user),
+            Some(json!({ "select": { "_id": true } })),
+        )
+        .await?;
+        assert_eq!(invalid_status, StatusCode::BAD_REQUEST);
         Ok(())
     }
 }

@@ -16,7 +16,7 @@ use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
-    compile_m2m_batch_read, compile_paged_find, compile_update, decode_bytea_value,
+    compile_m2m_batch_read, compile_paged_find_with_sort_keys, compile_update, decode_bytea_value,
     decode_pg_bytea_hex, encode_bytea_wire, extract_uuid, glob_to_like_pattern, quote_ident,
     sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid,
     CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate, ScopedQueryBranch,
@@ -1492,6 +1492,10 @@ pub trait PgExecutor: Send + Sync {
     ) -> Result<Option<PgRow>, DbError> {
         Ok(None)
     }
+    /// Returns the underlying primary PostgreSQL pool when backed by `SqlxPgExecutor`.
+    fn primary_pool(&self) -> Option<&PgPool> {
+        None
+    }
 }
 
 // ============================================================================
@@ -1935,6 +1939,10 @@ impl PgExecutor for SqlxPgExecutor {
         .map_err(database_error)?;
         let lag: i64 = row.try_get("lag_ms").map_err(database_error)?;
         Ok(Some(u64::try_from(lag).unwrap_or(u64::MAX)))
+    }
+
+    fn primary_pool(&self) -> Option<&PgPool> {
+        Some(&self.primary)
     }
 
     async fn snapshot_row_for_diff(
@@ -3238,7 +3246,14 @@ impl PgExecutor for InMemoryPgExecutor {
                 rows.iter()
                     .enumerate()
                     .filter(|(_, r)| {
-                        eval_branches(&state, req.table, r, &req.branches, &req.props, false)
+                        eval_branches(
+                            &state,
+                            req.table,
+                            r,
+                            &req.branches,
+                            &req.props,
+                            req.hard_delete,
+                        )
                     })
                     .map(|(idx, _)| idx)
                     .collect()
@@ -3247,23 +3262,13 @@ impl PgExecutor for InMemoryPgExecutor {
 
         let count = matching_indices.len() as u64;
         if let Some(rows) = state.tables.get_mut(req.table.table_name) {
-            if req.hard_delete || find_column(req.table, "deletedAt").is_none() {
-                let to_remove: HashSet<usize> = matching_indices.into_iter().collect();
-                let mut idx = 0usize;
-                rows.retain(|_| {
-                    let keep = !to_remove.contains(&idx);
-                    idx += 1;
-                    keep
-                });
-            } else {
-                let now_str = Utc::now().to_rfc3339();
-                for idx in matching_indices {
-                    if let Some(row) = rows.get_mut(idx) {
-                        row.insert("deletedAt".to_string(), Value::String(now_str.clone()));
-                        row.insert("updatedAt".to_string(), Value::String(now_str.clone()));
-                    }
-                }
-            }
+            let to_remove: HashSet<usize> = matching_indices.into_iter().collect();
+            let mut idx = 0usize;
+            rows.retain(|_| {
+                let keep = !to_remove.contains(&idx);
+                idx += 1;
+                keep
+            });
         }
         Ok(count)
     }
@@ -3696,6 +3701,11 @@ impl PgService {
         &self.config.rbac
     }
 
+    /// Returns the underlying primary PostgreSQL pool when backed by `SqlxPgExecutor`.
+    pub fn primary_pool(&self) -> Option<&PgPool> {
+        self.executor.primary_pool()
+    }
+
     /// Accessor to the `ReadReplicaRouter`.
     pub fn replica_router(&self) -> &ReadReplicaRouter {
         &self.config.replica_router
@@ -3824,6 +3834,85 @@ impl PgService {
         )
         .await?;
         let data = &mut on_create.create_by.data;
+
+        // Node's ListOrderMaintainer.planCreate: append non-numbered @ListOrderColumn
+        // records to the end of their scope when neither the caller nor a hook set the
+        // order column (e.g. IncidentSeverity, AlertSeverity, etc.).
+        if let Some(spec) = list_order_spec(table.table_name) {
+            if !spec.is_numbered_list
+                && find_column(table, spec.column).is_some()
+                && data.get(spec.column).is_none_or(Value::is_null)
+            {
+                let mut scope_query = Map::new();
+                let mut scope_ok = true;
+                for scope_col in spec.scope_columns {
+                    match data.get(*scope_col).and_then(relation_id::read) {
+                        Some(val) => {
+                            scope_query.insert((*scope_col).to_string(), Value::String(val));
+                        }
+                        None => {
+                            scope_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if scope_ok {
+                    let mut sib_select = Map::new();
+                    sib_select.insert("_id".to_string(), Value::Bool(true));
+                    sib_select.insert(spec.column.to_string(), Value::Bool(true));
+                    if find_column(table, "createdAt").is_some() {
+                        sib_select.insert("createdAt".to_string(), Value::Bool(true));
+                    }
+                    let mut root = InteractionProps::root();
+                    root.ignore_hooks = true;
+                    if let Ok(found) = self
+                        .find_by(
+                            table,
+                            scope_query,
+                            Some(&sib_select),
+                            None,
+                            0,
+                            10_000,
+                            &root,
+                            false,
+                        )
+                        .await
+                    {
+                        let siblings: Vec<crate::list_order::ListOrderItem> = found
+                            .rows
+                            .iter()
+                            .filter_map(|row| {
+                                let id = row.get("_id").and_then(relation_id::read)?;
+                                let value = row.get(spec.column).and_then(|v| {
+                                    v.as_f64()
+                                        .or_else(|| v.as_i64().map(|i| i as f64))
+                                        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                                });
+                                let created_at = row
+                                    .get("createdAt")
+                                    .and_then(Value::as_str)
+                                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                                    .map(|dt| dt.timestamp_millis());
+                                Some(crate::list_order::ListOrderItem {
+                                    id,
+                                    value,
+                                    created_at,
+                                })
+                            })
+                            .collect();
+                        let sort_order =
+                            crate::list_order::SortOrder::from_descending(spec.descending);
+                        let next_val = crate::list_order::append_value(&siblings, sort_order);
+                        let order_value = if next_val.fract() == 0.0 {
+                            json!(next_val as i64)
+                        } else {
+                            json!(next_val)
+                        };
+                        data.insert(spec.column.to_string(), order_value);
+                    }
+                }
+            }
+        }
 
         // Generate UUIDv7 for time-ordered tables (@TimeOrderedIds), UUIDv4 otherwise
         let record_id =
@@ -4084,11 +4173,12 @@ impl PgService {
             .should_use_replica(props, table.table_name, false)
             .await;
         let (mut rows, plan) = self
-            .read_rows(
+            .read_rows_with_sort_keys(
                 table,
                 narrowed(rbac_res.branches, &find_by.narrowed_by),
                 select,
                 sort,
+                find_by.sort_keys.as_deref(),
                 (find_by.skip, find_by.limit),
                 props,
                 find_by.include_deleted,
@@ -4117,16 +4207,44 @@ impl PgService {
         branches: Vec<ScopedQueryBranch>,
         raw_select: Option<&Map<String, Value>>,
         raw_sort: Option<&Map<String, Value>>,
+        page: (u64, u32),
+        props: &InteractionProps,
+        include_deleted: bool,
+        use_read_replica: bool,
+    ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
+        self.read_rows_with_sort_keys(
+            table,
+            branches,
+            raw_select,
+            raw_sort,
+            None,
+            page,
+            props,
+            include_deleted,
+            use_read_replica,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn read_rows_with_sort_keys(
+        &self,
+        table: &'static PgTableDescriptor,
+        branches: Vec<ScopedQueryBranch>,
+        raw_select: Option<&Map<String, Value>>,
+        raw_sort: Option<&Map<String, Value>>,
+        sort_keys: Option<&[String]>,
         (skip, limit): (u64, u32),
         props: &InteractionProps,
         include_deleted: bool,
         use_read_replica: bool,
     ) -> Result<(Vec<PgRow>, PagedFindPlan), DbError> {
-        let plan = compile_paged_find(
+        let plan = compile_paged_find_with_sort_keys(
             table,
             &branches,
             raw_select,
             raw_sort,
+            sort_keys,
             skip,
             limit,
             props,
@@ -5217,6 +5335,33 @@ impl PgService {
             }
         };
 
+        // Snapshot tenant_column and isPrivate before DELETE FROM removes the rows so
+        // post-delete workflow, audit, and realtime emitters know each row's project
+        // and privacy status without re-querying a gone row (matching Node's _deleteBy).
+        let mut pre_delete_snapshots: HashMap<Uuid, PgRow> = HashMap::new();
+        if !hard_delete
+            && (self.config.workflow_emitter.is_some()
+                || self.config.audit_emitter.is_some()
+                || self.config.realtime_emitter.is_some())
+        {
+            let mut cols: Vec<String> = Vec::new();
+            if let Some(tc) = table.tenant_column {
+                cols.push(tc.to_string());
+            }
+            if find_column(table, "isPrivate").is_some() {
+                cols.push("isPrivate".to_string());
+            }
+            if !cols.is_empty() {
+                for id in &ids {
+                    if let Ok(Some(row)) =
+                        self.executor.snapshot_row_for_diff(table, *id, &cols).await
+                    {
+                        pre_delete_snapshots.insert(*id, row);
+                    }
+                }
+            }
+        }
+
         let compiled = compile_delete(table, &branches, hard_delete, props)?;
         self.config
             .replica_router
@@ -5242,7 +5387,7 @@ impl PgService {
 
         if !hard_delete {
             for id in &ids {
-                let mut snapshot = Map::new();
+                let mut snapshot = pre_delete_snapshots.remove(id).unwrap_or_default();
                 snapshot.insert("_id".to_string(), Value::String(id.to_string()));
                 self.emit_post_write_events(
                     table,
@@ -5701,19 +5846,89 @@ impl PgService {
         table: &PgTableDescriptor,
         row: &mut PgRow,
     ) -> Result<(), DbError> {
+        /// Keyed lookup-hash sibling columns maintained beside encrypted secret columns
+        /// (Node's `DatabaseService.writeLookupHashes` / `KEYED_LOOKUP_HASH_COLUMNS`).
+        /// `(table_name, source_column, hash_column, is_object_id)`
+        const LOOKUP_HASH_COLUMNS: [(&str, &str, &str, bool); 6] = [
+            ("TelemetryIngestionKey", "secretKey", "secretKeyHash", true),
+            (
+                "Monitor",
+                "serverMonitorSecretKey",
+                "serverMonitorSecretKeyHash",
+                true,
+            ),
+            (
+                "Monitor",
+                "incomingRequestSecretKey",
+                "incomingRequestSecretKeyHash",
+                true,
+            ),
+            (
+                "Monitor",
+                "incomingEmailSecretKey",
+                "incomingEmailSecretKeyHash",
+                true,
+            ),
+            (
+                "Workflow",
+                "webhookSecretKey",
+                "webhookSecretKeyHash",
+                false,
+            ),
+            (
+                "Workflow",
+                "incomingEmailSecretKey",
+                "incomingEmailSecretKeyHash",
+                true,
+            ),
+        ];
+
         for col in table.columns() {
-            let Some(raw_str) = row
-                .get(col.name)
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-            else {
+            let lookup_hash = LOOKUP_HASH_COLUMNS
+                .iter()
+                .find(|(tbl, src, _, _)| *tbl == table.table_name && *src == col.name)
+                .copied();
+
+            let Some(val) = row.get(col.name).cloned() else {
                 continue;
             };
-            if raw_str.is_empty() {
+            let raw_str_opt = match &val {
+                Value::Null => None,
+                Value::String(s) => Some(s.clone()),
+                Value::Object(map) => map
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
+                _ => None,
+            };
+
+            let Some(raw_str) = raw_str_opt.as_deref().filter(|s| !s.is_empty()) else {
+                if let Some((_, _, hash_col, _)) = lookup_hash {
+                    if val.is_null() || raw_str_opt.as_deref().is_some_and(str::is_empty) {
+                        row.insert(hash_col.to_string(), Value::Null);
+                    }
+                }
                 continue;
+            };
+
+            if let Some((_, _, hash_col, is_object_id)) = lookup_hash {
+                if !raw_str.starts_with(ENCRYPTED_VALUE_PREFIX) {
+                    let normalized = if is_object_id {
+                        raw_str.trim().to_ascii_lowercase()
+                    } else {
+                        raw_str.to_string()
+                    };
+                    if normalized.is_empty() {
+                        row.insert(hash_col.to_string(), Value::Null);
+                    } else {
+                        let hash = legacy_hash_bare(&normalized, &self.config.encryption_secret);
+                        row.insert(hash_col.to_string(), Value::String(hash));
+                    }
+                }
             }
+
             if col.encrypted && !raw_str.starts_with(ENCRYPTED_VALUE_PREFIX) {
-                let cipher = encrypt(&raw_str, &self.config.encryption_secret);
+                let cipher = encrypt(raw_str, &self.config.encryption_secret);
                 row.insert(col.name.to_string(), Value::String(cipher));
             } else if col.hashed && !raw_str.starts_with("scrypt$") {
                 let hashed = if find_column(table, "passwordSalt").is_some() {
@@ -5724,10 +5939,10 @@ impl PgService {
                         .map(ToString::to_string)
                         .unwrap_or_else(generate_password_salt);
                     row.insert("passwordSalt".to_string(), Value::String(salt.clone()));
-                    hash_password(&raw_str, &salt, &self.config.encryption_secret)
+                    hash_password(raw_str, &salt, &self.config.encryption_secret)
                         .map_err(database_error)?
                 } else {
-                    legacy_hash_bare(&raw_str, &self.config.encryption_secret)
+                    legacy_hash_bare(raw_str, &self.config.encryption_secret)
                 };
                 row.insert(col.name.to_string(), Value::String(hashed));
             }

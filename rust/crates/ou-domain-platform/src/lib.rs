@@ -34,6 +34,9 @@ mod pg_slo;
 mod pg_status_page;
 pub mod pg_store;
 mod pg_subscribers;
+mod pg_topology;
+pub mod public_dashboard;
+pub mod public_form;
 pub mod request_transport;
 pub mod rule_run_permission;
 pub mod security_data;
@@ -46,6 +49,7 @@ pub mod status_page_uptime;
 pub mod status_pages_forms;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod topology;
 pub mod unserved;
 pub mod video_call_oauth;
 
