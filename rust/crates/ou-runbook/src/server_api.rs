@@ -130,7 +130,7 @@ impl Default for RunnerCapabilitySet {
 }
 
 /// Registered Runner record on the server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredRunner {
     /// Runner UUID.
@@ -161,8 +161,27 @@ pub struct RegisteredRunner {
     pub diagnostic_log_lines: Vec<String>,
 }
 
+impl std::fmt::Debug for RegisteredRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredRunner")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("key_set", &!self.key.is_empty())
+            .field("is_global_runner", &self.is_global_runner)
+            .field("is_kubernetes_agent", &self.is_kubernetes_agent)
+            .field("cluster_identifier", &self.cluster_identifier)
+            .field("capabilities", &self.capabilities)
+            .field("version", &self.version)
+            .field("takes_code_fixes", &self.takes_code_fixes)
+            .field("connection_status", &self.connection_status)
+            .field("last_alive", &self.last_alive)
+            .field("diagnostic_log_line_count", &self.diagnostic_log_lines.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// Registered Kubernetes AI Agent record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredKubernetesAiAgent {
     /// Agent UUID.
@@ -181,8 +200,22 @@ pub struct RegisteredKubernetesAiAgent {
     pub version: Option<String>,
 }
 
+impl std::fmt::Debug for RegisteredKubernetesAiAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredKubernetesAiAgent")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("cluster_identifier", &self.cluster_identifier)
+            .field("key_set", &!self.key.is_empty())
+            .field("connection_status", &self.connection_status)
+            .field("last_alive", &self.last_alive)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Registered Resource AI Agent record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredResourceAiAgent {
     /// Agent UUID.
@@ -205,8 +238,24 @@ pub struct RegisteredResourceAiAgent {
     pub version: Option<String>,
 }
 
+impl std::fmt::Debug for RegisteredResourceAiAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredResourceAiAgent")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("resource_type", &self.resource_type)
+            .field("resource_identifier", &self.resource_identifier)
+            .field("resource_name", &self.resource_name)
+            .field("key_set", &!self.key.is_empty())
+            .field("connection_status", &self.connection_status)
+            .field("last_alive", &self.last_alive)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Server-side `ExternalMcpServer` credential record injected for `McpProxy` jobs.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalMcpServerConfig {
     /// Server UUID.
@@ -221,13 +270,37 @@ pub struct ExternalMcpServerConfig {
     pub headers: HashMap<String, String>,
 }
 
+impl std::fmt::Debug for ExternalMcpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut header_names: Vec<&str> = self.headers.keys().map(String::as_str).collect();
+        header_names.sort_unstable();
+        f.debug_struct("ExternalMcpServerConfig")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("endpoint", &self.endpoint)
+            .field("transport", &self.transport)
+            .field("header_count", &self.headers.len())
+            .field("header_names", &header_names)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Telemetry ingestion key mapping to a project for k8s/resource agent registration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TelemetryIngestKeyRecord {
     /// Secret ingestion key.
     pub key: String,
     /// Owning project ID.
     pub project_id: Uuid,
+}
+
+impl std::fmt::Debug for TelemetryIngestKeyRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryIngestKeyRecord")
+            .field("project_id", &self.project_id)
+            .field("key_set", &!self.key.is_empty())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Due database collection work item returned by `/resource-ai-agent-ingest/data-observability/work`.

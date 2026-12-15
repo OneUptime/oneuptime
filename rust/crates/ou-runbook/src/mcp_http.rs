@@ -1332,10 +1332,20 @@ enum ClientAuth {
 }
 
 /// A token the Runner holds, and until when.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CachedToken {
     access_token: String,
     expires_at: Instant,
+}
+
+/// The cached OAuth access token is a secret and never printed in `{:?}` output.
+impl std::fmt::Debug for CachedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedToken")
+            .field("access_token_set", &!self.access_token.is_empty())
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The tokens the Runner holds, by server and client, and how each token

@@ -252,7 +252,7 @@ pub struct RunbookStepExecutionState {
 }
 
 /// Stored Runbook definition.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Runbook {
     /// Unique runbook ID.
@@ -273,6 +273,29 @@ pub struct Runbook {
     pub next_scheduled_run_at: Option<DateTime<Utc>>,
     /// Schedule cadence in seconds when `next_scheduled_run_at` is configured.
     pub schedule_interval_secs: Option<i64>,
+}
+
+/// The webhook secret key is never printed in `{:?}` output.
+impl std::fmt::Debug for Runbook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runbook")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("name", &self.name)
+            .field("is_enabled", &self.is_enabled)
+            .field("is_webhook_enabled", &self.is_webhook_enabled)
+            .field(
+                "webhook_secret_key_set",
+                &self
+                    .webhook_secret_key
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty()),
+            )
+            .field("step_count", &self.steps.len())
+            .field("next_scheduled_run_at", &self.next_scheduled_run_at)
+            .field("schedule_interval_secs", &self.schedule_interval_secs)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Stored `RunbookExecution` instance.
@@ -379,7 +402,7 @@ pub struct StartRunbookRequest {
 }
 
 /// Result of resolving ephemeral secrets at job claim time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedJobSecrets {
     /// Script with `{{variables.<name>}}` substituted (only for `Runbook` origin on non-k8s runners).
     pub script: String,
@@ -387,6 +410,17 @@ pub struct ResolvedJobSecrets {
     pub payload: Value,
     /// Raw resolved secret values (sent to Runner for redaction and held by Server for double-redaction).
     pub secret_values: Vec<String>,
+}
+
+/// Resolved scripts, payloads, and secret values contain plaintext secrets and are never printed.
+impl std::fmt::Debug for ResolvedJobSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedJobSecrets")
+            .field("script_len", &self.script.len())
+            .field("has_payload", &!self.payload.is_null())
+            .field("secret_count", &self.secret_values.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Summary returned by each recovery sweeper cron.
@@ -881,7 +915,6 @@ impl WorkerStepExecutor for DefaultWorkerStepExecutor {
 // ============================================================================
 
 /// Non-blocking Runbook Execution Engine & RunnerJob coordinator.
-#[derive(Debug)]
 pub struct RunbookExecutionEngine {
     runbooks: RwLock<HashMap<Uuid, Runbook>>,
     executions: RwLock<HashMap<Uuid, RunbookExecution>>,
@@ -905,6 +938,20 @@ pub struct RunbookExecutionEngine {
     pub queue: Arc<dyn RunbookQueueDispatcher>,
     /// Worker-side executor for `HttpRequest` and `AI` steps.
     pub worker_executor: Arc<dyn WorkerStepExecutor>,
+}
+
+/// Project secrets and secret-bearing state are summarized by counts only, never printed.
+impl std::fmt::Debug for RunbookExecutionEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunbookExecutionEngine")
+            .field("runbook_count", &self.runbooks.read().len())
+            .field("execution_count", &self.executions.read().len())
+            .field("job_count", &self.jobs.read().len())
+            .field("project_secret_count", &self.project_secrets.read().len())
+            .field("audit_log_count", &self.audit_logs.read().len())
+            .field("runner_heartbeat_count", &self.runner_heartbeats.read().len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl RunbookExecutionEngine {

@@ -215,7 +215,7 @@ impl RunbookStepType {
 }
 
 /// Durable `RunnerJob` record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerJob {
     /// Unique job identifier.
@@ -268,6 +268,35 @@ pub struct RunnerJob {
     pub resolved_secret_values: Vec<String>,
     /// Execution result once terminal.
     pub result: Option<RunnerJobResult>,
+}
+
+/// Ephemeral resolved secret values are never printed in `{:?}` output.
+impl fmt::Debug for RunnerJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerJob")
+            .field("job_id", &self.job_id)
+            .field("project_id", &self.project_id)
+            .field("runbook_execution_id", &self.runbook_execution_id)
+            .field("runner_id", &self.runner_id)
+            .field("kubernetes_ai_agent_id", &self.kubernetes_ai_agent_id)
+            .field("resource_ai_agent_id", &self.resource_ai_agent_id)
+            .field("cluster_identifier", &self.cluster_identifier)
+            .field("resource_identifier", &self.resource_identifier)
+            .field("origin", &self.origin)
+            .field("step_id", &self.step_id)
+            .field("step_type", &self.step_type)
+            .field("status", &self.status)
+            .field("secret_variable_names", &self.secret_variable_names)
+            .field("external_mcp_server_id", &self.external_mcp_server_id)
+            .field("trigger", &self.trigger)
+            .field("timeout_in_ms", &self.timeout_in_ms)
+            .field("created_at", &self.created_at)
+            .field("claimed_at", &self.claimed_at)
+            .field("lease_expires_at", &self.lease_expires_at)
+            .field("resolved_secret_count", &self.resolved_secret_values.len())
+            .field("has_result", &self.result.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Terminal outcome submitted by a Runner or AI agent.
