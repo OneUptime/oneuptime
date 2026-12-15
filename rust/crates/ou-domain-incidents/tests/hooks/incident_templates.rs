@@ -202,7 +202,7 @@ async fn a_templates_owners_are_asked_about_before_it_is_saved_and_added_after()
         .await
         .map(|_| ()),
         Err(DbError::NotAuthorized(
-            "You do not have permission to create Incident Template User Owner.".to_string()
+            "You do not have permission to create incident template user owners. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create IncidentTemplate User Owner.".to_string()
         ))
     );
     // A key whose permission to add owners reaches only what it owns: it owns nothing it

@@ -1634,6 +1634,9 @@ async fn a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages() -> TestRes
             "preview": {
                 "outcome": "NextRulePaged",
                 "isPreview": true,
+                "isDirectPage": false,
+                "rule": { "order": 2, "name": "Level 2" },
+                "ruleCount": 2,
                 "levelChoices": [{ "escalationRuleId": RULE_2, "order": 2, "name": "Level 2" }],
             },
         }] })
@@ -1646,7 +1649,13 @@ async fn a_page_is_passed_on_and_acknowledged_only_by_whom_it_pages() -> TestRes
     assert_eq!(answer["executionLogId"], run.id);
     assert_eq!(
         answer["result"],
-        json!({ "outcome": "NextRulePaged", "isPreview": false })
+        json!({
+            "outcome": "NextRulePaged",
+            "isPreview": false,
+            "isDirectPage": false,
+            "rule": { "order": 2, "name": "Level 2" },
+            "ruleCount": 2,
+        })
     );
     assert_eq!(answer["advance"]["executedRuleId"], RULE_2);
     assert_eq!(answer["advance"]["pagedUserIds"], json!([THIRD]));
@@ -1868,7 +1877,13 @@ async fn passing_on_the_last_level_starts_the_policy_again_or_stops_it() -> Test
         .await?;
     assert_eq!(
         body["pages"][0]["preview"],
-        json!({ "outcome": "PolicyStartedAgain", "isPreview": true })
+        json!({
+            "outcome": "PolicyStartedAgain",
+            "isPreview": true,
+            "isDirectPage": false,
+            "rule": { "order": 1, "name": "Level 1" },
+            "ruleCount": 2,
+        })
     );
     let (_, body) = w.pass_on(Who::Third, json!({})).await?;
     assert_eq!(outcome_of(&body["answers"][0]), "PolicyStartedAgain");
@@ -1895,7 +1910,12 @@ async fn passing_on_the_last_level_of_a_policy_that_does_not_repeat_ends_the_run
         .await?;
     assert_eq!(
         body["pages"][0]["preview"],
-        json!({ "outcome": "PagingStopped", "isPreview": true })
+        json!({
+            "outcome": "PagingStopped",
+            "isPreview": true,
+            "isDirectPage": false,
+            "ruleCount": 1,
+        })
     );
     let (_, body) = w.pass_on(Who::Member, json!({})).await?;
     assert_eq!(outcome_of(&body["answers"][0]), "PagingStopped");

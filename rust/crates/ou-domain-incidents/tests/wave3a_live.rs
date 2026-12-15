@@ -38,15 +38,15 @@ use ou_domain_incidents::live_notifications::{LiveNotificationDispatcher, SETUP_
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{
-    AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, AlertRecord, DomainError,
-    HolidayCalendarRecord, IncidentRecord, IncidentsDomainState, IncidentsStore, ManualClock,
-    NotificationDispatcher, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord,
-    PrivacyScope, ProjectRecord, ReadinessMethodRecord, ReferenceTranscriptProvider,
-    StateDefinition, StateTimelineRecordKind, StoredUserOverride, UserReadinessProfile,
-    WhoWasToldEntry,
+    AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, AlertRecord, CallSummaryStatus,
+    DomainError, HolidayCalendarRecord, IncidentRecord, IncidentVideoCallRecord,
+    IncidentsDomainState, IncidentsStore, ManualClock, NotificationDispatcher, OnCallPolicyRecord,
+    OnCallStore, PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
+    ReadinessMethodRecord, ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind,
+    StoredUserOverride, TranscriptProvider, UserReadinessProfile, WhoWasToldEntry,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
-use ou_domain_incidents::{build_router, LiveAiDraftProvider};
+use ou_domain_incidents::{build_router, LiveAiDraftProvider, PgTranscriptProvider};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1877,11 +1877,6 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
 
 #[tokio::test]
 async fn pg_transcript_provider_fetches_zoom_and_handles_missing_credentials() -> TestResult {
-    use ou_domain_incidents::state::{
-        CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
-    };
-    use ou_domain_incidents::PgTranscriptProvider;
-
     let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
     seed_base_project(&pool).await?;
 

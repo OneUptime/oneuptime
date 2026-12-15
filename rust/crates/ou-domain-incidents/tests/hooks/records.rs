@@ -955,11 +955,23 @@ async fn owners_a_caller_may_not_add_refuse_the_create() -> TestResult {
     let alert = json!({"title": "Disk full", "alertSeverityId": ALERT_SEVERITY});
     let picked = json!({"ownerUsers": [USER_A]});
     let cases = [
-        ("Incident", &incident, "CreateProjectIncident", "Incident"),
-        ("Alert", &alert, "CreateAlert", "Alert"),
+        (
+            "Incident",
+            &incident,
+            "CreateProjectIncident",
+            "Incident",
+            "You do not have permission to create incident user owners. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Incident Admin, Incident Member, Create Incident User Owner.",
+        ),
+        (
+            "Alert",
+            &alert,
+            "CreateAlert",
+            "Alert",
+            "You do not have permission to create alert user owners. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Alert Admin, Alert Member, Create Alert User Owner.",
+        ),
     ];
 
-    for (table_name, data, create, owner) in cases {
+    for (table_name, data, create, owner, expected_refusal) in cases {
         let before = records_and_numbers(&pool).await?;
         // One who may create the record but not add owners to it.
         let declarer = allowed(USER_A, create);
@@ -967,9 +979,7 @@ async fn owners_a_caller_may_not_add_refuse_the_create() -> TestResult {
             create_with_misc(&service, table_name, data.clone(), picked.clone(), declarer)
                 .await
                 .map(|_| ()),
-            Err(DbError::NotAuthorized(format!(
-                "You do not have permission to create {owner} User Owner."
-            ))),
+            Err(DbError::NotAuthorized(expected_refusal.to_string())),
             "{table_name}"
         );
 

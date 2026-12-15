@@ -815,6 +815,10 @@ pub fn reference_call_summary(
         speaker: first.speaker.clone(),
         text: fit_chars(&first.text, MAX_CALL_SUMMARY_CITATION_LENGTH),
     };
+    let first_display = match first.speaker.as_deref() {
+        Some(speaker) => format!("{speaker}: {}", first.text),
+        None => first.text.clone(),
+    };
     let lower = transcript.to_lowercase();
     let root_cause = if lower.contains("root cause")
         || lower.contains("database")
@@ -823,7 +827,7 @@ pub fn reference_call_summary(
         CallSummaryRootCause {
             outcome: "Suggested".to_string(),
             summary: Some(fit_chars(
-                &format!("Identified from call: {}", first.text),
+                &format!("Identified from call: {first_display}"),
                 MAX_CALL_SUMMARY_ROOT_CAUSE_LENGTH,
             )),
             basis: Some("Inferred".to_string()),

@@ -24,9 +24,9 @@ use ou_domain_incidents::state::{
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
     is_acknowledged_among, is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of,
-    AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus, DomainClock, DomainError,
-    EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState, ManualClock,
-    MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
+    AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, CallSummaryStatus, DomainClock,
+    DomainError, EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState,
+    ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
     PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
     StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
@@ -755,7 +755,6 @@ async fn the_recording_dispatcher_can_fail_pages_and_reminders_per_person() -> T
 
 #[tokio::test]
 async fn the_reference_ai_drafts_name_their_subject() -> TestResult {
-    use ou_domain_incidents::state::AiDraftProvider;
     let ai = ReferenceAiDraftProvider;
     assert_eq!(
         ai.generate_note(PROJ, "Checkout down", "public", None)
