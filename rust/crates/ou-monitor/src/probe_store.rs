@@ -14,9 +14,21 @@ use crate::claimed_monitor::{
     derive_probe_monitor_steps, monitor_for_probe, read_test_steps, ClaimedMonitorRow,
     PROBE_MONITOR_STEPS_VERSION,
 };
+use crate::criteria::stored_id;
 use crate::monitor_keys::KeySecrets;
+use crate::network_device_hydration::hydrate_network_device_monitors;
+use crate::probe_extras::{pending_work_feature, ProbeAuthCache, ProbePendingWorkHints};
+use crate::probe_secrets::{
+    load_project_all_monitor_secrets, load_secrets_for_monitors, populate_secrets_in_monitor_steps,
+    steps_reference_secrets, MonitorSecretCache,
+};
+use crate::probe_step_gate::{
+    is_capability_declared, keep_steps_from_probes_too_old, probe_capability, ItemForProbeKind,
+    WithheldStepReport,
+};
 use crate::schedule::MonitorProbeSchedules;
 use chrono::{DateTime, Duration, Utc};
+use ou_cache::CacheBackend;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::is_shipped_secret_value;
@@ -177,6 +189,9 @@ pub struct MonitorClaim {
     pub monitor_probe_ids: Vec<String>,
     /// How many of them are synthetic monitors.
     pub synthetic_claimed: usize,
+    /// Synthetic failure reports for steps withheld by `ProbeStepGate` (when
+    /// claimed through [`PgProbeStore::claim_monitors_for_request`]).
+    pub withheld_reports: Vec<WithheldStepReport>,
 }
 
 /// How many monitors a probe asking for `limit` is handed (`MonitorProbeService.claimLimit`,
@@ -710,6 +725,9 @@ pub struct PgProbeStore {
     secrets: KeySecrets,
     schedules: Arc<MonitorProbeSchedules>,
     steps_pace: Arc<ProbeMonitorStepsPace>,
+    secret_cache: Arc<MonitorSecretCache>,
+    auth_cache: Option<ProbeAuthCache>,
+    pending_work_hints: Option<ProbePendingWorkHints>,
 }
 
 impl std::fmt::Debug for PgProbeStore {
@@ -733,12 +751,51 @@ impl PgProbeStore {
             secrets: KeySecrets::new(encryption_secret, previous_encryption_secret),
             schedules: Arc::new(MonitorProbeSchedules::new()),
             steps_pace: Arc::new(ProbeMonitorStepsPace::new()),
+            secret_cache: Arc::new(MonitorSecretCache::new()),
+            auth_cache: None,
+            pending_work_hints: None,
         }
+    }
+
+    /// Enables Valkey/cache-backed probe auth caching (`ProbeAuthCache`) and
+    /// pending-work hints (`ProbePendingWorkHints`).
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.auth_cache = Some(ProbeAuthCache::new(Some(Arc::clone(&cache))));
+        self.pending_work_hints = Some(ProbePendingWorkHints::new(Some(cache)));
+        self
+    }
+
+    /// Attaches a custom [`ProbeAuthCache`] (for tests or shared invalidation hooks).
+    pub fn with_auth_cache(mut self, auth_cache: ProbeAuthCache) -> Self {
+        self.auth_cache = Some(auth_cache);
+        self
+    }
+
+    /// Attaches a custom [`ProbePendingWorkHints`] store.
+    pub fn with_pending_work_hints(mut self, hints: ProbePendingWorkHints) -> Self {
+        self.pending_work_hints = Some(hints);
+        self
+    }
+
+    /// Returns a handle to this store's secret cache (for invalidation hooks).
+    pub fn secret_cache(&self) -> &MonitorSecretCache {
+        &self.secret_cache
+    }
+
+    /// Returns this store's [`ProbeAuthCache`], if configured.
+    pub fn auth_cache(&self) -> Option<&ProbeAuthCache> {
+        self.auth_cache.as_ref()
+    }
+
+    /// Returns this store's [`ProbePendingWorkHints`], if configured.
+    pub fn pending_work_hints(&self) -> Option<&ProbePendingWorkHints> {
+        self.pending_work_hints.as_ref()
     }
 
     /// The probe with this id holding `presented_key`, or `None`
     /// (`ProbeService.verifyProbeKey`): a key the repository ships is refused,
-    /// and the stored key is compared in constant time.
+    /// and the stored key is compared in constant time. Uses [`ProbeAuthCache`]
+    /// when configured.
     pub async fn find_probe_by_key(
         &self,
         probe_id: &str,
@@ -750,6 +807,12 @@ impl PgProbeStore {
         let Some(id) = parse_id(probe_id) else {
             return Ok(None);
         };
+        let norm_id = id.to_string();
+        if let Some(cache) = &self.auth_cache {
+            if let Some(cached) = cache.get_verified(&norm_id, presented_key).await {
+                return Ok(Some(cached));
+            }
+        }
         let row = sqlx::query(
             r#"SELECT "_id", "key", "projectId", "name", "description", "isGlobalProbe", "lastAlive"
                FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -767,7 +830,7 @@ impl PgProbeStore {
         if !matches {
             return Ok(None);
         }
-        Ok(Some(StoredProbe {
+        let found = StoredProbe {
             id: row.try_get::<Uuid, _>("_id")?.to_string(),
             project_id: row
                 .try_get::<Option<Uuid>, _>("projectId")?
@@ -780,7 +843,11 @@ impl PgProbeStore {
                 .try_get::<Option<bool>, _>("isGlobalProbe")?
                 .unwrap_or(false),
             last_alive: row.try_get("lastAlive")?,
-        }))
+        };
+        if let Some(cache) = &self.auth_cache {
+            cache.put_verified(&found, presented_key).await;
+        }
+        Ok(Some(found))
     }
 
     /// Writes the probe's heartbeat (`ProbeService.updateLastAlive`, without
@@ -1024,6 +1091,50 @@ impl PgProbeStore {
         claim_limit: i64,
         synthetic_limit: Option<i64>,
     ) -> Result<MonitorClaim, ProbeStoreError> {
+        self.claim_monitors_inner(probe_id, claim_limit, synthetic_limit, false)
+            .await
+    }
+
+    /// Claims monitors for a probe request body (honoring `probeCapabilities`:
+    /// attaches `secretValuesToHide` when `hide-secret-values-in-logs` is declared
+    /// and withholds steps via `ProbeStepGate` when the probe is too old for TOTP
+    /// codes or non-object/text request bodies).
+    pub async fn claim_monitors_for_request(
+        &self,
+        probe_id: &str,
+        claim_limit: i64,
+        synthetic_limit: Option<i64>,
+        request_body: &Value,
+    ) -> Result<MonitorClaim, ProbeStoreError> {
+        let hand_secret_values_to_hide =
+            is_capability_declared(request_body, probe_capability::HIDE_SECRET_VALUES_IN_LOGS);
+        let mut claim = self
+            .claim_monitors_inner(
+                probe_id,
+                claim_limit,
+                synthetic_limit,
+                hand_secret_values_to_hide,
+            )
+            .await?;
+        let gated = keep_steps_from_probes_too_old(
+            std::mem::take(&mut claim.monitors),
+            probe_id,
+            request_body,
+            ItemForProbeKind::Monitor,
+            now_in_ms(),
+        );
+        claim.monitors = gated.items;
+        claim.withheld_reports = gated.withheld_reports;
+        Ok(claim)
+    }
+
+    async fn claim_monitors_inner(
+        &self,
+        probe_id: &str,
+        claim_limit: i64,
+        synthetic_limit: Option<i64>,
+        hand_secret_values_to_hide: bool,
+    ) -> Result<MonitorClaim, ProbeStoreError> {
         let Some(probe) = parse_id(probe_id) else {
             return Ok(MonitorClaim::default());
         };
@@ -1085,7 +1196,86 @@ impl PgProbeStore {
             claim.monitors.push(monitor_for_probe(&monitor));
             claim.monitor_probe_ids.push(row.id.to_string());
         }
+
+        // Hydrate Network Device SNMP credentials and substitute `{{monitorSecrets.*}}`
+        // + attach TOTP parameters before handing monitors to probes (#14055).
+        self.hydrate_and_populate_monitors(&mut claim.monitors, hand_secret_values_to_hide)
+            .await?;
+
+        if let Some(hints) = &self.pending_work_hints {
+            hints
+                .record_poll_outcome(
+                    probe_id,
+                    pending_work_feature::MONITORS,
+                    !claim.monitors.is_empty(),
+                    None,
+                )
+                .await;
+        }
+
         Ok(claim)
+    }
+
+    /// Hydrates Network Device credentials and substitutes `{{monitorSecrets.*}}`
+    /// and TOTP parameters onto claimed monitors (batch-loaded, zero extra DB queries
+    /// when no monitor references secrets or network devices).
+    async fn hydrate_and_populate_monitors(
+        &self,
+        monitors: &mut [Value],
+        hand_secret_values_to_hide: bool,
+    ) -> Result<(), ProbeStoreError> {
+        if monitors.is_empty() {
+            return Ok(());
+        }
+        hydrate_network_device_monitors(&self.pool, &self.secrets, monitors).await?;
+
+        let mut monitor_ids_needing_secrets: Vec<Uuid> = Vec::new();
+        for m in monitors.iter() {
+            if let Some(steps) = m.get("monitorSteps") {
+                if steps_reference_secrets(steps) {
+                    if let Some(mid) =
+                        stored_id(m.get("_id")).and_then(|s| Uuid::parse_str(&s).ok())
+                    {
+                        monitor_ids_needing_secrets.push(mid);
+                    }
+                }
+            }
+        }
+
+        if monitor_ids_needing_secrets.is_empty() {
+            return Ok(());
+        }
+
+        let secrets_by_monitor = load_secrets_for_monitors(
+            &self.pool,
+            &self.secrets,
+            Some(&self.secret_cache),
+            &monitor_ids_needing_secrets,
+            None,
+        )
+        .await?;
+
+        for m in monitors.iter_mut() {
+            let Some(mid) = stored_id(m.get("_id")).and_then(|s| Uuid::parse_str(&s).ok()) else {
+                continue;
+            };
+            let Some(secrets) = secrets_by_monitor.get(&mid) else {
+                continue;
+            };
+            let mtype = m
+                .get("monitorType")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            if let Some(steps) = m.get_mut("monitorSteps") {
+                populate_secrets_in_monitor_steps(
+                    steps,
+                    mtype.as_deref(),
+                    secrets,
+                    hand_secret_values_to_hide,
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The steps of each claimed monitor (`attachMonitorStepsToClaimedRows`):
@@ -1438,6 +1628,39 @@ impl PgProbeStore {
         probe_id: &str,
         limit: i64,
     ) -> Result<Vec<Value>, ProbeStoreError> {
+        self.claim_monitor_tests_inner(probe_id, limit, false).await
+    }
+
+    /// Claims monitor tests for a probe request body, applying `NetworkDeviceHydration`,
+    /// project-scoped `{{monitorSecrets.*}}` substitution, `secretValuesToHide`, and
+    /// `ProbeStepGate`.
+    pub async fn claim_monitor_tests_for_request(
+        &self,
+        probe_id: &str,
+        limit: i64,
+        request_body: &Value,
+    ) -> Result<(Vec<Value>, Vec<WithheldStepReport>), ProbeStoreError> {
+        let hand_secret_values_to_hide =
+            is_capability_declared(request_body, probe_capability::HIDE_SECRET_VALUES_IN_LOGS);
+        let tests = self
+            .claim_monitor_tests_inner(probe_id, limit, hand_secret_values_to_hide)
+            .await?;
+        let gated = keep_steps_from_probes_too_old(
+            tests,
+            probe_id,
+            request_body,
+            ItemForProbeKind::MonitorTest,
+            now_in_ms(),
+        );
+        Ok((gated.items, gated.withheld_reports))
+    }
+
+    async fn claim_monitor_tests_inner(
+        &self,
+        probe_id: &str,
+        limit: i64,
+        hand_secret_values_to_hide: bool,
+    ) -> Result<Vec<Value>, ProbeStoreError> {
         let Some(probe) = parse_id(probe_id) else {
             return Ok(Vec::new());
         };
@@ -1493,7 +1716,84 @@ impl PgProbeStore {
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(monitor_test_for_probe).collect()
+        let mut tests: Vec<Value> = rows
+            .iter()
+            .map(monitor_test_for_probe)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.hydrate_and_populate_monitor_tests(&mut tests, hand_secret_values_to_hide)
+            .await?;
+        if let Some(hints) = &self.pending_work_hints {
+            hints
+                .record_poll_outcome(
+                    probe_id,
+                    pending_work_feature::MONITOR_TESTS,
+                    !tests.is_empty(),
+                    None,
+                )
+                .await;
+        }
+        Ok(tests)
+    }
+
+    async fn hydrate_and_populate_monitor_tests(
+        &self,
+        tests: &mut [Value],
+        hand_secret_values_to_hide: bool,
+    ) -> Result<(), ProbeStoreError> {
+        if tests.is_empty() {
+            return Ok(());
+        }
+        hydrate_network_device_monitors(&self.pool, &self.secrets, tests).await?;
+
+        for test in tests.iter_mut() {
+            let needs_secrets = test
+                .get("monitorSteps")
+                .is_some_and(steps_reference_secrets);
+            if !needs_secrets {
+                continue;
+            }
+            let Some(project_id) =
+                stored_id(test.get("projectId")).and_then(|s| Uuid::parse_str(&s).ok())
+            else {
+                continue;
+            };
+            let monitor_id =
+                stored_id(test.get("monitorId")).and_then(|s| Uuid::parse_str(&s).ok());
+            let secrets = match monitor_id {
+                Some(mid) => {
+                    // Project-scoped resolution: cross-project monitorId gets no secrets.
+                    load_secrets_for_monitors(
+                        &self.pool,
+                        &self.secrets,
+                        None,
+                        &[mid],
+                        Some(project_id),
+                    )
+                    .await?
+                    .remove(&mid)
+                    .unwrap_or_default()
+                }
+                None => {
+                    load_project_all_monitor_secrets(&self.pool, &self.secrets, project_id).await?
+                }
+            };
+            if secrets.is_empty() {
+                continue;
+            }
+            let mtype = test
+                .get("monitorType")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            if let Some(steps) = test.get_mut("monitorSteps") {
+                populate_secrets_in_monitor_steps(
+                    steps,
+                    mtype.as_deref(),
+                    &secrets,
+                    hand_secret_values_to_hide,
+                );
+            }
+        }
+        Ok(())
     }
 }
 

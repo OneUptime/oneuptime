@@ -85,6 +85,7 @@ pub fn project(balance: i64, auto: bool) -> InMemoryProject {
             billing_marketplace: None,
             send_invoices_by_email: true,
             finance_accounting_email: Some("AP@acme.test; books@acme.test".to_string()),
+            ..ProjectBillingDetails::default()
         },
         ..InMemoryProject::default()
     }
@@ -481,6 +482,87 @@ async fn the_lock_and_the_failure_are_nodes_in_valkey() -> TestResult {
     assert!(guard.has_recent_failure(project).await);
     guard.forget_failure(project).await;
     assert!(!guard.has_recent_failure(project).await);
+
+    // Renewable lock keeps the Valkey lease alive past its initial TTL (#14199).
+    let renewable_guard = RechargeGuard::new(valkey.clone(), valkey.clone())
+        .with_lock_timeout(Duration::from_millis(200))
+        .with_acquire_timeout(Duration::from_millis(50));
+    let held_guard = renewable_guard
+        .take_renewable_lock(project)
+        .await
+        .ok_or("no renewable lock")?;
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert!(held_guard.is_held());
+    assert!(!held_guard.is_lost());
+    // A competing replica still cannot take the lock while the first holds it.
+    assert!(renewable_guard.take_renewable_lock(project).await.is_none());
+    renewable_guard
+        .release_renewable_lock(Some(held_guard))
+        .await;
+    let reacquired = renewable_guard
+        .take_renewable_lock(project)
+        .await
+        .ok_or("lock not released")?;
+    renewable_guard
+        .release_renewable_lock(Some(reacquired))
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn slow_recharge_renews_lock_so_competing_recharge_cannot_overlap() -> TestResult {
+    #[derive(Debug)]
+    struct SlowCharger {
+        delay: Duration,
+        calls: Mutex<u32>,
+    }
+
+    #[async_trait]
+    impl AiCreditCharger for SlowCharger {
+        async fn record_marketplace_recharge(
+            &self,
+            _project_id: Uuid,
+            _amount_in_usd: f64,
+            _is_automatic: bool,
+        ) -> Result<(), ChargeError> {
+            Ok(())
+        }
+
+        async fn has_payment_methods(
+            &self,
+            _customer_id: Option<&str>,
+        ) -> Result<bool, ChargeError> {
+            Ok(true)
+        }
+
+        async fn charge_customer(&self, _charge: &CustomerCharge) -> Result<(), ChargeError> {
+            *self.calls.lock() += 1;
+            tokio::time::sleep(self.delay).await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(InMemoryAiStore::new());
+    store.put_project(PROJECT, project(500, true));
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let guard = RechargeGuard::new(cache.clone(), cache.clone())
+        .with_lock_timeout(Duration::from_millis(120))
+        .with_acquire_timeout(Duration::from_secs(2));
+    let charger = Arc::new(SlowCharger {
+        delay: Duration::from_millis(320),
+        calls: Mutex::new(0),
+    });
+    let billing = AiBilling::new(store.clone(), guard, true, Some(charger.clone()));
+
+    let (a, b) = tokio::join!(
+        billing.recharge_if_balance_is_low(PROJECT, None),
+        billing.recharge_if_balance_is_low(PROJECT, None),
+    );
+    assert_eq!(a?, 3000);
+    assert_eq!(b?, 3000);
+    // Because the first holder renewed its 120ms lock across the 320ms charge, the
+    // second waiter saw the updated balance after acquiring and charged nothing.
+    assert_eq!(*charger.calls.lock(), 1);
     Ok(())
 }
 

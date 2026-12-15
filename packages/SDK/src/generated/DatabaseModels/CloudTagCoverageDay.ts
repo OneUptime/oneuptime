@@ -114,8 +114,8 @@ export const CloudTagCoverageDayDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    cloudAccount: { type: "many-to-one", target: "CloudAccount", joinColumn: "cloudAccountId", nullable: true, onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    cloudAccount: { type: "many-to-one", target: "CloudAccount", joinColumn: "cloudAccountId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

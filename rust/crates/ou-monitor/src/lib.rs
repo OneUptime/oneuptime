@@ -21,27 +21,40 @@
 //!   (`IncomingRequestSignature`) and [`server_process_watch`]
 //!   (`ServerProcessWatch`).
 
+pub mod active_hours;
 pub mod claimed_monitor;
 pub mod criteria;
 pub mod criteria_types;
 pub mod edge;
+pub mod evaluation_summary;
 pub mod evaluator;
+pub mod evidence_redaction;
 pub mod grouping;
+pub mod heartbeat_state;
+pub mod history;
 pub mod incoming_jobs;
 pub mod incoming_request;
 pub mod incoming_secrets;
 pub mod incoming_signature;
 pub mod ingest_jobs;
+pub mod js_expression;
 pub mod json;
 pub mod lock_renewal;
+pub mod metric_formula;
 pub mod monitor_keys;
 pub mod monitor_log;
+pub mod network_device_hydration;
 pub mod probe_agreement;
+pub mod probe_extras;
+pub mod probe_secrets;
+pub mod probe_step_gate;
 pub mod probe_store;
+pub mod receiving_coverage;
 pub mod record_text;
 pub mod records;
 pub mod retry_hints;
 pub mod schedule;
 pub mod server_process_watch;
+pub mod subscription_confirmation;
 pub mod telemetry_monitor;
 pub mod url_in_text;

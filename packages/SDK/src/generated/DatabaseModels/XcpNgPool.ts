@@ -238,11 +238,11 @@ export const XcpNgPoolDescriptor: DatabaseModelDescriptor<
     xenOrchestraName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ } },
   },
   relations: {
-    archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    labels: { type: "many-to-many", target: "Label", joinTable: "XcpNgPoolLabel", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    xcpNgConnection: { type: "many-to-one", target: "XcpNgConnection", joinColumn: "xcpNgConnectionId", nullable: true, onDelete: "SET NULL" },
+    archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true, access: { read: TABLE_READ } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    labels: { type: "many-to-many", target: "Label", joinTable: "XcpNgPoolLabel", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    xcpNgConnection: { type: "many-to-one", target: "XcpNgConnection", joinColumn: "xcpNgConnectionId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };

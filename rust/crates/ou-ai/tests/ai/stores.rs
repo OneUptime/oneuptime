@@ -38,9 +38,11 @@ fn acme() -> InMemoryProject {
             billing_marketplace: None,
             send_invoices_by_email: true,
             finance_accounting_email: Some("ap@acme.test, books@acme.test".to_string()),
+            ..ProjectBillingDetails::default()
         },
         failed_ai_balance_charge_notification_sent_to_owners: true,
         not_enabled_ai_notification_sent_to_owners: true,
+        ..InMemoryProject::default()
     }
 }
 

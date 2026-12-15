@@ -1,5 +1,6 @@
-//! A proxied call to a Streamable HTTP MCP server, as Node's `McpClient`
-//! makes it (Common/Server/Utils/AI/Mcp/McpClient.ts) through its guarded
+//! A proxied call to a Streamable HTTP or legacy HTTP+SSE (protocol 2024-11-05)
+//! MCP server, as Node's `McpClient` makes it
+//! (Common/Server/Utils/AI/Mcp/McpClient.ts) through its guarded
 //! transport (McpHttpTransport.ts, DataSource/EgressGuard.ts): each request
 //! goes only to addresses the egress check let through, or through the
 //! outbound proxy the Runner's environment names, and never after a
@@ -25,6 +26,8 @@ use ou_http_kit::{
     CertificateCheck, CertificateProblem, NameMismatch, PinnedDnsResolver, ProxyConfig, TrustRoots,
 };
 use parking_lot::Mutex;
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
 
 use crate::js_json::{self, encode_uri_component, js_slice, utf16_len, JsJson};
 use crate::kubectl_policy::js_trim;
@@ -477,18 +480,44 @@ impl Answer {
 }
 
 /// Node's `McpSseParser`: the events of a `text/event-stream`, read line
-/// by line as the stream arrives.
-#[derive(Default)]
+/// by line as the stream arrives. Enforces `max_event_chars` per line/event
+/// (`McpSseEventTooLargeError`) so an unbounded event on a long-lived SSE
+/// stream is refused instead of buffered.
 struct SseParser {
     pending: Vec<u8>,
+    pending_chars: usize,
     skip_line_feed: bool,
     data: Vec<String>,
+    data_chars: usize,
     event: String,
+    max_event_chars: usize,
 }
 
 impl SseParser {
+    fn new(max_event_chars: usize) -> Self {
+        Self {
+            pending: Vec::new(),
+            pending_chars: 0,
+            skip_line_feed: false,
+            data: Vec::new(),
+            data_chars: 0,
+            event: String::new(),
+            max_event_chars,
+        }
+    }
+
+    fn event_too_large(&self) -> McpError {
+        McpError::new(
+            FailureKind::TooLarge,
+            format!(
+                "The server sent an event larger than {} characters, more than OneUptime reads.",
+                self.max_event_chars
+            ),
+        )
+    }
+
     /// The `(type, data)` of each event `chunk` completes.
-    fn push(&mut self, chunk: &[u8]) -> Vec<(String, String)> {
+    fn push(&mut self, chunk: &[u8]) -> Result<Vec<(String, String)>, McpError> {
         let mut events = Vec::new();
         let mut rest = chunk;
         if std::mem::take(&mut self.skip_line_feed) && rest.first() == Some(&b'\n') {
@@ -500,6 +529,7 @@ impl SseParser {
         {
             self.pending.extend_from_slice(&rest[..end]);
             let line = String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned();
+            self.pending_chars = 0;
             let carriage_return = rest[end] == b'\r';
             rest = &rest[end + 1..];
             if carriage_return {
@@ -510,42 +540,168 @@ impl SseParser {
                     None => self.skip_line_feed = true,
                 }
             }
-            events.extend(self.line(&line));
+            if let Some(event) = self.line(&line)? {
+                events.push(event);
+            }
         }
-        self.pending.extend_from_slice(rest);
-        events
+        if !rest.is_empty() {
+            let text = String::from_utf8_lossy(rest);
+            self.pending_chars += utf16_len(&text);
+            if self.pending_chars > self.max_event_chars {
+                return Err(self.event_too_large());
+            }
+            self.pending.extend_from_slice(rest);
+        }
+        Ok(events)
     }
 
     /// One line: the event it completes, if it is a blank one.
-    fn line(&mut self, line: &str) -> Option<(String, String)> {
+    fn line(&mut self, line: &str) -> Result<Option<(String, String)>, McpError> {
         if line.is_empty() {
             let data = std::mem::take(&mut self.data);
+            self.data_chars = 0;
             let event = std::mem::take(&mut self.event);
-            return (!data.is_empty()).then(|| {
+            return Ok((!data.is_empty()).then(|| {
                 let name = if event.is_empty() {
                     "message".to_string()
                 } else {
                     event
                 };
                 (name, data.join("\n"))
-            });
+            }));
+        }
+        if line.starts_with(':') {
+            return Ok(None);
         }
         let (field, value) = line.split_once(':').unwrap_or((line, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
         match field {
-            "data" => self.data.push(value.to_string()),
+            "data" => {
+                self.data_chars += utf16_len(value) + 1;
+                if self.data_chars > self.max_event_chars {
+                    return Err(self.event_too_large());
+                }
+                self.data.push(value.to_string());
+            }
             "event" => self.event = value.to_string(),
             // A comment (an empty field), "id", "retry" and unknown fields
             // say nothing the Runner reads.
             _ => {}
         }
-        None
+        Ok(None)
     }
+}
+
+/// Which HTTP MCP transport a connected session is using.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionTransport {
+    StreamableHttp,
+    Sse,
+}
+
+impl SessionTransport {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::StreamableHttp => "StreamableHttp",
+            Self::Sse => "Sse",
+        }
+    }
+}
+
+/// Events produced by the background reader draining an HTTP+SSE GET stream.
+enum SseEvent {
+    Endpoint(String),
+    Messages(Vec<JsJson>),
+    Closed(McpError),
+}
+
+/// RAII handle to the background HTTP+SSE stream reader task.
+/// Dropping it aborts the reader task and closes the open GET stream.
+struct SseReader {
+    rx: mpsc::UnboundedReceiver<SseEvent>,
+    abort_handle: AbortHandle,
+}
+
+impl SseReader {
+    fn spawn(mut answer: Answer, max_event_chars: usize) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let handle = tokio::spawn(async move {
+            let mut parser = SseParser::new(max_event_chars);
+            loop {
+                match answer.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let events = match parser.push(&chunk) {
+                            Ok(events) => events,
+                            Err(err) => {
+                                let _ = tx.send(SseEvent::Closed(err));
+                                break;
+                            }
+                        };
+                        let mut failed = false;
+                        for (event, data) in events {
+                            if event == "endpoint" {
+                                if tx.send(SseEvent::Endpoint(data)).is_err() {
+                                    failed = true;
+                                    break;
+                                }
+                            } else if event == "message" {
+                                match read_messages(&data) {
+                                    Ok(messages) => {
+                                        if tx.send(SseEvent::Messages(messages)).is_err() {
+                                            failed = true;
+                                            break;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = tx.send(SseEvent::Closed(err));
+                                        failed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if failed {
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = tx.send(SseEvent::Closed(McpError::new(
+                            FailureKind::Unreachable,
+                            "The server closed its event stream.",
+                        )));
+                        break;
+                    }
+                    Err(err) => {
+                        let _ = tx.send(SseEvent::Closed(err));
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            rx,
+            abort_handle: handle.abort_handle(),
+        }
+    }
+}
+
+impl Drop for SseReader {
+    fn drop(&mut self) {
+        self.abort_handle.abort();
+    }
+}
+
+/// An active legacy HTTP+SSE MCP session (protocol 2024-11-05): the validated
+/// same-origin POST endpoint and the open GET event stream reader.
+struct SseSession {
+    endpoint: url::Url,
+    reader: SseReader,
 }
 
 /// What the server said it is (`McpServerHandshake`).
 #[derive(Debug, Clone)]
 struct Handshake {
+    transport: SessionTransport,
     protocol_version: String,
     offers_tools: bool,
     server_name: Option<String>,
@@ -654,7 +810,8 @@ impl From<McpError> for Failure {
     }
 }
 
-/// Node's `McpClient`, Streamable HTTP only, for one call.
+/// Node's `McpClient`, supporting Streamable HTTP and legacy HTTP+SSE
+/// (protocol 2024-11-05), for one call.
 struct Client<'a> {
     url: &'a url::Url,
     egress: Egress<'a>,
@@ -667,15 +824,16 @@ struct Client<'a> {
     next_id: u64,
     session_id: Option<String>,
     handshake: Option<Handshake>,
+    sse_session: Option<SseSession>,
     /// Whether the sign-in is asking its token URL for a token, which the
     /// session's and the call's deadlines let run to its own end.
     signing_in: Arc<AtomicBool>,
 }
 
-/// Runs `request` against the Streamable HTTP server `target`, signing in
-/// with `credentials`, within `timeout_ms`; the operation's result, or why
-/// there is none. The values the sign-in adds (an access token) are added
-/// to `secrets`.
+/// Runs `request` against the HTTP MCP server `target` (Streamable HTTP with
+/// fallback to legacy HTTP+SSE), signing in with `credentials`, within
+/// `timeout_ms`; the operation's result, or why there is none. The values
+/// the sign-in adds (an access token) are added to `secrets`.
 pub(crate) async fn run(
     request: &ProxyRequest,
     target: &HttpTarget,
@@ -683,7 +841,7 @@ pub(crate) async fn run(
     secrets: &mut Vec<String>,
     timeout_ms: u64,
     context: &ProxyContext<'_>,
-) -> Result<JsJson, McpError> {
+) -> Result<(JsJson, &'static str), McpError> {
     let mut client = Client {
         url: &target.url,
         egress: Egress::new(target, context),
@@ -705,6 +863,7 @@ pub(crate) async fn run(
         next_id: 1,
         session_id: None,
         handshake: None,
+        sse_session: None,
         signing_in: Arc::default(),
     };
     let outcome = client.operate(request).await;
@@ -714,9 +873,13 @@ pub(crate) async fn run(
 
 impl Client<'_> {
     /// The operation the call asks for, on a session started for it.
-    async fn operate(&mut self, request: &ProxyRequest) -> Result<JsJson, McpError> {
+    async fn operate(
+        &mut self,
+        request: &ProxyRequest,
+    ) -> Result<(JsJson, &'static str), McpError> {
         let handshake = self.connect(request).await?;
-        match request.operation {
+        let transport = handshake.transport.as_str();
+        let value = match request.operation {
             Operation::Initialize => Ok(handshake.to_json()),
             Operation::Ping => {
                 self.request(request, "ping", JsJson::Object(Vec::new()))
@@ -727,7 +890,7 @@ impl Client<'_> {
                 let empty =
                     || JsJson::Object(vec![("tools".to_string(), JsJson::Array(Vec::new()))]);
                 if !handshake.offers_tools {
-                    return Ok(empty());
+                    return Ok((empty(), transport));
                 }
                 let params = request
                     .cursor()
@@ -759,7 +922,13 @@ impl Client<'_> {
                     _ => Ok(JsJson::Object(Vec::new())),
                 }
             }
-        }
+        }?;
+        let final_transport = self
+            .handshake
+            .as_ref()
+            .map(|h| h.transport.as_str())
+            .unwrap_or(transport);
+        Ok((value, final_transport))
     }
 
     /// The next JSON-RPC id.
@@ -851,23 +1020,35 @@ impl Client<'_> {
             .await
     }
 
-    /// Node's `connect`: a Streamable HTTP session started within the
-    /// call's timeout.
+    /// Node's `connect`: starts a Streamable HTTP session (falling back to
+    /// HTTP+SSE on 4xx) within the call's timeout.
     async fn connect(&mut self, request: &ProxyRequest) -> Result<Handshake, McpError> {
         self.session_id = None;
+        self.close_sse_session();
         let id = self.take_id();
         let deadline = tokio::time::Instant::now() + self.timeout;
         let signing_in = Arc::clone(&self.signing_in);
         let started = until(deadline, &signing_in, self.start_session(request, id)).await;
         let handshake = match started {
-            Some(started) => started.map_err(|error| self.described(error))?,
-            None => return Err(timed_out()),
+            Some(started) => match started {
+                Ok(handshake) => handshake,
+                Err(error) => {
+                    self.close_sse_session();
+                    return Err(self.described(error));
+                }
+            },
+            None => {
+                self.close_sse_session();
+                return Err(timed_out());
+            }
         };
         self.handshake = Some(handshake.clone());
         Ok(handshake)
     }
 
-    /// Node's `startStreamableHttpSession`.
+    /// Node's `startSession`: tries `startStreamableHttpSession`, and falls
+    /// back to `startSseSession` when POST initialize is refused with a 4xx
+    /// (other than 401/403).
     async fn start_session(
         &mut self,
         request: &ProxyRequest,
@@ -888,14 +1069,17 @@ impl Client<'_> {
             400..=499 => {
                 let status = answer.status;
                 drop(answer);
-                return Err(self.probe_event_stream(status).await);
+                return self.start_sse_session(request, status).await;
             }
             200..=299 => {}
             _ => return Err(self.http_failure(answer).await),
         }
         let session_id = read_text(Some(&JsJson::String(answer.header("mcp-session-id"))));
         let message = self.read_answer(&mut answer, id, true).await?;
-        let handshake = read_handshake(self.read_result(&message)?)?;
+        let handshake = read_handshake(
+            self.read_result(&message)?,
+            SessionTransport::StreamableHttp,
+        )?;
         self.session_id = session_id;
         let notification = JsJson::Object(vec![
             ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
@@ -913,48 +1097,208 @@ impl Client<'_> {
         }
     }
 
-    /// What Node's fallback to the older HTTP+SSE transport finds, after a
-    /// POST of the InitializeRequest got the 4xx `post_status`: a server
-    /// that is not an MCP one is described in Node's words; this Runner
-    /// does not speak that transport to one that is.
-    async fn probe_event_stream(&mut self, post_status: u16) -> McpError {
-        let probe = async {
-            let headers = self
-                .headers(vec![("Accept", "text/event-stream".to_string())])
-                .await?;
-            self.egress
-                .send(
-                    reqwest::Method::GET,
-                    self.url,
-                    &headers,
-                    None,
-                    MAX_SSE_STREAM_BYTES,
-                )
-                .await
-        };
-        let answer = match probe.await {
-            Ok(answer) => answer,
-            Err(error) => return error,
-        };
+    /// Node's `startSseSession`: opens a `GET` `text/event-stream` on
+    /// `self.url`, reads the `endpoint` event (enforcing same-origin), sends
+    /// `initialize` and `notifications/initialized` over the SSE session, and
+    /// keeps the GET stream open for subsequent requests.
+    async fn start_sse_session(
+        &mut self,
+        request: &ProxyRequest,
+        post_status: u16,
+    ) -> Result<Handshake, McpError> {
+        self.close_sse_session();
+        let headers = self
+            .headers(vec![("Accept", "text/event-stream".to_string())])
+            .await?;
+        let answer = self
+            .egress
+            .send(
+                reqwest::Method::GET,
+                self.url,
+                &headers,
+                None,
+                MAX_SSE_STREAM_BYTES,
+            )
+            .await?;
         if matches!(answer.status, 401 | 403) {
-            return self.sign_in_refusal(answer).await;
+            return Err(self.sign_in_refusal(answer).await);
         }
         let content_type = answer.header("content-type");
-        if answer.status == 200 && content_type.to_lowercase().contains("text/event-stream") {
-            return McpError::new(
+        if answer.status != 200 || !content_type.to_lowercase().contains("text/event-stream") {
+            let named = match content_type.is_empty() {
+                true => String::new(),
+                false => format!(" ({})", self.redact(&content_type, 80)),
+            };
+            return Err(McpError::new(
                 FailureKind::NotAnMcpServer,
-                "The server speaks only MCP's older HTTP+SSE transport, which this Runner does not use yet. Use the server's Streamable HTTP endpoint.",
-            );
+                format!(
+                    "The server did not answer as an MCP server: a POST of the InitializeRequest got HTTP {post_status}, and a GET for an event stream got HTTP {}{named}.",
+                    answer.status
+                ),
+            )
+            .with_status(answer.status));
         }
-        let named = match content_type.is_empty() {
-            true => String::new(),
-            false => format!(" ({})", self.redact(&content_type, 80)),
+
+        let mut reader = SseReader::spawn(answer, self.max_bytes);
+        let endpoint_raw = loop {
+            match reader.rx.recv().await {
+                Some(SseEvent::Endpoint(data)) => break data,
+                Some(SseEvent::Messages(_)) => continue,
+                Some(SseEvent::Closed(err)) => return Err(err),
+                None => {
+                    return Err(McpError::new(
+                        FailureKind::Unreachable,
+                        "The server closed its event stream.",
+                    ));
+                }
+            }
         };
-        McpError::new(
-            FailureKind::NotAnMcpServer,
-            format!("The server did not answer as an MCP server: a POST of the InitializeRequest got HTTP {post_status}, and a GET for an event stream got HTTP {}{named}.", answer.status),
+        let endpoint = self.resolve_sse_endpoint(&endpoint_raw)?;
+        self.sse_session = Some(SseSession { endpoint, reader });
+
+        let outcome: Result<Handshake, McpError> = async {
+            let init_id = self.take_id();
+            let message = self
+                .request_over_sse(init_id, "initialize", &request.initialize_params())
+                .await?;
+            let handshake = read_handshake(self.read_result(&message)?, SessionTransport::Sse)?;
+            let notification = JsJson::Object(vec![
+                ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
+                (
+                    "method".to_string(),
+                    JsJson::String("notifications/initialized".to_string()),
+                ),
+            ]);
+            self.post_sse_message(&notification, self.max_bytes).await?;
+            Ok(handshake)
+        }
+        .await;
+
+        if outcome.is_err() {
+            self.close_sse_session();
+        }
+        outcome
+    }
+
+    /// Node's `resolveSseEndpoint`: resolves the SSE `endpoint` event data
+    /// against `self.url` and enforces same-origin so auth headers are never
+    /// sent to a different host, scheme, or port.
+    fn resolve_sse_endpoint(&self, data: &str) -> Result<url::Url, McpError> {
+        let trimmed = js_trim(data);
+        let endpoint = self.url.join(trimmed).map_err(|_| {
+            McpError::new(
+                FailureKind::NotAnMcpServer,
+                "The server's event stream gave an address for its messages that is not a URL.",
+            )
+        })?;
+        if !endpoint.origin().is_tuple() || endpoint.origin() != self.url.origin() {
+            return Err(McpError::new(
+                FailureKind::NotAnMcpServer,
+                "The server asked OneUptime to send its messages to another host. OneUptime only sends them to the host of the URL you gave.",
+            ));
+        }
+        Ok(endpoint)
+    }
+
+    /// Drops any open HTTP+SSE session, aborting its background reader task.
+    fn close_sse_session(&mut self) {
+        self.sse_session = None;
+    }
+
+    /// Node's `postSseMessage`: sends a JSON-RPC message to the validated SSE
+    /// POST endpoint with auth headers and `Content-Type: application/json`.
+    async fn post_sse_message(&mut self, body: &JsJson, max_bytes: usize) -> Result<(), McpError> {
+        let endpoint = self
+            .sse_session
+            .as_ref()
+            .map(|session| session.endpoint.clone())
+            .ok_or_else(|| {
+                McpError::new(
+                    FailureKind::Unreachable,
+                    "The server's event stream is closed.",
+                )
+            })?;
+        let headers = self
+            .headers(vec![("Content-Type", "application/json".to_string())])
+            .await?;
+        let answer = self
+            .egress
+            .send(
+                reqwest::Method::POST,
+                &endpoint,
+                &headers,
+                Some(js_json::json_stringify(body)),
+                max_bytes,
+            )
+            .await?;
+        match answer.status {
+            401 | 403 => Err(self.sign_in_refusal(answer).await),
+            200..=299 => Ok(()),
+            _ => Err(self.http_failure(answer).await),
+        }
+    }
+
+    /// Node's `requestOverSse`: POSTs a JSON-RPC request to the SSE endpoint
+    /// and waits for the correlated JSON-RPC response on the open SSE stream,
+    /// answering any server-initiated requests along the way.
+    async fn request_over_sse(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: &JsJson,
+    ) -> Result<JsJson, McpError> {
+        let body = JsJson::Object(vec![
+            ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
+            ("id".to_string(), JsJson::Number(id as f64)),
+            ("method".to_string(), JsJson::String(method.to_string())),
+            ("params".to_string(), params.clone()),
+        ]);
+        self.post_sse_message(&body, self.max_bytes).await?;
+        let expected = id.to_string();
+        loop {
+            let next_event = match self.sse_session.as_mut() {
+                Some(session) => session.reader.rx.recv().await,
+                None => None,
+            };
+            match next_event {
+                Some(SseEvent::Endpoint(_)) => continue,
+                Some(SseEvent::Messages(messages)) => {
+                    for message in messages {
+                        if is_server_request(&message) {
+                            self.reply_sse(&message).await;
+                        } else if id_key(field(&message, "id")) == expected {
+                            return Ok(message);
+                        }
+                    }
+                }
+                Some(SseEvent::Closed(err)) => {
+                    self.close_sse_session();
+                    self.handshake = None;
+                    return Err(err);
+                }
+                None => {
+                    self.close_sse_session();
+                    self.handshake = None;
+                    return Err(McpError::new(
+                        FailureKind::Unreachable,
+                        "The server closed its event stream.",
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Replies to a server-initiated JSON-RPC request over the SSE POST
+    /// endpoint within [`CLOSE_TIMEOUT`].
+    async fn reply_sse(&mut self, message: &JsJson) {
+        let Some(reply) = build_reply_message(message) else {
+            return;
+        };
+        let _ = tokio::time::timeout(
+            CLOSE_TIMEOUT,
+            self.post_sse_message(&reply, MAX_SMALL_ANSWER_BYTES),
         )
-        .with_status(answer.status)
+        .await;
     }
 
     /// Node's `request`: `method` with `params` on the session, started
@@ -1005,6 +1349,13 @@ impl Client<'_> {
         method: &str,
         params: &JsJson,
     ) -> Result<JsJson, Failure> {
+        if matches!(
+            self.handshake.as_ref().map(|h| h.transport),
+            Some(SessionTransport::Sse)
+        ) {
+            let message = self.request_over_sse(id, method, params).await?;
+            return Ok(self.read_result(&message)?.unwrap_or(JsJson::Null));
+        }
         let body = JsJson::Object(vec![
             ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
             ("id".to_string(), JsJson::Number(id as f64)),
@@ -1040,9 +1391,9 @@ impl Client<'_> {
         let content_type = answer.header("content-type").to_lowercase();
         let expected = id.to_string();
         if content_type.contains("text/event-stream") {
-            let mut parser = SseParser::default();
+            let mut parser = SseParser::new(self.max_bytes);
             while let Some(chunk) = answer.chunk().await? {
-                for (event, data) in parser.push(&chunk) {
+                for (event, data) in parser.push(&chunk)? {
                     if event != "message" {
                         continue;
                     }
@@ -1092,29 +1443,9 @@ impl Client<'_> {
     /// notification is not answered, nor is the reply's fate awaited longer
     /// than closing a session is.
     async fn reply(&mut self, message: &JsJson) {
-        let Some(id) = field(message, "id").filter(|id| **id != JsJson::Null) else {
+        let Some(reply) = build_reply_message(message) else {
             return;
         };
-        let outcome = match field(message, "method") {
-            Some(JsJson::String(method)) if method == "ping" => {
-                ("result".to_string(), JsJson::Object(Vec::new()))
-            }
-            _ => (
-                "error".to_string(),
-                JsJson::Object(vec![
-                    ("code".to_string(), JsJson::Number(-32601.0)),
-                    (
-                        "message".to_string(),
-                        JsJson::String("Method not found".to_string()),
-                    ),
-                ]),
-            ),
-        };
-        let reply = JsJson::Object(vec![
-            ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
-            ("id".to_string(), id.clone()),
-            outcome,
-        ]);
         let own = match self
             .handshake
             .as_ref()
@@ -1218,13 +1549,18 @@ impl Client<'_> {
         .with_status(status)
     }
 
-    /// Node's `close`: a started session is ended with a DELETE, whose
-    /// answer is not waited for longer than [`CLOSE_TIMEOUT`].
+    /// Node's `close`: closes any open SSE stream, and ends a Streamable HTTP
+    /// session with a DELETE whose answer is not waited for longer than
+    /// [`CLOSE_TIMEOUT`].
     async fn close(&mut self) {
+        self.close_sse_session();
         let (Some(handshake), Some(session)) = (self.handshake.take(), self.session_id.take())
         else {
             return;
         };
+        if handshake.transport != SessionTransport::StreamableHttp {
+            return;
+        }
         let ending = async {
             let headers = self
                 .headers(vec![
@@ -1244,6 +1580,33 @@ impl Client<'_> {
         };
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, ending).await;
     }
+}
+
+/// Builds a JSON-RPC reply to a server-initiated request (`ping` -> `{}`,
+/// anything else -> `-32601 Method not found`). Returns `None` for
+/// notifications (no non-null `id`).
+fn build_reply_message(message: &JsJson) -> Option<JsJson> {
+    let id = field(message, "id").filter(|id| **id != JsJson::Null)?;
+    let outcome = match field(message, "method") {
+        Some(JsJson::String(method)) if method == "ping" => {
+            ("result".to_string(), JsJson::Object(Vec::new()))
+        }
+        _ => (
+            "error".to_string(),
+            JsJson::Object(vec![
+                ("code".to_string(), JsJson::Number(-32601.0)),
+                (
+                    "message".to_string(),
+                    JsJson::String("Method not found".to_string()),
+                ),
+            ]),
+        ),
+    };
+    Some(JsJson::Object(vec![
+        ("jsonrpc".to_string(), JsJson::String("2.0".to_string())),
+        ("id".to_string(), id.clone()),
+        outcome,
+    ]))
 }
 
 /// A token request under way, until dropped (`Client::signing_in`).
@@ -1292,7 +1655,10 @@ fn timed_out() -> McpError {
 }
 
 /// Node's `readHandshake`: what the server's `initialize` result says.
-fn read_handshake(result: Option<JsJson>) -> Result<Handshake, McpError> {
+fn read_handshake(
+    result: Option<JsJson>,
+    transport: SessionTransport,
+) -> Result<Handshake, McpError> {
     let result = result.unwrap_or(JsJson::Null);
     let Some(JsJson::String(protocol_version)) = field(&result, "protocolVersion") else {
         return Err(McpError::new(
@@ -1313,6 +1679,7 @@ fn read_handshake(result: Option<JsJson>) -> Result<Handshake, McpError> {
         read_text(value).map(|text| js_slice(&text, max).to_string())
     };
     Ok(Handshake {
+        transport,
         protocol_version: js_slice(protocol_version, 40).to_string(),
         offers_tools,
         server_name: text(field(&server_info, "name"), 200),
@@ -1332,10 +1699,20 @@ enum ClientAuth {
 }
 
 /// A token the Runner holds, and until when.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct CachedToken {
     access_token: String,
     expires_at: Instant,
+}
+
+/// The cached OAuth access token is a secret and never printed in `{:?}` output.
+impl std::fmt::Debug for CachedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedToken")
+            .field("access_token_set", &!self.access_token.is_empty())
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The tokens the Runner holds, by server and client, and how each token

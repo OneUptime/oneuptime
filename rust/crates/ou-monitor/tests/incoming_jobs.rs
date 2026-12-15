@@ -25,7 +25,7 @@ use ou_monitor::incoming_jobs::{
     check_stamp_fence_key, register_executors, settle, sweep_lock_key, CheckHeartbeat,
     IncomingRequestJob, SweepOutcome, CHECK_HEARTBEAT, SWEEP_BATCH_SIZE, SWEEP_LOCK_TTL,
 };
-use ou_monitor::incoming_request::{object_id_json, readers_copy, INCOMING_REQUEST};
+use ou_monitor::incoming_request::{object_id_json, readers_copy_for, INCOMING_REQUEST};
 use ou_monitor::incoming_secrets::{hash_secret, SecretGate};
 use ou_monitor::ingest_jobs::{ingest_job, jobs, register, IngestError, IngestJob, QUEUE};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
@@ -359,7 +359,17 @@ async fn a_request_off_the_queue_is_judged_against_its_monitor_as_node_does() ->
     );
     assert_eq!(as_received["requestMethod"], "POST");
     assert_eq!(as_received["monitorId"], object_id_json(monitor));
-    assert_eq!(row.readers_copy, Some(readers_copy(&as_received)));
+    let mut readers_actual = row.readers_copy.ok_or("the readers copy")?;
+    let summary = readers_actual
+        .as_object_mut()
+        .and_then(|obj| obj.remove("evaluationSummary"))
+        .ok_or("evaluationSummary attached to Monitor.incomingMonitorRequest")?;
+    assert!(summary["criteriaResults"].is_array());
+    assert!(summary["events"].is_array());
+    assert!(summary["evaluatedAt"].is_string());
+    assert!(summary["durationInMs"].is_number());
+    assert_eq!(readers_actual, readers_copy_for(&as_received, true));
+    assert!(readers_actual.get("isResponseContentOmitted").is_none());
     assert!(!as_received.to_string().contains(&key));
 
     // Taken two and a half minutes after it arrived: judged as of when it

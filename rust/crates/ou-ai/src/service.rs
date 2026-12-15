@@ -18,16 +18,25 @@ use uuid::Uuid;
 
 use crate::agentic::LlmCompletionBackend;
 use crate::billing::{auto_recharge_settings, AiBilling};
+use crate::daily_limits::ProjectAiDailyLimit;
 use crate::daily_usage::AiDailyUsageCall;
 use crate::governance::{get_daily_usage_lanes, is_autonomous_ai_feature, AI_DISABLED_MESSAGE};
 use crate::llm::{
     js_substring, LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMProviderConfig,
     LLMReplyReasoning, LLMToolCall, LLMToolDefinition, LlmError, LlmType, StopReason,
 };
+use crate::notifications::{
+    AiCreditsUsedUpOwnerNotice, AiNotificationSender, DailyLimitNoticeTracker,
+    NoopAiNotificationSender,
+};
 use crate::prompt_text::omit_embedded_data_from_messages;
 use crate::store::{
     is_unowned_global_provider, provider_for_chat, AiLogStore, LlmLogRecord, LlmLogStatus,
     LlmProviderRecord, LlmProviderStore, ProjectAiRow, ProjectAiStore,
+};
+use crate::telemetry::{
+    build_gen_ai_metric_record, GenAiMetricOutcome, GenAiRequestAttributesInput,
+    GenAiResponseAttributesInput, GenAiTelemetrySink, LlmCallTelemetry, TracingGenAiTelemetrySink,
 };
 use crate::tokens::{count, AiTokenUsageSum};
 use crate::usage::{
@@ -58,10 +67,7 @@ pub const LLM_LOG_PREVIEW_NOT_KEPT: &str =
 /// (`LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS`).
 pub const LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS: &str = "The LLM provider request failed. Review the provider under Project Settings → AI → LLM Providers, then try again.";
 
-/// How an error for a request that did not fit in the model's context window begins
-/// (`LLMService.CONTEXT_WINDOW_OVERFLOW_ERROR`): such an error is logged whole.
-pub const CONTEXT_WINDOW_OVERFLOW_ERROR: &str =
-    "the request is larger than the model's context window";
+pub use crate::llm::CONTEXT_WINDOW_OVERFLOW_ERROR;
 
 /// The temperature of a call that names none.
 pub const DEFAULT_TEMPERATURE: f64 = 0.7;
@@ -126,6 +132,13 @@ pub struct AiLogRequest {
     pub keep_embedded_data: bool,
     /// A short, bounded call, run on the provider's Fast Model Name when it has one.
     pub use_fast_model: bool,
+    /// Conversation identifier (`conversationId`), recorded as `gen_ai.conversation.id` (falls
+    /// back to `ai_run_id` when unset).
+    pub conversation_id: Option<String>,
+    /// Override whether prompt and response content may be recorded in OpenTelemetry span
+    /// attributes (`recordContentInTelemetry`): `Some(false)` suppresses recording even when
+    /// `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` is enabled.
+    pub record_content_in_telemetry: Option<bool>,
 }
 
 impl AiLogRequest {
@@ -152,6 +165,8 @@ impl AiLogRequest {
             store_content_previews: true,
             keep_embedded_data: false,
             use_fast_model: false,
+            conversation_id: None,
+            record_content_in_telemetry: None,
         }
     }
 }
@@ -303,9 +318,19 @@ pub fn format_provider_error_for_log(failure: &CallFailure, fallback: &str) -> S
         CallFailure::Llm(LlmError::ProviderHttp {
             message,
             provider_message,
+            hint,
             ..
         }) => match extract_safe_first_line(provider_message) {
-            Some(line) => format!("{}{line}", provider_error_prefix(message)),
+            Some(line) => {
+                let prefix = provider_error_prefix(message);
+                let hint_part = hint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                    .map(|h| format!("{h} "))
+                    .unwrap_or_default();
+                format!("{prefix}{hint_part}{line}")
+            }
             None => fallback.to_string(),
         },
         _ => {
@@ -435,6 +460,11 @@ pub struct AiService {
     usage: AiUsage,
     billing: AiBilling,
     llm: Arc<dyn LlmCompletionBackend>,
+    telemetry: Arc<dyn GenAiTelemetrySink>,
+    capture_message_content_override: Option<bool>,
+    notifier: Arc<dyn AiNotificationSender>,
+    dashboard_url: Option<String>,
+    daily_limit_tracker: Arc<DailyLimitNoticeTracker>,
 }
 
 /// The stores hold the providers' keys: only what the service counts with is printed.
@@ -470,7 +500,47 @@ impl AiService {
             usage,
             billing,
             llm,
+            telemetry: Arc::new(TracingGenAiTelemetrySink),
+            capture_message_content_override: None,
+            notifier: Arc::new(NoopAiNotificationSender),
+            dashboard_url: None,
+            daily_limit_tracker: Arc::new(DailyLimitNoticeTracker::new()),
         }
+    }
+
+    /// Installs an [`AiNotificationSender`] so `AiService` emails project owners once when
+    /// AI credits run out (`AiCreditsUsedUpOwnerNotice`) or a daily AI limit stops AI
+    /// (`ProjectAiDailyLimitOwnerNotice`).
+    pub fn with_notifier(mut self, notifier: Arc<dyn AiNotificationSender>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    /// Configures the Dashboard base URL included as clickable settings links in owner notices.
+    pub fn with_dashboard_url(mut self, dashboard_url: Option<String>) -> Self {
+        self.dashboard_url = dashboard_url
+            .map(|url| url.trim().to_string())
+            .filter(|url| !url.is_empty());
+        self
+    }
+
+    /// Installs a custom [`GenAiTelemetrySink`] to observe `gen_ai.*` span attributes and
+    /// metrics emitted for every [`ProjectLlm::execute_with_logging`] call.
+    pub fn with_telemetry_sink(mut self, telemetry: Arc<dyn GenAiTelemetrySink>) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
+    /// Overrides `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` for this service instance
+    /// (useful for deterministic tests without mutating process environment variables).
+    pub fn with_capture_message_content(mut self, enabled: bool) -> Self {
+        self.capture_message_content_override = Some(enabled);
+        self
+    }
+
+    fn is_content_recording_on(&self) -> bool {
+        self.capture_message_content_override
+            .unwrap_or_else(LlmCallTelemetry::is_content_recording_on_env)
     }
 
     /// The kill switch over a row already read (`assertProjectAIEnabledOnRow`): strictly a
@@ -486,7 +556,8 @@ impl AiService {
         Ok(project)
     }
 
-    /// Writes `log`, refused for `refusal`, and refuses the call in the same words.
+    /// Writes `log`, refused for `refusal`, records `gen_ai` metrics, and refuses the call in
+    /// the same words.
     async fn refuse(
         &self,
         mut log: LlmLogRecord,
@@ -496,7 +567,23 @@ impl AiService {
         log.status = refusal.status;
         log.status_message = Some(js_substring(&refusal.message, STATUS_MESSAGE_LENGTH));
         finish(&mut log, started_at);
+        let provider_name = log.llm_type.clone().unwrap_or_default();
+        let model_name = log.model_name.clone();
+        let duration_ms = log.duration_ms.unwrap_or(0);
+        let outcome = match refusal.status {
+            LlmLogStatus::InsufficientBalance => GenAiMetricOutcome::InsufficientBalance,
+            LlmLogStatus::BudgetExceeded => GenAiMetricOutcome::BudgetExceeded,
+            LlmLogStatus::Error => GenAiMetricOutcome::Error,
+            LlmLogStatus::Success => GenAiMetricOutcome::Success,
+        };
         self.logs.create_log(log).await?;
+        self.telemetry.record_metrics(build_gen_ai_metric_record(
+            &provider_name,
+            model_name.as_deref(),
+            outcome,
+            duration_ms,
+            None,
+        ));
         Err(DbError::BadData(refusal.message))
     }
 
@@ -539,6 +626,15 @@ impl AiService {
                 project.ai_current_balance_in_usd_cents
             };
             if balance <= 0 {
+                AiCreditsUsedUpOwnerNotice::notify_if_first(
+                    self.projects.as_ref(),
+                    self.notifier.as_ref(),
+                    self.dashboard_url.as_deref(),
+                    request.project_id,
+                    is_auto_recharge_on,
+                    project.low_ai_balance_notification_sent_to_owners,
+                )
+                .await;
                 return Ok(Some(Refusal {
                     status: LlmLogStatus::InsufficientBalance,
                     message: PROJECT_AI_CREDITS_USED_UP_MESSAGE.to_string(),
@@ -554,7 +650,22 @@ impl AiService {
             .usage
             .project_daily_limit_status(request.project_id, already, now)
             .await?;
-        if daily_limit.reached_limit.is_some() {
+        if let Some(reached_limit) = daily_limit.reached_limit {
+            let last_reached_at = match reached_limit {
+                ProjectAiDailyLimit::Tokens => project.ai_daily_token_limit_reached_at,
+                ProjectAiDailyLimit::Spend => project.ai_daily_spend_limit_reached_at,
+            };
+            self.daily_limit_tracker
+                .notify_if_first_today(
+                    self.projects.as_ref(),
+                    self.notifier.as_ref(),
+                    self.dashboard_url.as_deref(),
+                    request.project_id,
+                    &daily_limit,
+                    last_reached_at,
+                    now,
+                )
+                .await;
             return Ok(Some(Refusal {
                 status: LlmLogStatus::BudgetExceeded,
                 message: project_daily_limit_message(&daily_limit),
@@ -592,10 +703,33 @@ impl AiService {
         request: &AiLogRequest,
         call: Call<'_>,
         log: &mut LlmLogRecord,
+        call_id: &str,
+        record_content: bool,
     ) -> Result<AiLogResponse, CallFailure> {
+        let completion_request = call.completion_request(request)?;
+        let conversation_id = request
+            .conversation_id
+            .as_deref()
+            .map(js_trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .or_else(|| request.ai_run_id.map(|id| id.to_string()));
+        self.telemetry.record_span_attributes(
+            call_id,
+            LlmCallTelemetry::get_request_attributes(&GenAiRequestAttributesInput {
+                llm_type: completion_request.llm_provider_config.llm_type,
+                model_name: completion_request.llm_provider_config.model_name.as_deref(),
+                feature: Some(request.feature.as_str()),
+                conversation_id: conversation_id.as_deref(),
+                max_tokens: request.max_tokens,
+                temperature: completion_request.temperature,
+                messages: &call.messages,
+                record_content,
+            }),
+        );
         let response = self
             .llm
-            .complete(&call.completion_request(request)?)
+            .complete(&completion_request)
             .await
             .map_err(CallFailure::Llm)?;
         log.status = LlmLogStatus::Success;
@@ -622,6 +756,21 @@ impl AiService {
                 .await
                 .map_err(CallFailure::Db)?;
         }
+        let effective_model = response
+            .model_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .or(call.model_name.as_deref());
+        self.telemetry.record_span_attributes(
+            call_id,
+            LlmCallTelemetry::get_response_attributes(&GenAiResponseAttributesInput {
+                model_name: effective_model,
+                response: &response,
+                usage: response.usage.as_ref(),
+                cost_in_usd_cents: (log.cost_in_usd_cents != 0).then_some(log.cost_in_usd_cents),
+                record_content,
+            }),
+        );
         // Counted in today's usage before its AI Log is written, so the next check counts it.
         self.usage
             .counter()
@@ -649,6 +798,13 @@ impl AiService {
             .create_log(log.clone())
             .await
             .map_err(CallFailure::Db)?;
+        self.telemetry.record_metrics(build_gen_ai_metric_record(
+            &format!("{:?}", completion_request.llm_provider_config.llm_type),
+            effective_model,
+            GenAiMetricOutcome::Success,
+            log.duration_ms.unwrap_or(0),
+            response.usage.clone(),
+        ));
         Ok(answer_of(response, llm_log_id, log.clone()))
     }
 
@@ -679,6 +835,9 @@ impl AiService {
                 .await?;
             tokio::spawn(after_billed_call(
                 self.billing.clone(),
+                Arc::clone(&self.projects),
+                Arc::clone(&self.notifier),
+                self.dashboard_url.clone(),
                 request.project_id,
                 request.user_id,
             ));
@@ -689,12 +848,32 @@ impl AiService {
 
 /// What follows a call that spent AI credits, which the call does not wait for
 /// (`afterBilledCall`): Auto Recharge tops the credits up when they fell low, under the same
-/// lock as every other recharge. Telling the owners that the call spent the last of them waits
-/// for a way to email them.
-async fn after_billed_call(billing: AiBilling, project_id: Uuid, user_id: Option<Uuid>) {
-    if let Err(error) = billing.recharge_if_balance_is_low(project_id, None).await {
-        let message = format!("Error during AI balance auto-recharge check: {error}");
-        tracing::error!(%project_id, ?user_id, "{message}");
+/// lock as every other recharge; if credits remain exhausted (or Auto Recharge failed/was off),
+/// project owners are told once (`AiCreditsUsedUpOwnerNotice.notifyIfUsedUp`).
+async fn after_billed_call(
+    billing: AiBilling,
+    projects: Arc<dyn ProjectAiStore>,
+    notifier: Arc<dyn AiNotificationSender>,
+    dashboard_url: Option<String>,
+    project_id: Uuid,
+    user_id: Option<Uuid>,
+) {
+    let balance_after = match billing.recharge_if_balance_is_low(project_id, None).await {
+        Ok(balance) => Some(balance),
+        Err(error) => {
+            let message = format!("Error during AI balance auto-recharge check: {error}");
+            tracing::error!(%project_id, ?user_id, "{message}");
+            None
+        }
+    };
+    if balance_after.is_none_or(|balance| balance <= 0) {
+        AiCreditsUsedUpOwnerNotice::notify_if_used_up(
+            projects.as_ref(),
+            notifier.as_ref(),
+            dashboard_url.as_deref(),
+            project_id,
+        )
+        .await;
     }
 }
 
@@ -875,6 +1054,11 @@ impl ProjectLlm for AiService {
         {
             return self.refuse(log, started_at, refusal).await;
         }
+        let call_id = Uuid::new_v4().to_string();
+        let record_content =
+            request.record_content_in_telemetry != Some(false) && self.is_content_recording_on();
+        let provider_type = provider.llm_type.clone().unwrap_or_default();
+        let model_name_for_error = model_name.clone();
         let call = Call {
             provider: &provider,
             model_name,
@@ -883,7 +1067,10 @@ impl ProjectLlm for AiService {
             cost_per_million_tokens,
             started_at,
         };
-        let failure = match self.send(&request, call, &mut log).await {
+        let failure = match self
+            .send(&request, call, &mut log, &call_id, record_content)
+            .await
+        {
             Ok(answer) => return Ok(answer),
             Err(failure) => failure,
         };
@@ -896,6 +1083,15 @@ impl ProjectLlm for AiService {
         log.status = LlmLogStatus::Error;
         log.status_message = Some(js_substring(&error_message, STATUS_MESSAGE_LENGTH));
         finish(&mut log, started_at);
+        self.telemetry
+            .record_span_attributes(&call_id, LlmCallTelemetry::get_failure_attributes(&failure));
+        self.telemetry.record_metrics(build_gen_ai_metric_record(
+            &provider_type,
+            model_name_for_error.as_deref(),
+            GenAiMetricOutcome::Error,
+            log.duration_ms.unwrap_or(0),
+            None,
+        ));
         self.logs.create_log(log).await?;
         Err(if request.store_error_details {
             failure.into_db_error()

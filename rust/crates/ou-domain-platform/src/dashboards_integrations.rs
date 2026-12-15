@@ -3,23 +3,30 @@
 //! `MattermostAPI`, `VideoCallConnectionAPI`, `VideoCallOAuthAPI` (Zoom, Google Meet,
 //! Microsoft Teams), and `TopologyAPI` & telemetry dependency/status/receiving-gaps/rule-run routes.
 
-use crate::state::{DashboardRecord, DataSourceQueryRequest, PlatformDomainState};
+use crate::oauth_state;
+use crate::state::{
+    verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest,
+    PlatformDomainState,
+};
 use crate::status_pages_forms::{
     llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
 };
 use crate::unserved::{
     refusing, Check, Envelope, Holding, Model, Permissions, TableRead, Unserved,
 };
+use crate::video_call_oauth;
 use crate::{
     assert_authenticated_project_principal, extract_principal, limit_password_attempts,
-    PlatformError, RequestHeaders,
+    limit_public_dashboard, PlatformError, RequestHeaders,
 };
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
-use ou_crypto::timing_safe_equal;
+use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::PlanType;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -103,8 +110,16 @@ async fn root_llms_txt(
 
 async fn public_dashboard_llms_by_id(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Response, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     Ok(match state.store.find_dashboard(&dashboard_id).await? {
         Some(dash) if dash.is_public && !dash.is_archived => {
             llms_txt_ok_response(render_public_dashboard_llms_txt(&dash), true)
@@ -215,10 +230,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             "/mattermost/account-suggestion",
             refusing(MethodFilter::GET, &MATTERMOST_OF_A_MEMBER),
         )
-        .route(
-            "/mattermost/auth/user",
-            refusing(MethodFilter::GET, &MATTERMOST_SIGN_IN_CALLBACK),
-        )
+        .route("/mattermost/auth/user", get(mattermost_auth_user))
         .route(
             "/mattermost/default-team",
             refusing(MethodFilter::PUT, &MATTERMOST_DEFAULT_TEAM),
@@ -331,6 +343,13 @@ async fn dashboard_seo(
     headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&id_or_domain)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &id_or_domain, &headers).await?;
     Ok(Json(json!({
         "id": dash.id,
@@ -347,6 +366,13 @@ async fn dashboard_asset_inner(
     key: &str,
     content_type: &'static str,
 ) -> Result<Response, PlatformError> {
+    limit_public_dashboard(
+        state,
+        headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(id_or_domain)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(state, id_or_domain, headers).await?;
     let bytes = dash
         .assets
@@ -397,6 +423,13 @@ async fn dashboard_overview(
     headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&id_or_domain)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &id_or_domain, &headers).await?;
     Ok(Json(json!({
         "id": dash.id,
@@ -413,9 +446,15 @@ async fn dashboard_domain_lookup(
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let domain = body
-        .get("domain")
-        .and_then(Value::as_str)
+    let raw_domain = body.get("domain").and_then(Value::as_str);
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(raw_domain),
+    )
+    .await?;
+    let domain = raw_domain
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| PlatformError::BadData("domain is required.".to_string()))?;
@@ -428,6 +467,13 @@ async fn dashboard_metadata(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({
         "dashboardId": dash.id,
@@ -441,6 +487,13 @@ async fn dashboard_view_config(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({
         "dashboardId": dash.id,
@@ -453,6 +506,13 @@ async fn dashboard_attribute_values(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({ "dashboardId": dash.id, "values": [] })))
 }
@@ -462,6 +522,13 @@ async fn dashboard_metric_types(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({ "dashboardId": dash.id, "metricTypes": [] })))
 }
@@ -471,6 +538,13 @@ async fn dashboard_metrics_aggregate(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({ "dashboardId": dash.id, "series": [] })))
 }
@@ -480,6 +554,13 @@ async fn dashboard_slo_history_aggregate(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     let slos = state.store.list_slos(&dash.project_id).await?;
     Ok(Json(json!({
@@ -497,6 +578,13 @@ async fn dashboard_promql_query(
     Path(dashboard_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::PromQl,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     let widget_id = body
         .get("widgetId")
@@ -511,6 +599,7 @@ async fn dashboard_promql_query(
     let result = state
         .data_source_executor
         .execute_query(DataSourceQueryRequest {
+            project_id: &dash.project_id,
             source: None,
             query: stored_query,
             result_kind: "TimeSeries",
@@ -549,14 +638,28 @@ async fn dashboard_master_password(
         .await?
         .filter(|d| !d.is_archived)
         .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
-    let expected = dash.master_password.as_deref().ok_or_else(|| {
+    let stored = dash.master_password.as_ref().ok_or_else(|| {
         PlatformError::BadData("Master password is not enabled on this dashboard.".to_string())
     })?;
     let supplied = body.get("password").and_then(Value::as_str).unwrap_or("");
-    if !timing_safe_equal(supplied, expected) {
+    let Some(maybe_upgraded) = verify_and_upgrade_master_password(supplied, stored, &state.config)
+    else {
         return Err(PlatformError::NotAuthenticated(
             "Invalid master password.".to_string(),
         ));
+    };
+    if let Some(upgraded) = maybe_upgraded {
+        if let Err(err) = state
+            .store
+            .update_dashboard_master_password(&dash.id, upgraded)
+            .await
+        {
+            tracing::warn!(
+                dashboard_id = %dash.id,
+                error = %err,
+                "Failed to persist upgraded dashboard master password hash."
+            );
+        }
     }
     Ok(Json(
         json!({ "authenticated": true, "dashboardId": dash.id }),
@@ -568,6 +671,13 @@ async fn dashboard_resource_list(
     headers: RequestHeaders,
     Path((dashboard_id, resource_type)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({
         "dashboardId": dash.id,
@@ -611,6 +721,14 @@ async fn dashboard_home_overview(
 // VideoCall OAuth Handlers (Zoom / Google Meet / MS Teams)
 // ============================================================================
 
+async fn mattermost_auth_user(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: axum::http::HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    oauth_state::handle_mattermost_auth_user(&state, &headers, &query).await
+}
+
 fn validate_video_provider(provider: &str) -> Result<&str, PlatformError> {
     match provider {
         "zoom" | "google-meet" | "microsoft-teams" => Ok(provider),
@@ -624,7 +742,12 @@ async fn video_call_oauth_authorize_url(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(provider): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, PlatformError> {
+    if let Some(live) = state.oauth_provider.as_video_call_oauth() {
+        return video_call_oauth::handle_authorize_url(&state, live, &headers, &provider, &query)
+            .await;
+    }
     let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
     let valid_provider = validate_video_provider(&provider)?;
     let state_token = Uuid::new_v4().simple().to_string();
@@ -637,14 +760,21 @@ async fn video_call_oauth_authorize_url(
         "provider": valid_provider,
         "state": state_token,
         "authorizeUrl": url,
-    })))
+        "authorizationUrl": url,
+    }))
+    .into_response())
 }
 
 async fn video_call_oauth_callback(
     State(state): State<Arc<PlatformDomainState>>,
+    req_headers: HeaderMap,
     Path(provider): Path<String>,
     Query(query): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if let Some(live) = state.oauth_provider.as_video_call_oauth() {
+        return video_call_oauth::handle_callback(&state, live, &req_headers, &provider, &query)
+            .await;
+    }
     let valid_provider = validate_video_provider(&provider)?;
     let code = query.get("code").map(String::as_str).unwrap_or("");
     let state_token = query.get("state").map(String::as_str);
@@ -653,19 +783,25 @@ async fn video_call_oauth_callback(
         .handle_callback(valid_provider, code, state_token)
         .await
         .map_err(PlatformError::BadData)?;
-    Ok(Json(result))
+    Ok(Json(result).into_response())
 }
 
 async fn video_call_zoom_events(
     State(state): State<Arc<PlatformDomainState>>,
-    Json(payload): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
+    req_headers: HeaderMap,
+    raw_body: Bytes,
+) -> Result<Response, PlatformError> {
+    if let Some(live) = state.oauth_provider.as_video_call_oauth() {
+        return video_call_oauth::handle_zoom_events(&state, live, &req_headers, raw_body).await;
+    }
+    let payload: Value = serde_json::from_slice(&raw_body)
+        .map_err(|err| PlatformError::BadData(format!("Invalid JSON payload: {err}")))?;
     let result = state
         .oauth_provider
         .handle_webhook_event("zoom", &payload)
         .await
         .map_err(PlatformError::BadData)?;
-    Ok(Json(result))
+    Ok(Json(result).into_response())
 }
 
 // ============================================================================
@@ -680,6 +816,7 @@ const CONVERT_QUERY_REFUSED: &str =
 static CONVERT_QUERY_WITH_AI: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::Dashboards),
         Check::Member,
         Check::CanCreate("Dashboard", CONVERT_QUERY_REFUSED),
     ],
@@ -731,21 +868,18 @@ static MATTERMOST_DEFAULT_TEAM: Unserved = Unserved::sent(
 /// `/account-suggestion` and `/sign-in-link`.
 static MATTERMOST_OF_A_MEMBER: Unserved = Unserved::sent(&[Check::Member], MATTERMOST_NOT_SERVED);
 
-/// `/mattermost/channels/test` (`TestSendAccess.assertMaySendTest`; the
-/// plan it asks for is not).
+/// `/mattermost/channels/test` (`TestSendAccess.assertMaySendTest`:
+/// member, writable credential, `WorkspaceNotificationRule` Growth plan,
+/// create permission).
 static MATTERMOST_TEST_SEND: Unserved = Unserved::sent(
     &[
         Check::Member,
         Check::CanWrite,
+        Check::OnPlan(PlanType::Growth),
         Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
     ],
     MATTERMOST_NOT_SERVED,
 );
-
-/// `/mattermost/auth/user`, where Mattermost sends a person back after they
-/// sign in. Node sends them on to the page they came from, with what went
-/// wrong; this answers it as the video call sign-in callbacks are answered.
-static MATTERMOST_SIGN_IN_CALLBACK: Unserved = Unserved::sent(&[], MATTERMOST_NOT_SERVED);
 
 /// `/mattermost/interactive`: a press of a button in Mattermost.
 static MATTERMOST_PRESS: Unserved = Unserved {
@@ -941,10 +1075,13 @@ static RECEIVING_GAPS: Unserved = Unserved::thrown(
     "Receiving gaps are not served by this OneUptime server yet.",
 );
 
-/// `/rule-run/:ruleType/:ruleId/run`. What it asks next - that the rule
-/// type is one that runs, and the permissions that type takes
-/// (`RuleRunPermission`) - is not asked here.
+/// `/rule-run/:ruleType/:ruleId/run`: enforces product switch, tenant scope,
+/// `RuleRunType` validation, and `RuleRunPermission.assertCanRun` per rule type.
 static RULE_RUN: Unserved = Unserved::thrown(
-    &[Check::TenantScoped],
+    &[
+        Check::RuleTableProductOn,
+        Check::TenantScoped,
+        Check::RuleRunPermission,
+    ],
     "Running a rule is not served by this OneUptime server yet.",
 );

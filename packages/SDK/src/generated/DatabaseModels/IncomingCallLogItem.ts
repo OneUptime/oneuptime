@@ -142,11 +142,11 @@ export const IncomingCallLogItemDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    incomingCallLog: { type: "many-to-one", target: "IncomingCallLog", joinColumn: "incomingCallLogId", onDelete: "CASCADE" },
-    incomingCallPolicy: { type: "many-to-one", target: "IncomingCallPolicy", joinColumn: "incomingCallPolicyId", nullable: true, onDelete: "CASCADE" },
-    incomingCallPolicyEscalationRule: { type: "many-to-one", target: "IncomingCallPolicyEscalationRule", joinColumn: "incomingCallPolicyEscalationRuleId", nullable: true, onDelete: "SET NULL" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL" },
+    incomingCallLog: { type: "many-to-one", target: "IncomingCallLog", joinColumn: "incomingCallLogId", onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    incomingCallPolicy: { type: "many-to-one", target: "IncomingCallPolicy", joinColumn: "incomingCallPolicyId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    incomingCallPolicyEscalationRule: { type: "many-to-one", target: "IncomingCallPolicyEscalationRule", joinColumn: "incomingCallPolicyEscalationRuleId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

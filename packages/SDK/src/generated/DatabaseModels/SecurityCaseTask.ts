@@ -128,11 +128,11 @@ export const SecurityCaseTaskDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    assignedToUser: { type: "many-to-one", target: "User", joinColumn: "assignedToUserId", nullable: true, onDelete: "SET NULL" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    doneByUser: { type: "many-to-one", target: "User", joinColumn: "doneByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    securityCase: { type: "many-to-one", target: "SecurityCase", joinColumn: "securityCaseId", nullable: true, onDelete: "CASCADE" },
+    assignedToUser: { type: "many-to-one", target: "User", joinColumn: "assignedToUserId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    doneByUser: { type: "many-to-one", target: "User", joinColumn: "doneByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    securityCase: { type: "many-to-one", target: "SecurityCase", joinColumn: "securityCaseId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

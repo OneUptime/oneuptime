@@ -115,7 +115,7 @@ export const UserWebAuthnDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "CASCADE" },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

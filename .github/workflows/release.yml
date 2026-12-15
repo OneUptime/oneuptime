@@ -3862,6 +3862,205 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # Native cross-platform builds of the unified Rust `oneuptime-agent` binary
+  # (`rust/bins/oneuptime-agent`), replacing the retired Go InfrastructureAgent
+  # builds (#14070). Built ahead of the release while images are tested,
+  # packaged by infrastructure-agent-build into backward-compatible archives,
+  # .deb/.rpm packages, Windows MSIs, CycloneDX 1.6 SBOMs, Homebrew cask, and
+  # winget manifests, and attached by finalize-github-release.
+  oneuptime-agent-build:
+    name: Build oneuptime-agent (${{ matrix.target }})
+    needs: [read-version]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            os: linux
+            arch: amd64
+            bin_name: oneuptime-agent
+            native_smoke: "true"
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            os: linux
+            arch: arm64
+            bin_name: oneuptime-agent
+            native_smoke: "true"
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            os: darwin
+            arch: amd64
+            bin_name: oneuptime-agent
+            native_smoke: "false"
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            os: darwin
+            arch: arm64
+            bin_name: oneuptime-agent
+            native_smoke: "true"
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            os: windows
+            arch: amd64
+            bin_name: oneuptime-agent.exe
+            native_smoke: "true"
+          - target: aarch64-pc-windows-msvc
+            runner: windows-latest
+            os: windows
+            arch: arm64
+            bin_name: oneuptime-agent.exe
+            native_smoke: "false"
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/${{ matrix.target }}
+          key: ${{ runner.os }}-${{ matrix.target }}-agent-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-agent-
+
+      - name: Build native oneuptime-agent binary
+        working-directory: rust
+        run: cargo build --release --locked --bin oneuptime-agent --target ${{ matrix.target }}
+
+      - name: Verify built binary (Unix)
+        if: runner.os != 'Windows' && matrix.native_smoke == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          set -euo pipefail
+          bin="rust/target/${TARGET}/release/${BIN_NAME}"
+          "$bin" --version
+          "$bin" help >/dev/null
+
+      - name: Verify built binary (Windows)
+        if: runner.os == 'Windows' && matrix.native_smoke == 'true'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
+        run: |
+          $bin = "rust\target\$($env:TARGET)\release\$($env:BIN_NAME)"
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload target binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: oneuptime-agent-binary-${{ matrix.os }}-${{ matrix.arch }}
+          path: rust/target/${{ matrix.target }}/release/${{ matrix.bin_name }}
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # Packages all 6 compiled Rust `oneuptime-agent` binaries into the
+  # backward-compatible `oneuptime-infrastructure-agent` archives, .deb/.rpm
+  # packages, Windows MSIs, CycloneDX 1.6 SBOMs, checksums file, Homebrew cask,
+  # and winget manifests (#14070). Uses the pinned syft from
+  # setup-release-toolchain and SOURCE_DATE_EPOCH so repeated builds of the
+  # same commit produce identical bytes (#11464, #11466, #11504).
+  infrastructure-agent-build:
+    name: Package infrastructure agent release assets
+    needs: [read-version, oneuptime-agent-build]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space if the runner is short of it
+        uses: ./.github/actions/free-disk-space
+
+      - name: Set up the release toolchain
+        uses: ./.github/actions/setup-release-toolchain
+        with:
+          syft: 'true'
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends rpm msitools wixl
+
+      - name: Download built oneuptime-agent binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: oneuptime-agent-binary-*
+          path: ${{ runner.temp }}/agent-binaries
+          merge-multiple: false
+
+      - name: Package archives, Linux packages, SBOMs, checksums, and manifests
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          bash ./Scripts/PackageManagers/PackageRustAgentRelease.sh \
+            --version "$VERSION" \
+            --binaries-dir "$RUNNER_TEMP/agent-binaries" \
+            --out-dir "$RUNNER_TEMP/release-infrastructure-agent" \
+            --manifests-dir "$RUNNER_TEMP/infrastructure-agent-package-manifests" \
+            --with-sboms
+
+      - name: Build Windows MSI installers and SBOMs
+        env:
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: |
+          set -euo pipefail
+          bash ./Scripts/PackageManagers/BuildMsi.sh \
+            --version "$VERSION" \
+            --amd64-exe "$RUNNER_TEMP/agent-binaries/oneuptime-agent-binary-windows-amd64/oneuptime-agent.exe" \
+            --arm64-exe "$RUNNER_TEMP/agent-binaries/oneuptime-agent-binary-windows-arm64/oneuptime-agent.exe" \
+            --out-dir "$RUNNER_TEMP/release-infrastructure-agent"
+          ls -l "$RUNNER_TEMP/release-infrastructure-agent"
+
+      - name: Keep the infrastructure agent for the GitHub release
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-infrastructure-agent
+          path: ${{ runner.temp }}/release-infrastructure-agent/*
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # The Homebrew cask and winget manifests written for this version, for
+      # the publish-infrastructure-agent-* jobs. They are not release assets:
+      # finalize-github-release does not download them.
+      - name: Keep the package manager manifests
+        uses: actions/upload-artifact@v4
+        with:
+          name: infrastructure-agent-package-manifests
+          path: |
+            ${{ runner.temp }}/infrastructure-agent-package-manifests/homebrew
+            ${{ runner.temp }}/infrastructure-agent-package-manifests/winget
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
   # Attaches the SBOMs, the infrastructure agent, the Android agent and the
   # two apps to the draft, then publishes it. Nothing may write the release once it is
   # published, so every attach is a step here, before the publish: 14.0.46
@@ -3887,7 +4086,7 @@ jobs:
   # all of this.
   finalize-github-release:
     name: Publish GitHub release
-    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, android-agent-build, mobile-app-android-build, mobile-app-ios-build, oneuptime-cli-release-assets, generate-build-number, read-version]
+    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, infrastructure-agent-build, android-agent-build, mobile-app-android-build, mobile-app-ios-build, oneuptime-cli-release-assets, generate-build-number, read-version]
     runs-on: ubuntu-latest
     if: >-
       ${{ !cancelled()
@@ -3895,6 +4094,7 @@ jobs:
       && needs.draft-github-release.result == 'success'
       && needs.helm-chart-deploy.result == 'success'
       && needs.generate-sboms.result == 'success'
+      && needs.infrastructure-agent-build.result == 'success'
       && needs.oneuptime-cli-release-assets.result == 'success'
       && needs.generate-build-number.result == 'success'
       && needs.read-version.result == 'success' }}
@@ -3959,6 +4159,19 @@ jobs:
           RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
           VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/vulnerabilities/*
+
+      - name: Download the infrastructure agent
+        uses: actions/download-artifact@v4
+        with:
+          name: release-infrastructure-agent
+          path: release-assets/infrastructure-agent
+
+      - name: Attach the infrastructure agent to release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
+          VERSION: ${{ needs.read-version.outputs.major_minor }}
+        run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published verify-checksums release-assets/infrastructure-agent/*
 
       - name: Download the Android agent
         if: needs.android-agent-build.result == 'success'
@@ -4304,6 +4517,179 @@ jobs:
           PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
           CODING_AGENT_PLUGIN_DEPLOY_KEY: ${{ secrets.CODING_AGENT_PLUGIN_DEPLOY_KEY }}
         run: bash ./Scripts/MCP/PublishCodingAgentPlugin.sh
+
+  # ─── The infrastructure agent in package managers ─────────────────────
+  #
+  # Publishes the native Rust oneuptime-agent release packages and manifests
+  # to packages.oneuptime.com (apt + yum), OneUptime/homebrew-tap, and
+  # microsoft/winget-pkgs once finalize-github-release has published the
+  # release they download from (#14070). See Scripts/PackageManagers/README.md.
+  publish-infrastructure-agent-apt-yum:
+    name: Publish the infrastructure agent to apt and yum
+    needs: [read-version, infrastructure-agent-build, finalize-github-release]
+    # Once every job it needs has succeeded, read by name after !cancelled():
+    # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
+    if: >-
+      ${{ !cancelled()
+      && github.ref == 'refs/heads/release'
+      && needs.read-version.result == 'success'
+      && needs.infrastructure-agent-build.result == 'success'
+      && needs.finalize-github-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: package-managers
+    # Two runs at once would each push the site as they cloned it, and the
+    # later push would be refused. One at a time; none cancelled.
+    concurrency:
+      group: infrastructure-agent-package-repository
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Check the publishing secrets
+        id: secrets
+        env:
+          PACKAGE_REPOSITORY_DEPLOY_KEY: ${{ secrets.PACKAGE_REPOSITORY_DEPLOY_KEY }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          if [ -n "$PACKAGE_REPOSITORY_DEPLOY_KEY" ] && [ -n "$GPG_PRIVATE_KEY" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=apt and yum skipped::PACKAGE_REPOSITORY_DEPLOY_KEY or GPG_PRIVATE_KEY is not set, so the infrastructure agent was not published to packages.oneuptime.com. See Scripts/PackageManagers/README.md."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.publish == 'true'
+        with:
+          sparse-checkout: Scripts/PackageManagers
+
+      - name: Download the infrastructure agent
+        if: steps.secrets.outputs.publish == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-infrastructure-agent
+          path: ${{ runner.temp }}/infrastructure-agent
+
+      - name: Install the repository tools
+        if: steps.secrets.outputs.publish == 'true'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends apt-utils createrepo-c rpm
+
+      - name: Publish to packages.oneuptime.com
+        if: steps.secrets.outputs.publish == 'true'
+        env:
+          PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
+          PACKAGES_DIR: ${{ runner.temp }}/infrastructure-agent
+          PACKAGE_REPOSITORY_DEPLOY_KEY: ${{ secrets.PACKAGE_REPOSITORY_DEPLOY_KEY }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: bash ./Scripts/PackageManagers/PublishPackageRepository.sh
+
+  publish-infrastructure-agent-homebrew:
+    name: Publish the infrastructure agent to Homebrew
+    needs: [read-version, infrastructure-agent-build, finalize-github-release]
+    # Once every job it needs has succeeded, read by name after !cancelled():
+    # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
+    if: >-
+      ${{ !cancelled()
+      && github.ref == 'refs/heads/release'
+      && needs.read-version.result == 'success'
+      && needs.infrastructure-agent-build.result == 'success'
+      && needs.finalize-github-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: package-managers
+    concurrency:
+      group: infrastructure-agent-homebrew-tap
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Check the publishing secrets
+        id: secrets
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [ -n "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Homebrew skipped::HOMEBREW_TAP_DEPLOY_KEY is not set, so the infrastructure agent's cask was not published to OneUptime/homebrew-tap. See Scripts/PackageManagers/README.md."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.publish == 'true'
+        with:
+          sparse-checkout: Scripts/PackageManagers
+
+      - name: Download the package manager manifests
+        if: steps.secrets.outputs.publish == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: infrastructure-agent-package-manifests
+          path: ${{ runner.temp }}/package-manifests
+
+      - name: Publish the cask to OneUptime/homebrew-tap
+        if: steps.secrets.outputs.publish == 'true'
+        env:
+          PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
+          CASK_FILE: ${{ runner.temp }}/package-manifests/homebrew/Casks/oneuptime-infrastructure-agent.rb
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: bash ./Scripts/PackageManagers/PublishHomebrewCask.sh
+
+  publish-infrastructure-agent-winget:
+    name: Publish the infrastructure agent to winget
+    needs: [read-version, infrastructure-agent-build, finalize-github-release]
+    # Once every job it needs has succeeded, read by name after !cancelled():
+    # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
+    if: >-
+      ${{ !cancelled()
+      && github.ref == 'refs/heads/release'
+      && needs.read-version.result == 'success'
+      && needs.infrastructure-agent-build.result == 'success'
+      && needs.finalize-github-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    # The 15 minutes the job had, plus the 20 PublishWingetManifests.sh may
+    # wait for Microsoft's CLA bot once the pull request is open: up to 15
+    # for its Needs-CLA label, then up to 5 for the label to go.
+    timeout-minutes: 35
+    environment: package-managers
+    permissions:
+      contents: read
+    steps:
+      - name: Check the publishing secret
+        id: secrets
+        env:
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+        run: |
+          if [ -n "$WINGET_GITHUB_TOKEN" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=winget skipped::WINGET_GITHUB_TOKEN is not set, so no pull request was opened to add the infrastructure agent to microsoft/winget-pkgs. See Scripts/PackageManagers/README.md."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.publish == 'true'
+        with:
+          sparse-checkout: Scripts/PackageManagers
+
+      - name: Download the package manager manifests
+        if: steps.secrets.outputs.publish == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: infrastructure-agent-package-manifests
+          path: ${{ runner.temp }}/package-manifests
+
+      - name: Open the pull request to microsoft/winget-pkgs
+        if: steps.secrets.outputs.publish == 'true'
+        env:
+          PACKAGE_VERSION: ${{ needs.read-version.outputs.major_minor }}
+          WINGET_MANIFESTS: ${{ runner.temp }}/package-manifests/winget/manifests/o/OneUptime/InfrastructureAgent/${{ needs.read-version.outputs.major_minor }}
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          WINGET_FORK_OWNER: ${{ vars.WINGET_FORK_OWNER }}
+        run: bash ./Scripts/PackageManagers/PublishWingetManifests.sh
 
   # ─── The Android device agent on Google Play ──────────────────────────
   #

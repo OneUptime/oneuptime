@@ -1130,6 +1130,7 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
     ).toEqual([
       "Attach SBOMs to release",
       "Attach vulnerability reports to release",
+      "Attach the infrastructure agent to release",
       "Attach the Android agent to release",
       "Upload APK to GitHub Release",
       "Upload IPA to GitHub Release",

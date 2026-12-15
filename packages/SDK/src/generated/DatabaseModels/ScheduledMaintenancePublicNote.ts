@@ -158,11 +158,11 @@ export const ScheduledMaintenancePublicNoteDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    attachments: { type: "many-to-many", target: "File", joinTable: "ScheduledMaintenancePublicNoteFile", nullable: true },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    postedWithScheduledMaintenanceState: { type: "many-to-one", target: "ScheduledMaintenanceState", joinColumn: "postedWithScheduledMaintenanceStateId", nullable: true, onDelete: "SET NULL" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    scheduledMaintenance: { type: "many-to-one", target: "ScheduledMaintenance", joinColumn: "scheduledMaintenanceId", nullable: true, onDelete: "CASCADE" },
+    attachments: { type: "many-to-many", target: "File", joinTable: "ScheduledMaintenancePublicNoteFile", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    postedWithScheduledMaintenanceState: { type: "many-to-one", target: "ScheduledMaintenanceState", joinColumn: "postedWithScheduledMaintenanceStateId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    scheduledMaintenance: { type: "many-to-one", target: "ScheduledMaintenance", joinColumn: "scheduledMaintenanceId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

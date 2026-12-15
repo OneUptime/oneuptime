@@ -16,15 +16,18 @@ use crate::server_api::{
     ExternalMcpServerConfig, RegisteredKubernetesAiAgent, RegisteredResourceAiAgent,
     RegisteredRunner, RunbookServerState, RunnerCapabilitySet, ServerSecurityConfig,
 };
+use crate::variables::{RunbookVariableRecord, RunbookVariableReference, RunbookVariableScope};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::AuthResolver;
-use ou_crypto::timing_safe_equal;
+use ou_config::EnvSource;
+use ou_crypto::{decrypt_with_rotation, encrypt, timing_safe_equal};
 use ou_jobs::PgJobQueue;
 use ou_security::RateLimitStore;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row as _};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -212,18 +215,108 @@ fn job_origin_from_str(raw: &str) -> RunnerJobOrigin {
     }
 }
 
+/// Prefix of OpenSSL / `SaltedAES` base64 ciphertext (`base64("Salted__")`).
+const SALTED_AES_PREFIX: &str = "U2FsdGVkX1";
+
 /// PostgreSQL-backed store for Runbooks, Executions, Runners, RunnerJobs,
 /// Kubernetes AI Agents, Resource AI Agents, External MCP Servers, Telemetry
-/// Ingestion Keys, and Runbook Secrets.
-#[derive(Debug, Clone)]
+/// Ingestion Keys, Runbook Variables, and Runbook Secrets.
+#[derive(Clone)]
 pub struct PgRunbookStore {
     pool: PgPool,
+    encryption_secret: Option<String>,
+    previous_encryption_secret: Option<String>,
+}
+
+/// Encryption secrets are never printed in `{:?}` output (#13915).
+impl fmt::Debug for PgRunbookStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgRunbookStore")
+            .field("pool", &self.pool)
+            .field(
+                "encryption_secret_set",
+                &self
+                    .encryption_secret
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty()),
+            )
+            .field(
+                "previous_encryption_secret_set",
+                &self
+                    .previous_encryption_secret
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty()),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl PgRunbookStore {
-    /// Creates a new `PgRunbookStore` bound to `pool`.
+    /// Creates a new `PgRunbookStore` bound to `pool`, reading `ENCRYPTION_SECRET` and
+    /// `PREVIOUS_ENCRYPTION_SECRET` via `ou_config::EnvSource` when set.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let encryption_secret = env
+            .get("ENCRYPTION_SECRET")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let previous_encryption_secret = env
+            .get("PREVIOUS_ENCRYPTION_SECRET")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        Self {
+            pool,
+            encryption_secret,
+            previous_encryption_secret,
+        }
+    }
+
+    /// Sets the `ENCRYPTION_SECRET` used to encrypt/decrypt `"RunbookVariable"."secretValue"`.
+    pub fn with_encryption_secret(mut self, secret: impl Into<String>) -> Self {
+        let s = secret.into();
+        self.encryption_secret = (!s.is_empty()).then_some(s);
+        self
+    }
+
+    /// Sets current and previous encryption secrets for key-rotation decryption.
+    pub fn with_encryption_secrets(
+        mut self,
+        current: impl Into<String>,
+        previous: Option<String>,
+    ) -> Self {
+        let s = current.into();
+        self.encryption_secret = (!s.is_empty()).then_some(s);
+        self.previous_encryption_secret = previous.filter(|p| !p.is_empty());
+        self
+    }
+
+    fn encrypt_secret_column(&self, plaintext: &str) -> String {
+        if plaintext.is_empty() {
+            return String::new();
+        }
+        match self.encryption_secret.as_deref() {
+            Some(secret) => encrypt(plaintext, secret),
+            None => plaintext.to_string(),
+        }
+    }
+
+    fn decrypt_secret_column(&self, stored: Option<String>) -> Option<String> {
+        let raw = stored?;
+        if raw.is_empty() {
+            return Some(String::new());
+        }
+        if raw.starts_with(SALTED_AES_PREFIX) {
+            let current = self.encryption_secret.as_deref()?;
+            return decrypt_with_rotation(
+                &raw,
+                current,
+                self.previous_encryption_secret.as_deref(),
+            )
+            .ok();
+        }
+        Some(raw)
     }
 
     /// Returns a reference to the underlying PostgreSQL pool.
@@ -1937,11 +2030,324 @@ impl PgRunbookStore {
         for row in rows {
             let name: String = row.try_get("name")?;
             let val: Option<String> = row.try_get("secretValue")?;
-            if let Some(secret) = val {
+            if let Some(secret) = self.decrypt_secret_column(val) {
                 out.insert(name, secret);
             }
         }
         Ok(out)
+    }
+
+    /// Reads the `runbookId` of `execution_id` when it belongs to `project_id`.
+    pub async fn get_execution_runbook_id(
+        &self,
+        execution_id: Uuid,
+        project_id: Uuid,
+    ) -> Result<Option<Uuid>, PgRunbookStoreError> {
+        let row = sqlx::query(
+            r#"
+            SELECT "runbookId"
+            FROM "RunbookExecution"
+            WHERE "_id" = $1
+              AND "projectId" = $2
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(execution_id)
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(match row {
+            Some(r) => r.try_get::<Option<Uuid>, _>("runbookId")?,
+            None => None,
+        })
+    }
+
+    /// Inserts or updates a `"RunbookVariable"` row and replaces its `"RunbookVariableRunner"`
+    /// assignments inside a single transaction. Encrypts `"secretValue"` when `encryption_secret`
+    /// is configured.
+    pub async fn upsert_runbook_variable(
+        &self,
+        var: &RunbookVariableRecord,
+    ) -> Result<(), PgRunbookStoreError> {
+        let stored_value = if var.is_secret {
+            None
+        } else {
+            var.value.clone()
+        };
+        let stored_secret = if var.is_secret {
+            var.secret_value
+                .as_deref()
+                .map(|v| self.encrypt_secret_column(v))
+        } else {
+            None
+        };
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            r#"
+            INSERT INTO "RunbookVariable" (
+                "_id", "createdAt", "updatedAt", "version",
+                "projectId", "runbookId", "name", "isSecret",
+                "value", "secretValue", "isAvailableToGlobalRunners"
+            )
+            VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT ("_id") DO UPDATE SET
+                "updatedAt" = NOW(),
+                "version" = "RunbookVariable"."version" + 1,
+                "runbookId" = EXCLUDED."runbookId",
+                "name" = EXCLUDED."name",
+                "isSecret" = EXCLUDED."isSecret",
+                "value" = EXCLUDED."value",
+                "secretValue" = EXCLUDED."secretValue",
+                "isAvailableToGlobalRunners" = EXCLUDED."isAvailableToGlobalRunners",
+                "deletedAt" = NULL
+            "#,
+        )
+        .bind(var.id)
+        .bind(var.project_id)
+        .bind(var.runbook_id)
+        .bind(&var.name)
+        .bind(var.is_secret)
+        .bind(stored_value)
+        .bind(stored_secret)
+        .bind(var.is_available_to_global_runners)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            DELETE FROM "RunbookVariableRunner"
+            WHERE "runbookVariableId" = $1
+            "#,
+        )
+        .bind(var.id)
+        .execute(&mut *tx)
+        .await?;
+
+        for runner_id in &var.runner_ids {
+            sqlx::query(
+                r#"
+                INSERT INTO "RunbookVariableRunner" ("runbookVariableId", "runnerId")
+                VALUES ($1, $2)
+                ON CONFLICT DO NOTHING
+                "#,
+            )
+            .bind(var.id)
+            .bind(runner_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Loads referenced `"RunbookVariable"` rows (plus their `"RunbookVariableRunner"` ACLs),
+    /// falling back to project-global `"WorkflowVariable"` rows for missing globals as Node's
+    /// `RunbookVariableResolver` does, decrypting secret columns with key-rotation support.
+    pub async fn load_runbook_variables(
+        &self,
+        project_id: Uuid,
+        runbook_id: Option<Uuid>,
+        references: &[RunbookVariableReference],
+    ) -> Result<Vec<RunbookVariableRecord>, PgRunbookStoreError> {
+        if references.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut global_names: Vec<String> = Vec::new();
+        let mut local_names: Vec<String> = Vec::new();
+        for reference in references {
+            match reference.scope {
+                RunbookVariableScope::Global => {
+                    if !global_names.contains(&reference.name) {
+                        global_names.push(reference.name.clone());
+                    }
+                }
+                RunbookVariableScope::Local => {
+                    if runbook_id.is_some() && !local_names.contains(&reference.name) {
+                        local_names.push(reference.name.clone());
+                    }
+                }
+            }
+        }
+
+        let mut records: Vec<RunbookVariableRecord> = Vec::new();
+        let mut found_globals: HashSet<String> = HashSet::new();
+
+        if !global_names.is_empty() {
+            let rows = sqlx::query(
+                r#"
+                SELECT "_id", "projectId", "runbookId", "name", "isSecret",
+                       "value", "secretValue", "isAvailableToGlobalRunners"
+                FROM "RunbookVariable"
+                WHERE "projectId" = $1
+                  AND "runbookId" IS NULL
+                  AND "name" = ANY($2)
+                  AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(project_id)
+            .bind(&global_names)
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let name: String = row.try_get("name")?;
+                let is_secret: bool = row.try_get("isSecret")?;
+                let value: Option<String> = row.try_get("value")?;
+                let raw_secret: Option<String> = row.try_get("secretValue")?;
+                let secret_value = if is_secret {
+                    self.decrypt_secret_column(raw_secret)
+                } else {
+                    None
+                };
+                let is_available_to_global_runners: bool =
+                    row.try_get("isAvailableToGlobalRunners")?;
+                found_globals.insert(name.clone());
+                records.push(RunbookVariableRecord {
+                    id,
+                    project_id,
+                    runbook_id: None,
+                    name,
+                    is_secret,
+                    value,
+                    secret_value,
+                    is_available_to_global_runners,
+                    runner_ids: Vec::new(),
+                });
+            }
+        }
+
+        if let Some(rid) = runbook_id {
+            if !local_names.is_empty() {
+                let rows = sqlx::query(
+                    r#"
+                    SELECT "_id", "projectId", "runbookId", "name", "isSecret",
+                           "value", "secretValue", "isAvailableToGlobalRunners"
+                    FROM "RunbookVariable"
+                    WHERE "projectId" = $1
+                      AND "runbookId" = $2
+                      AND "name" = ANY($3)
+                      AND "deletedAt" IS NULL
+                    "#,
+                )
+                .bind(project_id)
+                .bind(rid)
+                .bind(&local_names)
+                .fetch_all(&self.pool)
+                .await?;
+
+                for row in rows {
+                    let id: Uuid = row.try_get("_id")?;
+                    let name: String = row.try_get("name")?;
+                    let is_secret: bool = row.try_get("isSecret")?;
+                    let value: Option<String> = row.try_get("value")?;
+                    let raw_secret: Option<String> = row.try_get("secretValue")?;
+                    let secret_value = if is_secret {
+                        self.decrypt_secret_column(raw_secret)
+                    } else {
+                        None
+                    };
+                    let is_available_to_global_runners: bool =
+                        row.try_get("isAvailableToGlobalRunners")?;
+                    records.push(RunbookVariableRecord {
+                        id,
+                        project_id,
+                        runbook_id: Some(rid),
+                        name,
+                        is_secret,
+                        value,
+                        secret_value,
+                        is_available_to_global_runners,
+                        runner_ids: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        if !records.is_empty() {
+            let var_ids: Vec<Uuid> = records.iter().map(|r| r.id).collect();
+            let join_rows = sqlx::query(
+                r#"
+                SELECT "runbookVariableId", "runnerId"
+                FROM "RunbookVariableRunner"
+                WHERE "runbookVariableId" = ANY($1)
+                "#,
+            )
+            .bind(&var_ids)
+            .fetch_all(&self.pool)
+            .await?;
+
+            let mut runner_map: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+            for row in join_rows {
+                let var_id: Uuid = row.try_get("runbookVariableId")?;
+                let runner_id: Uuid = row.try_get("runnerId")?;
+                runner_map.entry(var_id).or_default().push(runner_id);
+            }
+            for rec in &mut records {
+                if let Some(ids) = runner_map.remove(&rec.id) {
+                    rec.runner_ids = ids;
+                }
+            }
+        }
+
+        // Fallback for missing global names to shared project-level `"WorkflowVariable"` rows,
+        // matching Node's `RunbookVariableResolver.resolve` (non-secret or OAuth/secret globals).
+        let missing_globals: Vec<String> = global_names
+            .iter()
+            .filter(|name| !found_globals.contains(name.as_str()))
+            .cloned()
+            .collect();
+        if !missing_globals.is_empty() {
+            if let Ok(wf_rows) = sqlx::query(
+                r#"
+                SELECT "_id", "name", "isSecret", "content"
+                FROM "WorkflowVariable"
+                WHERE "projectId" = $1
+                  AND "workflowId" IS NULL
+                  AND "name" = ANY($2)
+                  AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(project_id)
+            .bind(&missing_globals)
+            .fetch_all(&self.pool)
+            .await
+            {
+                for row in wf_rows {
+                    let Ok(id) = row.try_get::<Uuid, _>("_id") else {
+                        continue;
+                    };
+                    let Ok(name) = row.try_get::<String, _>("name") else {
+                        continue;
+                    };
+                    let is_secret = row.try_get::<bool, _>("isSecret").unwrap_or(false);
+                    let raw_content = row.try_get::<Option<String>, _>("content").ok().flatten();
+                    let resolved_content = if is_secret {
+                        self.decrypt_secret_column(raw_content)
+                    } else {
+                        raw_content
+                    };
+                    records.push(RunbookVariableRecord {
+                        id,
+                        project_id,
+                        runbook_id: None,
+                        name,
+                        is_secret,
+                        value: (!is_secret).then(|| resolved_content.clone()).flatten(),
+                        secret_value: is_secret.then_some(resolved_content).flatten(),
+                        // WorkflowVariable secrets are never available to shared Global Runners.
+                        is_available_to_global_runners: false,
+                        runner_ids: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        Ok(records)
     }
 }
 
@@ -1984,8 +2390,29 @@ impl PgRunbookServerState {
         rate_limit_store: Option<Arc<dyn RateLimitStore>>,
         rate_limit_prefix: impl Into<String>,
     ) -> Self {
-        let store = Arc::new(PgRunbookStore::new(pool.clone()));
-        let queue = Arc::new(PgRunbookQueueDispatcher::new(PgJobQueue::new(pool)));
+        Self::with_store(
+            Arc::new(PgRunbookStore::new(pool)),
+            worker_executor,
+            security,
+            auth_resolver,
+            rate_limit_store,
+            rate_limit_prefix,
+        )
+    }
+
+    /// Constructs a [`PgRunbookServerState`] around a caller-configured [`PgRunbookStore`]
+    /// (for example with explicit encryption secrets).
+    pub fn with_store(
+        store: Arc<PgRunbookStore>,
+        worker_executor: Arc<dyn WorkerStepExecutor>,
+        security: ServerSecurityConfig,
+        auth_resolver: Option<Arc<dyn AuthResolver>>,
+        rate_limit_store: Option<Arc<dyn RateLimitStore>>,
+        rate_limit_prefix: impl Into<String>,
+    ) -> Self {
+        let queue = Arc::new(PgRunbookQueueDispatcher::new(PgJobQueue::new(
+            store.pool().clone(),
+        )));
         let engine = Arc::new(RunbookExecutionEngine::new(queue, worker_executor));
 
         let mut state = RunbookServerState::with_security(engine.clone(), security)

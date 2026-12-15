@@ -22,8 +22,8 @@
 //!   reads (spaces around a URL with a scheme, a space in its path,
 //!   backslashes, `mailto:` and the like): those fail the workflow in Node
 //!   and are sent here.
-//! - An address the SSRF policy refuses, and a request that could not be
-//!   sent, are described in `ou-http-kit`'s words, not Node's.
+//! - A request that could not be sent is described in `ou-http-kit`'s words,
+//!   not Node's.
 //! - A body for `multipart/form-data` is sent as JSON; Node's axios writes
 //!   a multipart form.
 //! - OneUptime's own types in an answer (`{"_type": "DateTime", ...}` and
@@ -42,7 +42,10 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use ou_http_kit::{send_pinned_request, BoundedResponse, HttpClientError, RetryConfig};
+use ou_http_kit::{
+    classify_ip, is_forbidden_hostname, send_pinned_request, AddressTier, BoundedResponse,
+    HttpClientError, RetryConfig, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
+};
 use serde_json::{json, Map, Value};
 use url::{form_urlencoded, Host, Url};
 
@@ -208,7 +211,7 @@ async fn prepare(
         Some(other) if js::is_truthy(other) => return Err("URL is not type of string".into()),
         _ => return Err("URL not found".into()),
     };
-    let addresses = resolve(&url, ctx).await?;
+    let addresses = checked_target(&url, ctx).await?;
     ctx.ssrf_policy
         .validate_url_and_ips(url.as_str(), &addresses)
         .map_err(|err| err.to_string())?;
@@ -284,13 +287,72 @@ fn scheme_of(text: &str) -> Option<&str> {
     (starts_with_letter && rest_of_scheme && rest.starts_with('/')).then_some(scheme)
 }
 
-/// The addresses the request may go to: the URL's own, or what its name
-/// resolves to.
-async fn resolve(url: &Url, ctx: &ComponentRunContext<'_>) -> Result<Vec<IpAddr>, String> {
-    match url.host() {
-        Some(Host::Ipv4(address)) => Ok(vec![IpAddr::V4(address)]),
-        Some(Host::Ipv6(address)) => Ok(vec![IpAddr::V6(address)]),
-        _ => look_up(url, ctx).await,
+/// Checks the URL's host and resolved addresses against the SSRF policy,
+/// refusing in Node `SSRFProtection.ts`'s exact words (with
+/// [`WEBHOOK_PRIVATE_NETWORK_HINT`] for private-network refusals).
+async fn checked_target(url: &Url, ctx: &ComponentRunContext<'_>) -> Result<Vec<IpAddr>, String> {
+    let policy = &ctx.ssrf_policy;
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let host_allowlisted = policy
+        .allowlist
+        .iter()
+        .any(|entry| entry.matches_host(host));
+    let literal = match url.host() {
+        Some(Host::Ipv4(address)) => Some(IpAddr::V4(address)),
+        Some(Host::Ipv6(address)) => Some(IpAddr::V6(address)),
+        _ => host.parse::<IpAddr>().ok(),
+    };
+    if !host_allowlisted {
+        let tier = match literal {
+            _ if is_forbidden_hostname(host) => AddressTier::Forbidden,
+            Some(ip) => tier_of(policy, ip),
+            None => AddressTier::Public,
+        };
+        if let Some(refusal) = ssrf_refusal(policy, tier, "points to") {
+            return Err(refusal);
+        }
+    }
+    if let Some(ip) = literal {
+        return Ok(vec![ip]);
+    }
+    let resolved = look_up(url, ctx).await?;
+    if !host_allowlisted {
+        let refused = resolved
+            .iter()
+            .find_map(|ip| ssrf_refusal(policy, tier_of(policy, *ip), "resolves to"));
+        if let Some(refusal) = refused {
+            return Err(if policy.opaque_errors {
+                NOT_REACHED.to_string()
+            } else {
+                refusal
+            });
+        }
+    }
+    Ok(resolved)
+}
+
+fn tier_of(policy: &SsrfPolicy, ip: IpAddr) -> AddressTier {
+    if policy.allowlist.iter().any(|entry| entry.matches_ip(ip)) {
+        AddressTier::Public
+    } else {
+        classify_ip(ip)
+    }
+}
+
+fn ssrf_refusal(policy: &SsrfPolicy, tier: AddressTier, verb: &str) -> Option<String> {
+    match tier {
+        AddressTier::Public => None,
+        AddressTier::Private if policy.allow_private_networks => None,
+        AddressTier::Private => Some(format!(
+            "Webhook URL {verb} a private network address and is not allowed.{WEBHOOK_PRIVATE_NETWORK_HINT}"
+        )),
+        AddressTier::Forbidden => Some(format!(
+            "Webhook URL {verb} a private, loopback, or link-local address and is not allowed."
+        )),
     }
 }
 
@@ -1617,15 +1679,27 @@ mod tests {
             (json!({ "url": "http://exa mple.com/" }), NOT_A_URL),
             (
                 json!({ "url": "http://127.0.0.1:1/x" }),
-                "forbidden IP '127.0.0.1' is blocked",
+                "Webhook URL points to a private, loopback, or link-local address and is not allowed.",
             ),
             (
                 json!({ "url": "http://[::1]/x" }),
-                "forbidden IP '::1' is blocked",
+                "Webhook URL points to a private, loopback, or link-local address and is not allowed.",
+            ),
+            (
+                json!({ "url": "http://localhost/x" }),
+                "Webhook URL points to a private, loopback, or link-local address and is not allowed.",
+            ),
+            (
+                json!({ "url": "http://10.0.0.1/x" }),
+                "Webhook URL points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.",
+            ),
+            (
+                json!({ "url": "http://192.168.1.5:8080/x" }),
+                "Webhook URL points to a private network address and is not allowed. Self-hosted instances can allow this by setting ALLOW_PRIVATE_NETWORK_WEBHOOKS or PRIVATE_NETWORK_WEBHOOK_ALLOWLIST.",
             ),
             (
                 json!({ "url": "http://elsewhere.test/x" }),
-                "forbidden IP '127.0.0.1' is blocked",
+                "Webhook URL resolves to a private, loopback, or link-local address and is not allowed.",
             ),
         ];
         let mut harness = StepHarness::new();
@@ -1660,6 +1734,35 @@ mod tests {
                 Err(NOT_REACHED.to_string())
             )
         );
+
+        // A hostname resolving to an RFC-1918 private IP says so with the webhook hint,
+        // or collapses to NOT_REACHED when opaque_errors is enabled.
+        let mut private_harness = StepHarness::new();
+        private_harness.dns = Arc::new(StaticDns(Some(vec![IpAddr::from([10, 0, 0, 42])])));
+        let resolved_private = run(
+            &mut private_harness,
+            "api-get",
+            json!({ "url": "https://internal.service.test/health" }),
+        )
+        .await
+        .map(seen)
+        .map_err(|err| err.to_string());
+        assert_eq!(
+            resolved_private,
+            Err(format!(
+                "Webhook URL resolves to a private network address and is not allowed.{WEBHOOK_PRIVATE_NETWORK_HINT}"
+            ))
+        );
+        private_harness.policy.opaque_errors = true;
+        let opaque_private = run(
+            &mut private_harness,
+            "api-get",
+            json!({ "url": "https://internal.service.test/health" }),
+        )
+        .await
+        .map(seen)
+        .map_err(|err| err.to_string());
+        assert_eq!(opaque_private, Err(NOT_REACHED.to_string()));
         assert!(harness.logs.is_empty());
         Ok(())
     }

@@ -1,17 +1,33 @@
 //! Shared domain models, trait-based storage/provider interfaces, and
 //! complete in-memory reference implementations for `ou-domain-platform`.
 
+use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::status_page_subscribers::LiveSubscriberNotifier;
+use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_config::{ConfigWarning, EnvSource};
-use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEngine};
+use ou_base_api::SubscriptionPlan;
+use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
+use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
+use ou_db_ch::ClickHouseConfig;
+use ou_db_pg::server_products::{
+    off_product_of_record_table, parse_server_products_starting_value, product_off_message,
+    server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
+    SERVER_PRODUCTS_ENV_VAR,
+};
+use ou_db_pg::{
+    find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, PgService,
+    PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor,
+    WorkflowTriggerEmitter,
+};
 use ou_security::{
     ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
     PublicDashboardRateLimitConfig, RateLimitStore,
 };
+use ou_wire::ExceptionCode;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -177,6 +193,10 @@ pub struct PlatformConfig {
     pub process_liveness_error: RwLock<Option<String>>,
     /// Deterministic clock override for tests (`None` uses `Utc::now()`).
     pub now_override: RwLock<Option<DateTime<Utc>>>,
+    /// Optional ClickHouse client configuration (`for_server` populates this from env).
+    pub clickhouse: Option<ClickHouseConfig>,
+    /// Subscription plans defined by `SUBSCRIPTION_PLAN_*` environment variables.
+    pub subscription_plans: Vec<SubscriptionPlan>,
 }
 
 impl Default for PlatformConfig {
@@ -201,6 +221,8 @@ impl Default for PlatformConfig {
             graceful_shutdown: AtomicBool::new(false),
             process_liveness_error: RwLock::new(None),
             now_override: RwLock::new(None),
+            clickhouse: None,
+            subscription_plans: Vec::new(),
         }
     }
 }
@@ -262,8 +284,29 @@ impl PlatformConfig {
                 warnings,
             )),
             client_ip: ClientIpResolver::from_env(env),
+            clickhouse: Some(clickhouse_config_from_settings(
+                &DatastoreConfig::from_env(env).clickhouse,
+            )),
+            subscription_plans: subscription_plans_from_env(env),
             ..Self::default()
         }
+    }
+
+    /// Attaches subscription plans (for tests or explicit billing config).
+    pub fn with_subscription_plans(mut self, plans: Vec<SubscriptionPlan>) -> Self {
+        self.subscription_plans = plans;
+        self
+    }
+
+    /// Resolves a project's `paymentProviderPlanId` to a [`PlanType`].
+    pub fn resolve_plan_type(&self, plan_id: Option<&str>) -> Option<PlanType> {
+        resolve_plan_type_from_list(&self.subscription_plans, plan_id)
+    }
+
+    /// Attaches a ClickHouse client configuration (for tests or server wiring).
+    pub fn with_clickhouse(mut self, clickhouse: ClickHouseConfig) -> Self {
+        self.clickhouse = Some(clickhouse);
+        self
     }
 
     /// Returns the current wall clock or deterministic test override.
@@ -285,6 +328,37 @@ impl PlatformConfig {
     pub fn is_calendar_feed_disabled(&self) -> bool {
         self.disable_on_call_calendar_feed.load(Ordering::SeqCst)
     }
+}
+
+/// Reads the standard `SUBSCRIPTION_PLAN_*` entries from `env`.
+pub fn subscription_plans_from_env(env: &EnvSource) -> Vec<SubscriptionPlan> {
+    const PLAN_KEYS: &[&str] = &[
+        "SUBSCRIPTION_PLAN_FREE",
+        "SUBSCRIPTION_PLAN_BASIC",
+        "SUBSCRIPTION_PLAN_GROWTH",
+        "SUBSCRIPTION_PLAN_SCALE",
+        "SUBSCRIPTION_PLAN_ENTERPRISE",
+    ];
+    let pairs = PLAN_KEYS
+        .iter()
+        .filter_map(|&key| env.get_non_empty(key).map(|value| (key.to_string(), value)));
+    SubscriptionPlan::from_env(pairs)
+}
+
+/// Resolves a `Project.paymentProviderPlanId` against configured `plans` (falling
+/// back to parsing direct plan names when no plan catalog is configured).
+pub fn resolve_plan_type_from_list(
+    plans: &[SubscriptionPlan],
+    plan_id: Option<&str>,
+) -> Option<PlanType> {
+    let plan_id = plan_id.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some(found) = plans
+        .iter()
+        .find(|p| p.monthly_plan_id == plan_id || p.yearly_plan_id == plan_id)
+    {
+        return PlanType::parse(&found.name);
+    }
+    PlanType::parse(plan_id)
 }
 
 // ============================================================================
@@ -697,6 +771,244 @@ pub struct StatusPageSubscriberRecord {
     pub subscribed_resource_ids: Vec<String>,
 }
 
+/// Full status page subscriber record covering all 5 contact channels,
+/// confirmation codes, language, team-added provenance, and resource/event-type flags
+/// (`StatusPageSubscriberService`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageSubscriberFull {
+    /// Core subscriber fields.
+    pub record: StatusPageSubscriberRecord,
+    /// SMS phone number (E.164).
+    pub subscriber_phone: Option<String>,
+    /// Slack incoming webhook URL (stored encrypted in PG).
+    pub slack_incoming_webhook_url: Option<String>,
+    /// Slack workspace name.
+    pub slack_workspace_name: Option<String>,
+    /// Microsoft Teams incoming webhook URL (stored encrypted in PG).
+    pub microsoft_teams_incoming_webhook_url: Option<String>,
+    /// Microsoft Teams workspace name.
+    pub microsoft_teams_workspace_name: Option<String>,
+    /// Generic webhook URL (stored encrypted in PG).
+    pub subscriber_webhook: Option<String>,
+    /// 64-hex confirmation code sent in the confirmation link.
+    pub subscription_confirmation_token: Option<String>,
+    /// Whether the team added this subscriber (dashboard/API/workflow) vs visitor sign-up.
+    pub is_added_by_team: bool,
+    /// Whether to send the "You have subscribed" welcome message.
+    pub send_you_have_subscribed_message: bool,
+    /// Normalized subscriber language code (e.g. `"en"`, `"de"`), or `None` for page default.
+    pub language: Option<String>,
+    /// Creation timestamp (used for 24h confirmation-link expiry & `holdsItsContact`).
+    pub created_at: Option<DateTime<Utc>>,
+    /// Timestamp when unsubscribed.
+    pub unsubscribed_at: Option<DateTime<Utc>>,
+    /// Teammate who added this subscriber (for `notifyTeamOfUnsubscribe`).
+    pub created_by_user_id: Option<String>,
+    /// Whether subscribed to all resources on the status page.
+    pub is_subscribed_to_all_resources: bool,
+    /// Whether subscribed to all status page event types.
+    pub is_subscribed_to_all_event_types: bool,
+    /// Specific event types when `is_subscribed_to_all_event_types == false`.
+    pub status_page_event_types: Vec<String>,
+}
+
+impl StatusPageSubscriberFull {
+    /// Wraps a minimal [`StatusPageSubscriberRecord`] with Node's default extra fields.
+    pub fn from_record(record: StatusPageSubscriberRecord) -> Self {
+        let all_resources = record.subscribed_resource_ids.is_empty();
+        Self {
+            record,
+            subscriber_phone: None,
+            slack_incoming_webhook_url: None,
+            slack_workspace_name: None,
+            microsoft_teams_incoming_webhook_url: None,
+            microsoft_teams_workspace_name: None,
+            subscriber_webhook: None,
+            subscription_confirmation_token: None,
+            is_added_by_team: false,
+            send_you_have_subscribed_message: true,
+            language: None,
+            created_at: None,
+            unsubscribed_at: None,
+            created_by_user_id: None,
+            is_subscribed_to_all_resources: all_resources,
+            is_subscribed_to_all_event_types: true,
+            status_page_event_types: Vec::new(),
+        }
+    }
+}
+
+/// Page- and project-level subscriber settings read by `StatusPageSubscriberService`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusPageSubscriberPolicy {
+    /// Status Page UUID.
+    pub status_page_id: String,
+    /// Owning Project UUID.
+    pub project_id: String,
+    /// Page display title (falls back to name).
+    pub page_title: String,
+    /// Public base URL of the status page (custom domain or `/status-page/{id}`).
+    pub status_page_url: String,
+    /// Whether the status page is archived.
+    pub is_archived: bool,
+    /// Whether the owning project is blocked by a master admin.
+    pub is_project_blocked: bool,
+    /// Channel enablement flags.
+    pub enable_email_subscribers: bool,
+    pub enable_sms_subscribers: bool,
+    pub enable_slack_subscribers: bool,
+    pub enable_microsoft_teams_subscribers: bool,
+    pub enable_webhook_subscribers: bool,
+    /// Restricts subscribers to private users of the status page (email only).
+    pub limit_subscribers_to_private_users: bool,
+    /// Optional allowlist of email domains (lowercased, stripped of leading `@`).
+    pub allowed_subscriber_email_domains: Vec<String>,
+    /// Whether the project is on the Free billing plan.
+    pub is_free_plan: bool,
+    /// Whether the project's billing subscription is unpaid.
+    pub is_subscription_unpaid: bool,
+    /// Count of existing active subscribers in the project (for Free plan limit).
+    pub project_subscriber_count: u64,
+}
+
+impl Default for StatusPageSubscriberPolicy {
+    fn default() -> Self {
+        Self {
+            status_page_id: String::new(),
+            project_id: String::new(),
+            page_title: String::new(),
+            status_page_url: String::new(),
+            is_archived: false,
+            is_project_blocked: false,
+            enable_email_subscribers: true,
+            enable_sms_subscribers: true,
+            enable_slack_subscribers: true,
+            enable_microsoft_teams_subscribers: true,
+            enable_webhook_subscribers: true,
+            limit_subscribers_to_private_users: false,
+            allowed_subscriber_email_domains: Vec::new(),
+            is_free_plan: false,
+            is_subscription_unpaid: false,
+            project_subscriber_count: 0,
+        }
+    }
+}
+
+/// Outcome returned when `atomic_unsubscribe_subscriber` actually transitions a
+/// row from `isUnsubscribed = false` to `true`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsubscribedSubscriberOutcome {
+    /// Unsubscribed subscriber UUID.
+    pub subscriber_id: String,
+    /// Owning Project UUID.
+    pub project_id: String,
+    /// Status Page UUID.
+    pub status_page_id: String,
+}
+
+/// Kind of subscriber notification message sent by `StatusPageSubscriberService`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubscriberNotificationKind {
+    /// Confirmation link (`confirm-subscription/{id}?verification-token={code}`).
+    Confirmation,
+    /// Welcome ("You have subscribed") notification.
+    Subscribed,
+    /// Manage-subscription link (`update-subscription/{id}-{token}`).
+    ManageSubscriptionLink,
+}
+
+/// Outbound subscriber message dispatched by [`SubscriberNotifier`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriberNotificationMessage {
+    /// Message kind.
+    pub kind: SubscriberNotificationKind,
+    /// Project UUID.
+    pub project_id: String,
+    /// Status Page UUID.
+    pub status_page_id: String,
+    /// Subscriber UUID.
+    pub subscriber_id: String,
+    /// Status Page title.
+    pub page_title: String,
+    /// Channel (`email`, `sms`, `slack`, `microsoft-teams`, `webhook`).
+    pub channel: String,
+    /// Destination address/phone/webhook URL.
+    pub destination: String,
+    /// Action link (confirmation link, manage link, or unsubscribe link).
+    pub action_url: String,
+    /// Unsubscribe link (`{statusPageUrl}/unsubscribe/{id}-{token}`).
+    pub unsubscribe_url: String,
+    /// Language code if set.
+    pub language: Option<String>,
+}
+
+/// Team notification emitted when a team-added subscriber unsubscribes itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamUnsubscribeNotice {
+    /// Project UUID.
+    pub project_id: String,
+    /// Status Page UUID.
+    pub status_page_id: String,
+    /// Subscriber UUID.
+    pub subscriber_id: String,
+    /// Status Page title.
+    pub page_title: String,
+    /// Contact channel (`email`, `sms`, `slack`, `microsoft-teams`, `webhook`).
+    pub channel: String,
+    /// Contact description (unmasked email/phone/workspace/webhook).
+    pub contact: String,
+    /// Source of unsubscribe (`unsubscribe-link`, `manage-subscription`, etc.).
+    pub source: String,
+    /// Recipient teammate email addresses (status page owners + creator).
+    pub recipient_emails: Vec<String>,
+    /// When the unsubscribe occurred.
+    pub unsubscribed_at: DateTime<Utc>,
+}
+
+/// Asynchronous dispatcher for subscriber confirmation, welcome, manage-link,
+/// and team unsubscribe notifications (#14032).
+#[async_trait]
+pub trait SubscriberNotifier: Send + Sync + fmt::Debug {
+    /// Sends a confirmation, welcome, or manage-subscription notification.
+    async fn send_subscriber_message(&self, message: SubscriberNotificationMessage);
+    /// Notifies status page owners and the creator when a team-added subscriber unsubscribes.
+    async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice);
+}
+
+/// In-memory recording [`SubscriberNotifier`] used in unit and integration tests.
+#[derive(Debug, Default)]
+pub struct RecordingSubscriberNotifier {
+    messages: RwLock<Vec<SubscriberNotificationMessage>>,
+    team_notices: RwLock<Vec<TeamUnsubscribeNotice>>,
+}
+
+impl RecordingSubscriberNotifier {
+    /// Snapshot of all dispatched subscriber messages.
+    pub fn messages(&self) -> Vec<SubscriberNotificationMessage> {
+        self.messages.read().clone()
+    }
+
+    /// Snapshot of all dispatched team unsubscribe notices.
+    pub fn team_notices(&self) -> Vec<TeamUnsubscribeNotice> {
+        self.team_notices.read().clone()
+    }
+}
+
+#[async_trait]
+impl SubscriberNotifier for RecordingSubscriberNotifier {
+    async fn send_subscriber_message(&self, message: SubscriberNotificationMessage) {
+        self.messages.write().push(message);
+    }
+
+    async fn send_team_unsubscribe_notice(&self, notice: TeamUnsubscribeNotice) {
+        self.team_notices.write().push(notice);
+    }
+}
+
 /// Stored Scheduled Maintenance event (a `ScheduledMaintenance` row).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -775,6 +1087,92 @@ pub struct FormFollowUpRecord {
     pub followers: BTreeMap<String, String>,
     /// Whether submitter stopped following.
     pub stopped_emails: HashSet<String>,
+}
+
+/// Additional form sign-in & follow-up flags stored on `"Form"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormSecuritySettings {
+    /// Whether only SSO/OIDC sessions count for sign-in (`Form.requireSsoForLogin`).
+    pub require_sso_for_login: bool,
+    /// Whether follow-ups are enabled on the form (`Form.enableFollowUps`).
+    pub enable_follow_ups: bool,
+    /// Whether signed-in visitors can view all requests of this form
+    /// (`Form.allowSignedInVisitorsToSeeAllRequests`).
+    pub allow_signed_in_visitors_to_see_all_requests: bool,
+}
+
+impl Default for FormSecuritySettings {
+    fn default() -> Self {
+        Self {
+            require_sso_for_login: false,
+            enable_follow_ups: true,
+            allow_signed_in_visitors_to_see_all_requests: false,
+        }
+    }
+}
+
+/// Verified live form private-user session (`FormPrivateUserSession` + `FormPrivateUser`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveFormPrivateUserSession {
+    /// `FormPrivateUserSession._id`.
+    pub session_id: String,
+    /// `FormPrivateUser._id`.
+    pub private_user_id: String,
+    /// Verified private user email (lowercase trimmed).
+    pub email: String,
+}
+
+/// In-memory seed record for a form private-user session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormPrivateUserSessionRecord {
+    /// `FormPrivateUserSession._id`.
+    pub session_id: String,
+    /// `Form._id`.
+    pub form_id: String,
+    /// `FormPrivateUser._id`.
+    pub private_user_id: String,
+    /// `FormPrivateUser.email`.
+    pub email: String,
+    /// Whether the session is revoked.
+    pub is_revoked: bool,
+    /// When the session's refresh token expires.
+    pub refresh_token_expires_at: DateTime<Utc>,
+    /// Whether this row is an unexchanged SSO login-code placeholder.
+    pub is_login_code: bool,
+    /// Whether the session was created via an active SSO/OIDC provider.
+    pub is_sso_session: bool,
+}
+
+/// One active follower of a form submission, including its server-side access token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormFollowerRecord {
+    /// `FormSubmissionFollower._id`.
+    pub id: String,
+    /// Follower email address.
+    pub email: String,
+    /// Optional follower display name.
+    pub name: Option<String>,
+    /// Whether this follower is the original submitter.
+    pub is_submitter: bool,
+    /// Decrypted 64-char hex access token (`FormSubmissionFollower.accessToken`).
+    pub access_token: Option<String>,
+    /// When the follower was added.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Detailed form follow-up view for public/custom-domain follow-up routes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormFollowUpDetail {
+    /// `FormSubmission._id`.
+    pub submission_id: String,
+    /// Underlying follow-up record (compatible with `upsert_follow_up`).
+    pub record: FormFollowUpRecord,
+    /// Active followers with decrypted server-side access tokens (never sent raw in views).
+    pub followers: Vec<FormFollowerRecord>,
+    /// When the submission was created.
+    pub created_at: DateTime<Utc>,
 }
 
 // ============================================================================
@@ -931,7 +1329,7 @@ pub struct SecurityBlocklistFeedRecord {
 }
 
 /// Stored Data Source record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataSourceRecord {
     /// Data source UUID.
@@ -940,10 +1338,34 @@ pub struct DataSourceRecord {
     pub project_id: String,
     /// Name.
     pub name: String,
-    /// Connector type (e.g., `"Prometheus"`, `"Loki"`, `"ClickHouse"`, `"Postgres"`).
+    /// Connector type (e.g., `"Prometheus"`, `"Loki"`, `"ClickHouse"`, `"PostgreSQL"`).
     pub data_source_type: String,
-    /// Connection endpoint URL.
+    /// Connection endpoint URL (HTTP sources, or `host:port` fallback for DB sources).
     pub endpoint: String,
+    /// Database host (PostgreSQL, MySQL, SQL Server, ClickHouse).
+    #[serde(default)]
+    pub database_host: Option<String>,
+    /// Database port.
+    #[serde(default)]
+    pub database_port: Option<u16>,
+    /// Database name.
+    #[serde(default)]
+    pub database_name: Option<String>,
+    /// Username (database or HTTP basic auth).
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Decrypted password (database or HTTP basic auth; never serialize to API responses).
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Decrypted API Bearer token (never serialize to API responses).
+    #[serde(default)]
+    pub api_token: Option<String>,
+    /// Decrypted custom HTTP headers (never serialize to API responses).
+    #[serde(default)]
+    pub custom_headers: BTreeMap<String, String>,
+    /// Additional per-connector options JSON (`sslEnabled`, `elasticsearchIndex`, etc.).
+    #[serde(default)]
+    pub additional_options: Option<Value>,
 }
 
 /// Stored Dashboard record.
@@ -964,14 +1386,68 @@ pub struct DashboardRecord {
     pub is_public: bool,
     /// Whether archived.
     pub is_archived: bool,
-    /// Optional master password.
-    pub master_password: Option<String>,
+    /// Optional master password hash and salt (when `enableMasterPassword` is true).
+    pub master_password: Option<HashedSecret>,
     /// Stored PromQL widget queries (`widgetId` -> PromQL expression).
     pub stored_promql_queries: BTreeMap<String, String>,
     /// Widget config JSON.
     pub view_config: Value,
     /// Asset bytes (favicon, logo, dark-theme-logo).
     pub assets: BTreeMap<String, Vec<u8>>,
+}
+
+/// Verifies a presented master password against `stored` using the current
+/// encryption secret (or `previous_encryption_secret` during rotation),
+/// matching Node's `DatabaseService.verifyHashedColumnValue`.
+///
+/// - Returns `None` when the password does not match.
+/// - Returns `Some(None)` when valid under the current secret and already at
+///   current scrypt parameters (`!ou_crypto::password_needs_upgrade`).
+/// - Returns `Some(Some(upgraded))` when valid AND the hash was verified under
+///   `previous_encryption_secret` OR `ou_crypto::password_needs_upgrade` is true,
+///   providing a freshly salted current-scrypt `HashedSecret` to persist.
+pub fn verify_and_upgrade_master_password(
+    supplied: &str,
+    stored: &HashedSecret,
+    config: &PlatformConfig,
+) -> Option<Option<HashedSecret>> {
+    if supplied.is_empty() || stored.hash.is_empty() {
+        return None;
+    }
+    let valid_current = ou_crypto::verify_password(
+        supplied,
+        &stored.hash,
+        stored.salt.as_deref(),
+        &config.encryption_secret,
+    )
+    .unwrap_or(false);
+
+    let valid_previous = !valid_current
+        && config
+            .previous_encryption_secret
+            .as_deref()
+            .filter(|prev| !prev.is_empty() && *prev != config.encryption_secret)
+            .is_some_and(|prev| {
+                ou_crypto::verify_password(supplied, &stored.hash, stored.salt.as_deref(), prev)
+                    .unwrap_or(false)
+            });
+
+    if !valid_current && !valid_previous {
+        return None;
+    }
+
+    if valid_previous || ou_crypto::password_needs_upgrade(&stored.hash) {
+        let new_salt = ou_crypto::generate_password_salt();
+        match ou_crypto::hash_password(supplied, &new_salt, &config.encryption_secret) {
+            Ok(new_hash) if !new_hash.is_empty() => Some(Some(HashedSecret {
+                hash: new_hash,
+                salt: Some(new_salt),
+            })),
+            _ => Some(None),
+        }
+    } else {
+        Some(None)
+    }
 }
 
 // ============================================================================
@@ -1285,6 +1761,8 @@ pub struct DataSourceQueryResult {
 /// Validated query input passed to `DataSourceExecutor::execute_query`.
 #[derive(Debug, Clone)]
 pub struct DataSourceQueryRequest<'a> {
+    /// Owning project UUID (scopes built-in project metrics PromQL queries).
+    pub project_id: &'a str,
     /// Target external data source (`None` for built-in project metrics).
     pub source: Option<&'a DataSourceRecord>,
     /// Query text (already validated `1..=100_000` chars).
@@ -1319,6 +1797,12 @@ pub trait DataSourceExecutor: Send + Sync + fmt::Debug {
 /// Pluggable Video Call OAuth provider (Zoom, Google Meet, Microsoft Teams).
 #[async_trait]
 pub trait OAuthProvider: Send + Sync + fmt::Debug {
+    /// Returns the production [`crate::video_call_oauth::LiveVideoCallOAuthProvider`]
+    /// when backed by real Zoom/Google Meet/Microsoft Teams OAuth rather than a test mock.
+    fn as_video_call_oauth(&self) -> Option<&crate::video_call_oauth::LiveVideoCallOAuthProvider> {
+        None
+    }
+
     /// Builds the provider's OAuth authorization URL.
     async fn authorize_url(&self, provider: &str, state_token: &str) -> Result<String, String>;
 
@@ -1389,6 +1873,24 @@ pub trait ImporterClient: Send + Sync + fmt::Debug {
         selected_keys: &[String],
         invite_team_id: Option<&str>,
     ) -> Result<(Value, ToolImportOutcomeCounts), String>;
+
+    /// Imports selected keys in the context of a specific project/run/user and
+    /// its stored preview snapshot (defaults to [`Self::import_selected`] for
+    /// in-memory or stub implementations).
+    #[allow(clippy::too_many_arguments)]
+    async fn import_selected_for_run(
+        &self,
+        _project_id: &str,
+        _run_id: &str,
+        _user_id: &str,
+        source: ToolImportSource,
+        _preview: Option<&Value>,
+        selected_keys: &[String],
+        invite_team_id: Option<&str>,
+    ) -> Result<(Value, ToolImportOutcomeCounts), String> {
+        self.import_selected(source, selected_keys, invite_team_id)
+            .await
+    }
 }
 
 /// Trait-based persistence store backing all Wave 5, Wave 6, and Phase 5.9 engines.
@@ -1398,6 +1900,11 @@ pub type StoreResult<T> = Result<T, crate::PlatformError>;
 
 #[async_trait]
 pub trait PlatformStore: Send + Sync + fmt::Debug {
+    /// Underlying PostgreSQL pool when backed by PostgreSQL (`PgPlatformStore`).
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
     // -- SLOs ---------------------------------------------------------------
     /// Loads an SLO by project & ID.
     async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>>;
@@ -1453,6 +1960,114 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     /// Upserts a subscriber.
     async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()>;
 
+    /// Loads the full subscriber record (all channels, confirmation code, team flag, timestamps).
+    async fn get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        Ok(self
+            .get_subscriber(subscriber_id)
+            .await?
+            .map(StatusPageSubscriberFull::from_record))
+    }
+
+    /// Lists all non-deleted full subscribers on a status page.
+    async fn list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        Ok(self
+            .list_subscribers(status_page_id)
+            .await?
+            .into_iter()
+            .map(StatusPageSubscriberFull::from_record)
+            .collect())
+    }
+
+    /// Persists a full subscriber record (including encrypted webhooks/token & resource joins).
+    async fn upsert_subscriber_full(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        self.upsert_subscriber(subscriber.record).await
+    }
+
+    /// Soft-deletes a replaced subscriber row (`deletedAt = now()`).
+    async fn soft_delete_subscriber(&self, _subscriber_id: &str) -> StoreResult<()> {
+        Ok(())
+    }
+
+    /// Atomically transitions a subscriber from `isUnsubscribed = false` to `true` in a
+    /// single statement, returning `Some(...)` ONLY when the transition occurred (idempotent).
+    async fn atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        _unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        let Some(mut sub) = self.get_subscriber(subscriber_id).await? else {
+            return Ok(None);
+        };
+        if !sub.status_page_id.eq_ignore_ascii_case(status_page_id) || sub.is_unsubscribed {
+            return Ok(None);
+        }
+        sub.is_unsubscribed = true;
+        let out = UnsubscribedSubscriberOutcome {
+            subscriber_id: sub.id.clone(),
+            project_id: sub.project_id.clone(),
+            status_page_id: sub.status_page_id.clone(),
+        };
+        self.upsert_subscriber(sub).await?;
+        Ok(Some(out))
+    }
+
+    /// Reads page- and project-level subscriber validation settings for `status_page_id`.
+    async fn get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        let Some(page) = self.find_status_page(status_page_id).await? else {
+            return Ok(None);
+        };
+        let count = self.list_subscribers(&page.id).await?.len() as u64;
+        Ok(Some(StatusPageSubscriberPolicy {
+            status_page_id: page.id.clone(),
+            project_id: page.project_id.clone(),
+            page_title: page.name.clone(),
+            status_page_url: format!("/status-page/{}", page.id),
+            is_archived: page.is_archived,
+            project_subscriber_count: count,
+            ..StatusPageSubscriberPolicy::default()
+        }))
+    }
+
+    /// Returns whether `email` is a registered private user on `status_page_id`.
+    async fn is_status_page_private_user_email(
+        &self,
+        _status_page_id: &str,
+        _email: &str,
+    ) -> StoreResult<bool> {
+        Ok(false)
+    }
+
+    /// Returns whether every ID in `resource_ids` is a live resource of `status_page_id`.
+    async fn validate_status_page_resource_ids(
+        &self,
+        _status_page_id: &str,
+        _resource_ids: &[String],
+    ) -> StoreResult<bool> {
+        Ok(true)
+    }
+
+    /// Returns deduplicated active teammate emails for a status page's owners plus optional creator.
+    async fn find_status_page_owner_emails(
+        &self,
+        _status_page_id: &str,
+        _creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     // -- Scheduled Maintenance & Attachments ----------------------------------
     /// Looks up a scheduled maintenance event by project & ID.
     async fn get_scheduled_maintenance(
@@ -1489,6 +2104,39 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<FormFollowUpRecord>>;
     /// Upserts a follow-up record.
     async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()>;
+    /// Persists a follower's 64-char hex follow-up access token (encrypted at rest in PG).
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()>;
+    /// Looks up a form's follow-up submission by submission ID or target record ID.
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpDetail>>;
+    /// Looks up a form's follow-up submission by active follower ID (for link credentials).
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>>;
+    /// Lists all follow-up submissions for `form_id`.
+    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>>;
+    /// Reads form sign-in & follow-up security flags.
+    async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings>;
+    /// Looks up a live, non-revoked, non-expired, non-login-code form private-user
+    /// session matching `(form_id, session_id, private_user_id)` and enforcing
+    /// `require_sso_for_login`.
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Option<ActiveFormPrivateUserSession>>;
 
     // -- Security Cases, Playbooks & Blocklist Feeds ------------------------
     /// Looks up a security case by project & ID.
@@ -1539,6 +2187,24 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<DataSourceRecord>>;
     /// Looks up a dashboard by UUID or custom domain.
     async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>>;
+    /// Upgrades a status page's stored master-password hash and salt after
+    /// verification under a rotated secret or legacy hash format.
+    async fn update_status_page_master_password(
+        &self,
+        _status_page_id: &str,
+        _secret: HashedSecret,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+    /// Upgrades a dashboard's stored master-password hash and salt after
+    /// verification under a rotated secret or legacy hash format.
+    async fn update_dashboard_master_password(
+        &self,
+        _dashboard_id: &str,
+        _secret: HashedSecret,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
 
     // -- Calendar Feeds (.ics) ----------------------------------------------
     /// Looks up a calendar feed by `(kind, token_hash)` matching current or previous hash.
@@ -1699,11 +2365,19 @@ pub struct InMemoryPlatformStore {
     acme_challenges: RwLock<HashMap<String, String>>,
     badge_tokens: RwLock<HashMap<String, Option<String>>>,
     subscribers: RwLock<HashMap<String, StatusPageSubscriberRecord>>,
+    subscribers_full: RwLock<HashMap<String, StatusPageSubscriberFull>>,
+    subscriber_policies: RwLock<HashMap<String, StatusPageSubscriberPolicy>>,
+    status_page_private_users: RwLock<HashMap<String, HashSet<String>>>,
+    status_page_owner_emails: RwLock<HashMap<String, Vec<String>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
     files: RwLock<HashMap<String, StoredFile>>,
     forms: RwLock<HashMap<String, FormRecord>>,
+    form_settings: RwLock<HashMap<String, FormSecuritySettings>>,
+    form_sessions: RwLock<HashMap<String, FormPrivateUserSessionRecord>>,
     follow_ups: RwLock<HashMap<(String, String), FormFollowUpRecord>>,
+    follower_tokens: RwLock<HashMap<String, String>>,
+    follow_up_created_at: RwLock<HashMap<(String, String), DateTime<Utc>>>,
     security_cases: RwLock<HashMap<(String, String), SecurityCaseRecord>>,
     playbook_runs: RwLock<HashMap<(String, String), SecurityPlaybookRunRecord>>,
     blocklist_feeds: RwLock<HashMap<String, SecurityBlocklistFeedRecord>>,
@@ -1750,7 +2424,55 @@ impl InMemoryPlatformStore {
             .insert(status_page_id.to_string(), token.map(str::to_string));
     }
 
-    /// Keeps a scheduled maintenance event.
+    /// Seeds additional form sign-in & follow-up security flags (`requireSsoForLogin`,
+    /// `enableFollowUps`, `allowSignedInVisitorsToSeeAllRequests`).
+    pub fn seed_form_security_settings(&self, form_id: &str, settings: FormSecuritySettings) {
+        self.form_settings
+            .write()
+            .insert(form_id.to_string(), settings);
+    }
+
+    /// Seeds a form private-user session for in-memory sign-in tests.
+    pub fn seed_form_private_user_session(&self, session: FormPrivateUserSessionRecord) {
+        self.form_sessions
+            .write()
+            .insert(session.session_id.clone(), session);
+    }
+
+    /// Seeds subscriber validation policy for a status page in memory.
+    pub fn seed_subscriber_policy(&self, policy: StatusPageSubscriberPolicy) {
+        self.subscriber_policies
+            .write()
+            .insert(policy.status_page_id.clone(), policy);
+    }
+
+    /// Seeds a full subscriber record in memory.
+    pub fn seed_subscriber_full(&self, sub: StatusPageSubscriberFull) {
+        self.subscribers
+            .write()
+            .insert(sub.record.id.clone(), sub.record.clone());
+        self.subscribers_full
+            .write()
+            .insert(sub.record.id.clone(), sub);
+    }
+
+    /// Seeds an allowed private user email on a status page in memory.
+    pub fn seed_status_page_private_user(&self, status_page_id: &str, email: &str) {
+        self.status_page_private_users
+            .write()
+            .entry(status_page_id.to_string())
+            .or_default()
+            .insert(email.trim().to_ascii_lowercase());
+    }
+
+    /// Seeds status page owner emails (for `notifyTeamOfUnsubscribe` tests).
+    pub fn seed_status_page_owner_emails(&self, status_page_id: &str, emails: Vec<String>) {
+        self.status_page_owner_emails
+            .write()
+            .insert(status_page_id.to_string(), emails);
+    }
+
+    /// Seeds a scheduled maintenance event.
     pub fn seed_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord) {
         self.maintenances
             .write()
@@ -1805,6 +2527,31 @@ impl InMemoryPlatformStore {
         self.short_links
             .write()
             .insert(record.short_id.clone(), record);
+    }
+}
+
+fn in_memory_follow_up_detail(
+    rec: &FormFollowUpRecord,
+    tokens: &HashMap<String, String>,
+    created_at: DateTime<Utc>,
+) -> FormFollowUpDetail {
+    let followers = rec
+        .followers
+        .iter()
+        .map(|(fid, email)| FormFollowerRecord {
+            id: fid.clone(),
+            email: email.clone(),
+            name: None,
+            is_submitter: email.eq_ignore_ascii_case(&rec.submitter_email),
+            access_token: tokens.get(fid).cloned(),
+            created_at,
+        })
+        .collect();
+    FormFollowUpDetail {
+        submission_id: rec.record_id.clone(),
+        record: rec.clone(),
+        followers,
+        created_at,
     }
 }
 
@@ -1954,10 +2701,156 @@ impl PlatformStore for InMemoryPlatformStore {
     }
 
     async fn upsert_subscriber(&self, subscriber: StatusPageSubscriberRecord) -> StoreResult<()> {
+        let id = subscriber.id.clone();
         self.subscribers
             .write()
-            .insert(subscriber.id.clone(), subscriber);
+            .insert(id.clone(), subscriber.clone());
+        let mut full_map = self.subscribers_full.write();
+        if let Some(existing) = full_map.get_mut(&id) {
+            existing.record = subscriber;
+        } else {
+            full_map.insert(id, StatusPageSubscriberFull::from_record(subscriber));
+        }
         Ok(())
+    }
+
+    async fn get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        if let Some(full) = self.subscribers_full.read().get(subscriber_id).cloned() {
+            return Ok(Some(full));
+        }
+        Ok(self
+            .subscribers
+            .read()
+            .get(subscriber_id)
+            .cloned()
+            .map(StatusPageSubscriberFull::from_record))
+    }
+
+    async fn list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        let full_map = self.subscribers_full.read();
+        let basic_map = self.subscribers.read();
+        let mut out = Vec::new();
+        for (id, rec) in basic_map.iter() {
+            if rec.status_page_id == status_page_id {
+                if let Some(full) = full_map.get(id) {
+                    out.push(full.clone());
+                } else {
+                    out.push(StatusPageSubscriberFull::from_record(rec.clone()));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    async fn upsert_subscriber_full(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        self.subscribers
+            .write()
+            .insert(subscriber.record.id.clone(), subscriber.record.clone());
+        self.subscribers_full
+            .write()
+            .insert(subscriber.record.id.clone(), subscriber);
+        Ok(())
+    }
+
+    async fn soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
+        self.subscribers.write().remove(subscriber_id);
+        self.subscribers_full.write().remove(subscriber_id);
+        Ok(())
+    }
+
+    async fn atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        let mut basic = self.subscribers.write();
+        let mut full = self.subscribers_full.write();
+        let Some(rec) = basic.get_mut(subscriber_id) else {
+            return Ok(None);
+        };
+        if !rec.status_page_id.eq_ignore_ascii_case(status_page_id) || rec.is_unsubscribed {
+            return Ok(None);
+        }
+        rec.is_unsubscribed = true;
+        if let Some(f) = full.get_mut(subscriber_id) {
+            f.record.is_unsubscribed = true;
+            f.unsubscribed_at = Some(unsubscribed_at);
+        }
+        Ok(Some(UnsubscribedSubscriberOutcome {
+            subscriber_id: rec.id.clone(),
+            project_id: rec.project_id.clone(),
+            status_page_id: rec.status_page_id.clone(),
+        }))
+    }
+
+    async fn get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        if let Some(mut policy) = self.subscriber_policies.read().get(status_page_id).cloned() {
+            let count = self
+                .subscribers
+                .read()
+                .values()
+                .filter(|s| s.project_id == policy.project_id)
+                .count() as u64;
+            policy.project_subscriber_count = count;
+            return Ok(Some(policy));
+        }
+        let Some(page) = self.status_pages.read().get(status_page_id).cloned() else {
+            return Ok(None);
+        };
+        let count = self
+            .subscribers
+            .read()
+            .values()
+            .filter(|s| s.project_id == page.project_id)
+            .count() as u64;
+        Ok(Some(StatusPageSubscriberPolicy {
+            status_page_id: page.id.clone(),
+            project_id: page.project_id.clone(),
+            page_title: page.name.clone(),
+            status_page_url: format!("/status-page/{}", page.id),
+            is_archived: page.is_archived,
+            project_subscriber_count: count,
+            ..StatusPageSubscriberPolicy::default()
+        }))
+    }
+
+    async fn is_status_page_private_user_email(
+        &self,
+        status_page_id: &str,
+        email: &str,
+    ) -> StoreResult<bool> {
+        let lower = email.trim().to_ascii_lowercase();
+        Ok(self
+            .status_page_private_users
+            .read()
+            .get(status_page_id)
+            .is_some_and(|set| set.contains(&lower)))
+    }
+
+    async fn find_status_page_owner_emails(
+        &self,
+        status_page_id: &str,
+        _creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        Ok(self
+            .status_page_owner_emails
+            .read()
+            .get(status_page_id)
+            .cloned()
+            .unwrap_or_default())
     }
 
     async fn get_scheduled_maintenance(
@@ -2041,11 +2934,133 @@ impl PlatformStore for InMemoryPlatformStore {
     }
 
     async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
-        self.follow_ups.write().insert(
-            (record.record_type.clone(), record.record_id.clone()),
-            record,
-        );
+        let key = (record.record_type.clone(), record.record_id.clone());
+        self.follow_up_created_at
+            .write()
+            .entry(key.clone())
+            .or_insert_with(Utc::now);
+        self.follow_ups.write().insert(key, record);
         Ok(())
+    }
+
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()> {
+        self.follower_tokens
+            .write()
+            .insert(follower_id.to_string(), access_token.to_string());
+        Ok(())
+    }
+
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpDetail>> {
+        let follow_ups = self.follow_ups.read();
+        let tokens = self.follower_tokens.read();
+        let created_map = self.follow_up_created_at.read();
+        let found = follow_ups.values().find(|rec| {
+            rec.form_id.eq_ignore_ascii_case(form_id)
+                && rec.record_id.eq_ignore_ascii_case(submission_or_record_id)
+        });
+        Ok(found.map(|rec| {
+            let created_at = created_map
+                .get(&(rec.record_type.clone(), rec.record_id.clone()))
+                .copied()
+                .unwrap_or_else(Utc::now);
+            in_memory_follow_up_detail(rec, &tokens, created_at)
+        }))
+    }
+
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>> {
+        let follow_ups = self.follow_ups.read();
+        let tokens = self.follower_tokens.read();
+        let created_map = self.follow_up_created_at.read();
+        for rec in follow_ups.values() {
+            if !rec.form_id.eq_ignore_ascii_case(form_id) {
+                continue;
+            }
+            if let Some((fid, _)) = rec
+                .followers
+                .iter()
+                .find(|(fid, _)| fid.eq_ignore_ascii_case(follower_id))
+            {
+                let created_at = created_map
+                    .get(&(rec.record_type.clone(), rec.record_id.clone()))
+                    .copied()
+                    .unwrap_or_else(Utc::now);
+                let detail = in_memory_follow_up_detail(rec, &tokens, created_at);
+                if let Some(follower) = detail
+                    .followers
+                    .iter()
+                    .find(|f| f.id.eq_ignore_ascii_case(fid))
+                    .cloned()
+                {
+                    return Ok(Some((detail, follower)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
+        let follow_ups = self.follow_ups.read();
+        let tokens = self.follower_tokens.read();
+        let created_map = self.follow_up_created_at.read();
+        let mut out: Vec<FormFollowUpDetail> = follow_ups
+            .values()
+            .filter(|rec| rec.form_id.eq_ignore_ascii_case(form_id))
+            .map(|rec| {
+                let created_at = created_map
+                    .get(&(rec.record_type.clone(), rec.record_id.clone()))
+                    .copied()
+                    .unwrap_or_else(Utc::now);
+                in_memory_follow_up_detail(rec, &tokens, created_at)
+            })
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+        Ok(out)
+    }
+
+    async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings> {
+        Ok(self
+            .form_settings
+            .read()
+            .get(form_id)
+            .copied()
+            .unwrap_or_default())
+    }
+
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Option<ActiveFormPrivateUserSession>> {
+        let sessions = self.form_sessions.read();
+        let found = sessions.values().find(|s| {
+            s.session_id.eq_ignore_ascii_case(session_id)
+                && s.form_id.eq_ignore_ascii_case(form_id)
+                && s.private_user_id.eq_ignore_ascii_case(private_user_id)
+                && !s.is_revoked
+                && !s.is_login_code
+                && s.refresh_token_expires_at > now
+                && (!require_sso_for_login || s.is_sso_session)
+        });
+        Ok(found.map(|s| ActiveFormPrivateUserSession {
+            session_id: s.session_id.clone(),
+            private_user_id: s.private_user_id.clone(),
+            email: s.email.trim().to_ascii_lowercase(),
+        }))
     }
 
     async fn get_security_case(
@@ -2168,6 +3183,28 @@ impl PlatformStore for InMemoryPlatformStore {
                         .is_some_and(|dom| dom.eq_ignore_ascii_case(&needle))
             })
             .cloned())
+    }
+
+    async fn update_status_page_master_password(
+        &self,
+        status_page_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        if let Some(page) = self.status_pages.write().get_mut(status_page_id) {
+            page.master_password = Some(secret);
+        }
+        Ok(())
+    }
+
+    async fn update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        if let Some(dash) = self.dashboards.write().get_mut(dashboard_id) {
+            dash.master_password = Some(secret);
+        }
+        Ok(())
     }
 
     async fn find_calendar_feed_by_token_hash(
@@ -2568,7 +3605,6 @@ impl ImporterClient for InMemoryImporterClient {
 // ============================================================================
 
 /// Shared Axum router state for `ou-domain-platform`.
-#[derive(Debug)]
 pub struct PlatformDomainState {
     /// Installation & runtime configuration.
     pub config: PlatformConfig,
@@ -2594,6 +3630,33 @@ pub struct PlatformDomainState {
     pub calendar_body_cache: RwLock<HashMap<String, CachedCalendarBody>>,
     /// 5s TTL + single-flight coordinator for `StatusAPI`.
     pub health_coordinator: Mutex<HealthCheckCoordinator>,
+    /// Products switched off in memory (unit tests or `for_server` without PG).
+    pub server_disabled_products: RwLock<BTreeMap<ProductKey, ServerProductOffReason>>,
+    /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
+    /// (`ServerProducts`, `Admin Dashboard > Settings > Products`).
+    server_products: RwLock<Option<ServerProducts>>,
+    /// Subscriber notification dispatcher (confirmation, welcome, manage-link, team notice).
+    pub subscriber_notifier: Arc<dyn SubscriberNotifier>,
+    /// Optional audit emitter (`AuditEmitter`) for subscriber/domain writes.
+    pub audit_emitter: Option<Arc<dyn AuditEmitter>>,
+    /// Optional workflow trigger emitter (`WorkflowTriggerEmitter`) for subscriber/domain writes.
+    pub workflow_emitter: Option<Arc<dyn WorkflowTriggerEmitter>>,
+    /// Optional realtime event emitter (`RealtimeEventEmitter`) for subscriber/domain writes.
+    pub realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
+    /// Cache backend holding single-use `WorkspaceOAuthState` entries
+    /// (`workspace-oauth-state-{sha256}`).
+    pub oauth_state_cache: Arc<dyn AtomicCacheBackend>,
+}
+
+impl fmt::Debug for PlatformDomainState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlatformDomainState")
+            .field("config", &self.config)
+            .field("has_audit_emitter", &self.audit_emitter.is_some())
+            .field("has_workflow_emitter", &self.workflow_emitter.is_some())
+            .field("has_realtime_emitter", &self.realtime_emitter.is_some())
+            .finish()
+    }
 }
 
 impl PlatformDomainState {
@@ -2639,6 +3702,13 @@ impl PlatformDomainState {
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
             calendar_body_cache: RwLock::new(HashMap::new()),
             health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
+            server_disabled_products: RwLock::new(BTreeMap::new()),
+            server_products: RwLock::new(None),
+            subscriber_notifier: Arc::new(RecordingSubscriberNotifier::default()),
+            audit_emitter: None,
+            workflow_emitter: None,
+            realtime_emitter: None,
+            oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
         }
     }
 
@@ -2646,7 +3716,8 @@ impl PlatformDomainState {
     /// [`crate::build_api_router`] or [`crate::build_router_without_probes`]
     /// (the server answers its own status checks): its records in `store`,
     /// its rate limits counted in `rate_limits` with the windows and limits
-    /// `env` sets, and what it has no port of yet refused ([`NotServed`],
+    /// `env` sets, its server product switches from `GlobalConfig.serverProducts`
+    /// and `env`, and what it has no port of yet refused ([`NotServed`],
     /// set up from `env`).
     pub fn for_server(
         config: PlatformConfig,
@@ -2655,15 +3726,76 @@ impl PlatformDomainState {
         env: &EnvSource,
     ) -> Self {
         let not_served = Arc::new(NotServed::from_env(env));
-        Self::with_components(
+        let is_billing_enabled = config.is_billing_enabled;
+        let host = config.host.clone();
+        let data_source_executor =
+            Arc::new(LiveDataSourceExecutor::from_config_and_env(&config, env));
+        let oauth_provider =
+            Arc::new(crate::video_call_oauth::LiveVideoCallOAuthProvider::from_env(env));
+        let mut import_warnings = Vec::new();
+        let block_private_imports = env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            is_billing_enabled,
+            false,
+            &mut import_warnings,
+        );
+        let importer_client = Arc::new(crate::live_tool_import::LiveImporterClient::for_server(
+            store.pg_pool().cloned(),
+            block_private_imports,
+        ));
+        let notifier = Arc::new(LiveSubscriberNotifier::from_env(
+            store.pg_pool().cloned(),
+            env,
+            is_billing_enabled,
+            &host,
+        ));
+        let state = Self::with_components(
             config,
-            store,
-            not_served.clone(),
-            not_served.clone(),
-            not_served.clone(),
+            store.clone(),
+            data_source_executor,
+            oauth_provider,
             not_served,
+            importer_client,
         )
         .with_rate_limits(rate_limits, env)
+        .with_subscriber_notifier(notifier);
+        let mut sp_warnings = Vec::new();
+        if let Some(pool) = store.pg_pool() {
+            let service = Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            ));
+            let products = ServerProducts::from_env(service, env, &mut sp_warnings);
+            state.set_server_products(products);
+        } else {
+            let is_telemetry_stopped = env.parse_switch(
+                "DISABLE_TELEMETRY_INGESTION",
+                false,
+                false,
+                &mut sp_warnings,
+            );
+            let starting = parse_server_products_starting_value(
+                env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default(),
+            );
+            let off = server_products_off(None, &starting.off, is_telemetry_stopped);
+            *state.server_disabled_products.write() = off;
+        }
+        for warning in &sp_warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        state
+    }
+
+    /// Overrides the OAuth state cache backend (e.g. with Valkey in HA or tests).
+    pub fn with_oauth_state_cache(mut self, cache: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.oauth_state_cache = cache;
+        self
+    }
+
+    /// Overrides the data source executor (for tests or custom connector setups).
+    pub fn with_data_source_executor(mut self, executor: Arc<dyn DataSourceExecutor>) -> Self {
+        self.data_source_executor = executor;
+        self
     }
 
     /// Counts the forms', calendar feeds' and public dashboards' rate limits
@@ -2687,6 +3819,124 @@ impl PlatformDomainState {
     pub fn with_form_rate_limit(mut self, rate_limit: FormRateLimit) -> Self {
         self.form_rate_limit = rate_limit;
         self
+    }
+
+    /// Replaces the `PublicDashboardRateLimit` (useful for tests exercising custom tight limits).
+    pub fn with_public_dashboard_rate_limit(
+        mut self,
+        rate_limit: PublicDashboardRateLimit,
+    ) -> Self {
+        self.public_dashboard_rate_limit = rate_limit;
+        self
+    }
+
+    /// Attaches a custom [`SubscriberNotifier`] (e.g. recording test spy or live mail/SMS sender).
+    pub fn with_subscriber_notifier(mut self, notifier: Arc<dyn SubscriberNotifier>) -> Self {
+        self.subscriber_notifier = notifier;
+        self
+    }
+
+    /// Attaches an [`AuditEmitter`] for subscriber and platform write hooks.
+    pub fn with_audit_emitter(mut self, emitter: Arc<dyn AuditEmitter>) -> Self {
+        self.audit_emitter = Some(emitter);
+        self
+    }
+
+    /// Attaches a [`WorkflowTriggerEmitter`] for subscriber and platform write hooks.
+    pub fn with_workflow_emitter(mut self, emitter: Arc<dyn WorkflowTriggerEmitter>) -> Self {
+        self.workflow_emitter = Some(emitter);
+        self
+    }
+
+    /// Attaches a [`RealtimeEventEmitter`] for subscriber and platform write hooks.
+    pub fn with_realtime_emitter(mut self, emitter: Arc<dyn RealtimeEventEmitter>) -> Self {
+        self.realtime_emitter = Some(emitter);
+        self
+    }
+
+    /// Wires the live server-wide [`ServerProducts`] reader (backed by
+    /// `GlobalConfig.serverProducts`).
+    pub fn set_server_products(&self, products: ServerProducts) {
+        *self.server_products.write() = Some(products);
+    }
+
+    /// Builder variant of [`Self::set_server_products`].
+    pub fn with_server_products(self, products: ServerProducts) -> Self {
+        self.set_server_products(products);
+        self
+    }
+
+    /// Marks `product` as switched off in memory (useful for unit tests without PG).
+    pub fn set_product_off(&self, product: ProductKey, reason: ServerProductOffReason) {
+        self.server_disabled_products
+            .write()
+            .insert(product, reason);
+    }
+
+    /// Clears all in-memory disabled products.
+    pub fn clear_disabled_products(&self) {
+        self.server_disabled_products.write().clear();
+    }
+
+    /// Refuses what cannot be done while `product` is switched off on this server,
+    /// matching Node's `ServerProductRoutes.refuseWhileOff` (`ProductSwitchedOffException`,
+    /// HTTP 403 with `getProductOffMessage`).
+    pub async fn assert_product_is_on(&self, product: ProductKey) -> Result<(), PlatformError> {
+        if let Some(reason) = self.server_disabled_products.read().get(&product).copied() {
+            return Err(PlatformError::Thrown {
+                code: ExceptionCode::ForbiddenException,
+                message: product_off_message(OffProduct { product, reason }),
+            });
+        }
+        let server_products = self.server_products.read().clone();
+        if let Some(sp) = server_products {
+            if let Some(reason) = sp.off_reason(product).await {
+                return Err(PlatformError::Thrown {
+                    code: ExceptionCode::ForbiddenException,
+                    message: product_off_message(OffProduct { product, reason }),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses while any product in `products` is switched off.
+    pub async fn assert_products_on(&self, products: &[ProductKey]) -> Result<(), PlatformError> {
+        for &product in products {
+            self.assert_product_is_on(product).await?;
+        }
+        Ok(())
+    }
+
+    /// Refuses while every product `table_name` serves is switched off
+    /// (`ServerProductRoutes.refuseWhileRecordTableIsOff`).
+    pub async fn assert_record_table_is_on(&self, table_name: &str) -> Result<(), PlatformError> {
+        if table_name.is_empty() {
+            return Ok(());
+        }
+        let disabled = self.server_disabled_products.read().clone();
+        if !disabled.is_empty() {
+            if let Some(product) =
+                off_product_of_record_table(table_name, |p| disabled.contains_key(&p))
+            {
+                if let Some(&reason) = disabled.get(&product) {
+                    return Err(PlatformError::Thrown {
+                        code: ExceptionCode::ForbiddenException,
+                        message: product_off_message(OffProduct { product, reason }),
+                    });
+                }
+            }
+        }
+        let server_products = self.server_products.read().clone();
+        if let Some(sp) = server_products {
+            if let Some(off) = sp.off_product_of_table(table_name).await {
+                return Err(PlatformError::Thrown {
+                    code: ExceptionCode::ForbiddenException,
+                    message: product_off_message(off),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Triggers graceful shutdown and immediately invalidates cached `/status/ready` success.

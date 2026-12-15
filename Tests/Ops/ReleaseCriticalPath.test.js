@@ -131,6 +131,7 @@ const WAITED_FOR_BEFORE = {
     "draft-github-release",
     "helm-chart-deploy",
     "generate-sboms",
+    "infrastructure-agent-build",
     "android-agent-build",
     "mobile-app-android-build",
     "mobile-app-ios-build",
@@ -884,6 +885,22 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       files: "release-assets/vulnerabilities/*",
       whenPublished: "skip",
       required: false,
+    },
+    /*
+     * The native Rust infrastructure agent packages, archives, MSIs, SBOMs,
+     * and checksums (#14070): required so a release never ships without host
+     * agent artifacts, and verified byte-for-byte on re-runs so package
+     * managers never receive mismatched checksums.
+     */
+    {
+      job: "infrastructure-agent-build",
+      artifact: "release-infrastructure-agent",
+      alsoKeeps: ["infrastructure-agent-package-manifests"],
+      directory: "release-assets/infrastructure-agent",
+      attach: "Attach the infrastructure agent to release",
+      files: "release-assets/infrastructure-agent/*",
+      whenPublished: "verify-checksums",
+      required: true,
     },
     /*
      * The Android device agent's signed APK and its SHA-256: optional like

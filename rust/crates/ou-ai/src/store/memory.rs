@@ -11,9 +11,11 @@ use parking_lot::RwLock;
 use uuid::Uuid;
 
 use super::{
-    AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord, LlmProviderStore, ProjectAiRow,
-    ProjectAiStore, ProjectBillingDetails, TokensUsedQuery,
+    provider_for_project, AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord,
+    LlmProviderStore, ProjectAiRow, ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient,
+    TokensUsedQuery,
 };
+use crate::daily_limits::{day_start, ProjectAiDailyLimit};
 use crate::tokens::AiTokenUsageSum;
 
 /// A project, as the AI stores hold it.
@@ -28,6 +30,8 @@ pub struct InMemoryProject {
     pub failed_ai_balance_charge_notification_sent_to_owners: bool,
     /// Whether they were told AI is not enabled (`notEnabledAiNotificationSentToOwners`).
     pub not_enabled_ai_notification_sent_to_owners: bool,
+    /// Accepted project-owner recipients, for owner notification tests.
+    pub owners: Vec<ProjectOwnerRecipient>,
 }
 
 /// An AI run, as the lanes' usage reads it: which record started it.
@@ -134,6 +138,83 @@ impl ProjectAiStore for InMemoryAiStore {
             project.not_enabled_ai_notification_sent_to_owners = false;
         }
         Ok(())
+    }
+
+    async fn claim_ai_credits_used_up_notice(&self, project_id: Uuid) -> Result<bool, DbError> {
+        let mut tables = self.tables.write();
+        let Some(project) = tables.projects.get_mut(&project_id) else {
+            return Ok(false);
+        };
+        if project.ai.low_ai_balance_notification_sent_to_owners {
+            return Ok(false);
+        }
+        project.ai.low_ai_balance_notification_sent_to_owners = true;
+        Ok(true)
+    }
+
+    async fn mark_ai_daily_limit_reached(
+        &self,
+        project_id: Uuid,
+        limit: ProjectAiDailyLimit,
+        now: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        let mut tables = self.tables.write();
+        let Some(project) = tables.projects.get_mut(&project_id) else {
+            return Ok(false);
+        };
+        let today = day_start(now);
+        let slot = match limit {
+            ProjectAiDailyLimit::Tokens => &mut project.ai.ai_daily_token_limit_reached_at,
+            ProjectAiDailyLimit::Spend => &mut project.ai.ai_daily_spend_limit_reached_at,
+        };
+        if slot.is_some_and(|at| at >= today) {
+            return Ok(false);
+        }
+        *slot = Some(now);
+        Ok(true)
+    }
+
+    async fn mark_failed_ai_balance_charge_notified(
+        &self,
+        project_id: Uuid,
+    ) -> Result<(), DbError> {
+        if let Some(project) = self.tables.write().projects.get_mut(&project_id) {
+            project.failed_ai_balance_charge_notification_sent_to_owners = true;
+        }
+        Ok(())
+    }
+
+    async fn claim_not_enabled_ai_notice(&self, project_id: Uuid) -> Result<bool, DbError> {
+        let mut tables = self.tables.write();
+        let Some(project) = tables.projects.get_mut(&project_id) else {
+            return Ok(false);
+        };
+        if project.not_enabled_ai_notification_sent_to_owners {
+            return Ok(false);
+        }
+        project.not_enabled_ai_notification_sent_to_owners = true;
+        Ok(true)
+    }
+
+    async fn project_owner_recipients(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<ProjectOwnerRecipient>, DbError> {
+        Ok(self
+            .project(project_id)
+            .map(|project| project.owners)
+            .unwrap_or_default())
+    }
+
+    async fn resolve_pipeline_provider(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<LlmProviderRecord>, DbError> {
+        provider_for_project(self, project_id).await
+    }
+
+    async fn record_pipeline_llm_log(&self, log: LlmLogRecord) -> Result<Option<Uuid>, DbError> {
+        self.create_log(log).await.map(Some)
     }
 }
 

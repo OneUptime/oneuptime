@@ -113,9 +113,9 @@ export const CloudTagSettingDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    alertSeverity: { type: "many-to-one", target: "AlertSeverity", joinColumn: "alertSeverityId", nullable: true, onDelete: "SET NULL" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    onCallDutyPolicies: { type: "many-to-many", target: "OnCallDutyPolicy", joinTable: "CloudTagSettingOnCallDutyPolicy", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    alertSeverity: { type: "many-to-one", target: "AlertSeverity", joinColumn: "alertSeverityId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    onCallDutyPolicies: { type: "many-to-many", target: "OnCallDutyPolicy", joinTable: "CloudTagSettingOnCallDutyPolicy", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

@@ -133,11 +133,11 @@ export const CephClusterOwnerRuleDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    cephClusterLabels: { type: "many-to-many", target: "Label", joinTable: "CephClusterOwnerRuleCephClusterLabel", nullable: true },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    ownerTeams: { type: "many-to-many", target: "Team", joinTable: "CephClusterOwnerRuleOwnerTeam", nullable: true },
-    ownerUsers: { type: "many-to-many", target: "User", joinTable: "CephClusterOwnerRuleOwnerUser", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    cephClusterLabels: { type: "many-to-many", target: "Label", joinTable: "CephClusterOwnerRuleCephClusterLabel", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    ownerTeams: { type: "many-to-many", target: "Team", joinTable: "CephClusterOwnerRuleOwnerTeam", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    ownerUsers: { type: "many-to-many", target: "User", joinTable: "CephClusterOwnerRuleOwnerUser", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

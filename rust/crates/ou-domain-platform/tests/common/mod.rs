@@ -11,7 +11,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::state::*;
 use ou_domain_platform::testing::TwinStore;
 use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
@@ -190,7 +190,7 @@ fn register_project(project_id: &str) {
     resolver().add_project(ProjectAuthState {
         project_id: project_id.to_string(),
         is_blocked: false,
-        current_plan: None,
+        current_plan: Some(PlanType::Enterprise),
         is_subscription_unpaid: false,
         requires_sso: false,
     });
@@ -485,6 +485,80 @@ impl PlatformStore for ScriptedStore {
         self.inner.upsert_follow_up(record).await
     }
 
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()> {
+        self.gate("set_follow_up_follower_token")?;
+        self.inner
+            .set_follow_up_follower_token(follower_id, access_token)
+            .await
+    }
+
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<ou_domain_platform::state::FormFollowUpDetail>> {
+        self.gate("find_form_follow_up_by_id")?;
+        self.inner
+            .find_form_follow_up_by_id(form_id, submission_or_record_id)
+            .await
+    }
+
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<
+        Option<(
+            ou_domain_platform::state::FormFollowUpDetail,
+            ou_domain_platform::state::FormFollowerRecord,
+        )>,
+    > {
+        self.gate("find_form_follow_up_by_follower")?;
+        self.inner
+            .find_form_follow_up_by_follower(form_id, follower_id)
+            .await
+    }
+
+    async fn list_form_follow_ups(
+        &self,
+        form_id: &str,
+    ) -> StoreResult<Vec<ou_domain_platform::state::FormFollowUpDetail>> {
+        self.gate("list_form_follow_ups")?;
+        self.inner.list_form_follow_ups(form_id).await
+    }
+
+    async fn get_form_security_settings(
+        &self,
+        form_id: &str,
+    ) -> StoreResult<ou_domain_platform::state::FormSecuritySettings> {
+        self.gate("get_form_security_settings")?;
+        self.inner.get_form_security_settings(form_id).await
+    }
+
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> StoreResult<Option<ou_domain_platform::state::ActiveFormPrivateUserSession>> {
+        self.gate("find_active_form_private_user_session")?;
+        self.inner
+            .find_active_form_private_user_session(
+                form_id,
+                session_id,
+                private_user_id,
+                require_sso_for_login,
+                now,
+            )
+            .await
+    }
+
     async fn get_security_case(
         &self,
         project_id: &str,
@@ -570,6 +644,28 @@ impl PlatformStore for ScriptedStore {
     async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
         self.gate("find_dashboard")?;
         self.inner.find_dashboard(id_or_domain).await
+    }
+
+    async fn update_status_page_master_password(
+        &self,
+        status_page_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        self.gate("update_status_page_master_password")?;
+        self.inner
+            .update_status_page_master_password(status_page_id, secret)
+            .await
+    }
+
+    async fn update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        self.gate("update_dashboard_master_password")?;
+        self.inner
+            .update_dashboard_master_password(dashboard_id, secret)
+            .await
     }
 
     async fn find_calendar_feed_by_token_hash(

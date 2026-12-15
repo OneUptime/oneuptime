@@ -4,9 +4,10 @@
 //! every such monitor on when it last received one ([`CheckHeartbeat`],
 //! Node's `IncomingRequestMonitor:CheckHeartbeat`).
 
-use crate::criteria::check_on;
+use crate::criteria::{check_on, filter_type};
 use crate::edge::KnownKeys;
 use crate::evaluator::{refusals, Evaluation, EvaluationError, PgMonitorEvaluator};
+use crate::heartbeat_state::HeartbeatArrivalKind;
 use crate::incoming_request::{
     iso_time, object_id_json, redact_monitor_secret, to_millisecond, IncomingMonitorRequest,
     IncomingRequestJobData, INCOMING_REQUEST,
@@ -18,13 +19,14 @@ use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKe
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::records::criteria_of_steps;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -135,16 +137,6 @@ impl IncomingRequestJob {
             );
             return Ok(None);
         }
-        if let Some(reason) = monitor.pause_reason {
-            // Node lists the request in the monitor's log as not evaluated
-            // (`listNotEvaluated`), which is not ported (#14055).
-            tracing::debug!(
-                "Incoming request received for monitor {}, which is not being checked ({}): listed as not evaluated.",
-                monitor.monitor_id,
-                reason.as_str()
-            );
-            return Ok(None);
-        }
         let headers =
             redact_monitor_secret(&Value::Object(decision.request_headers), &job.secret_key);
         let request = IncomingMonitorRequest {
@@ -161,6 +153,25 @@ impl IncomingRequestJob {
             received_via_probe_id: job.received_via_probe(),
             answered_verification: job.answered_verification(),
         };
+        if let Some(reason) = monitor.pause_reason {
+            tracing::debug!(
+                "Incoming request received for monitor {}, which is not being checked ({}): listed as not evaluated.",
+                monitor.monitor_id,
+                reason.as_str()
+            );
+            self.evaluator
+                .record_not_evaluated(
+                    monitor.project_id,
+                    monitor.monitor_id,
+                    INCOMING_REQUEST,
+                    monitor.keep_response_content,
+                    &request.to_json(),
+                    reason,
+                    now,
+                )
+                .await;
+            return Ok(None);
+        }
         let presented = PresentedKey {
             column,
             key: &job.secret_key,
@@ -494,14 +505,46 @@ impl CheckHeartbeat {
             }
         }
         writes.report(ctx, "status check time writes");
-        let mut judgements = BatchCount::default();
-        for monitor in stamped
+        let eligible: Vec<&SweptMonitor> = stamped
             .into_iter()
             .filter(|monitor| checks_arrivals(&monitor.steps))
-            .take_while(|_| clock.is_acquired())
-        {
-            let checked_at = to_millisecond(clock.now());
-            let request = heartbeat_request(monitor, checked_at);
+            .collect();
+        let live_arrivals = match self.evaluator.heartbeat_state() {
+            Some(hb) if !eligible.is_empty() => {
+                let ids: Vec<Uuid> = eligible.iter().map(|m| m.monitor_id).collect();
+                hb.get_latest_arrivals(HeartbeatArrivalKind::IncomingRequest, &ids)
+                    .await
+            }
+            _ => HashMap::new(),
+        };
+        let checked_at = to_millisecond(clock.now());
+        let mut silence_cutoffs: HashMap<i64, DateTime<Utc>> = HashMap::new();
+        let mut judgements = BatchCount::default();
+        for monitor in eligible.into_iter().take_while(|_| clock.is_acquired()) {
+            let live_arrival = live_arrivals.get(&monitor.monitor_id).copied();
+            let (request, effective_received_at) =
+                heartbeat_request(monitor, live_arrival, checked_at);
+            if let Some(coverage) = self.evaluator.receiving_coverage() {
+                let window_minutes = shortest_heartbeat_window_minutes(&monitor.steps);
+                let cutoff = match silence_cutoffs.get(&window_minutes).copied() {
+                    Some(c) => c,
+                    None => {
+                        let c = coverage
+                            .get_silence_cutoff(window_minutes, checked_at)
+                            .await;
+                        silence_cutoffs.insert(window_minutes, c);
+                        c
+                    }
+                };
+                let wall_cutoff = checked_at - ChronoDuration::minutes(window_minutes);
+                if cutoff < wall_cutoff && effective_received_at > cutoff {
+                    tracing::debug!(
+                        "Incoming request monitor {}: within OneUptime receiving-outage grace window. Skipping.",
+                        monitor.monitor_id
+                    );
+                    continue;
+                }
+            }
             let judged = self
                 .evaluator
                 .evaluate_incoming_request(&request, None, checked_at)
@@ -605,24 +648,71 @@ impl BatchCount {
     }
 }
 
+/// Default heartbeat grace window in minutes when no positive threshold is found
+/// (`DEFAULT_HEARTBEAT_GRACE_WINDOW_MINUTES`).
+const DEFAULT_HEARTBEAT_GRACE_WINDOW_MINUTES: i64 = 1;
+
+/// Returns the shortest positive heartbeat window in minutes across all
+/// `Incoming Request` time filters in `steps` (`getShortestHeartbeatWindowMinutes`).
+pub fn shortest_heartbeat_window_minutes(steps: &Value) -> i64 {
+    let mut shortest: Option<i64> = None;
+    for criteria in criteria_of_steps(steps) {
+        let Some(filters) = criteria.get("filters").and_then(Value::as_array) else {
+            continue;
+        };
+        for filter in filters {
+            if filter.get("checkOn").and_then(Value::as_str) != Some(check_on::INCOMING_REQUEST) {
+                continue;
+            }
+            let ft = filter.get("filterType").and_then(Value::as_str);
+            if ft != Some(filter_type::NOT_RECEIVED_IN_MINUTES)
+                && ft != Some(filter_type::RECEIVED_IN_MINUTES)
+            {
+                continue;
+            }
+            let parsed = match filter.get("value") {
+                Some(Value::Number(n)) => n
+                    .as_i64()
+                    .or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f as i64)),
+                Some(Value::String(s)) => s.trim().parse::<i64>().ok(),
+                _ => None,
+            };
+            if let Some(mins) = parsed.filter(|&m| m > 0) {
+                shortest = Some(shortest.map_or(mins, |cur| cur.min(mins)));
+            }
+        }
+    }
+    shortest.unwrap_or(DEFAULT_HEARTBEAT_GRACE_WINDOW_MINUTES)
+}
+
 /// The request a monitor is judged on by the sweep: its latest, as it
-/// arrived, with when it arrived (or when the monitor was made, when none
-/// did) as of `checked_at`, checked only for when it was received.
-fn heartbeat_request(monitor: &SweptMonitor, checked_at: DateTime<Utc>) -> Value {
+/// arrived, with when it arrived (merging any newer cached arrival from
+/// `MonitorHeartbeatState`, or when the monitor was made when none did)
+/// as of `checked_at`, checked only for when it was received.
+fn heartbeat_request(
+    monitor: &SweptMonitor,
+    live_arrival: Option<DateTime<Utc>>,
+    checked_at: DateTime<Utc>,
+) -> (Value, DateTime<Utc>) {
     let mut request: Map<String, Value> = monitor
         .as_received
         .as_ref()
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let received_at = request
+    let stored_received_at = request
         .get("incomingRequestReceivedAt")
         .and_then(Value::as_str)
         .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .map(|at| at.with_timezone(&Utc))
-        .unwrap_or(monitor.created_at);
+        .map(|at| at.with_timezone(&Utc));
+    let latest_received = match (stored_received_at, live_arrival) {
+        (Some(a), Some(b)) => a.max(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => monitor.created_at,
+    };
     // `getReceivedAtAsOf`: never later than the check.
-    let received_at = to_millisecond(received_at.min(checked_at));
+    let received_at = to_millisecond(latest_received.min(checked_at));
     request.insert(
         "incomingRequestReceivedAt".to_string(),
         Value::String(iso_time(received_at)),
@@ -634,7 +724,7 @@ fn heartbeat_request(monitor: &SweptMonitor, checked_at: DateTime<Utc>) -> Value
     request.insert("monitorId".to_string(), object_id_json(monitor.monitor_id));
     request.insert("projectId".to_string(), object_id_json(monitor.project_id));
     request.insert("checkedAt".to_string(), Value::String(iso_time(checked_at)));
-    Value::Object(request)
+    (Value::Object(request), received_at)
 }
 
 #[async_trait]

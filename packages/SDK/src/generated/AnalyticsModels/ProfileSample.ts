@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * ProfileSample: a record of the ClickHouse table `ProfileSampleItemV3`, with the API at `/api/profile-sample`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface ProfileSample {
   _id?: string;
@@ -25,7 +26,6 @@ export interface ProfileSample {
   profileId?: string;
   profileType?: string;
   projectId?: string;
-  retentionDate?: Date;
   serviceEntityKey?: string;
   spanId?: string | null;
   stacktrace?: Array<string>;
@@ -53,7 +53,6 @@ export type ProfileSampleColumn =
   | "profileId"
   | "profileType"
   | "projectId"
-  | "retentionDate"
   | "serviceEntityKey"
   | "spanId"
   | "stacktrace"
@@ -88,29 +87,28 @@ export const ProfileSampleDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: true,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    containerEntityKey: { type: "Text", tsType: "string", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    entityKeys: { type: "Array of Text", tsType: "Array<string>", required: true },
-    frameTypes: { type: "Array of Text", tsType: "Array<string>", required: true },
-    hostEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sNodeEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sPodEntityKey: { type: "Text", tsType: "string", required: true },
-    labels: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    primaryEntityId: { type: "Object ID", tsType: "string", required: true },
-    primaryEntityType: { type: "Text", tsType: "string", nullable: true },
-    profileId: { type: "Text", tsType: "string", required: true },
-    profileType: { type: "Text", tsType: "string", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    serviceEntityKey: { type: "Text", tsType: "string", required: true },
-    spanId: { type: "Text", tsType: "string", nullable: true },
-    stacktrace: { type: "Array of Text", tsType: "Array<string>", required: true },
-    stacktraceHash: { type: "Text", tsType: "string", required: true },
-    time: { type: "DateTime64", tsType: "Date", required: true },
-    timeUnixNano: { type: "UInt64", tsType: "number", required: true },
-    traceId: { type: "Text", tsType: "string", nullable: true },
-    value: { type: "UInt64", tsType: "number", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    containerEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    entityKeys: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    frameTypes: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    hostEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sNodeEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sPodEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    labels: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityId: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityType: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    profileId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    profileType: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    serviceEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    spanId: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    stacktrace: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    stacktraceHash: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    time: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    timeUnixNano: { type: "UInt64", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    traceId: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    value: { type: "UInt64", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

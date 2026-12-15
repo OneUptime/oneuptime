@@ -13,8 +13,8 @@ use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan
 use ou_config::EnvSource;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
-    find_table, InteractionProps, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
-    WorkflowTriggerEmitter, WorkflowTriggerEvent,
+    find_table, InteractionProps, ListChange, ListChanges, PgRow, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UpdateBy, WorkflowTriggerEmitter, WorkflowTriggerEvent,
 };
 use ou_testkit::TestPgDatabase;
 use ou_workers::queues::QueueName;
@@ -663,6 +663,9 @@ fn created(table: &str, id: Uuid, project: &str) -> WorkflowTriggerEvent {
         record_id: id.to_string(),
         tenant_id: Some(project.to_string()),
         data: Map::new(),
+        is_part_of_create: false,
+        heard_only_where_watched: false,
+        updated_custom_fields: None,
     }
 }
 
@@ -1373,5 +1376,266 @@ fn every_part_reads_its_record_by_its_key() -> TestResult {
             );
         }
     }
+    Ok(())
+}
+
+/// #14146: Updates emit workflow events ONLY for rows whose stored values actually changed,
+/// report only changed columns (including M2M list diffs and `updatedCustomFields`), honor
+/// `heardOnlyWhereWatched`, and suppress `-on-create-or-update` when `isPartOfCreate` is true.
+#[tokio::test]
+async fn updates_report_only_changed_columns_m2m_custom_fields_and_event_flags() -> TestResult {
+    let Some(app) = App::start(PgAuthSettings::default()).await? else {
+        return Ok(());
+    };
+    let pool = &app.pool;
+    let project = seed_project(pool, None, None, false).await?;
+    let needs = seed_incident_needs(pool, &project).await?;
+
+    // Seed an incident + two labels so we can test scalar diffs, M2M list diffs, and customFields.<k>.
+    let label_table = find_table("Label").ok_or("Label")?;
+    let l1_created = app
+        .service
+        .create(
+            label_table,
+            row(json!({ "projectId": project, "name": "L1", "color": "#111111" })),
+            &in_project(&project),
+            Vec::new(),
+        )
+        .await?;
+    let l1_id = Uuid::parse_str(l1_created.record["_id"].as_str().ok_or("l1 _id")?)?;
+    let l2_created = app
+        .service
+        .create(
+            label_table,
+            row(json!({ "projectId": project, "name": "L2", "color": "#222222" })),
+            &in_project(&project),
+            Vec::new(),
+        )
+        .await?;
+    let l2_id = Uuid::parse_str(l2_created.record["_id"].as_str().ok_or("l2 _id")?)?;
+
+    let inc_table = find_table("Incident").ok_or("Incident")?;
+    let inc_created = app
+        .service
+        .create(
+            inc_table,
+            row(json!({
+                "projectId": project,
+                "title": "Checkout latency",
+                "description": "Initial",
+                "currentIncidentStateId": needs.0,
+                "incidentSeverityId": needs.1,
+                "customFields": { "region": "us-east", "tier": "gold" },
+                "isPrivate": false,
+                "labels": [l1_id.to_string()],
+            })),
+            &in_project(&project),
+            Vec::new(),
+        )
+        .await?;
+    let inc_id = Uuid::parse_str(inc_created.record["_id"].as_str().ok_or("inc _id")?)?;
+
+    // Register workflows AFTER creating fixtures so counts start at 0.
+    let watches_nothing = seed_workflow(pool, &project, "incident-on-update", None, ON).await?;
+    let watches_title = seed_workflow(
+        pool,
+        &project,
+        "incident-on-update",
+        Some(json!({ "listen-on": { "title": true } })),
+        ON,
+    )
+    .await?;
+    let watches_labels = seed_workflow(
+        pool,
+        &project,
+        "incident-on-update",
+        Some(json!({ "listen-on": { "labels": true } })),
+        ON,
+    )
+    .await?;
+    let watches_cf_region = seed_workflow(
+        pool,
+        &project,
+        "incident-on-update",
+        Some(json!({ "listen-on": { "customFields.region": true } })),
+        ON,
+    )
+    .await?;
+    let watches_cf_tier = seed_workflow(
+        pool,
+        &project,
+        "incident-on-update",
+        Some(json!({ "listen-on": { "customFields.tier": true } })),
+        ON,
+    )
+    .await?;
+    let create_or_update =
+        seed_workflow(pool, &project, "incident-on-create-or-update", None, ON).await?;
+
+    // 1. No-op scalar + M2M + customFields update (same stored values) starts ZERO workflows!
+    app.service
+        .update_one_by_id(
+            inc_table,
+            inc_id,
+            row(json!({
+                "title": "Checkout latency",
+                "description": "Initial",
+                "customFields": { "tier": "gold", "region": "us-east" },
+                "labels": [l1_id.to_string()],
+            })),
+            None,
+            &in_project(&project),
+        )
+        .await?;
+    assert!(
+        run_logs(pool, &project).await?.is_empty(),
+        "no-op update must start zero workflows"
+    );
+
+    // 2. Partial update: title unchanged, description changed -> ONLY description is in updatedFields!
+    // watches_title must NOT fire; watches_nothing and create_or_update MUST fire.
+    app.service
+        .update_one_by_id(
+            inc_table,
+            inc_id,
+            row(json!({ "title": "Checkout latency", "description": "Updated desc" })),
+            None,
+            &in_project(&project),
+        )
+        .await?;
+    let logs = run_logs(pool, &project).await?;
+    assert_eq!(
+        logs.len(),
+        2,
+        "only watches_nothing + create_or_update should fire: {logs:?}"
+    );
+    let run_all = run_of(&logs, &watches_nothing)?;
+    let updated_fields = &run_all.trigger_values.as_ref().ok_or("trigger values")?["data"]
+        ["miscData"]["updatedFields"];
+    assert_eq!(updated_fields, &json!({ "description": "Updated desc" }));
+
+    // 3. customFields update changing ONLY `tier` -> watches_cf_tier fires, watches_cf_region does NOT!
+    let before_cf = logs.len();
+    app.service
+        .update_one_by_id(
+            inc_table,
+            inc_id,
+            row(json!({ "customFields": { "region": "us-east", "tier": "platinum" } })),
+            None,
+            &in_project(&project),
+        )
+        .await?;
+    let logs = run_logs(pool, &project).await?;
+    let cf_logs = &logs[before_cf..];
+    assert!(
+        cf_logs.iter().any(|l| l.workflow_id == watches_cf_tier),
+        "watches_cf_tier must fire: {cf_logs:?}"
+    );
+    assert!(
+        !cf_logs.iter().any(|l| l.workflow_id == watches_cf_region),
+        "watches_cf_region must NOT fire when only tier changed: {cf_logs:?}"
+    );
+    let tier_run = run_of(cf_logs, &watches_cf_tier)?;
+    assert_eq!(
+        tier_run.trigger_values.as_ref().ok_or("tv")?["data"]["miscData"]["updatedCustomFields"],
+        json!(["tier"])
+    );
+
+    // 4. M2M incremental addToList adding an already-present ID is a no-op -> zero workflows!
+    let before_noop_m2m = logs.len();
+    let mut noop_list: ListChanges = BTreeMap::new();
+    noop_list.insert(
+        "labels".to_string(),
+        ListChange {
+            add: vec![l1_id],
+            remove: Vec::new(),
+        },
+    );
+    app.service
+        .update_one_by_id(
+            inc_table,
+            inc_id,
+            Map::new(),
+            Some(noop_list),
+            &in_project(&project),
+        )
+        .await?;
+    assert_eq!(
+        run_logs(pool, &project).await?.len(),
+        before_noop_m2m,
+        "adding already-present M2M id must not start workflows"
+    );
+
+    // 5. M2M incremental addToList adding l2_id -> watches_labels fires!
+    let mut add_list: ListChanges = BTreeMap::new();
+    add_list.insert(
+        "labels".to_string(),
+        ListChange {
+            add: vec![l2_id],
+            remove: Vec::new(),
+        },
+    );
+    app.service
+        .update_one_by_id(
+            inc_table,
+            inc_id,
+            Map::new(),
+            Some(add_list),
+            &in_project(&project),
+        )
+        .await?;
+    let logs = run_logs(pool, &project).await?;
+    let m2m_logs = &logs[before_noop_m2m..];
+    assert!(
+        m2m_logs.iter().any(|l| l.workflow_id == watches_labels),
+        "watches_labels must fire when l2 is added: {m2m_logs:?}"
+    );
+
+    // 6. heard_only_where_watched = true on title update -> ONLY watches_title fires (NOT watches_nothing or create_or_update)!
+    let before_heard = logs.len();
+    let mut watched_only = UpdateBy::by_id(
+        inc_id,
+        row(json!({ "title": "Bookkeeping title" })),
+        in_project(&project),
+    );
+    watched_only.heard_only_where_watched = true;
+    app.service.update_by(inc_table, watched_only).await?;
+    let logs = run_logs(pool, &project).await?;
+    let heard_logs = &logs[before_heard..];
+    assert_eq!(
+        heard_logs.len(),
+        1,
+        "heard_only_where_watched must reach ONLY watches_title: {heard_logs:?}"
+    );
+    assert_eq!(heard_logs[0].workflow_id, watches_title);
+
+    // 7. is_part_of_create = true -> on-update fires, on-create-or-update is skipped!
+    let before_part = logs.len();
+    let part_event = WorkflowTriggerEvent {
+        table_name: "Incident".to_string(),
+        trigger: "on-update".to_string(),
+        record_id: inc_id.to_string(),
+        tenant_id: Some(project.clone()),
+        data: row(json!({ "title": "Create-hook update" })),
+        is_part_of_create: true,
+        heard_only_where_watched: false,
+        updated_custom_fields: None,
+    };
+    app.emitter.start_runs(&part_event).await?;
+    let logs = run_logs(pool, &project).await?;
+    let part_logs = &logs[before_part..];
+    assert!(
+        part_logs.iter().any(|l| l.workflow_id == watches_nothing),
+        "on-update still hears is_part_of_create"
+    );
+    assert!(
+        part_logs.iter().any(|l| l.workflow_id == watches_title),
+        "watched on-update still hears is_part_of_create"
+    );
+    assert!(
+        !part_logs.iter().any(|l| l.workflow_id == create_or_update),
+        "on-create-or-update MUST skip is_part_of_create: {part_logs:?}"
+    );
+
     Ok(())
 }

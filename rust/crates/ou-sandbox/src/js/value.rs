@@ -3,26 +3,33 @@
 use crate::crypto_host::Hasher;
 use crate::error::SandboxError;
 use crate::host::{MemoryTracker, MAX_LOG_MESSAGE_CHARACTERS};
-use crate::js::ast::{Expr, Stmt};
+use crate::js::ast::{ClassField, Param, Stmt};
 use crate::js::date;
-use crate::js::heap::{self, Shared, Tracked, BINDING_BYTES, OBJECT_ENTRY_BYTES};
+use crate::js::heap::{
+    self, JsArrayData, JsObjectData, ObjectProto, Shared, SharedCell, Tracked, BINDING_BYTES,
+    OBJECT_ENTRY_BYTES,
+};
 use crate::js::json;
+use crate::js::regexp::JsRegExp;
 use parking_lot::Mutex;
 use serde_json::{Map, Number, Value};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Weak};
+use std::time::Instant;
 
 /// Bytes a Uint8Array's byte costs as an entry of the JSON object written
 /// for it: the entry, and its key of up to eight digits.
 const BYTE_ENTRY_BYTES: usize = OBJECT_ENTRY_BYTES + 8;
 
-/// Shared mutable lexical environment frame used by closures.
+/// Shared mutable lexical environment frame used by closures and scopes.
 #[derive(Debug, Default)]
 pub struct EnvFrame {
     /// Bindings declared in this lexical scope.
     pub vars: BTreeMap<String, JsValue>,
     /// Optional enclosing scope.
     pub parent: Option<Arc<Mutex<EnvFrame>>>,
+    /// `true` for the top-level script scope and function body scopes (`var` target).
+    pub is_function_scope: bool,
     /// Bytes charged for the bindings themselves (their values' payloads are
     /// tracked by the values).
     charged: usize,
@@ -35,13 +42,64 @@ impl Drop for EnvFrame {
 }
 
 impl EnvFrame {
-    /// Creates a child frame pointing to `parent`.
-    pub fn child(parent: Arc<Mutex<EnvFrame>>) -> Arc<Mutex<Self>> {
+    /// Creates a top-level root function scope frame.
+    pub fn root() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            vars: BTreeMap::new(),
+            parent: None,
+            is_function_scope: true,
+            charged: 0,
+        }))
+    }
+
+    /// Creates a block-scoped child frame pointing to `parent`.
+    pub fn child(parent: Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             vars: BTreeMap::new(),
             parent: Some(parent),
+            is_function_scope: false,
             charged: 0,
         }))
+    }
+
+    /// Creates a function-scoped child frame pointing to `parent`.
+    pub fn function_child(parent: Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            vars: BTreeMap::new(),
+            parent: Some(parent),
+            is_function_scope: true,
+            charged: 0,
+        }))
+    }
+
+    /// Finds the nearest enclosing function scope frame (or the root frame).
+    pub fn nearest_function_scope(frame: &Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
+        let mut cursor = Arc::clone(frame);
+        loop {
+            let next = {
+                let guard = cursor.lock();
+                if guard.is_function_scope {
+                    return Arc::clone(&cursor);
+                }
+                guard.parent.clone()
+            };
+            match next {
+                Some(parent) => cursor = parent,
+                None => return cursor,
+            }
+        }
+    }
+
+    /// Walks up to the root environment frame.
+    pub fn root_scope(frame: &Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
+        let mut cursor = Arc::clone(frame);
+        loop {
+            let parent = cursor.lock().parent.clone();
+            match parent {
+                Some(p) => cursor = p,
+                None => return cursor,
+            }
+        }
     }
 
     /// Declares or overwrites a variable in the current frame.
@@ -55,12 +113,31 @@ impl EnvFrame {
         Ok(())
     }
 
+    /// Declares a `var` in the nearest enclosing function scope without
+    /// overwriting an already-initialized binding if `hoisting_only` is true.
+    pub fn define_var(
+        frame: &Arc<Mutex<Self>>,
+        name: String,
+        value: JsValue,
+        hoisting_only: bool,
+    ) -> Result<(), SandboxError> {
+        check_nesting(&value)?;
+        let target = Self::nearest_function_scope(frame);
+        let mut guard = target.lock();
+        if hoisting_only && guard.vars.contains_key(&name) {
+            return Ok(());
+        }
+        guard.bind(name, value);
+        Ok(())
+    }
+
     /// A frame with `frame`'s parent and a copy of its bindings.
     pub fn copy_of(frame: &Arc<Mutex<Self>>) -> Arc<Mutex<Self>> {
         let source = frame.lock();
         let mut copy = Self {
             vars: BTreeMap::new(),
             parent: source.parent.clone(),
+            is_function_scope: source.is_function_scope,
             charged: 0,
         };
         for (name, value) in &source.vars {
@@ -136,19 +213,13 @@ impl EnvFrame {
             };
             cursor = next;
         }
-        frame.lock().bind(name.to_string(), value);
+        let root = Self::root_scope(frame);
+        root.lock().bind(name.to_string(), value);
         Ok(())
     }
 }
 
-/// Deepest nesting of arrays and objects a variable may hold (`1,000`).
-///
-/// The interpreter copies, compares, prints and drops values by walking them
-/// recursively on the native stack, and overflowing it aborts the process.
-/// Values only nest deeper across steps through variables (`a = [a]`), so
-/// refusing a too-deep value there bounds every walk. V8 builds such values
-/// but cannot `JSON.stringify` them either ("Maximum call stack size
-/// exceeded"); no script needs a thousand levels.
+/// Deepest nesting of non-cyclic arrays and objects a variable may hold (`1,000`).
 pub const MAX_VALUE_DEPTH: usize = 1_000;
 
 fn check_nesting(value: &JsValue) -> Result<(), SandboxError> {
@@ -220,24 +291,18 @@ pub fn number_to_js_string(n: f64) -> String {
         return "NaN".to_string();
     }
     if n == 0.0 {
-        // -0 too.
         return "0".to_string();
     }
     if n.is_infinite() {
         return if n > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
     }
     let sign = if n < 0.0 { "-" } else { "" };
-    // Rust's exponential form has the same shortest round-trip digits:
-    // "1.5e-7", "1e21".
     let scientific = format!("{:e}", n.abs());
     let (mantissa, exponent) = scientific
         .split_once('e')
         .unwrap_or((scientific.as_str(), "0"));
     let mut digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     let exponent = exponent.parse::<i64>().unwrap_or(0);
-    // When the value lies exactly halfway between the two shortest
-    // candidates, JavaScript takes the one whose last digit is even; Rust
-    // may take the other: 1114584122027411.25 is "1114584122027411.2".
     if let Some((exact, exact_exponent)) = exact_decimal(n.abs()) {
         if exact_exponent == exponent && exact.len() == digits.len() + 1 && exact.ends_with('5') {
             let below = &exact[..digits.len()];
@@ -248,7 +313,6 @@ pub fn number_to_js_string(n: f64) -> String {
             digits = if even {
                 below.to_string()
             } else {
-                // The digit below is odd, so not 9: adding one carries nowhere.
                 let mut above = below.as_bytes().to_vec();
                 above.iter_mut().rev().take(1).for_each(|last| *last += 1);
                 String::from_utf8_lossy(&above).into_owned()
@@ -256,7 +320,6 @@ pub fn number_to_js_string(n: f64) -> String {
         }
     }
     let k = digits.len() as i64;
-    // Where the decimal point falls after the first `point` digits.
     let point = exponent + 1;
     let written = if k <= point && point <= 21 {
         format!("{digits}{}", "0".repeat((point - k) as usize))
@@ -276,11 +339,6 @@ pub fn number_to_js_string(n: f64) -> String {
     format!("{sign}{written}")
 }
 
-/// The exact decimal value of a positive finite `n`, as its significant
-/// digits (no trailing zeros) and the exponent of the first, when they fit
-/// in 128 bits; `None` otherwise. Only a double whose exact value has 17 or
-/// 18 significant digits can lie halfway between two shortest forms, and
-/// every such double fits: `m · 2^q` with `q` between -20 and 74.
 fn exact_decimal(n: f64) -> Option<(String, i64)> {
     let bits = n.to_bits();
     let biased = ((bits >> 52) & 0x7ff) as i64;
@@ -291,11 +349,9 @@ fn exact_decimal(n: f64) -> Option<(String, i64)> {
         (fraction | (1 << 52), biased - 1075)
     };
     let (value, fraction_digits) = if power >= 0 {
-        // m < 2^53, so m · 2^74 still fits.
         let shift = u32::try_from(power).ok().filter(|shift| *shift <= 74)?;
         (u128::from(mantissa) << shift, 0)
     } else {
-        // m · 2^-p is m · 5^p over 10^p, and m · 5^20 fits.
         let places = u32::try_from(-power).ok().filter(|places| *places <= 20)?;
         (u128::from(mantissa) * 5u128.pow(places), i64::from(places))
     };
@@ -336,53 +392,9 @@ pub enum Builtin {
     DecodeUriComponent,
 }
 
-impl NativeHandle {
-    /// How `String()` prints this handle: a function of the engine's own as
-    /// V8 prints one, `Math` and `JSON` by their tags, and an object of
-    /// VMRunner's shim as any object. A function the shim defines prints its
-    /// source there, which the interpreter has not got.
-    fn printed(&self) -> String {
-        let native = |name: &str| format!("function {name}() {{ [native code] }}");
-        match self {
-            Self::Math => "[object Math]".to_string(),
-            Self::Json => "[object JSON]".to_string(),
-            Self::ObjectNs => native("Object"),
-            Self::ArrayNs => native("Array"),
-            Self::PromiseNs => native("Promise"),
-            Self::DateNs => native("Date"),
-            Self::BuiltinFn(Builtin::Error(name)) => native(name),
-            Self::BuiltinFn(Builtin::SetTimeout | Builtin::ClearTimeout | Builtin::Sleep) => {
-                "[Function]".to_string()
-            }
-            Self::BuiltinFn(builtin) => native(
-                Builtin::GLOBALS
-                    .iter()
-                    .find(|(_, global)| global == builtin)
-                    .map_or("", |(name, _)| name),
-            ),
-            Self::NativeMethod { receiver, method }
-                if matches!(
-                    **receiver,
-                    Self::Math
-                        | Self::Json
-                        | Self::ObjectNs
-                        | Self::ArrayNs
-                        | Self::PromiseNs
-                        | Self::DateNs
-                        | Self::Date(_)
-                ) =>
-            {
-                native(method)
-            }
-            Self::Axios(_) | Self::NativeMethod { .. } => "[Function]".to_string(),
-            _ => "[object Object]".to_string(),
-        }
-    }
-}
-
 impl Builtin {
     /// Each global function by the name scripts call it by.
-    pub const GLOBALS: [(&'static str, Self); 19] = [
+    pub const GLOBALS: [(&'static str, Self); 20] = [
         ("setTimeout", Self::SetTimeout),
         ("clearTimeout", Self::ClearTimeout),
         ("sleep", Self::Sleep),
@@ -396,6 +408,7 @@ impl Builtin {
         ("SyntaxError", Self::Error("SyntaxError")),
         ("URIError", Self::Error("URIError")),
         ("EvalError", Self::Error("EvalError")),
+        ("AggregateError", Self::Error("AggregateError")),
         ("parseInt", Self::ParseInt),
         ("parseFloat", Self::ParseFloat),
         ("isNaN", Self::IsNaN),
@@ -405,20 +418,251 @@ impl Builtin {
     ];
 }
 
+/// Sentinel identity for built-in prototypes (`Object.prototype`, `Error.prototype`, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinProto {
+    /// `Object.prototype`
+    Object,
+    /// `Array.prototype`
+    Array,
+    /// `Function.prototype`
+    Function,
+    /// `Promise.prototype`
+    Promise,
+    /// `Date.prototype`
+    Date,
+    /// `RegExp.prototype`
+    RegExp,
+    /// `Error.prototype`, `TypeError.prototype`, etc.
+    Error(&'static str),
+}
+
+/// Superclass reference for an ES6 `class ... extends ...`.
+#[derive(Debug, Clone)]
+pub enum SuperClass {
+    /// User-defined ES6 superclass.
+    User(Arc<JsClass>),
+    /// Built-in Error constructor (`class MyError extends Error`).
+    Error(&'static str),
+}
+
+/// Runtime representation of an ES6 `class`.
+#[derive(Debug)]
+pub struct JsClass {
+    /// Class name.
+    pub name: String,
+    /// Optional superclass.
+    pub super_class: Option<SuperClass>,
+    /// Optional explicit constructor.
+    pub constructor: Option<Arc<JsFunction>>,
+    /// Instance methods.
+    pub methods: HashMap<String, Arc<JsFunction>>,
+    /// Instance getters.
+    pub getters: HashMap<String, Arc<JsFunction>>,
+    /// Instance setters.
+    pub setters: HashMap<String, Arc<JsFunction>>,
+    /// Static properties/methods/getters/setters stored on a shared object cell.
+    pub static_obj: SharedCell<JsObjectData>,
+    /// Instance fields evaluated on construction.
+    pub instance_fields: Vec<ClassField>,
+    /// Closure where the class was declared (used to evaluate field initializers).
+    pub closure: Arc<Mutex<EnvFrame>>,
+    /// Original source text slice for `String(MyClass)`.
+    pub source: Option<Arc<String>>,
+}
+
+impl JsClass {
+    /// Looks up an instance method along this class's prototype chain.
+    pub fn find_method(&self, name: &str) -> Option<Arc<JsFunction>> {
+        if let Some(m) = self.methods.get(name) {
+            return Some(Arc::clone(m));
+        }
+        if let Some(SuperClass::User(parent)) = &self.super_class {
+            return parent.find_method(name);
+        }
+        None
+    }
+
+    /// Looks up an instance getter along this class's prototype chain.
+    pub fn find_getter(&self, name: &str) -> Option<Arc<JsFunction>> {
+        if let Some(g) = self.getters.get(name) {
+            return Some(Arc::clone(g));
+        }
+        if let Some(SuperClass::User(parent)) = &self.super_class {
+            return parent.find_getter(name);
+        }
+        None
+    }
+
+    /// Looks up an instance setter along this class's prototype chain.
+    pub fn find_setter(&self, name: &str) -> Option<Arc<JsFunction>> {
+        if let Some(s) = self.setters.get(name) {
+            return Some(Arc::clone(s));
+        }
+        if let Some(SuperClass::User(parent)) = &self.super_class {
+            return parent.find_setter(name);
+        }
+        None
+    }
+
+    /// Returns `true` if `self` is or extends `target`.
+    pub fn inherits_from_class(self: &Arc<Self>, target: &Arc<Self>) -> bool {
+        if Arc::ptr_eq(self, target) {
+            return true;
+        }
+        match &self.super_class {
+            Some(SuperClass::User(parent)) => parent.inherits_from_class(target),
+            _ => false,
+        }
+    }
+
+    /// Returns the built-in Error superclass name if this class extends an Error.
+    pub fn inherited_error_name(&self) -> Option<&'static str> {
+        match &self.super_class {
+            Some(SuperClass::Error(name)) => Some(*name),
+            Some(SuperClass::User(parent)) => parent.inherited_error_name(),
+            None => None,
+        }
+    }
+}
+
 /// User-defined JavaScript function or closure.
 #[derive(Debug, Clone)]
 pub struct JsFunction {
-    /// Parameter list with optional default expressions.
-    pub params: Arc<Vec<(String, Option<Expr>)>>,
+    /// Optional function name (`fn.name`).
+    pub name: Option<String>,
+    /// Parameter list with optional default expressions and rest parameters.
+    pub params: Arc<Vec<Param>>,
     /// Function body statements, shared by every copy of the function.
     pub body: Arc<Vec<Stmt>>,
     /// Captured lexical closure environment.
     pub closure: Arc<Mutex<EnvFrame>>,
+    /// `true` for arrow functions (lexical `this`, cannot be called with `new`).
+    pub is_arrow: bool,
+    /// `true` for `async function` / `async (...) => ...`.
+    pub is_async: bool,
+    /// Original source text slice for `Function.prototype.toString()`.
+    pub source: Option<Arc<String>>,
+    /// Bound `this` from `fn.bind(thisArg, ...)`.
+    pub bound_this: Option<JsValue>,
+    /// Bound leading arguments from `fn.bind(thisArg, ...args)`.
+    pub bound_args: Vec<JsValue>,
+    /// Superclass context for class methods/constructors using `super`.
+    pub super_class: Option<SuperClass>,
+    /// Optional constructor `.prototype` object (for ES5 `function Foo() {}` + `instanceof`).
+    pub prototype_obj: Option<SharedCell<JsObjectData>>,
+}
+
+/// Reaction registered via `.then(onFulfilled, onRejected)` / `.catch` / `.finally`.
+#[derive(Debug, Clone)]
+pub struct PromiseReaction {
+    /// Callback invoked on fulfillment.
+    pub on_fulfilled: Option<JsValue>,
+    /// Callback invoked on rejection.
+    pub on_rejected: Option<JsValue>,
+    /// Derived promise settled by this reaction.
+    pub target: Arc<Mutex<PromiseState>>,
+}
+
+/// Deferred host operation carried inside a `Promise` until awaited or chained.
+#[derive(Debug)]
+pub enum DeferredPromiseOp {
+    /// `sleep(ms)` registered with `timer_id` firing at `fire_at`.
+    Sleep {
+        /// Registered host timer id.
+        timer_id: u64,
+        /// Target wake instant.
+        fire_at: Instant,
+    },
+}
+
+/// State machine of a JavaScript `Promise`.
+#[derive(Debug)]
+pub enum PromiseState {
+    /// Waiting to be settled by `resolve`/`reject`.
+    Pending {
+        /// Attached `.then`/`.catch`/`.finally` reactions.
+        reactions: Vec<PromiseReaction>,
+    },
+    /// Deferred host async operation (such as `sleep(ms)`).
+    Deferred {
+        /// The host op to execute once awaited.
+        op: Option<DeferredPromiseOp>,
+        /// Reactions attached before the op ran.
+        reactions: Vec<PromiseReaction>,
+    },
+    /// Fulfilled with `value`.
+    Fulfilled(JsValue),
+    /// Rejected with `value` (plus optional original host `SandboxError`).
+    Rejected {
+        /// Rejection value passed to `catch` / `onRejected`.
+        value: JsValue,
+        /// Original host error if rejection came from a host capability.
+        host_error: Option<SandboxError>,
+    },
+}
+
+impl PromiseState {
+    /// Creates a new pending promise cell registered for cycle cleanup.
+    pub fn new_pending() -> Arc<Mutex<Self>> {
+        let arc = Arc::new(Mutex::new(Self::Pending {
+            reactions: Vec::new(),
+        }));
+        heap::register_promise_cell(&arc);
+        arc
+    }
+
+    /// Creates a fulfilled promise cell.
+    pub fn new_fulfilled(value: JsValue) -> Arc<Mutex<Self>> {
+        let arc = Arc::new(Mutex::new(Self::Fulfilled(value)));
+        heap::register_promise_cell(&arc);
+        arc
+    }
+
+    /// Creates a rejected promise cell.
+    pub fn new_rejected(value: JsValue, host_error: Option<SandboxError>) -> Arc<Mutex<Self>> {
+        let arc = Arc::new(Mutex::new(Self::Rejected { value, host_error }));
+        heap::register_promise_cell(&arc);
+        arc
+    }
+
+    /// Creates a deferred host-op promise cell.
+    pub fn new_deferred(op: DeferredPromiseOp) -> Arc<Mutex<Self>> {
+        let arc = Arc::new(Mutex::new(Self::Deferred {
+            op: Some(op),
+            reactions: Vec::new(),
+        }));
+        heap::register_promise_cell(&arc);
+        arc
+    }
+
+    /// Breaks reference cycles when the sandbox run drops.
+    pub fn clear_for_drop(&mut self) -> Vec<JsValue> {
+        let old = std::mem::replace(self, Self::Fulfilled(JsValue::Undefined));
+        match old {
+            Self::Pending { reactions } | Self::Deferred { reactions, .. } => {
+                let mut vals = Vec::new();
+                for r in reactions {
+                    if let Some(v) = r.on_fulfilled {
+                        vals.push(v);
+                    }
+                    if let Some(v) = r.on_rejected {
+                        vals.push(v);
+                    }
+                }
+                vals
+            }
+            Self::Fulfilled(v) => vec![v],
+            Self::Rejected { value, .. } => vec![value],
+        }
+    }
 }
 
 /// Native host handle exposed as an immutable object/builder inside scripts.
 #[derive(Debug, Clone)]
 pub enum NativeHandle {
+    /// `globalThis` pointing weakly to the sandbox root environment.
+    GlobalThis(Weak<Mutex<EnvFrame>>),
     /// `console` object.
     Console,
     /// `oneuptime` helper object.
@@ -431,9 +675,7 @@ pub enum NativeHandle {
     /// What `crypto.createHash` and `crypto.createHmac` return in VMRunner's
     /// shim, shared by every copy of the handle.
     Hash(Arc<HashState>),
-    /// What `crypto.randomBytes(size)` returns in VMRunner's shim: an object
-    /// whose `toString` checks `size` and makes that many random bytes, as
-    /// hex whatever the encoding asked.
+    /// What `crypto.randomBytes(size)` returns in VMRunner's shim.
     RandomBytes(f64),
     /// `http` / `https` stub namespaces (`http.Agent`, `https.Agent`).
     HttpModule {
@@ -452,44 +694,93 @@ pub enum NativeHandle {
     PromiseNs,
     /// `Date` global namespace.
     DateNs,
-    /// A date `new Date(...)` made: its time value, milliseconds since 1970
-    /// UTC, NaN if the date is invalid.
+    /// `RegExp` global namespace/constructor.
+    RegExpNs,
+    /// `Function` global constructor (in-sandbox isolated compilation only).
+    FunctionNs,
+    /// Built-in prototype sentinel (`Object.prototype`, `Error.prototype`, etc.).
+    Prototype(BuiltinProto),
+    /// A date `new Date(...)` made: milliseconds since 1970 UTC, NaN if invalid.
     Date(f64),
-    /// Built-in global function (e.g., `setTimeout`, `clearTimeout`, `sleep`, `parseInt`, etc.).
+    /// Built-in global function (`setTimeout`, `clearTimeout`, `sleep`, `parseInt`, etc.).
     BuiltinFn(Builtin),
-    /// Bound method on a native namespace (e.g., `axios.get`, `console.log`, `crypto.createHash`).
-    NativeMethod {
-        /// Receiver object.
-        receiver: Box<NativeHandle>,
-        /// Method name.
-        method: String,
-    },
+    /// Bound `resolve` function for `new Promise((resolve, reject) => ...)`.
+    PromiseResolve(Arc<Mutex<PromiseState>>),
+    /// Bound `reject` function for `new Promise((resolve, reject) => ...)`.
+    PromiseReject(Arc<Mutex<PromiseState>>),
+    /// Bound method on a native namespace (boxed to keep `JsValue <= 24` bytes).
+    NativeMethod(Box<(NativeHandle, String)>),
 }
 
-/// A hash or HMAC as VMRunner's shim keeps one: what it was given, all
-/// checked only when `digest` hands it to the host.
+impl NativeHandle {
+    /// Convenience constructor for a boxed `NativeMethod`.
+    pub fn method(receiver: NativeHandle, method: impl Into<String>) -> Self {
+        Self::NativeMethod(Box::new((receiver, method.into())))
+    }
+
+    /// How `String()` prints this handle.
+    fn printed(&self) -> String {
+        let native = |name: &str| format!("function {name}() {{ [native code] }}");
+        match self {
+            Self::GlobalThis(_) => "[object global]".to_string(),
+            Self::Math => "[object Math]".to_string(),
+            Self::Json => "[object JSON]".to_string(),
+            Self::ObjectNs => native("Object"),
+            Self::ArrayNs => native("Array"),
+            Self::PromiseNs => native("Promise"),
+            Self::DateNs => native("Date"),
+            Self::RegExpNs => native("RegExp"),
+            Self::FunctionNs => native("Function"),
+            Self::PromiseResolve(_) | Self::PromiseReject(_) => native(""),
+            Self::BuiltinFn(Builtin::Error(name)) => native(name),
+            Self::BuiltinFn(Builtin::SetTimeout | Builtin::ClearTimeout | Builtin::Sleep) => {
+                "[Function]".to_string()
+            }
+            Self::BuiltinFn(builtin) => native(
+                Builtin::GLOBALS
+                    .iter()
+                    .find(|(_, global)| global == builtin)
+                    .map_or("", |(name, _)| name),
+            ),
+            Self::NativeMethod(pair)
+                if matches!(
+                    pair.0,
+                    Self::Math
+                        | Self::Json
+                        | Self::ObjectNs
+                        | Self::ArrayNs
+                        | Self::PromiseNs
+                        | Self::DateNs
+                        | Self::RegExpNs
+                        | Self::FunctionNs
+                        | Self::Date(_)
+                ) =>
+            {
+                native(&pair.1)
+            }
+            Self::Axios(_) | Self::NativeMethod(_) => "[Function]".to_string(),
+            _ => "[object Object]".to_string(),
+        }
+    }
+}
+
+/// A hash or HMAC as VMRunner's shim keeps one.
 #[derive(Debug)]
 pub struct HashState {
-    /// An HMAC's key, as given; `None` for a hash. The host's size limit
-    /// counts it.
+    /// An HMAC's key, as given; `None` for a hash.
     pub key: Option<HashInput>,
     /// Every chunk `update` was given, in order.
     pub data: Mutex<HashData>,
 }
 
-/// What a hash's `update` calls gave it, as VMRunner's host hashes them: in
-/// turn, every one (#13960: the shim once kept the last one only). Each
-/// chunk goes into the hasher as it comes, so none is held. The host's size
-/// limit counts their length across them all, in UTF-16 code units, and the
-/// digest fails on the first chunk Node's crypto refuses.
+/// Streaming hash accumulator matching VMRunner's chunked semantics.
 #[derive(Debug)]
 pub struct HashData {
     /// The hasher, or why the host's crypto refuses the algorithm or key.
     pub hasher: Result<Hasher, SandboxError>,
     /// The chunks' length in UTF-16 code units, every chunk counted.
     pub units: usize,
-    /// The first chunk Node's crypto refuses, as its TypeError says it
-    /// received it.
+    /// The first chunk Node's crypto refuses, as its TypeError says it received it.
     pub refused: Option<String>,
 }
 
@@ -520,12 +811,10 @@ impl HashData {
     }
 }
 
-/// The data or key a hash or HMAC is given, as VMRunner's host crypto takes
-/// it: a string, or a buffer's bytes; Node's crypto refuses anything else.
+/// The data or key a hash or HMAC is given.
 #[derive(Debug, Clone)]
 pub enum HashInput {
-    /// The text's UTF-8 (or the buffer's bytes) and its length in UTF-16
-    /// code units, which the host's size limit counts.
+    /// The text's UTF-8 (or the buffer's bytes) and its length in UTF-16 code units.
     Text(Tracked<Vec<u8>>, usize),
     /// A value Node's crypto refuses, as its TypeError says it received it.
     Refused(String),
@@ -545,8 +834,7 @@ impl HashInput {
     }
 }
 
-/// A value as Node's ERR_INVALID_ARG_TYPE describes what it received
-/// (`determineSpecificType`).
+/// A value as Node's ERR_INVALID_ARG_TYPE describes what it received.
 pub fn received_type(value: &JsValue) -> String {
     match value {
         JsValue::Undefined => "undefined".to_string(),
@@ -556,11 +844,13 @@ pub fn received_type(value: &JsValue) -> String {
         JsValue::Number(n) => format!("type number ({})", number_to_js_string(*n)),
         JsValue::Array(_) => "an instance of Array".to_string(),
         JsValue::Native(NativeHandle::Date(_)) => "an instance of Date".to_string(),
-        // Strings and buffers are taken, never refused.
+        JsValue::RegExp(_) => "an instance of RegExp".to_string(),
+        JsValue::Promise(_) => "an instance of Promise".to_string(),
         JsValue::String(_)
         | JsValue::Bytes(_)
         | JsValue::Object(_)
         | JsValue::Function(_)
+        | JsValue::Class(_)
         | JsValue::Native(_) => "an instance of Object".to_string(),
     }
 }
@@ -576,16 +866,22 @@ pub enum JsValue {
     Bool(bool),
     /// IEEE-754 double
     Number(f64),
-    /// UTF-8 string
+    /// Copy-on-write UTF-8 string
     String(Shared<String>),
-    /// Byte buffer (`crypto.randomBytes`, `Buffer.from`)
+    /// Byte buffer (`crypto.randomBytes`, `Buffer.from`, `arraybuffer` response)
     Bytes(Shared<Vec<u8>>),
-    /// Ordered array
-    Array(Shared<Vec<JsValue>>),
-    /// Plain object map
-    Object(Shared<BTreeMap<String, JsValue>>),
-    /// User closure
-    Function(JsFunction),
+    /// Reference-shared ordered array (#14165)
+    Array(SharedCell<JsArrayData>),
+    /// Reference-shared insertion-ordered object (#14165, #13959)
+    Object(SharedCell<JsObjectData>),
+    /// User closure or bound function
+    Function(Arc<JsFunction>),
+    /// ES6 class constructor
+    Class(Arc<JsClass>),
+    /// Regular expression instance
+    RegExp(Arc<JsRegExp>),
+    /// JavaScript `Promise`
+    Promise(Arc<Mutex<PromiseState>>),
     /// Native host capability or method
     Native(NativeHandle),
 }
@@ -601,33 +897,71 @@ impl JsValue {
         Self::Bytes(Shared::new(value))
     }
 
-    /// An array value.
+    /// A reference-shared array value.
     pub fn array(items: Vec<JsValue>) -> Self {
-        Self::Array(Shared::new(items))
+        Self::Array(SharedCell::new_array(JsArrayData::new(items)))
     }
 
-    /// An object value.
-    pub fn object(entries: BTreeMap<String, JsValue>) -> Self {
-        Self::Object(Shared::new(entries))
+    /// A reference-shared array carrying extra properties (e.g. RegExp match result).
+    pub fn array_with_extra(items: Vec<JsValue>, extra: BTreeMap<String, JsValue>) -> Self {
+        Self::Array(SharedCell::new_array(JsArrayData::with_extra(items, extra)))
+    }
+
+    /// A reference-shared empty plain object.
+    pub fn empty_object() -> Self {
+        Self::Object(SharedCell::new_object(JsObjectData::new()))
+    }
+
+    /// A reference-shared plain object populated in insertion order.
+    pub fn object_from_entries<I>(entries: I) -> Self
+    where
+        I: IntoIterator<Item = (String, JsValue)>,
+    {
+        Self::Object(SharedCell::new_object(JsObjectData::from_entries(entries)))
+    }
+
+    /// A reference-shared object from an already-built `JsObjectData`.
+    pub fn object_data(data: JsObjectData) -> Self {
+        Self::Object(SharedCell::new_object(data))
+    }
+
+    /// A real `Error` instance (`new Error(msg)`, `new TypeError(msg)`, etc.)
+    /// with prototype `ObjectProto::Error(name)` and non-enumerable `name` and
+    /// `message` properties (matching Node's `Error` instances).
+    pub fn error_instance(name: &'static str, message: String) -> Self {
+        let mut data = JsObjectData::with_proto(ObjectProto::Error(name));
+        data.insert_non_enumerable("name".to_string(), Self::string(name));
+        data.insert_non_enumerable("message".to_string(), Self::string(message));
+        data.insert_non_enumerable("stack".to_string(), Self::string(name));
+        Self::Object(SharedCell::new_object(data))
     }
 
     /// JavaScript `typeof` string.
     pub fn type_of(&self) -> &'static str {
         match self {
             Self::Undefined => "undefined",
-            Self::Null | Self::Bytes(_) | Self::Array(_) | Self::Object(_) => "object",
+            Self::Null
+            | Self::Bytes(_)
+            | Self::Array(_)
+            | Self::Object(_)
+            | Self::RegExp(_)
+            | Self::Promise(_) => "object",
             Self::Bool(_) => "boolean",
             Self::Number(_) => "number",
             Self::String(_) => "string",
-            Self::Function(_) => "function",
+            Self::Function(_) | Self::Class(_) => "function",
             Self::Native(
                 NativeHandle::Axios(_)
                 | NativeHandle::BuiltinFn(_)
-                | NativeHandle::NativeMethod { .. }
+                | NativeHandle::NativeMethod(_)
                 | NativeHandle::ObjectNs
                 | NativeHandle::ArrayNs
                 | NativeHandle::DateNs
-                | NativeHandle::PromiseNs,
+                | NativeHandle::PromiseNs
+                | NativeHandle::RegExpNs
+                | NativeHandle::FunctionNs
+                | NativeHandle::PromiseResolve(_)
+                | NativeHandle::PromiseReject(_),
             ) => "function",
             Self::Native(_) => "object",
         }
@@ -644,6 +978,9 @@ impl JsValue {
             | Self::Array(_)
             | Self::Object(_)
             | Self::Function(_)
+            | Self::Class(_)
+            | Self::RegExp(_)
+            | Self::Promise(_)
             | Self::Native(_) => true,
         }
     }
@@ -662,7 +999,6 @@ impl JsValue {
             }
             Self::Number(n) | Self::Native(NativeHandle::Date(n)) => *n,
             Self::String(s) => string_to_number(s),
-            // An array is the number its string is: `[]` is 0, `[5]` is 5.
             Self::Array(_) => string_to_number(&self.to_js_string()),
             _ => f64::NAN,
         }
@@ -670,39 +1006,88 @@ impl JsValue {
 
     /// JavaScript string formatting (`String(val)`).
     pub fn to_js_string(&self) -> String {
+        let mut visited = Vec::new();
+        self.to_js_string_inner(&mut visited)
+    }
+
+    fn to_js_string_inner(&self, visited: &mut Vec<usize>) -> String {
         match self {
             Self::Undefined => "undefined".to_string(),
             Self::Null => "null".to_string(),
             Self::Bool(b) => b.to_string(),
             Self::Number(n) => number_to_js_string(*n),
             Self::String(s) => s.to_string(),
-            // A Uint8Array lists its bytes.
             Self::Bytes(bytes) => bytes
                 .iter()
                 .map(u8::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
-            Self::Array(items) => items
-                .iter()
-                .map(|item| match item {
-                    Self::Null | Self::Undefined => String::new(),
-                    other => other.to_js_string(),
-                })
-                .collect::<Vec<_>>()
-                .join(","),
-            Self::Object(_) => "[object Object]".to_string(),
+            Self::Array(cell) => {
+                let addr = cell.addr();
+                if visited.contains(&addr) {
+                    return String::new();
+                }
+                visited.push(addr);
+                let items = cell.snapshot();
+                let out = items
+                    .iter()
+                    .map(|item| match item {
+                        Self::Null | Self::Undefined => String::new(),
+                        other => other.to_js_string_inner(visited),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                visited.pop();
+                out
+            }
+            Self::Object(cell) => {
+                let guard = cell.lock();
+                if let ObjectProto::Error(default_name) = guard.proto {
+                    let name = guard
+                        .get("name")
+                        .map(|v| match v {
+                            Self::Undefined => default_name.to_string(),
+                            other => other.to_js_string(),
+                        })
+                        .unwrap_or_else(|| default_name.to_string());
+                    let msg = guard
+                        .get("message")
+                        .map(|v| match v {
+                            Self::Undefined => String::new(),
+                            other => other.to_js_string(),
+                        })
+                        .unwrap_or_default();
+                    return if name.is_empty() {
+                        msg
+                    } else if msg.is_empty() {
+                        name
+                    } else {
+                        format!("{name}: {msg}")
+                    };
+                }
+                "[object Object]".to_string()
+            }
+            Self::RegExp(re) => re.to_js_string(),
+            Self::Promise(_) => "[object Promise]".to_string(),
             Self::Native(NativeHandle::Date(time)) => date::display_string(*time),
             Self::Native(handle) => handle.printed(),
-            // VMRunner prints a function's source, which the interpreter
-            // does not keep.
-            Self::Function(_) => "[Function]".to_string(),
+            Self::Function(func) => func
+                .source
+                .as_ref()
+                .map(|src| src.to_string())
+                .unwrap_or_else(|| match &func.name {
+                    Some(name) => format!("function {name}() {{ [native code] }}"),
+                    None => "[Function]".to_string(),
+                }),
+            Self::Class(class) => class
+                .source
+                .as_ref()
+                .map(|src| src.to_string())
+                .unwrap_or_else(|| format!("class {} {{}}", class.name)),
         }
     }
 
     /// Console log formatting (JSON-stringifies objects/arrays like `VMRunner.ts`).
-    /// The JSON is written no further than a console message keeps: VMRunner
-    /// cuts each message to 250,000 UTF-16 code units, which take at most
-    /// three UTF-8 bytes each.
     pub fn to_console_string(&self) -> String {
         match self {
             Self::Array(_)
@@ -710,28 +1095,38 @@ impl JsValue {
             | Self::Bytes(_)
             | Self::Native(NativeHandle::Date(_)) => {
                 let mut text = String::new();
-                // Cut short, the text is the start of the whole, as the message
-                // keeps it.
-                let _ = json::stringify_into(
+                match json::stringify_into(
                     &mut text,
                     self,
                     "",
                     MAX_LOG_MESSAGE_CHARACTERS.saturating_mul(3),
-                );
-                text
+                ) {
+                    Ok(_) | Err(json::StringifyError::TooLong) => text,
+                    Err(json::StringifyError::Circular) => "[Circular]".to_string(),
+                }
             }
             other => other.to_js_string(),
         }
     }
 
-    /// Strict equality (`===`).
+    /// Strict equality (`===`) with JavaScript reference identity for objects,
+    /// arrays, functions, classes, regexps, and promises.
     pub fn strict_eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
             (Self::Bool(a), Self::Bool(b)) => a == b,
             (Self::Number(a), Self::Number(b)) => a == b,
             (Self::String(a), Self::String(b)) => a.as_str() == b.as_str(),
-            (Self::Bytes(a), Self::Bytes(b)) => a.as_slice() == b.as_slice(),
+            (Self::Bytes(a), Self::Bytes(b)) => {
+                Shared::ptr_eq(a, b) || a.as_slice() == b.as_slice()
+            }
+            (Self::Array(a), Self::Array(b)) => SharedCell::ptr_eq(a, b),
+            (Self::Object(a), Self::Object(b)) => SharedCell::ptr_eq(a, b),
+            (Self::Function(a), Self::Function(b)) => Arc::ptr_eq(a, b),
+            (Self::Class(a), Self::Class(b)) => Arc::ptr_eq(a, b),
+            (Self::RegExp(a), Self::RegExp(b)) => Arc::ptr_eq(a, b),
+            (Self::Promise(a), Self::Promise(b)) => Arc::ptr_eq(a, b),
+            (Self::Native(a), Self::Native(b)) => native_strict_eq(a, b),
             _ => false,
         }
     }
@@ -744,8 +1139,6 @@ impl JsValue {
             (left, Self::Bool(b)) => left.loose_eq(&Self::Number(if *b { 1.0 } else { 0.0 })),
             (Self::Number(a), Self::String(_)) => *a == other.to_number(),
             (Self::String(_), Self::Number(b)) => self.to_number() == *b,
-            // An object against a number or a string is the primitive it
-            // makes, its string: `valueOf` gives none of these a primitive.
             (Self::Number(_) | Self::String(_), object) if object.is_object() => {
                 self.loose_eq(&Self::string(object.to_js_string()))
             }
@@ -757,80 +1150,138 @@ impl JsValue {
     }
 
     /// Whether arrays and objects nest more than `limit` levels deep in this
-    /// value. Stops descending past `limit`, so it never walks deeper itself.
+    /// value. Stops descending past `limit`, and handles circular references
+    /// without recursing infinitely.
     pub fn nesting_exceeds(&self, limit: usize) -> bool {
-        self.nesting_up_to(limit) > limit
+        let mut visited = Vec::new();
+        self.nesting_up_to(limit, &mut visited) > limit
     }
 
-    /// How deep arrays and objects nest in this value: 0 for any other
-    /// value, 1 for an array or object of none, one more for each level.
-    /// The value is under [`MAX_VALUE_DEPTH`], as every value a variable
-    /// holds is (see [`check_nesting_at`]).
+    /// How deep arrays and objects nest in this value.
     pub fn nesting(&self) -> usize {
-        self.nesting_up_to(MAX_VALUE_DEPTH)
+        let mut visited = Vec::new();
+        self.nesting_up_to(MAX_VALUE_DEPTH, &mut visited)
     }
 
-    /// [`JsValue::nesting`], up to `limit + 1`: a value nested deeper
-    /// counts as that, and is not walked further. What is found is kept
-    /// with the payload, so a value is walked once, not each time it is
-    /// bound.
-    fn nesting_up_to(&self, limit: usize) -> usize {
-        fn nested<'v, T: heap::Footprint + Clone>(
-            payload: &Shared<T>,
-            items: impl Iterator<Item = &'v JsValue>,
-            limit: usize,
-        ) -> usize {
-            if let Some(known) = payload.known_nesting() {
-                return known.min(limit.saturating_add(1));
-            }
-            if limit == 0 {
-                return 1;
-            }
-            let deepest = items
-                .map(|item| item.nesting_up_to(limit - 1))
-                .max()
-                .unwrap_or(0);
-            let nesting = deepest.saturating_add(1);
-            // Past the limit, the walk stopped early: not the whole depth.
-            if nesting <= limit {
-                payload.note_nesting(nesting);
-            }
-            nesting
-        }
+    fn nesting_up_to(&self, limit: usize, visited: &mut Vec<usize>) -> usize {
         match self {
-            Self::Array(items) => nested(items, items.iter(), limit),
-            Self::Object(map) => nested(map, map.values(), limit),
+            Self::Array(cell) => {
+                let addr = cell.addr();
+                if visited.contains(&addr) {
+                    return 0;
+                }
+                if let Some(known) = cell.lock().known_nesting() {
+                    return known.min(limit.saturating_add(1));
+                }
+                if limit == 0 {
+                    return 1;
+                }
+                visited.push(addr);
+                let items = cell.snapshot();
+                let mut deepest = 0usize;
+                for item in &items {
+                    deepest = deepest.max(item.nesting_up_to(limit - 1, visited));
+                    if deepest >= limit {
+                        break;
+                    }
+                }
+                visited.pop();
+                let nesting = deepest.saturating_add(1);
+                if nesting <= limit {
+                    cell.lock().note_nesting(nesting);
+                }
+                nesting
+            }
+            Self::Object(cell) => {
+                let addr = cell.addr();
+                if visited.contains(&addr) {
+                    return 0;
+                }
+                if let Some(known) = cell.lock().known_nesting() {
+                    return known.min(limit.saturating_add(1));
+                }
+                if limit == 0 {
+                    return 1;
+                }
+                visited.push(addr);
+                let values = cell.lock().all_values_cloned();
+                let mut deepest = 0usize;
+                for item in &values {
+                    deepest = deepest.max(item.nesting_up_to(limit - 1, visited));
+                    if deepest >= limit {
+                        break;
+                    }
+                }
+                visited.pop();
+                let nesting = deepest.saturating_add(1);
+                if nesting <= limit {
+                    cell.lock().note_nesting(nesting);
+                }
+                nesting
+            }
             _ => 0,
         }
     }
 
     /// Where the first function this value holds sits, named as VMRunner's
     /// `assertNoFunctions` names it from `path`: `path.key` in an object,
-    /// `path[i]` in an array. The value itself is not looked at.
+    /// `path[i]` in an array. Cycle-safe.
     pub fn function_path(&self, path: &str) -> Option<String> {
-        let at = |place: String, item: &JsValue| {
-            if item.is_function() {
-                Some(place)
-            } else {
-                item.function_path(&place)
-            }
-        };
+        let mut visited = Vec::new();
+        self.function_path_inner(path, &mut visited)
+    }
+
+    fn function_path_inner(&self, path: &str, visited: &mut Vec<usize>) -> Option<String> {
         match self {
-            Self::Array(items) => items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| item.may_hold_a_function())
-                .find_map(|(index, item)| at(format!("{path}[{index}]"), item)),
-            Self::Object(map) => map
-                .iter()
-                .filter(|(_, item)| item.may_hold_a_function())
-                .find_map(|(key, item)| at(format!("{path}.{key}"), item)),
+            Self::Array(cell) => {
+                let addr = cell.addr();
+                if visited.contains(&addr) {
+                    return None;
+                }
+                visited.push(addr);
+                let items = cell.snapshot();
+                let found = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| item.may_hold_a_function())
+                    .find_map(|(index, item)| {
+                        let place = format!("{path}[{index}]");
+                        if item.is_function() {
+                            Some(place)
+                        } else {
+                            item.function_path_inner(&place, visited)
+                        }
+                    });
+                visited.pop();
+                found
+            }
+            Self::Object(cell) => {
+                let addr = cell.addr();
+                if visited.contains(&addr) {
+                    return None;
+                }
+                visited.push(addr);
+                let entries = cell.lock().enumerable_entries_cloned();
+                let found = entries
+                    .iter()
+                    .filter(|(_, item)| item.may_hold_a_function())
+                    .find_map(|(key, item)| {
+                        let place = format!("{path}.{key}");
+                        if item.is_function() {
+                            Some(place)
+                        } else {
+                            item.function_path_inner(&place, visited)
+                        }
+                    });
+                visited.pop();
+                found
+            }
             _ => None,
         }
     }
 
     /// Whether this value is an object to JavaScript: no primitive.
-    fn is_object(&self) -> bool {
+    pub fn is_object(&self) -> bool {
         !matches!(
             self,
             Self::Undefined | Self::Null | Self::Bool(_) | Self::Number(_) | Self::String(_)
@@ -838,11 +1289,10 @@ impl JsValue {
     }
 
     /// Whether `typeof` this value is `"function"`.
-    fn is_function(&self) -> bool {
+    pub fn is_function(&self) -> bool {
         self.type_of() == "function"
     }
 
-    /// Whether this value is a function or holds values that may be.
     fn may_hold_a_function(&self) -> bool {
         self.is_function() || matches!(self, Self::Array(_) | Self::Object(_))
     }
@@ -855,32 +1305,37 @@ impl JsValue {
             Value::Number(n) => Self::Number(n.as_f64().unwrap_or(0.0)),
             Value::String(s) => Self::string(s.as_str()),
             Value::Array(arr) => Self::array(arr.iter().map(Self::from_json).collect()),
-            Value::Object(map) => Self::object(
-                map.iter()
-                    .map(|(k, v)| (k.clone(), Self::from_json(v)))
-                    .collect(),
-            ),
+            Value::Object(map) => {
+                Self::object_from_entries(map.iter().map(|(k, v)| (k.clone(), Self::from_json(v))))
+            }
         }
     }
 
     /// Converts a `JsValue` into a `serde_json::Value` (`None` for
-    /// `Undefined`/functions). A Uint8Array is an object of its bytes, as
-    /// JSON writes one: an entry for each byte, which must fit in `memory`
-    /// first.
+    /// `Undefined`/functions). Detects circular references and fails with a
+    /// `TypeError` as V8 does.
     pub fn to_json(&self, memory: &MemoryTracker) -> Result<Option<Value>, SandboxError> {
+        let mut visited = Vec::new();
+        self.to_json_inner(memory, &mut visited)
+    }
+
+    fn to_json_inner(
+        &self,
+        memory: &MemoryTracker,
+        visited: &mut Vec<usize>,
+    ) -> Result<Option<Value>, SandboxError> {
         Ok(match self {
-            // A date is written by its `toJSON`: its ISO string, or null.
             Self::Native(NativeHandle::Date(time)) => {
                 Some(date::iso_string(*time).map_or(Value::Null, Value::String))
             }
-            Self::Undefined | Self::Function(_) | Self::Native(_) => None,
+            Self::Undefined | Self::Function(_) | Self::Class(_) | Self::Native(_) => None,
+            Self::RegExp(_) | Self::Promise(_) => Some(Value::Object(Map::new())),
             Self::Null => Some(Value::Null),
             Self::Bool(b) => Some(Value::Bool(*b)),
             Self::Number(n) => {
                 if !n.is_finite() {
                     Some(Value::Null)
                 } else if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n < (i64::MAX as f64) {
-                    // `i64::MAX as f64` is 2^63, one past the last i64.
                     Some(Value::Number(Number::from(*n as i64)))
                 } else {
                     Number::from_f64(*n)
@@ -899,22 +1354,68 @@ impl JsValue {
                         .collect(),
                 ))
             }
-            Self::Array(items) => {
-                let mut out = Vec::with_capacity(items.len());
-                for item in items.iter() {
-                    out.push(item.to_json(memory)?.unwrap_or(Value::Null));
+            Self::Array(cell) => {
+                let addr = cell.addr();
+                if visited.contains(&addr) {
+                    return Err(SandboxError::RuntimeError(
+                        "TypeError: Converting circular structure to JSON".to_string(),
+                    ));
                 }
+                visited.push(addr);
+                let items = cell.snapshot();
+                let mut out = Vec::with_capacity(items.len());
+                for item in &items {
+                    out.push(item.to_json_inner(memory, visited)?.unwrap_or(Value::Null));
+                }
+                visited.pop();
                 Some(Value::Array(out))
             }
-            Self::Object(map) => {
+            Self::Object(cell) => {
+                let addr = cell.addr();
+                if visited.contains(&addr) {
+                    return Err(SandboxError::RuntimeError(
+                        "TypeError: Converting circular structure to JSON".to_string(),
+                    ));
+                }
+                visited.push(addr);
+                let entries = cell.lock().enumerable_entries_cloned();
                 let mut out = Map::new();
-                for (k, v) in map.iter() {
-                    if let Some(jv) = v.to_json(memory)? {
-                        out.insert(k.clone(), jv);
+                for (k, v) in entries {
+                    if let Some(jv) = v.to_json_inner(memory, visited)? {
+                        out.insert(k, jv);
                     }
                 }
+                visited.pop();
                 Some(Value::Object(out))
             }
         })
+    }
+}
+
+fn native_strict_eq(a: &NativeHandle, b: &NativeHandle) -> bool {
+    match (a, b) {
+        (NativeHandle::Console, NativeHandle::Console)
+        | (NativeHandle::OneUptime, NativeHandle::OneUptime)
+        | (NativeHandle::Crypto, NativeHandle::Crypto)
+        | (NativeHandle::Json, NativeHandle::Json)
+        | (NativeHandle::Math, NativeHandle::Math)
+        | (NativeHandle::ObjectNs, NativeHandle::ObjectNs)
+        | (NativeHandle::ArrayNs, NativeHandle::ArrayNs)
+        | (NativeHandle::PromiseNs, NativeHandle::PromiseNs)
+        | (NativeHandle::DateNs, NativeHandle::DateNs)
+        | (NativeHandle::RegExpNs, NativeHandle::RegExpNs)
+        | (NativeHandle::FunctionNs, NativeHandle::FunctionNs) => true,
+        (NativeHandle::GlobalThis(x), NativeHandle::GlobalThis(y)) => Weak::ptr_eq(x, y),
+        (NativeHandle::HttpModule { is_https: x }, NativeHandle::HttpModule { is_https: y }) => {
+            x == y
+        }
+        (NativeHandle::Prototype(x), NativeHandle::Prototype(y)) => x == y,
+        (NativeHandle::BuiltinFn(x), NativeHandle::BuiltinFn(y)) => x == y,
+        (NativeHandle::Hash(x), NativeHandle::Hash(y)) => Arc::ptr_eq(x, y),
+        (NativeHandle::PromiseResolve(x), NativeHandle::PromiseResolve(y)) => Arc::ptr_eq(x, y),
+        (NativeHandle::PromiseReject(x), NativeHandle::PromiseReject(y)) => Arc::ptr_eq(x, y),
+        (NativeHandle::Axios(None), NativeHandle::Axios(None)) => true,
+        (NativeHandle::Axios(Some(x)), NativeHandle::Axios(Some(y))) => Arc::ptr_eq(x, y),
+        _ => false,
     }
 }

@@ -8,6 +8,8 @@ pub mod heap;
 pub mod json;
 pub mod lexer;
 pub mod parser;
+pub mod regexp;
+pub mod utf16;
 pub mod value;
 
 use crate::error::SandboxError;
@@ -93,7 +95,9 @@ async fn run_script(
     evaluator.cancel_all_timers();
 
     match res {
-        Ok(Ok(js_val)) => js_val.to_json(&host.memory),
+        Ok(Ok(js_val)) => js_val
+            .to_json(&host.memory)
+            .map_err(|err| evaluator.report_error(err)),
         Ok(Err(err)) => Err(err),
         Err(_) => Err(host.overall_timeout()),
     }

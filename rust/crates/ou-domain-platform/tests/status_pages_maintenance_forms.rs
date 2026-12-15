@@ -17,8 +17,7 @@ use ou_domain_platform::state::{
     StatusPageSubscriberRecord, StoredFile,
 };
 use ou_domain_platform::status_pages_forms::{
-    escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, INCIDENT_ATTACHMENTS_NOT_SERVED,
-    OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
+    escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
 };
 use ou_security::{
     DistinctRefusal, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, RateLimitStore,
@@ -81,7 +80,7 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
     let private_page_id = Uuid::new_v4().to_string();
     let form_id = Uuid::new_v4().to_string();
     let sub_id = Uuid::new_v4().to_string();
-    let secret_token = "super-secret-unsub-token-never-leaked";
+    let secret_token = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
     let mut assets = BTreeMap::new();
     assets.insert("favicon".to_string(), b"ICO".to_vec());
@@ -483,18 +482,16 @@ async fn status_page_data_assets_subscribers_legacy_unsubscribe_rss_and_llms_txt
         .status,
         StatusCode::OK
     );
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/unsubscribe/{page_id}/{sub_id}/wrong-token"),
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::BAD_REQUEST
-    );
+    let wrong_unsub = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/unsubscribe/{page_id}/{sub_id}/wrong-token"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(wrong_unsub.status, StatusCode::OK);
+    assert_eq!(wrong_unsub.json()?["state"], "Invalid");
     assert_eq!(
         send(
             &router,
@@ -689,7 +686,7 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         fields: vec![json!({ "name": "title", "type": "text" })],
         is_enabled: true,
         require_sign_in: false,
-        ip_allowlist: vec!["203.0.113.10".to_string()],
+        ip_allowlist: vec!["203.0.113.0/24".to_string()],
     });
 
     let router = common::router(Arc::clone(&state));
@@ -807,33 +804,64 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
     .await?;
     assert_eq!(read1.status, StatusCode::OK);
 
-    // Public follow-up routes & sign-in-state
+    // Public follow-up routes & sign-in-state (use a fresh IP since `203.0.113.10`
+    // spent its tight read/submit budget in the rate-limit checks above).
+    let fresh_hdrs = [
+        ("origin", "https://oneuptime.com"),
+        ("x-forwarded-for", "203.0.113.11"),
+        (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+    ];
     assert_eq!(
         send(
             &router,
             Method::GET,
             &format!("/api/form/public/{share_key}/sign-in-state"),
-            &same_origin_hdrs,
+            &fresh_hdrs,
             None
         )
         .await?
         .status,
         StatusCode::OK
     );
-    assert_follow_ups_not_available(
-        &router,
-        &format!("/api/form/public/{share_key}"),
-        &same_origin_hdrs,
-        &record_id,
-    )
-    .await?;
+    // Strangers / guessed credentials are refused on all follow-up endpoints.
+    for (idx, route) in ["", "/reply", "/people", "/stop"].iter().enumerate() {
+        let ip = format!("203.0.113.{}", 20 + idx * 2);
+        let ip2 = format!("203.0.113.{}", 21 + idx * 2);
+        let h1 = [
+            ("origin", "https://oneuptime.com"),
+            ("x-forwarded-for", ip.as_str()),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+        ];
+        let h2 = [
+            ("origin", "https://oneuptime.com"),
+            ("x-forwarded-for", ip2.as_str()),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+        ];
+        let path = format!("/api/form/public/{share_key}/follow-up{route}");
+        let named = json!({ "recordId": record_id, "message": "Hi", "email": "x@acme.test" });
+        let unnamed = send_json(&router, Method::POST, &path, &h1, &named).await?;
+        assert_eq!(unnamed.status, StatusCode::BAD_REQUEST, "{path}");
+        let guessed = json!({
+            "recordId": record_id,
+            "message": "Hi",
+            "email": "x@acme.test",
+            "access": { "submissionId": record_id, "credential": "guessed" },
+        });
+        let refused = send_json(&router, Method::POST, &path, &h2, &guessed).await?;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            refused.json()?["message"],
+            FOLLOW_UP_NOT_AVAILABLE,
+            "{path}"
+        );
+    }
     // A form asking nobody to sign in lists nobody's requests, whatever email
     // is named.
     let mine = send(
         &router,
         Method::GET,
         &format!("/api/form/public/{share_key}/follow-up/mine?email=alice@acme.test"),
-        &same_origin_hdrs,
+        &fresh_hdrs,
         None,
     )
     .await?;
@@ -884,13 +912,50 @@ async fn form_public_custom_domain_origin_guard_json_body_separate_rate_limits_a
         .as_str()
         .ok_or("missing cd recordId")?
         .to_string();
-    assert_follow_ups_not_available(&router, "/api/form/custom-domain", &cd_hdrs, &cd_rec_id)
-        .await?;
+    for (idx, route) in ["", "/reply", "/people", "/stop"].iter().enumerate() {
+        let ip = format!("203.0.113.{}", 40 + idx * 2);
+        let ip2 = format!("203.0.113.{}", 41 + idx * 2);
+        let h1 = [
+            ("host", "forms.acme.test"),
+            ("origin", "https://forms.acme.test"),
+            ("x-forwarded-for", ip.as_str()),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+        ];
+        let h2 = [
+            ("host", "forms.acme.test"),
+            ("origin", "https://forms.acme.test"),
+            ("x-forwarded-for", ip2.as_str()),
+            (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+        ];
+        let path = format!("/api/form/custom-domain/follow-up{route}");
+        let named = json!({ "recordId": cd_rec_id, "message": "Hi", "email": "x@acme.test" });
+        let unnamed = send_json(&router, Method::POST, &path, &h1, &named).await?;
+        assert_eq!(unnamed.status, StatusCode::BAD_REQUEST, "{path}");
+        let guessed = json!({
+            "recordId": cd_rec_id,
+            "message": "Hi",
+            "email": "x@acme.test",
+            "access": { "submissionId": cd_rec_id, "credential": "guessed" },
+        });
+        let refused = send_json(&router, Method::POST, &path, &h2, &guessed).await?;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            refused.json()?["message"],
+            FOLLOW_UP_NOT_AVAILABLE,
+            "{path}"
+        );
+    }
+    let cd_mine_hdrs = [
+        ("host", "forms.acme.test"),
+        ("origin", "https://forms.acme.test"),
+        ("x-forwarded-for", "203.0.113.60"),
+        (FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE),
+    ];
     let mine = send(
         &router,
         Method::GET,
         "/api/form/custom-domain/follow-up/mine?email=cd@acme.test",
-        &cd_hdrs,
+        &cd_mine_hdrs,
         None,
     )
     .await?;
@@ -1216,18 +1281,16 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(
-        send(
-            &router,
-            Method::POST,
-            &format!("/api/status-page/unsubscribe/{noindex_id}/missing/tok"),
-            &[],
-            None
-        )
-        .await?
-        .status,
-        StatusCode::NOT_FOUND
-    );
+    let bad_unsub = send(
+        &router,
+        Method::POST,
+        &format!("/api/status-page/unsubscribe/{noindex_id}/missing/tok"),
+        &[],
+        None,
+    )
+    .await?;
+    assert_eq!(bad_unsub.status, StatusCode::OK);
+    assert_eq!(bad_unsub.json()?["state"], "Invalid");
     // A project ID that is not an ID is refused before the route runs, as
     // UserMiddleware refuses it.
     assert_eq!(
@@ -1290,13 +1353,34 @@ async fn status_page_maintenance_and_form_error_and_edge_branches() -> TestResul
         .status,
         StatusCode::BAD_REQUEST
     );
-    assert_follow_ups_not_available(
-        &router,
-        &format!("/api/status-page/forms/{noindex_id}/{form_id}"),
-        &[],
-        "missing",
-    )
-    .await?;
+    // `form_id` has `require_sign_in: true`, so missing access is 400 and
+    // unauthenticated access is 401 ("Sign in to open this form.").
+    for route in ["", "/reply", "/people", "/stop"] {
+        let path = format!("/api/status-page/forms/{noindex_id}/{form_id}/follow-up{route}");
+        let unnamed = send_json(
+            &router,
+            Method::POST,
+            &path,
+            &[],
+            &json!({ "recordId": "missing" }),
+        )
+        .await?;
+        assert_eq!(unnamed.status, StatusCode::BAD_REQUEST, "{path}");
+        let unsigned = send_json(
+            &router,
+            Method::POST,
+            &path,
+            &[],
+            &json!({ "access": { "submissionId": "missing", "credential": "guessed" } }),
+        )
+        .await?;
+        assert_eq!(unsigned.status, StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(
+            unsigned.json()?["message"],
+            "Sign in to open this form.",
+            "{path}"
+        );
+    }
 
     // Scheduled maintenance: attachments that are not there.
     assert_eq!(
@@ -2255,7 +2339,11 @@ async fn what_is_missing_is_answered_as_node_answers_it() -> TestResult {
 
     // A subscriber who unsubscribes through their own link.
     let sub_id = Uuid::new_v4().to_string();
-    let token = format!("{}-{}", "unsubscribe", Uuid::new_v4());
+    let token = format!(
+        "{:032x}{:032x}",
+        Uuid::new_v4().as_u128(),
+        Uuid::new_v4().as_u128()
+    );
     let subscriber = |id: &str, status_page_id: &str| StatusPageSubscriberRecord {
         id: id.to_string(),
         status_page_id: status_page_id.to_string(),
@@ -2749,9 +2837,8 @@ async fn attachments_are_served_as_node_serves_them() -> TestResult {
         assert_eq!(missing.json()?["message"], "Attachment not found", "{uri}");
     }
 
-    // An incident's files wait for the port of incident visibility: they
-    // are refused as not served here, as Node's error handler answers what
-    // the route throws, never guessed at.
+    // Incident attachment routes now enforce full visibility & ownership checks and
+    // answer 404 "Attachment not found" for unknown incidents/notes/files (#14031).
     let incident = Uuid::new_v4();
     let note = Uuid::new_v4();
     let file = Uuid::new_v4();
@@ -2760,13 +2847,9 @@ async fn attachments_are_served_as_node_serves_them() -> TestResult {
         format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/{incident}/{note}/{file}"),
         format!("/api/status-page/incident/postmortem/attachment/{page_id}/{incident}/{file}"),
     ] {
-        let refused = send(&router, Method::GET, &uri, &[], None).await?;
-        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(
-            refused.json()?,
-            json!({ "error": INCIDENT_ATTACHMENTS_NOT_SERVED }),
-            "{uri}"
-        );
+        let missing = send(&router, Method::GET, &uri, &[], None).await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(missing.json()?["message"], "Attachment not found", "{uri}");
     }
     Ok(())
 }

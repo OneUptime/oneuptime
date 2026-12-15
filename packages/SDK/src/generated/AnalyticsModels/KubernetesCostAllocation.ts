@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * Kubernetes Cost Allocation: a record of the ClickHouse table `KubernetesCostAllocationV1`, with the API at `/api/kubernetes-cost-allocation`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface KubernetesCostAllocation {
   _id?: string;
@@ -54,7 +55,6 @@ export interface KubernetesCostAllocation {
   ramBytesUsageMax?: number;
   ramCost?: number;
   ramEfficiency?: number;
-  retentionDate?: Date;
   sharedCost?: number;
   shipmentChunk?: number;
   shipmentId?: string;
@@ -111,7 +111,6 @@ export type KubernetesCostAllocationColumn =
   | "ramBytesUsageMax"
   | "ramCost"
   | "ramEfficiency"
-  | "retentionDate"
   | "sharedCost"
   | "shipmentChunk"
   | "shipmentId"
@@ -146,58 +145,57 @@ export const KubernetesCostAllocationDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    bundledEngineUnused: { type: "Boolean", tsType: "boolean", required: true },
-    clusterName: { type: "Text", tsType: "string", required: true },
-    containerName: { type: "Text", tsType: "string", required: true },
-    controllerKind: { type: "Text", tsType: "string", required: true },
-    controllerName: { type: "Text", tsType: "string", required: true },
-    costEngine: { type: "Text", tsType: "string", required: true },
-    costEngineService: { type: "Text", tsType: "string", required: true },
-    cpuCoreHours: { type: "Decimal", tsType: "number", required: true },
-    cpuCoreLimitAverage: { type: "Decimal", tsType: "number", required: true },
-    cpuCoreRequestAverage: { type: "Decimal", tsType: "number", required: true },
-    cpuCoreUsageAverage: { type: "Decimal", tsType: "number", required: true },
-    cpuCost: { type: "Decimal", tsType: "number", required: true },
-    cpuEfficiency: { type: "Decimal", tsType: "number", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    currency: { type: "Text", tsType: "string", required: true },
-    efficiencyWeight: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(namespace IN ('__idle__', '__unallocated__'), 0, (greatest(cpuCost, 0) + greatest(ramCost, 0)))" },
-    externalCost: { type: "Decimal", tsType: "number", required: true },
-    gpuCost: { type: "Decimal", tsType: "number", required: true },
-    gpuHours: { type: "Decimal", tsType: "number", required: true },
-    isCostAdjustment: { type: "Boolean", tsType: "boolean", required: true },
-    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true },
-    kubernetesClusterId: { type: "Object ID", tsType: "string", required: true },
-    labelKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(labels)" },
-    labels: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    loadBalancerCost: { type: "Decimal", tsType: "number", required: true },
-    memoryPeaksFrom: { type: "Text", tsType: "string", required: true },
-    namespace: { type: "Text", tsType: "string", required: true },
-    networkCost: { type: "Decimal", tsType: "number", required: true },
-    nodeName: { type: "Text", tsType: "string", required: true },
-    podName: { type: "Text", tsType: "string", required: true },
-    pricingProvider: { type: "Text", tsType: "string", required: true },
-    pricingSource: { type: "Text", tsType: "string", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    providerId: { type: "Text", tsType: "string", required: true },
-    pvByteHours: { type: "Decimal", tsType: "number", required: true },
-    pvCost: { type: "Decimal", tsType: "number", required: true },
-    ramByteHours: { type: "Decimal", tsType: "number", required: true },
-    ramBytesLimitAverage: { type: "Decimal", tsType: "number", required: true },
-    ramBytesRequestAverage: { type: "Decimal", tsType: "number", required: true },
-    ramBytesUsageAverage: { type: "Decimal", tsType: "number", required: true },
-    ramBytesUsageMax: { type: "Decimal", tsType: "number", required: true },
-    ramCost: { type: "Decimal", tsType: "number", required: true },
-    ramEfficiency: { type: "Decimal", tsType: "number", required: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    sharedCost: { type: "Decimal", tsType: "number", required: true },
-    shipmentChunk: { type: "Number", tsType: "number", required: true },
-    shipmentId: { type: "Text", tsType: "string", required: true },
-    totalCost: { type: "Decimal", tsType: "number", required: true },
-    totalEfficiency: { type: "Decimal", tsType: "number", required: true },
-    weightedEfficiency: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(namespace IN ('__idle__', '__unallocated__'), 0, totalEfficiency * (greatest(cpuCost, 0) + greatest(ramCost, 0)))" },
-    windowEnd: { type: "DateTime64", tsType: "Date", required: true },
-    windowStart: { type: "DateTime64", tsType: "Date", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    bundledEngineUnused: { type: "Boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    clusterName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    containerName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    controllerKind: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    controllerName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    costEngine: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    costEngineService: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    cpuCoreHours: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    cpuCoreLimitAverage: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    cpuCoreRequestAverage: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    cpuCoreUsageAverage: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    cpuCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    cpuEfficiency: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    currency: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    efficiencyWeight: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(namespace IN ('__idle__', '__unallocated__'), 0, (greatest(cpuCost, 0) + greatest(ramCost, 0)))", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    externalCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    gpuCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    gpuHours: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    isCostAdjustment: { type: "Boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    kubernetesClusterId: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    labelKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(labels)", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    labels: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    loadBalancerCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    memoryPeaksFrom: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    namespace: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    networkCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    nodeName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    podName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    pricingProvider: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    pricingSource: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    providerId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    pvByteHours: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    pvCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ramByteHours: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ramBytesLimitAverage: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ramBytesRequestAverage: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ramBytesUsageAverage: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ramBytesUsageMax: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ramCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ramEfficiency: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    sharedCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shipmentChunk: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shipmentId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    totalCost: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    totalEfficiency: { type: "Decimal", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    weightedEfficiency: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(namespace IN ('__idle__', '__unallocated__'), 0, totalEfficiency * (greatest(cpuCost, 0) + greatest(ramCost, 0)))", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    windowEnd: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    windowStart: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

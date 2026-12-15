@@ -133,11 +133,11 @@ export const RumSessionPinDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    alert: { type: "many-to-one", target: "Alert", joinColumn: "alertId", nullable: true, onDelete: "SET NULL" },
-    incident: { type: "many-to-one", target: "Incident", joinColumn: "incidentId", nullable: true, onDelete: "SET NULL" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    pinnedByUser: { type: "many-to-one", target: "User", joinColumn: "pinnedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    rumApplication: { type: "many-to-one", target: "RumApplication", joinColumn: "rumApplicationId", nullable: true, onDelete: "CASCADE" },
+    alert: { type: "many-to-one", target: "Alert", joinColumn: "alertId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    incident: { type: "many-to-one", target: "Incident", joinColumn: "incidentId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    pinnedByUser: { type: "many-to-one", target: "User", joinColumn: "pinnedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    rumApplication: { type: "many-to-one", target: "RumApplication", joinColumn: "rumApplicationId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

@@ -873,16 +873,6 @@ impl MonitorRecords {
         let notes = text("remediationNotes")
             .filter(|notes| !notes.is_empty())
             .map(|notes| render_markdown(Some(notes), &map));
-        for rendered in [Some(&title), Some(&description), notes.as_ref()]
-            .into_iter()
-            .flatten()
-        {
-            if rendered.as_written {
-                tracing::warn!(
-                    "{monitor_id} - The {noun} template of criteria \"{criteria_name}\" reads a value Node rewrites first (an {{{{#each}}}} loop, or Markdown in a description), which is not ported yet: it is written as its author wrote it."
-                );
-            }
-        }
         let Some(severity) = self.severity(kind, opening, template).await? else {
             return Ok(None);
         };

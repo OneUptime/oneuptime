@@ -195,9 +195,9 @@ export const ManagedDeviceDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    connection: { type: "many-to-one", target: "DeviceManagementConnection", joinColumn: "connectionId", nullable: true, onDelete: "CASCADE" },
-    inventoryItem: { type: "many-to-one", target: "InventoryItem", joinColumn: "inventoryItemId", nullable: true, onDelete: "SET NULL" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    connection: { type: "many-to-one", target: "DeviceManagementConnection", joinColumn: "connectionId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    inventoryItem: { type: "many-to-one", target: "InventoryItem", joinColumn: "inventoryItemId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

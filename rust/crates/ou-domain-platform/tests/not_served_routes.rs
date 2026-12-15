@@ -24,7 +24,6 @@ use ou_domain_platform::dashboards_integrations::{
 use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
 };
-use ou_domain_platform::status_pages_forms::INCIDENT_ATTACHMENTS_NOT_SERVED;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -227,7 +226,7 @@ fn session_holding(
     resolver().add_project(ProjectAuthState {
         project_id: project_id.to_string(),
         is_blocked: false,
-        current_plan: None,
+        current_plan: Some(ou_db_pg::PlanType::Enterprise),
         is_subscription_unpaid: false,
         requires_sso: false,
     });
@@ -309,7 +308,6 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             mattermost_refused("You do not have permission to send test notifications in this project."),
             mattermost_refused(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        Route::get("/api/mattermost/auth/user").answers(mattermost(), mattermost(), mattermost(), mattermost()),
         Route::post("/api/mattermost/interactive").answers(
             Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
             Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
@@ -361,7 +359,9 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
         Route::post(format!("/api/rule-run/MonitorLabelRule/{}/run", Uuid::new_v4())).answers(
             not_served("Running a rule is not served by this OneUptime server yet."),
             credentials_required(),
-            not_served("Running a rule is not served by this OneUptime server yet."),
+            not_authorized(
+                "You do not have permission to edit this rule, which running it requires.",
+            ),
             not_served("Running a rule is not served by this OneUptime server yet."),
         ),
     ];
@@ -1227,13 +1227,8 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
     let (state, _) = common::platform();
     let router = common::router(state);
     let who = callers();
-    let page = Uuid::new_v4();
-    let incident = Uuid::new_v4();
-    let note = Uuid::new_v4();
-    let file = Uuid::new_v4();
-    let attachment = || not_served(INCIDENT_ATTACHMENTS_NOT_SERVED);
 
-    let mut routes = vec![
+    let routes = vec![
         Route::post("/api/status-page/listing-monitors").answers(
             not_served("Finding the status pages that list a monitor is not served by this OneUptime server yet."),
             sign_in_required(),
@@ -1262,13 +1257,6 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
             not_served("Reading an external calendar now is not served by this OneUptime server yet."),
         ),
     ];
-    for uri in [
-        format!("/api/status-page/incident-public-note/attachment/{page}/{incident}/{note}/{file}"),
-        format!("/api/status-page/incident-episode-public-note/attachment/{page}/{incident}/{note}/{file}"),
-        format!("/api/status-page/incident/postmortem/attachment/{page}/{incident}/{file}"),
-    ] {
-        routes.push(Route::get(uri).answers(attachment(), attachment(), attachment(), attachment()));
-    }
     assert_routes(&router, &who, &routes).await?;
 
     let project = leak(who.project.clone());

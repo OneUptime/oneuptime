@@ -13,7 +13,10 @@ use crate::state::{
     PlatformDomainState, ShortLinkRecord, StoreResult, ToolImportProgress, ToolImportRunRecord,
     ToolImportRunStatus, ToolImportSource,
 };
-use crate::{assert_authenticated_project_member, assert_can_write, PlatformError, RequestHeaders};
+use crate::{
+    assert_authenticated_project_member, assert_can_write, assert_on_plan, PlatformError,
+    RequestHeaders,
+};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -22,7 +25,8 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike as _, Duration, TimeZone, Utc};
-use ou_db_pg::DatabaseRequestType;
+use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::{DatabaseRequestType, PlanType};
 use ou_security::{OnCallCalendarFeedRateLimit, RateLimitDecision};
 use rand::RngCore;
 use serde_json::{json, Value};
@@ -1234,6 +1238,7 @@ async fn on_call_user_feed_current(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let existing = state
         .store
         .find_calendar_feed_by_scope(
@@ -1255,7 +1260,9 @@ async fn on_call_user_feed_rotate(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state.assert_product_is_on(ProductKey::OnCall).await?;
     assert_can_write(&principal)?;
+    assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let feed = rotate_or_mint_feed(
         &state,
         CalendarFeedKind::OnCallUser,
@@ -1278,6 +1285,7 @@ async fn on_call_schedule_feed_current(
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let existing = state
         .store
         .find_calendar_feed_by_scope(
@@ -1308,7 +1316,9 @@ async fn on_call_schedule_feed_rotate(
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state.assert_product_is_on(ProductKey::OnCall).await?;
     assert_can_write(&principal)?;
+    assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     let feed = rotate_or_mint_feed(
         &state,
         CalendarFeedKind::OnCallSchedule,
@@ -1330,6 +1340,7 @@ async fn on_call_project_feed_current(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     if !principal.reads_every_record_of("OnCallDutyPolicySchedule") {
         return Ok(Json(json!({
             "exists": false,
@@ -1359,7 +1370,9 @@ async fn on_call_project_feed_rotate(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state.assert_product_is_on(ProductKey::OnCall).await?;
     assert_can_write(&principal)?;
+    assert_on_plan(&state.config, headers.props()?, PlanType::Growth)?;
     if !principal.reads_every_record_of("OnCallDutyPolicySchedule") {
         return Err(PlatformError::BadData(
             "You can see only some of this project's on-call schedules, so its calendar link is not yours to publish or rotate.".to_string(),
@@ -1436,6 +1449,9 @@ async fn maintenance_project_feed_rotate(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::ScheduledMaintenance)
+        .await?;
     assert_can_write(&principal)?;
     if !principal.reads_every_record_of("ScheduledMaintenance") {
         return Err(PlatformError::BadData(
@@ -1936,7 +1952,15 @@ async fn tool_import_start_run(
 
     match state
         .importer_client
-        .import_selected(run.source, &selected_keys, invite_team_id)
+        .import_selected_for_run(
+            &project_id,
+            &run.id,
+            &user_id,
+            run.source,
+            run.preview.as_ref(),
+            &selected_keys,
+            invite_team_id,
+        )
         .await
     {
         Ok((report, counts)) => {

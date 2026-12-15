@@ -5,7 +5,7 @@
 //! (`MonitorProbeSchedules`), so a claim writes each claimed row's next run in
 //! its own statement.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use ou_workers::cron::CronExpression;
 use parking_lot::Mutex;
 use std::collections::BTreeSet;
@@ -93,8 +93,353 @@ const WEEK_UNITS: [&str; 3] = ["w", "week", "weeks"];
 /// `crontab`'s next run strictly after `now`, or `None` when it is not a cron
 /// expression that ever runs (`CronTab.getNextExecutionTime`, in UTC as the
 /// app's containers run).
+///
+/// Supports standard 5-field (and 6-field with seconds) cron expressions PLUS
+/// Node `cron-parser` extensions: month names (`JAN`–`DEC`), weekday names
+/// (`SUN`–`SAT`), `?` wildcard in day-of-month/day-of-week, and `L` (last day
+/// of month in DOM, or `<dow>L` last occurrence of a weekday in a month in DOW).
 pub fn next_execution(crontab: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    CronExpression::parse(crontab).ok()?.next_after(now)
+    let trimmed = crontab.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(parsed) = CronExpression::parse(trimmed) {
+        return parsed.next_after(now);
+    }
+    parse_extended_cron_next_after(trimmed, now)
+}
+
+/// Evaluates extended cron expressions containing month names (`JAN`–`DEC`),
+/// weekday names (`SUN`–`SAT`), `?` wildcards, or `L` (last day of month /
+/// last weekday of month, e.g. `0 0 L * *` or `0 9 * * FRIL` / `0 9 * * 5L`).
+fn parse_extended_cron_next_after(expr: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    let min_field = parse_num_field(parts[0], 0, 59)?;
+    let hour_field = parse_num_field(parts[1], 0, 23)?;
+    let dom_field = parse_dom_field(parts[2])?;
+    let month_field = parse_month_field(parts[3])?;
+    let dow_field = parse_dow_field(parts[4])?;
+
+    // Fast path: if no `L` is used, translate normalized fields directly into CronExpression.
+    if !dom_field.has_last && !dow_field.has_last {
+        let normalized = format!(
+            "{} {} {} {} {}",
+            parts[0],
+            parts[1],
+            normalize_question_mark(parts[2]),
+            replace_month_names(parts[3]),
+            replace_dow_names(&normalize_question_mark(parts[4])),
+        );
+        if let Ok(parsed) = CronExpression::parse(&normalized) {
+            return parsed.next_after(now);
+        }
+    }
+
+    // Step forward minute-by-minute (skipping unmatched months/days/hours directly)
+    // up to 4 years ahead (covers leap years).
+    let start = Utc
+        .with_ymd_and_hms(
+            now.year(),
+            now.month(),
+            now.day(),
+            now.hour(),
+            now.minute(),
+            0,
+        )
+        .single()?
+        + ChronoDuration::minutes(1);
+    let end = start + ChronoDuration::days(366 * 4);
+    let mut cur = start;
+
+    while cur <= end {
+        let month = cur.month();
+        if !month_field.contains(&month) {
+            cur = next_month_start(cur)?;
+            continue;
+        }
+        let dim = days_in_month(cur.year(), month);
+        let day = cur.day();
+        let dow = cur.weekday().num_days_from_sunday(); // 0=Sun..6=Sat
+        let dom_matches = dom_field.matches(day, dim);
+        let dow_matches = dow_field.matches(day, dim, dow);
+        let day_ok = match (dom_field.is_wildcard, dow_field.is_wildcard) {
+            (true, true) => true,
+            (true, false) => dow_matches,
+            (false, true) => dom_matches,
+            (false, false) => dom_matches || dow_matches,
+        };
+        if !day_ok {
+            cur = next_day_start(cur)?;
+            continue;
+        }
+        let hour = cur.hour();
+        if !hour_field.contains(&hour) {
+            cur = next_hour_start(cur)?;
+            continue;
+        }
+        let minute = cur.minute();
+        if min_field.contains(&minute) {
+            return Some(cur);
+        }
+        cur += ChronoDuration::minutes(1);
+    }
+    None
+}
+
+fn next_month_start(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let (y, m) = if dt.month() == 12 {
+        (dt.year() + 1, 1)
+    } else {
+        (dt.year(), dt.month() + 1)
+    };
+    Utc.with_ymd_and_hms(y, m, 1, 0, 0, 0).single()
+}
+
+fn next_day_start(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let start = Utc
+        .with_ymd_and_hms(dt.year(), dt.month(), dt.day(), 0, 0, 0)
+        .single()?;
+    Some(start + ChronoDuration::days(1))
+}
+
+fn next_hour_start(dt: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let start = Utc
+        .with_ymd_and_hms(dt.year(), dt.month(), dt.day(), dt.hour(), 0, 0)
+        .single()?;
+    Some(start + ChronoDuration::hours(1))
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (ny, nm) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let Some(first_next) = chrono::NaiveDate::from_ymd_opt(ny, nm, 1) else {
+        return 31;
+    };
+    first_next.pred_opt().map_or(31, |last_day| last_day.day())
+}
+
+fn normalize_question_mark(field: &str) -> String {
+    if field == "?" {
+        "*".to_string()
+    } else {
+        field.to_string()
+    }
+}
+
+fn replace_month_names(field: &str) -> String {
+    let mut s = field.to_ascii_uppercase();
+    for (name, num) in [
+        ("JAN", "1"),
+        ("FEB", "2"),
+        ("MAR", "3"),
+        ("APR", "4"),
+        ("MAY", "5"),
+        ("JUN", "6"),
+        ("JUL", "7"),
+        ("AUG", "8"),
+        ("SEP", "9"),
+        ("OCT", "10"),
+        ("NOV", "11"),
+        ("DEC", "12"),
+    ] {
+        s = s.replace(name, num);
+    }
+    s
+}
+
+fn replace_dow_names(field: &str) -> String {
+    let mut s = field.to_ascii_uppercase();
+    for (name, num) in [
+        ("SUN", "0"),
+        ("MON", "1"),
+        ("TUE", "2"),
+        ("WED", "3"),
+        ("THU", "4"),
+        ("FRI", "5"),
+        ("SAT", "6"),
+    ] {
+        s = s.replace(name, num);
+    }
+    s
+}
+
+struct DomField {
+    values: BTreeSet<u32>,
+    is_wildcard: bool,
+    has_last: bool,
+    last_offset: Option<u32>, // L -> Some(0), L-3 -> Some(3)
+}
+
+impl DomField {
+    fn matches(&self, day: u32, dim: u32) -> bool {
+        if self.values.contains(&day) {
+            return true;
+        }
+        if let Some(off) = self.last_offset {
+            if day == dim.saturating_sub(off).max(1) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+struct DowField {
+    values: BTreeSet<u32>,
+    is_wildcard: bool,
+    has_last: bool,
+    last_weekdays: BTreeSet<u32>, // e.g. 5L -> last Friday (5) of month
+}
+
+impl DowField {
+    fn matches(&self, day: u32, dim: u32, dow: u32) -> bool {
+        if self.values.contains(&dow) {
+            return true;
+        }
+        if self.last_weekdays.contains(&dow) && day + 7 > dim {
+            return true;
+        }
+        false
+    }
+}
+
+fn parse_dom_field(field: &str) -> Option<DomField> {
+    if field == "*" || field == "?" {
+        return Some(DomField {
+            values: (1..=31).collect(),
+            is_wildcard: true,
+            has_last: false,
+            last_offset: None,
+        });
+    }
+    let upper = field.to_ascii_uppercase();
+    let mut values = BTreeSet::new();
+    let mut has_last = false;
+    let mut last_offset = None;
+    for part in upper.split(',') {
+        if part == "L" {
+            has_last = true;
+            last_offset = Some(0);
+        } else if let Some(rest) = part.strip_prefix("L-") {
+            let off: u32 = rest.parse().ok()?;
+            if off > 30 {
+                return None;
+            }
+            has_last = true;
+            last_offset = Some(off);
+        } else {
+            let nums = parse_num_part(part, 1, 31)?;
+            values.extend(nums);
+        }
+    }
+    Some(DomField {
+        values,
+        is_wildcard: false,
+        has_last,
+        last_offset,
+    })
+}
+
+fn parse_month_field(field: &str) -> Option<BTreeSet<u32>> {
+    let replaced = replace_month_names(field);
+    parse_num_field(&replaced, 1, 12)
+}
+
+fn parse_dow_field(field: &str) -> Option<DowField> {
+    if field == "*" || field == "?" {
+        return Some(DowField {
+            values: (0..=6).collect(),
+            is_wildcard: true,
+            has_last: false,
+            last_weekdays: BTreeSet::new(),
+        });
+    }
+    let replaced = replace_dow_names(field);
+    let mut values = BTreeSet::new();
+    let mut has_last = false;
+    let mut last_weekdays = BTreeSet::new();
+    for part in replaced.split(',') {
+        if part == "L" {
+            // Bare "L" in DOW means Saturday (6), per cron-parser / Quartz.
+            has_last = true;
+            values.insert(6);
+        } else if let Some(day_str) = part.strip_suffix('L') {
+            let d: u32 = day_str.parse().ok()?;
+            if d > 7 {
+                return None;
+            }
+            has_last = true;
+            last_weekdays.insert(if d == 7 { 0 } else { d });
+        } else {
+            let nums = parse_num_part(part, 0, 7)?;
+            for n in nums {
+                values.insert(if n == 7 { 0 } else { n });
+            }
+        }
+    }
+    Some(DowField {
+        values,
+        is_wildcard: false,
+        has_last,
+        last_weekdays,
+    })
+}
+
+fn parse_num_field(field: &str, min: u32, max: u32) -> Option<BTreeSet<u32>> {
+    let mut set = BTreeSet::new();
+    for part in field.split(',') {
+        set.extend(parse_num_part(part, min, max)?);
+    }
+    (!set.is_empty()).then_some(set)
+}
+
+fn parse_num_part(part: &str, min: u32, max: u32) -> Option<BTreeSet<u32>> {
+    let (range_str, step) = match part.split_once('/') {
+        Some((r, s)) => {
+            let step: u32 = s.parse().ok()?;
+            if step == 0 {
+                return None;
+            }
+            (r, step)
+        }
+        None => (part, 1),
+    };
+    let (start, end) = if range_str == "*" {
+        (min, max)
+    } else if let Some((a, b)) = range_str.split_once('-') {
+        let a: u32 = a.parse().ok()?;
+        let b: u32 = b.parse().ok()?;
+        if a < min || b > max || a > b {
+            return None;
+        }
+        (a, b)
+    } else {
+        let v: u32 = range_str.parse().ok()?;
+        if v < min || v > max {
+            return None;
+        }
+        if part.contains('/') {
+            (v, max)
+        } else {
+            (v, v)
+        }
+    };
+    let mut out = BTreeSet::new();
+    let mut cur = start;
+    while cur <= end {
+        out.insert(cur);
+        cur = cur.saturating_add(step);
+        if step == 0 || cur > end {
+            break;
+        }
+    }
+    Some(out)
 }
 
 /// `value` as the cron expression it stands for, or `None` when it is empty or

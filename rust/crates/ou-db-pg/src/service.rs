@@ -32,23 +32,23 @@ use crate::record_privacy::{
 };
 use crate::relation_id;
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use ou_cache::PubSubBackend;
 use ou_crypto::{
     decrypt_with_rotation, encrypt, generate_password_salt, hash_password, legacy_hash_bare,
     ENCRYPTED_VALUE_PREFIX,
 };
-use ou_schema_ir::{PgRelationDescriptor, PgTableDescriptor};
+use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -1094,8 +1094,63 @@ pub struct WorkflowTriggerEvent {
     pub record_id: String,
     /// Tenant/project UUID, if any.
     pub tenant_id: Option<String>,
-    /// Snapshot of record payload.
+    /// Snapshot of record payload (on `on-update`, only the changed columns with stored values).
     pub data: PgRow,
+    /// `true` when this `on-update` happened while the record's own create was still running
+    /// (`RecordsBeingCreated`), so `-on-create-or-update` triggers skip it.
+    #[serde(default)]
+    pub is_part_of_create: bool,
+    /// `true` when this bookkeeping update should reach only workflows that explicitly watch
+    /// a column it changed (`HEARD_ONLY_WHERE_WATCHED_KEY`).
+    #[serde(default)]
+    pub heard_only_where_watched: bool,
+    /// Names of `customFields` keys whose stored values changed during this update, when
+    /// `customFields` changed (`UPDATED_CUSTOM_FIELDS_KEY`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_custom_fields: Option<Vec<String>>,
+}
+
+/// Process-wide tracker of records whose create is still in progress (from INSERT until after
+/// `on-create` workflow emission), matching Node's `RecordsBeingCreated.ts`.
+fn records_being_created() -> &'static Mutex<HashMap<String, usize>> {
+    static CREATING: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
+    CREATING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn creating_record_key(table_name: &str, record_id: &str) -> String {
+    format!("{table_name}:{}", record_id.to_ascii_lowercase())
+}
+
+fn is_record_being_created(table_name: &str, record_id: &str) -> bool {
+    records_being_created()
+        .lock()
+        .contains_key(&creating_record_key(table_name, record_id))
+}
+
+struct CreateInProgressGuard {
+    key: String,
+}
+
+impl CreateInProgressGuard {
+    fn start(table_name: &str, record_id: &str) -> Self {
+        let key = creating_record_key(table_name, record_id);
+        let mut guard = records_being_created().lock();
+        *guard.entry(key.clone()).or_insert(0) += 1;
+        Self { key }
+    }
+}
+
+impl Drop for CreateInProgressGuard {
+    fn drop(&mut self) {
+        let mut guard = records_being_created().lock();
+        if let Some(count) = guard.get_mut(&self.key) {
+            if *count <= 1 {
+                guard.remove(&self.key);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
 }
 
 /// Async workflow trigger emitter trait.
@@ -1427,6 +1482,16 @@ pub trait PgExecutor: Send + Sync {
     ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError>;
     /// Current replication lag in milliseconds if a read replica is attached.
     async fn replica_lag_ms(&self) -> Result<Option<u64>, DbError>;
+    /// Reads a row directly by `_id` from primary storage for internal pre/post-update workflow
+    /// diffing (`getChangedColumns`). Default returns `None` for custom test executors.
+    async fn snapshot_row_for_diff(
+        &self,
+        _table: &'static PgTableDescriptor,
+        _id: Uuid,
+        _columns: &[String],
+    ) -> Result<Option<PgRow>, DbError> {
+        Ok(None)
+    }
 }
 
 // ============================================================================
@@ -1853,6 +1918,49 @@ impl PgExecutor for SqlxPgExecutor {
         .map_err(database_error)?;
         let lag: i64 = row.try_get("lag_ms").map_err(database_error)?;
         Ok(Some(u64::try_from(lag).unwrap_or(u64::MAX)))
+    }
+
+    async fn snapshot_row_for_diff(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        columns: &[String],
+    ) -> Result<Option<PgRow>, DbError> {
+        let mut selected: Vec<String> = Vec::with_capacity(columns.len() + 1);
+        selected.push("\"_id\"".to_string());
+        for col in columns {
+            if col == "_id" || find_column(table, col).is_none() {
+                continue;
+            }
+            let quoted = quote_ident(col)?;
+            if !selected.contains(&quoted) {
+                selected.push(quoted);
+            }
+        }
+        let q_table = quote_ident(table.table_name)?;
+        let deleted_clause = if find_column(table, "deletedAt").is_some() {
+            " AND \"deletedAt\" IS NULL"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT row_to_json(_ou_r) AS _row FROM (SELECT {} FROM {q_table} WHERE \"_id\" = $1{deleted_clause} LIMIT 1) AS _ou_r",
+            selected.join(", ")
+        );
+        let row = sqlx::query(&sql)
+            .bind(id)
+            .fetch_optional(&self.primary)
+            .await
+            .map_err(|e| PostgresErrorTranslator::translate_sqlx(&e, Some(table.table_name)))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let val: Value = row.try_get("_row").map_err(database_error)?;
+        let Some(mut obj) = val.as_object().cloned() else {
+            return Ok(None);
+        };
+        decode_bytea_row(table, &mut obj);
+        Ok(Some(obj))
     }
 }
 
@@ -3244,6 +3352,40 @@ impl PgExecutor for InMemoryPgExecutor {
     async fn replica_lag_ms(&self) -> Result<Option<u64>, DbError> {
         Ok(self.state.lock().replica_lag_ms)
     }
+
+    async fn snapshot_row_for_diff(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        columns: &[String],
+    ) -> Result<Option<PgRow>, DbError> {
+        let state = self.state.lock();
+        let id_lower = id.to_string().to_ascii_lowercase();
+        let found = state.tables.get(table.table_name).and_then(|rows| {
+            rows.iter().find(|row| {
+                row.get("deletedAt").is_none_or(Value::is_null)
+                    && row
+                        .get("_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_ascii_lowercase)
+                        .as_deref()
+                        == Some(id_lower.as_str())
+            })
+        });
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        let mut out = Map::new();
+        if let Some(v) = found.get("_id") {
+            out.insert("_id".to_string(), v.clone());
+        }
+        for col in columns {
+            if let Some(v) = found.get(col) {
+                out.insert(col.clone(), v.clone());
+            }
+        }
+        Ok(Some(out))
+    }
 }
 
 // ============================================================================
@@ -3747,6 +3889,9 @@ impl PgService {
         // workflows; open pages hear of the record last, and even when `onCreateSuccess`
         // fails, as the record is kept.
         let record_id = record_id.to_string();
+        // Hold `RecordsBeingCreated` until after `on-create` workflow emission so updates
+        // performed inside `on_create_success` mark `is_part_of_create = true` (#14146).
+        let _creating_guard = CreateInProgressGuard::start(table.table_name, &record_id);
         let tenant_id = Self::event_tenant_id(table, &persisted, &props);
         self.emit_audit(
             table,
@@ -3766,14 +3911,16 @@ impl PgService {
                 }
             }
         }
-        self.emit_workflow(
+        self.emit_workflow_with_meta(
             table,
             (DatabaseRequestType::Create, table.workflow_create),
             &record_id,
             tenant_id.clone(),
             &persisted,
+            WorkflowUpdateMeta::default(),
         )
         .await;
+        drop(_creating_guard);
         self.emit_realtime(table, DatabaseRequestType::Create, &record_id, tenant_id)
             .await;
 
@@ -4758,7 +4905,10 @@ impl PgService {
         }
 
         let mut patch = update_by.data.clone();
-        let m2m_replacements = extract_m2m_writes(table, &mut patch)?;
+        let (m2m_replacements, m2m_prop_names) = extract_m2m_writes_with_names(table, &mut patch)?;
+        // Snapshot caller/hook-written scalar columns BEFORE attribution stamps and encryption
+        // so `getChangedColumns` compares against decrypted pre-update stored values (#14146).
+        let written_scalars = patch.clone();
         self.stamp_attribution(table, &mut patch, props, false);
         let mut stored_patch = patch.clone();
         self.protect_write_columns(table, &mut stored_patch)?;
@@ -4775,11 +4925,30 @@ impl PgService {
             }
         };
 
+        let track_changes = table.workflow_update && self.config.workflow_emitter.is_some();
+
         self.config
             .replica_router
             .mark_write(props, table.table_name);
+        type RowChangeReport = (Uuid, Option<(PgRow, Option<String>, WorkflowUpdateMeta)>);
         let mut updated_ids = Vec::with_capacity(rows.len());
+        let mut row_change_reports: Vec<RowChangeReport> = Vec::with_capacity(rows.len());
         for (id, branches) in rows {
+            let before_snapshot = if track_changes {
+                Some(
+                    self.read_update_diff_snapshot(
+                        table,
+                        id,
+                        &written_scalars,
+                        &m2m_replacements,
+                        &m2m_prop_names,
+                        update_by.list_changes.as_ref(),
+                    )
+                    .await,
+                )
+            } else {
+                None
+            };
             let compiled = compile_update(table, &branches, &stored_patch, props)?;
             *statement = FailedStatement::write(true);
             let affected = self
@@ -4797,21 +4966,62 @@ impl PgService {
             *statement = FailedStatement::AROUND_WRITE;
             if affected > 0 {
                 updated_ids.push(id);
+                let report = if let Some(before) = before_snapshot {
+                    self.compute_row_workflow_changes(
+                        table,
+                        id,
+                        &before,
+                        &written_scalars,
+                        &stored_patch,
+                        &m2m_replacements,
+                        &m2m_prop_names,
+                        update_by.list_changes.as_ref(),
+                        update_by.heard_only_where_watched,
+                    )
+                    .await
+                } else {
+                    None
+                };
+                row_change_reports.push((id, report));
             }
         }
         self.config
             .replica_router
             .mark_write(props, table.table_name);
 
-        for id in &updated_ids {
-            self.emit_post_write_events(
+        for (id, report) in row_change_reports {
+            let record_id = id.to_string();
+            let tenant_id = Self::event_tenant_id(table, &patch, props);
+            self.emit_audit(
                 table,
-                (DatabaseRequestType::Update, table.workflow_update),
-                &id.to_string(),
-                &patch,
+                DatabaseRequestType::Update,
+                &record_id,
+                tenant_id.clone(),
                 props,
             )
             .await;
+            if track_changes {
+                if let Some((changed_data, snapshot_tenant, meta)) = report {
+                    let event_tenant = tenant_id.clone().or(snapshot_tenant).or_else(|| {
+                        table
+                            .tenant_column
+                            .and_then(|tc| changed_data.get(tc))
+                            .and_then(Value::as_str)
+                            .map(|s| s.to_ascii_lowercase())
+                    });
+                    self.emit_workflow_with_meta(
+                        table,
+                        (DatabaseRequestType::Update, table.workflow_update),
+                        &record_id,
+                        event_tenant,
+                        &changed_data,
+                        meta,
+                    )
+                    .await;
+                }
+            }
+            self.emit_realtime(table, DatabaseRequestType::Update, &record_id, tenant_id)
+                .await;
         }
         Ok(updated_ids)
     }
@@ -5671,6 +5881,26 @@ impl PgService {
         tenant_id: Option<String>,
         row: &PgRow,
     ) {
+        self.emit_workflow_with_meta(
+            table,
+            (op, starts_workflows),
+            record_id,
+            tenant_id,
+            row,
+            WorkflowUpdateMeta::default(),
+        )
+        .await;
+    }
+
+    async fn emit_workflow_with_meta(
+        &self,
+        table: &PgTableDescriptor,
+        (op, starts_workflows): (DatabaseRequestType, bool),
+        record_id: &str,
+        tenant_id: Option<String>,
+        row: &PgRow,
+        meta: WorkflowUpdateMeta,
+    ) {
         if starts_workflows {
             if let Some(ref wf) = self.config.workflow_emitter {
                 wf.emit_workflow(WorkflowTriggerEvent {
@@ -5679,10 +5909,208 @@ impl PgService {
                     record_id: record_id.to_string(),
                     tenant_id,
                     data: row.clone(),
+                    is_part_of_create: meta.is_part_of_create,
+                    heard_only_where_watched: meta.heard_only_where_watched,
+                    updated_custom_fields: meta.updated_custom_fields,
                 })
                 .await;
             }
         }
+    }
+
+    async fn read_update_diff_snapshot(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        written_scalars: &PgRow,
+        m2m_replacements: &[M2mWrite],
+        m2m_prop_names: &[String],
+        list_changes: Option<&ListChanges>,
+    ) -> UpdateDiffSnapshot {
+        let mut cols: Vec<String> = Vec::with_capacity(written_scalars.len() + 2);
+        if let Some(tc) = table.tenant_column {
+            cols.push(tc.to_string());
+        }
+        for col in written_scalars.keys() {
+            if col != "_id" && find_column(table, col).is_some() && !cols.contains(col) {
+                cols.push(col.clone());
+            }
+        }
+        let mut row = self
+            .executor
+            .snapshot_row_for_diff(table, id, &cols)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        self.decrypt_row(table, &mut row);
+
+        let mut m2m_before: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
+        for (prop, write) in m2m_prop_names.iter().zip(m2m_replacements.iter()) {
+            let ids = self
+                .executor
+                .read_m2m_pairs(&write.join_table, &write.src_col, &write.dst_col, &[id])
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(_, dst)| dst)
+                .collect();
+            m2m_before.insert(prop.clone(), ids);
+        }
+        if let Some(changes) = list_changes {
+            for rel_name in changes.keys() {
+                if m2m_before.contains_key(rel_name) {
+                    continue;
+                }
+                if let Some(rel) = find_relation(table, rel_name) {
+                    if let Some(jt) = rel.join_table {
+                        let (src_col, dst_col) = join_table_columns(table, rel);
+                        let ids = self
+                            .executor
+                            .read_m2m_pairs(jt, &src_col, &dst_col, &[id])
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|(_, dst)| dst)
+                            .collect();
+                        m2m_before.insert(rel_name.clone(), ids);
+                    }
+                }
+            }
+        }
+
+        UpdateDiffSnapshot { row, m2m_before }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn compute_row_workflow_changes(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        before: &UpdateDiffSnapshot,
+        written_scalars: &PgRow,
+        stored_patch: &PgRow,
+        m2m_replacements: &[M2mWrite],
+        m2m_prop_names: &[String],
+        list_changes: Option<&ListChanges>,
+        heard_only_where_watched: bool,
+    ) -> Option<(PgRow, Option<String>, WorkflowUpdateMeta)> {
+        let mut changed_scalar_cols: Vec<String> = Vec::new();
+        for (col_name, written_val) in written_scalars {
+            if col_name == "_id" {
+                continue;
+            }
+            let col_desc = find_column(table, col_name);
+            let stored_before = before.row.get(col_name);
+            if is_column_value_changed(col_desc, stored_before, written_val) {
+                changed_scalar_cols.push(col_name.clone());
+            }
+        }
+
+        let mut changed_m2m: Vec<(String, BTreeSet<Uuid>)> = Vec::new();
+        for (prop, write) in m2m_prop_names.iter().zip(m2m_replacements.iter()) {
+            let before_set = before.m2m_before.get(prop).cloned().unwrap_or_default();
+            let after_set: BTreeSet<Uuid> = write.target_ids.iter().copied().collect();
+            if before_set != after_set {
+                changed_m2m.push((prop.clone(), after_set));
+            }
+        }
+        if let Some(changes) = list_changes {
+            for (rel_name, change) in changes {
+                let before_set = before.m2m_before.get(rel_name).cloned().unwrap_or_default();
+                let mut after_set = before_set.clone();
+                for rem in &change.remove {
+                    after_set.remove(rem);
+                }
+                for add in &change.add {
+                    after_set.insert(*add);
+                }
+                if before_set != after_set {
+                    changed_m2m.push((rel_name.clone(), after_set));
+                }
+            }
+        }
+
+        if changed_scalar_cols.is_empty() && changed_m2m.is_empty() {
+            return None;
+        }
+
+        // Read post-update stored values for non-secret changed scalar columns so the workflow
+        // receives stored DB values rather than raw API inputs (#14146).
+        let readable_after: Vec<String> = changed_scalar_cols
+            .iter()
+            .filter_map(|col| {
+                let desc = find_column(table, col)?;
+                (!desc.encrypted && !desc.hashed).then(|| col.clone())
+            })
+            .collect();
+        let after_row = if !readable_after.is_empty() {
+            let mut row = self
+                .executor
+                .snapshot_row_for_diff(table, id, &readable_after)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            self.decrypt_row(table, &mut row);
+            row
+        } else {
+            Map::new()
+        };
+
+        let mut changed_data = Map::new();
+        for col in &changed_scalar_cols {
+            let desc = find_column(table, col);
+            let value = if desc.is_some_and(|c| c.encrypted || c.hashed) {
+                stored_patch
+                    .get(col)
+                    .or_else(|| written_scalars.get(col))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            } else {
+                after_row
+                    .get(col)
+                    .or_else(|| stored_patch.get(col))
+                    .or_else(|| written_scalars.get(col))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            };
+            changed_data.insert(col.clone(), value);
+        }
+
+        for (rel_name, after_ids) in changed_m2m {
+            let list: Vec<Value> = after_ids
+                .into_iter()
+                .map(|uid| json!({ "_id": uid.to_string() }))
+                .collect();
+            changed_data.insert(rel_name, Value::Array(list));
+        }
+
+        let updated_custom_fields = if changed_data.contains_key("customFields") {
+            let after_cf = changed_data.get("customFields");
+            Some(get_changed_custom_field_names(
+                before.row.get("customFields"),
+                after_cf,
+            ))
+        } else {
+            None
+        };
+
+        let snapshot_tenant = table
+            .tenant_column
+            .and_then(|tc| before.row.get(tc))
+            .and_then(Value::as_str)
+            .map(|s| s.to_ascii_lowercase());
+
+        Some((
+            changed_data,
+            snapshot_tenant,
+            WorkflowUpdateMeta {
+                is_part_of_create: is_record_being_created(table.table_name, &id.to_string()),
+                heard_only_where_watched,
+                updated_custom_fields,
+            },
+        ))
     }
 
     async fn emit_realtime(
@@ -5809,11 +6237,239 @@ fn fill_id_columns_from_relations(
     }
 }
 
+#[derive(Debug, Default)]
+struct WorkflowUpdateMeta {
+    is_part_of_create: bool,
+    heard_only_where_watched: bool,
+    updated_custom_fields: Option<Vec<String>>,
+}
+
+struct UpdateDiffSnapshot {
+    row: PgRow,
+    m2m_before: BTreeMap<String, BTreeSet<Uuid>>,
+}
+
+/// Compares a column's stored value before an update against what the update writes, matching
+/// Node's `ColumnValueChange.isChanged` (`Server/Utils/Database/ColumnValueChange.ts`).
+fn is_column_value_changed(
+    col: Option<&PgColumnDescriptor>,
+    stored: Option<&Value>,
+    written: &Value,
+) -> bool {
+    let is_stored_empty = stored.is_none() || matches!(stored, Some(Value::Null));
+    let is_written_empty = written.is_null();
+    if is_stored_empty || is_written_empty {
+        return !(is_stored_empty && is_written_empty);
+    }
+    let Some(stored) = stored else {
+        return true;
+    };
+
+    if col.is_some_and(|c| c.hashed) {
+        return stored != written;
+    }
+
+    let sql_type = col.map(|c| c.sql_type).unwrap_or("");
+    let col_type = col.and_then(|c| c.column_type);
+
+    if matches!(sql_type, "jsonb" | "json")
+        || matches!(col_type, Some("JSON" | "CustomFields" | "Array"))
+    {
+        return !json_values_deep_equal(stored, written);
+    }
+
+    if matches!(sql_type, "boolean" | "bool") || col_type == Some("Boolean") {
+        if let (Some(a), Some(b)) = (to_stored_bool(stored), to_stored_bool(written)) {
+            return a != b;
+        }
+    }
+
+    if sql_type.contains("timestamp")
+        || sql_type == "date"
+        || matches!(col_type, Some("Date" | "DateTime"))
+    {
+        if let (Some(a), Some(b)) = (to_instant_millis(stored), to_instant_millis(written)) {
+            return a != b;
+        }
+    }
+
+    if sql_type == "uuid" || matches!(col_type, Some("ObjectID" | "Entity")) {
+        if let (Some(a), Some(b)) = (extract_id_text(stored), extract_id_text(written)) {
+            return !a.eq_ignore_ascii_case(&b);
+        }
+    }
+
+    let unwrapped_stored = unwrap_typed_wire_scalar(stored).unwrap_or_else(|_| stored.clone());
+    let unwrapped_written = unwrap_typed_wire_scalar(written).unwrap_or_else(|_| written.clone());
+
+    if matches!(
+        sql_type,
+        "integer"
+            | "int"
+            | "int4"
+            | "bigint"
+            | "int8"
+            | "smallint"
+            | "int2"
+            | "numeric"
+            | "double precision"
+            | "real"
+            | "float4"
+            | "float8"
+    ) || matches!(
+        col_type,
+        Some(
+            "Number"
+                | "SmallPositiveNumber"
+                | "PositiveNumber"
+                | "BigPositiveNumber"
+                | "VeryBigNumber"
+                | "Port"
+        )
+    ) {
+        if let (Some(a), Some(b)) = (
+            to_finite_f64(&unwrapped_stored),
+            to_finite_f64(&unwrapped_written),
+        ) {
+            return a != b;
+        }
+    }
+
+    !json_values_deep_equal(&unwrapped_stored, &unwrapped_written)
+}
+
+/// Computes which `customFields` keys changed between `stored` and `written`, matching Node's
+/// `ColumnValueChange.getChangedCustomFieldNames`.
+fn get_changed_custom_field_names(stored: Option<&Value>, written: Option<&Value>) -> Vec<String> {
+    let empty = Map::new();
+    let stored_bag = stored.and_then(Value::as_object).unwrap_or(&empty);
+    let written_bag = written.and_then(Value::as_object).unwrap_or(&empty);
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    for k in stored_bag.keys() {
+        keys.insert(k.as_str());
+    }
+    for k in written_bag.keys() {
+        keys.insert(k.as_str());
+    }
+    let null = Value::Null;
+    keys.into_iter()
+        .filter(|key| {
+            let a = stored_bag.get(*key).unwrap_or(&null);
+            let b = written_bag.get(*key).unwrap_or(&null);
+            !json_values_deep_equal(a, b)
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+fn json_values_deep_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(xf), Some(yf)) => xf == yf,
+            _ => x == y,
+        },
+        (Value::Array(xs), Value::Array(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys.iter())
+                    .all(|(x, y)| json_values_deep_equal(x, y))
+        }
+        (Value::Object(xm), Value::Object(ym)) => {
+            xm.len() == ym.len()
+                && xm
+                    .iter()
+                    .all(|(k, xv)| ym.get(k).is_some_and(|yv| json_values_deep_equal(xv, yv)))
+        }
+        _ => false,
+    }
+}
+
+fn to_stored_bool(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "t" => Some(true),
+            "false" | "0" | "f" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn to_instant_millis(value: &Value) -> Option<i64> {
+    let unwrapped = unwrap_typed_wire_scalar(value).unwrap_or_else(|_| value.clone());
+    match &unwrapped {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+                return Some(dt.timestamp_millis());
+            }
+            // Postgres text timestamps such as "2026-01-02 03:04:05.123+00" or naive ISO UTC.
+            let normalized = trimmed.replace(' ', "T");
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&normalized) {
+                return Some(dt.timestamp_millis());
+            }
+            if let Ok(dt) = DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%#z") {
+                return Some(dt.timestamp_millis());
+            }
+            if let Ok(ndt) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f") {
+                return Some(ndt.and_utc().timestamp_millis());
+            }
+            if let Ok(nd) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+                return nd
+                    .and_hms_opt(0, 0, 0)
+                    .map(|ndt| ndt.and_utc().timestamp_millis());
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn extract_id_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.trim().to_string()),
+        Value::Object(map) => map
+            .get("_id")
+            .or_else(|| map.get("id"))
+            .or_else(|| map.get("value"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn to_finite_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+        _ => None,
+    }
+}
+
 fn extract_m2m_writes(
     table: &PgTableDescriptor,
     data: &mut PgRow,
 ) -> Result<Vec<M2mWrite>, DbError> {
+    extract_m2m_writes_with_names(table, data).map(|(writes, _)| writes)
+}
+
+fn extract_m2m_writes_with_names(
+    table: &PgTableDescriptor,
+    data: &mut PgRow,
+) -> Result<(Vec<M2mWrite>, Vec<String>), DbError> {
     let mut writes = Vec::new();
+    let mut names = Vec::new();
     let lists = table
         .relations()
         .iter()
@@ -5841,17 +6497,18 @@ fn extract_m2m_writes(
                 target_ids.push(uid);
             }
         }
-        writes.extend(rel.join_table.map(|jt| {
+        if let Some(jt) = rel.join_table {
             let (src_col, dst_col) = join_table_columns(table, rel);
-            M2mWrite {
+            writes.push(M2mWrite {
                 join_table: jt.to_string(),
                 src_col,
                 dst_col,
                 target_ids,
-            }
-        }));
+            });
+            names.push(rname.to_string());
+        }
     }
-    Ok(writes)
+    Ok((writes, names))
 }
 
 #[cfg(test)]

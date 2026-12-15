@@ -1,59 +1,164 @@
-//! Memory accounting for the heap that a script's values own.
+//! Memory accounting and reference-shared heap cells for `ou-sandbox`.
 //!
-//! The interpreter has value semantics: reading a variable copies its value.
-//! A copy shares its heap payload (a string, a byte buffer, an array's slots,
-//! an object's entries) with the value it was copied from, as a [`Shared`]
-//! payload, until one of them is changed: the changed one then gets a payload
-//! of its own. So reading a value costs nothing, however large it is, and
-//! `[s, s, s]` holds `s`'s characters once, as V8 holds them. Each payload is
-//! [`Tracked`]: charged to the run's [`MemoryTracker`] when it is made or
-//! copied, released when it is dropped. The run fails at its next step once
-//! the live total passes its limit (see
-//! [`crate::host::HostRuntime::check_budget`]).
+//! Strings and byte buffers are immutable values backed by [`Shared`]
+//! (copy-on-write on in-place `+=`), so reading or aliasing a large string
+//! shares its backing buffer without copying it.
 //!
-//! The tracker is the one installed on the current thread by
-//! [`track_on_this_thread`]; each script runs on a thread of its own (see
-//! [`crate::js::execute_js`]), so it sees exactly that script's values. A value
-//! made on a thread without a tracker is not accounted.
+//! Arrays and objects have JavaScript reference semantics (#14165): aliasing a
+//! variable or property shares the same [`SharedCell`], and mutating it through
+//! one reference is immediately visible through every other reference.
+//!
+//! Object properties follow ECMAScript `[[OwnPropertyKeys]]` order (#13959):
+//! canonical array-index keys (`0..=4_294_967_294`) ascending first, then
+//! non-index string keys in insertion order.
+//!
+//! Every heap payload is [`Tracked`]: charged to the run's [`MemoryTracker`]
+//! when allocated or grown, and released when dropped. All [`SharedCell`]s
+//! created on the script's thread are weakly registered so that dropping
+//! [`TrackerScope`] breaks any reference cycles (such as `a.push(a)` or
+//! `o.self = o`) before releasing the tracker.
 
 use crate::host::MemoryTracker;
-use crate::js::value::JsValue;
+use crate::js::value::{JsClass, JsFunction, JsValue, PromiseState};
+use parking_lot::{Mutex, MutexGuard};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::mem::size_of;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
+
+/// Monotonic epoch bumped whenever an existing container cell receives a
+/// nested container (`Array` or `Object`), invalidating cached nesting depths
+/// across containers while keeping read-only / primitive-write paths O(1).
+static NESTING_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// Returns the current global container-nesting cache epoch.
+pub fn nesting_epoch() -> u64 {
+    NESTING_EPOCH.load(Ordering::Relaxed)
+}
+
+/// Invalidates cached container nesting depths after a structural mutation.
+pub fn bump_nesting_epoch() {
+    NESTING_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+#[derive(Debug)]
+enum TrackedCell {
+    Array(Weak<Mutex<Tracked<JsArrayData>>>),
+    Object(Weak<Mutex<Tracked<JsObjectData>>>),
+    Promise(Weak<Mutex<PromiseState>>),
+}
+
+impl TrackedCell {
+    fn is_alive(&self) -> bool {
+        match self {
+            Self::Array(w) => w.strong_count() > 0,
+            Self::Object(w) => w.strong_count() > 0,
+            Self::Promise(w) => w.strong_count() > 0,
+        }
+    }
+
+    fn clear_if_alive(&self) {
+        match self {
+            Self::Array(w) => {
+                if let Some(arc) = w.upgrade() {
+                    let mut guard = arc.lock();
+                    let dropped = guard.edit(|data| {
+                        let items = std::mem::take(&mut data.items);
+                        let extra = data.extra.take();
+                        (items, extra)
+                    });
+                    drop(guard);
+                    drop(dropped);
+                }
+            }
+            Self::Object(w) => {
+                if let Some(arc) = w.upgrade() {
+                    let mut guard = arc.lock();
+                    let dropped = guard.edit(JsObjectData::clear_all);
+                    drop(guard);
+                    drop(dropped);
+                }
+            }
+            Self::Promise(w) => {
+                if let Some(arc) = w.upgrade() {
+                    let dropped = arc.lock().clear_for_drop();
+                    drop(dropped);
+                }
+            }
+        }
+    }
+}
 
 thread_local! {
     static TRACKER: RefCell<Option<Arc<MemoryTracker>>> = const { RefCell::new(None) };
+    static CELLS: RefCell<Vec<TrackedCell>> = const { RefCell::new(Vec::new()) };
+}
+
+fn register_cell(cell: TrackedCell) {
+    // Only register when running inside an active tracked sandbox execution.
+    let active = TRACKER.with(|slot| slot.borrow().is_some());
+    if !active {
+        return;
+    }
+    CELLS.with(|slot| {
+        let mut cells = slot.borrow_mut();
+        if cells.len() == cells.capacity() && cells.capacity() >= 64 {
+            cells.retain(TrackedCell::is_alive);
+        }
+        cells.push(cell);
+    });
+}
+
+/// Registers a promise cell on the current thread so any reference cycle
+/// through promise reactions or values is broken when the run ends.
+pub fn register_promise_cell(promise: &Arc<Mutex<PromiseState>>) {
+    register_cell(TrackedCell::Promise(Arc::downgrade(promise)));
 }
 
 /// Bytes an object entry costs besides its key's characters: the key's
-/// `String`, the value's slot and the B-tree's share of a node.
+/// `String`, the value's slot and map overhead.
 pub const OBJECT_ENTRY_BYTES: usize = size_of::<String>() + size_of::<JsValue>() + 16;
 
 /// Bytes an environment binding costs besides its name's characters.
 pub const BINDING_BYTES: usize = OBJECT_ENTRY_BYTES;
 
-/// Charges values made on this thread to a tracker while it is alive.
+/// Charges values made on this thread to a tracker while it is alive, and
+/// breaks reference cycles among heap cells when dropped.
 #[derive(Debug)]
 #[must_use = "values are only charged while the scope is alive"]
 pub struct TrackerScope {
-    previous: Option<Arc<MemoryTracker>>,
+    previous_tracker: Option<Arc<MemoryTracker>>,
+    previous_cells: Vec<TrackedCell>,
 }
 
 /// Charges every value made, copied or dropped on this thread to `tracker`
 /// until the returned scope is dropped.
 pub fn track_on_this_thread(tracker: Arc<MemoryTracker>) -> TrackerScope {
-    let previous = TRACKER.with(|slot| slot.borrow_mut().replace(tracker));
-    TrackerScope { previous }
+    let previous_tracker = TRACKER.with(|slot| slot.borrow_mut().replace(tracker));
+    let previous_cells = CELLS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+    TrackerScope {
+        previous_tracker,
+        previous_cells,
+    }
 }
 
 impl Drop for TrackerScope {
     fn drop(&mut self) {
-        let previous = self.previous.take();
+        let drained = CELLS.with(|slot| {
+            std::mem::replace(
+                &mut *slot.borrow_mut(),
+                std::mem::take(&mut self.previous_cells),
+            )
+        });
+        // Break reference cycles while TRACKER is still installed so dropped
+        // payloads release their bytes accurately.
+        for cell in drained {
+            cell.clear_if_alive();
+        }
+        let previous = self.previous_tracker.take();
         TRACKER.with(|slot| *slot.borrow_mut() = previous);
     }
 }
@@ -103,30 +208,434 @@ impl Footprint for Vec<JsValue> {
     }
 }
 
-impl Footprint for BTreeMap<String, JsValue> {
-    fn footprint(&self) -> usize {
-        self.keys()
-            .map(|key| OBJECT_ENTRY_BYTES.saturating_add(key.capacity()))
-            .fold(0, usize::saturating_add)
+/// Backing storage for a JavaScript `Array` heap cell.
+#[derive(Debug, Default)]
+pub struct JsArrayData {
+    /// Dense array elements.
+    pub items: Vec<JsValue>,
+    /// Optional non-index properties attached to RegExp match arrays (`index`, `input`, `groups`).
+    pub extra: Option<Box<BTreeMap<String, JsValue>>>,
+}
+
+impl JsArrayData {
+    /// Creates an array payload from `items`.
+    pub fn new(items: Vec<JsValue>) -> Self {
+        Self { items, extra: None }
+    }
+
+    /// Creates a match array payload carrying extra properties (`index`, `input`, `groups`).
+    pub fn with_extra(items: Vec<JsValue>, extra: BTreeMap<String, JsValue>) -> Self {
+        Self {
+            items,
+            extra: Some(Box::new(extra)),
+        }
     }
 }
 
-/// A nesting depth not known (see [`Shared::known_nesting`]).
+impl Footprint for JsArrayData {
+    fn footprint(&self) -> usize {
+        let mut total = self.items.capacity().saturating_mul(size_of::<JsValue>());
+        if let Some(extra) = &self.extra {
+            for key in extra.keys() {
+                total = total
+                    .saturating_add(OBJECT_ENTRY_BYTES)
+                    .saturating_add(key.capacity());
+            }
+        }
+        total
+    }
+}
+
+/// Prototype link of a JavaScript object.
+#[derive(Debug, Clone)]
+pub enum ObjectProto {
+    /// Standard `Object.prototype`.
+    Object,
+    /// `Object.create(null)` (no prototype).
+    Null,
+    /// Built-in Error prototype by name (`"Error"`, `"TypeError"`, `"AxiosError"`, etc.).
+    Error(&'static str),
+    /// Instance of a user-defined ES6 `class`.
+    Class(Arc<JsClass>),
+    /// Custom prototype object from `Object.create(proto)` / `Object.setPrototypeOf`.
+    Custom(SharedCell<JsObjectData>),
+}
+
+/// Property entry stored on a [`JsObjectData`].
+#[derive(Debug, Clone)]
+pub struct PropEntry {
+    /// Stored value.
+    pub value: JsValue,
+    /// Whether `Object.keys`, `for..in`, `JSON.stringify`, etc. list this property.
+    pub enumerable: bool,
+}
+
+/// Getter / setter pair for an accessor property.
+#[derive(Debug, Clone, Default)]
+pub struct AccessorPair {
+    /// Optional getter function.
+    pub getter: Option<Arc<JsFunction>>,
+    /// Optional setter function.
+    pub setter: Option<Arc<JsFunction>>,
+}
+
+/// Parses a canonical ECMAScript array index (`"0"`..=`"4294967294"`).
+pub fn parse_canonical_array_index(key: &str) -> Option<u32> {
+    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) {
+        return None;
+    }
+    let idx = key.parse::<u32>().ok()?;
+    (idx < u32::MAX).then_some(idx)
+}
+
+/// Backing storage for a JavaScript object with ES2015 `[[OwnPropertyKeys]]`
+/// order, enumerability, prototype chain, freeze bit, and optional accessors.
+#[derive(Debug, Clone)]
+pub struct JsObjectData {
+    /// Canonical array-index properties (`0..2^32 - 1`) in ascending numeric order.
+    index_props: BTreeMap<u32, PropEntry>,
+    /// Non-index string properties in insertion order; removed slots become `None`.
+    string_props: Vec<Option<(String, PropEntry)>>,
+    /// Index of each live non-index property inside `string_props`.
+    string_lookup: HashMap<String, usize>,
+    /// Count of live non-index properties.
+    string_live: usize,
+    /// Prototype link.
+    pub proto: ObjectProto,
+    /// Whether `Object.freeze` was applied.
+    pub frozen: bool,
+    /// Optional accessor properties (`get` / `set`).
+    pub accessors: Option<Box<HashMap<String, AccessorPair>>>,
+}
+
+impl Default for JsObjectData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JsObjectData {
+    /// Creates an empty plain object inheriting from `Object.prototype`.
+    pub fn new() -> Self {
+        Self {
+            index_props: BTreeMap::new(),
+            string_props: Vec::new(),
+            string_lookup: HashMap::new(),
+            string_live: 0,
+            proto: ObjectProto::Object,
+            frozen: false,
+            accessors: None,
+        }
+    }
+
+    /// Creates an empty object with a specific prototype.
+    pub fn with_proto(proto: ObjectProto) -> Self {
+        Self {
+            proto,
+            ..Self::new()
+        }
+    }
+
+    /// Creates a plain object from an ordered sequence of `(key, value)` pairs.
+    pub fn from_entries<I>(entries: I) -> Self
+    where
+        I: IntoIterator<Item = (String, JsValue)>,
+    {
+        let mut obj = Self::new();
+        for (k, v) in entries {
+            obj.insert(k, v);
+        }
+        obj
+    }
+
+    /// Number of own properties (enumerable and non-enumerable).
+    pub fn len(&self) -> usize {
+        self.index_props.len().saturating_add(self.string_live)
+    }
+
+    /// Whether the object has no own properties.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Looks up an own property value by name.
+    pub fn get(&self, key: &str) -> Option<&JsValue> {
+        if let Some(idx) = parse_canonical_array_index(key) {
+            return self.index_props.get(&idx).map(|e| &e.value);
+        }
+        let &slot = self.string_lookup.get(key)?;
+        self.string_props
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|(_, e)| &e.value)
+    }
+
+    /// Looks up a mutable reference to an own property value by name.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut JsValue> {
+        if let Some(idx) = parse_canonical_array_index(key) {
+            return self.index_props.get_mut(&idx).map(|e| &mut e.value);
+        }
+        let &slot = self.string_lookup.get(key)?;
+        self.string_props
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .map(|(_, e)| &mut e.value)
+    }
+
+    /// Whether the object owns property `key` (data or accessor).
+    pub fn contains_key(&self, key: &str) -> bool {
+        if let Some(idx) = parse_canonical_array_index(key) {
+            if self.index_props.contains_key(&idx) {
+                return true;
+            }
+        } else if self.string_lookup.contains_key(key) {
+            return true;
+        }
+        self.accessors
+            .as_ref()
+            .is_some_and(|acc| acc.contains_key(key))
+    }
+
+    /// Inserts or updates an enumerable own property. Returns `(previous_value, added_bytes)`.
+    pub fn insert_with_delta(&mut self, key: String, value: JsValue) -> (Option<JsValue>, usize) {
+        self.insert_entry_with_delta(key, value, true)
+    }
+
+    /// Inserts or updates an own property with explicit enumerability.
+    /// Returns `(previous_value, added_bytes_if_new)`.
+    pub fn insert_entry_with_delta(
+        &mut self,
+        key: String,
+        value: JsValue,
+        enumerable: bool,
+    ) -> (Option<JsValue>, usize) {
+        if let Some(idx) = parse_canonical_array_index(&key) {
+            match self.index_props.get_mut(&idx) {
+                Some(entry) => {
+                    entry.enumerable = enumerable;
+                    let prev = std::mem::replace(&mut entry.value, value);
+                    return (Some(prev), 0);
+                }
+                None => {
+                    self.index_props
+                        .insert(idx, PropEntry { value, enumerable });
+                    return (None, OBJECT_ENTRY_BYTES.saturating_add(key.len()));
+                }
+            }
+        }
+        if let Some(&slot) = self.string_lookup.get(&key) {
+            if let Some(Some((_, entry))) = self.string_props.get_mut(slot) {
+                entry.enumerable = enumerable;
+                let prev = std::mem::replace(&mut entry.value, value);
+                return (Some(prev), 0);
+            }
+        }
+        let added = OBJECT_ENTRY_BYTES.saturating_add(key.capacity());
+        let slot = self.string_props.len();
+        self.string_lookup.insert(key.clone(), slot);
+        self.string_props
+            .push(Some((key, PropEntry { value, enumerable })));
+        self.string_live += 1;
+        (None, added)
+    }
+
+    /// Inserts or updates an enumerable own property.
+    pub fn insert(&mut self, key: String, value: JsValue) -> Option<JsValue> {
+        self.insert_with_delta(key, value).0
+    }
+
+    /// Inserts or updates a non-enumerable own property (used for `Error` fields).
+    pub fn insert_non_enumerable(&mut self, key: String, value: JsValue) -> Option<JsValue> {
+        self.insert_entry_with_delta(key, value, false).0
+    }
+
+    /// Removes an own property (`delete obj.k`). Returns `true` if a property existed.
+    pub fn remove(&mut self, key: &str) -> bool {
+        let mut removed = false;
+        if let Some(idx) = parse_canonical_array_index(key) {
+            removed |= self.index_props.remove(&idx).is_some();
+        } else if let Some(slot) = self.string_lookup.remove(key) {
+            if let Some(cell) = self.string_props.get_mut(slot) {
+                if cell.take().is_some() {
+                    self.string_live = self.string_live.saturating_sub(1);
+                    removed = true;
+                }
+            }
+            if self.string_props.len() > 32 && self.string_live * 2 < self.string_props.len() {
+                self.compact_strings();
+            }
+        }
+        if let Some(acc) = self.accessors.as_mut() {
+            removed |= acc.remove(key).is_some();
+        }
+        removed
+    }
+
+    fn compact_strings(&mut self) {
+        let mut compacted = Vec::with_capacity(self.string_live);
+        self.string_lookup.clear();
+        for entry in self.string_props.drain(..).flatten() {
+            let slot = compacted.len();
+            self.string_lookup.insert(entry.0.clone(), slot);
+            compacted.push(Some(entry));
+        }
+        self.string_props = compacted;
+    }
+
+    /// Clears every property, prototype, and accessor to break reference cycles.
+    pub fn clear_all(&mut self) -> Vec<JsValue> {
+        let mut dropped = Vec::with_capacity(self.len());
+        for (_, entry) in std::mem::take(&mut self.index_props) {
+            dropped.push(entry.value);
+        }
+        for (_, entry) in std::mem::take(&mut self.string_props).into_iter().flatten() {
+            dropped.push(entry.value);
+        }
+        self.string_lookup.clear();
+        self.string_live = 0;
+        self.proto = ObjectProto::Null;
+        self.accessors = None;
+        dropped
+    }
+
+    /// Enumerable own `(key, value)` pairs in ES2015 `[[OwnPropertyKeys]]` order.
+    pub fn enumerable_entries_cloned(&self) -> Vec<(String, JsValue)> {
+        let mut out = Vec::with_capacity(self.len());
+        for (idx, entry) in &self.index_props {
+            if entry.enumerable {
+                out.push((idx.to_string(), entry.value.clone()));
+            }
+        }
+        for (k, entry) in self.string_props.iter().flatten() {
+            if entry.enumerable {
+                out.push((k.clone(), entry.value.clone()));
+            }
+        }
+        out
+    }
+
+    /// Enumerable own keys in ES2015 `[[OwnPropertyKeys]]` order.
+    pub fn enumerable_keys_cloned(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.len());
+        for (idx, entry) in &self.index_props {
+            if entry.enumerable {
+                out.push(idx.to_string());
+            }
+        }
+        for (k, entry) in self.string_props.iter().flatten() {
+            if entry.enumerable {
+                out.push(k.clone());
+            }
+        }
+        out
+    }
+
+    /// All own property names (including non-enumerable) in ES2015 order.
+    pub fn all_own_keys_cloned(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.len());
+        for idx in self.index_props.keys() {
+            out.push(idx.to_string());
+        }
+        for (k, _) in self.string_props.iter().flatten() {
+            out.push(k.clone());
+        }
+        if let Some(acc) = &self.accessors {
+            for k in acc.keys() {
+                if !out.contains(k) {
+                    out.push(k.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// All stored values (enumerable and non-enumerable) for nesting/GC walks.
+    pub fn all_values_cloned(&self) -> Vec<JsValue> {
+        let mut out = Vec::with_capacity(self.len());
+        for entry in self.index_props.values() {
+            out.push(entry.value.clone());
+        }
+        for (_, entry) in self.string_props.iter().flatten() {
+            out.push(entry.value.clone());
+        }
+        out
+    }
+
+    /// Extends enumerable properties from an iterator in order.
+    pub fn extend_entries<I>(&mut self, entries: I)
+    where
+        I: IntoIterator<Item = (String, JsValue)>,
+    {
+        for (k, v) in entries {
+            self.insert(k, v);
+        }
+    }
+
+    /// Registers a getter function for `key`.
+    pub fn define_getter(&mut self, key: String, func: Arc<JsFunction>) {
+        let acc = self
+            .accessors
+            .get_or_insert_with(|| Box::new(HashMap::new()));
+        acc.entry(key).or_default().getter = Some(func);
+    }
+
+    /// Registers a setter function for `key`.
+    pub fn define_setter(&mut self, key: String, func: Arc<JsFunction>) {
+        let acc = self
+            .accessors
+            .get_or_insert_with(|| Box::new(HashMap::new()));
+        acc.entry(key).or_default().setter = Some(func);
+    }
+
+    /// Returns an own getter for `key`, if defined.
+    pub fn own_getter(&self, key: &str) -> Option<Arc<JsFunction>> {
+        self.accessors
+            .as_ref()
+            .and_then(|acc| acc.get(key))
+            .and_then(|pair| pair.getter.clone())
+    }
+
+    /// Returns an own setter for `key`, if defined.
+    pub fn own_setter(&self, key: &str) -> Option<Arc<JsFunction>> {
+        self.accessors
+            .as_ref()
+            .and_then(|acc| acc.get(key))
+            .and_then(|pair| pair.setter.clone())
+    }
+}
+
+impl Footprint for JsObjectData {
+    fn footprint(&self) -> usize {
+        let idx_bytes = self
+            .index_props
+            .len()
+            .saturating_mul(OBJECT_ENTRY_BYTES.saturating_add(4));
+        let str_bytes = self
+            .string_props
+            .iter()
+            .flatten()
+            .map(|(key, _)| OBJECT_ENTRY_BYTES.saturating_add(key.capacity()))
+            .fold(0, usize::saturating_add);
+        idx_bytes.saturating_add(str_bytes)
+    }
+}
+
+/// A nesting depth not known (see [`Tracked::known_nesting`]).
 const UNKNOWN_NESTING: usize = usize::MAX;
 
 /// A value's heap payload, charged to the run's memory while it is alive.
 pub struct Tracked<T: Footprint> {
     value: T,
     charged: usize,
-    /// How deep arrays and objects nest in the payload, once it is known:
-    /// [`UNKNOWN_NESTING`] until then, and again once the payload changes
-    /// in a way that may change it.
+    /// Cached nesting depth (valid only when `nesting_epoch` matches the
+    /// current global [`nesting_epoch`]).
     nesting: AtomicUsize,
+    nesting_epoch: AtomicU64,
 }
 
 impl<T: Footprint> Tracked<T> {
     /// Bytes the payload's holder takes besides what the payload owns: the
-    /// allocation a [`Shared`] payload lives in (its two counts, and this).
+    /// allocation a [`Shared`] / [`SharedCell`] payload lives in.
     pub const HOLDER_BYTES: usize = 2 * size_of::<usize>() + size_of::<Self>();
 
     /// Takes `value` into account.
@@ -137,7 +646,26 @@ impl<T: Footprint> Tracked<T> {
             value,
             charged,
             nesting: AtomicUsize::new(UNKNOWN_NESTING),
+            nesting_epoch: AtomicU64::new(0),
         }
+    }
+
+    /// Cached nesting depth if still valid in the current mutation epoch.
+    pub fn known_nesting(&self) -> Option<usize> {
+        let current = nesting_epoch();
+        if self.nesting_epoch.load(Ordering::Relaxed) != current {
+            return None;
+        }
+        match self.nesting.load(Ordering::Relaxed) {
+            UNKNOWN_NESTING => None,
+            known => Some(known),
+        }
+    }
+
+    /// Records the computed nesting depth for the current mutation epoch.
+    pub fn note_nesting(&self, depth: usize) {
+        self.nesting.store(depth, Ordering::Relaxed);
+        self.nesting_epoch.store(nesting_epoch(), Ordering::Relaxed);
     }
 
     /// Changes the payload in place and accounts for what that changed.
@@ -154,8 +682,10 @@ impl<T: Footprint> Tracked<T> {
         result
     }
 
-    fn forget_nesting(&mut self) {
+    /// Clears this payload's cached nesting depth.
+    pub fn forget_nesting(&mut self) {
         *self.nesting.get_mut() = UNKNOWN_NESTING;
+        *self.nesting_epoch.get_mut() = 0;
     }
 
     /// Takes the payload out of the account, to change it and track it again.
@@ -176,9 +706,12 @@ impl<T: Footprint> Drop for Tracked<T> {
 impl<T: Footprint + Clone> Clone for Tracked<T> {
     fn clone(&self) -> Self {
         let copy = Self::new(self.value.clone());
-        // The same values, nested as deep.
         copy.nesting
             .store(self.nesting.load(Ordering::Relaxed), Ordering::Relaxed);
+        copy.nesting_epoch.store(
+            self.nesting_epoch.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
         copy
     }
 }
@@ -197,67 +730,49 @@ impl<T: Footprint + fmt::Debug> fmt::Debug for Tracked<T> {
     }
 }
 
-impl Tracked<BTreeMap<String, JsValue>> {
-    /// The value at `key`, to change in place. The map's own footprint is
-    /// its keys, which this does not change; the value tracks its own
-    /// payload.
-    fn entry_mut(&mut self, key: &str) -> Option<&mut JsValue> {
+fn is_container(value: &JsValue) -> bool {
+    matches!(value, JsValue::Array(_) | JsValue::Object(_))
+}
+
+impl Tracked<JsObjectData> {
+    /// Mutable reference to an own property value (used for in-place string `+=`).
+    pub fn entry_mut(&mut self, key: &str) -> Option<&mut JsValue> {
         let entry = self.value.get_mut(key);
-        // The value may be changed, and with it how deep it nests.
         if entry.is_some() {
             *self.nesting.get_mut() = UNKNOWN_NESTING;
+            *self.nesting_epoch.get_mut() = 0;
         }
         entry
     }
 
-    /// Puts `value` at `key`, charging the entry it adds, if it adds one:
-    /// an object is written one property at a time, and its footprint is
-    /// not counted again for each. A new entry keeps the nesting known.
-    fn insert(&mut self, key: String, value: JsValue) {
-        let added = OBJECT_ENTRY_BYTES.saturating_add(key.capacity());
-        let nesting = nested_with(*self.nesting.get_mut(), &value);
-        match self.value.insert(key, value) {
-            None => {
-                charge(added);
-                self.charged = self.charged.saturating_add(added);
-                *self.nesting.get_mut() = nesting;
-            }
-            // The value it replaced may have been the deepest.
-            Some(_) => self.forget_nesting(),
+    /// Inserts or updates a property in O(1), charging only the new entry's bytes.
+    pub fn insert(&mut self, key: String, value: JsValue) {
+        self.insert_with_enumerable(key, value, true);
+    }
+
+    /// Inserts or updates a property with explicit enumerability in O(1).
+    pub fn insert_with_enumerable(&mut self, key: String, value: JsValue, enumerable: bool) {
+        let added_container = is_container(&value);
+        let (prev, added_bytes) = self.value.insert_entry_with_delta(key, value, enumerable);
+        if added_bytes > 0 {
+            charge(added_bytes);
+            self.charged = self.charged.saturating_add(added_bytes);
+        }
+        if added_container || prev.as_ref().is_some_and(is_container) {
+            self.forget_nesting();
+            bump_nesting_epoch();
         }
     }
 }
 
-/// How deep a payload that nested `known` deep nests once `added` is in it
-/// too, if that is known.
-fn nested_with(known: usize, added: &JsValue) -> usize {
-    match known {
-        UNKNOWN_NESTING => UNKNOWN_NESTING,
-        known => known.max(added.nesting().saturating_add(1)),
-    }
-}
-
-/// A value's heap payload, shared by every copy of the value until one of
-/// them is changed (see the module's documentation).
+/// An immutable/copy-on-write value payload (`String`, `Vec<u8>`), shared by
+/// every copy until mutated in place via [`Shared::edit`].
 pub struct Shared<T: Footprint + Clone>(Arc<Tracked<T>>);
 
 impl<T: Footprint + Clone> Shared<T> {
     /// Takes `value` into account.
     pub fn new(value: T) -> Self {
         Self(Arc::new(Tracked::new(value)))
-    }
-
-    /// How deep arrays and objects nest in this payload, if that is known.
-    pub fn known_nesting(&self) -> Option<usize> {
-        match self.0.nesting.load(Ordering::Relaxed) {
-            UNKNOWN_NESTING => None,
-            known => Some(known),
-        }
-    }
-
-    /// Notes how deep arrays and objects nest in this payload, as found.
-    pub fn note_nesting(&self, nesting: usize) {
-        self.0.nesting.store(nesting, Ordering::Relaxed);
     }
 
     /// Changes the payload, which is this copy's own from then on, and
@@ -284,41 +799,6 @@ impl<T: Footprint + Clone> Shared<T> {
     }
 }
 
-impl Shared<BTreeMap<String, JsValue>> {
-    /// The value at `key`, to change in place, in this copy's own entries.
-    pub fn entry_mut(&mut self, key: &str) -> Option<&mut JsValue> {
-        Arc::make_mut(&mut self.0).entry_mut(key)
-    }
-
-    /// Puts `value` at `key` in this copy's own entries.
-    pub fn insert(&mut self, key: String, value: JsValue) {
-        Arc::make_mut(&mut self.0).insert(key, value);
-    }
-}
-
-impl Shared<Vec<JsValue>> {
-    /// The item at `index`, to change in place, in this copy's own items.
-    /// How deep the items nest is no longer known: the item may change.
-    pub fn item_mut(&mut self, index: usize) -> Option<&mut JsValue> {
-        let own = Arc::make_mut(&mut self.0);
-        own.forget_nesting();
-        own.value.get_mut(index)
-    }
-
-    /// Appends `items`, as `push` does, to this copy's own items, and
-    /// returns how many there are then. The nesting known stays known.
-    pub fn push_all(&mut self, items: Vec<JsValue>) -> usize {
-        let own = Arc::make_mut(&mut self.0);
-        let nesting = items.iter().fold(*own.nesting.get_mut(), nested_with);
-        let len = own.edit(|own| {
-            own.extend(items);
-            own.len()
-        });
-        *own.nesting.get_mut() = nesting;
-        len
-    }
-}
-
 impl<T: Footprint + Clone> Clone for Shared<T> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0))
@@ -339,6 +819,126 @@ impl<T: Footprint + Clone + fmt::Debug> fmt::Debug for Shared<T> {
     }
 }
 
+/// A reference-shared, interior-mutable heap cell for JavaScript arrays and
+/// objects (#14165). Cloning a [`SharedCell`] creates another reference to the
+/// same underlying heap allocation.
+pub struct SharedCell<T: Footprint>(Arc<Mutex<Tracked<T>>>);
+
+impl<T: Footprint> SharedCell<T> {
+    /// Locks the underlying tracked payload.
+    pub fn lock(&self) -> MutexGuard<'_, Tracked<T>> {
+        self.0.lock()
+    }
+
+    /// Unique heap identity address for cycle detection and `===` identity.
+    pub fn addr(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    /// Whether two references point to the exact same heap object/array.
+    pub fn ptr_eq(a: &Self, b: &Self) -> bool {
+        Arc::ptr_eq(&a.0, &b.0)
+    }
+
+    /// Mutates the payload in place, updating tracked memory accounting.
+    pub fn edit<R>(&self, change: impl FnOnce(&mut T) -> R) -> R {
+        self.0.lock().edit(change)
+    }
+}
+
+impl SharedCell<JsArrayData> {
+    /// Allocates a tracked reference-shared array cell and registers it for
+    /// cycle cleanup when the run ends.
+    pub fn new_array(data: JsArrayData) -> Self {
+        let arc = Arc::new(Mutex::new(Tracked::new(data)));
+        register_cell(TrackedCell::Array(Arc::downgrade(&arc)));
+        Self(arc)
+    }
+
+    /// Current element count.
+    pub fn len(&self) -> usize {
+        self.0.lock().items.len()
+    }
+
+    /// Whether the array is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().items.is_empty()
+    }
+
+    /// Clones all elements into a fresh vector (does not hold the mutex while iterating).
+    pub fn snapshot(&self) -> Vec<JsValue> {
+        self.0.lock().items.clone()
+    }
+
+    /// Appends `items` in place, returning the new length.
+    pub fn push_all(&self, items: Vec<JsValue>) -> usize {
+        let has_container = items.iter().any(is_container);
+        let len = self.0.lock().edit(|data| {
+            data.items.extend(items);
+            data.items.len()
+        });
+        if has_container {
+            bump_nesting_epoch();
+        }
+        len
+    }
+}
+
+impl SharedCell<JsObjectData> {
+    /// Allocates a tracked reference-shared object cell and registers it for
+    /// cycle cleanup when the run ends.
+    pub fn new_object(data: JsObjectData) -> Self {
+        let arc = Arc::new(Mutex::new(Tracked::new(data)));
+        register_cell(TrackedCell::Object(Arc::downgrade(&arc)));
+        Self(arc)
+    }
+
+    /// Looks up an own property value by name.
+    pub fn get(&self, key: &str) -> Option<JsValue> {
+        self.0.lock().get(key).cloned()
+    }
+
+    /// Whether the object has own property `key`.
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.0.lock().contains_key(key)
+    }
+
+    /// Inserts or updates an enumerable property in O(1).
+    pub fn insert(&self, key: String, value: JsValue) {
+        self.0.lock().insert(key, value);
+    }
+
+    /// Inserts or updates a non-enumerable property in O(1).
+    pub fn insert_non_enumerable(&self, key: String, value: JsValue) {
+        self.0.lock().insert_with_enumerable(key, value, false);
+    }
+
+    /// Number of own properties.
+    pub fn len(&self) -> usize {
+        self.0.lock().len()
+    }
+
+    /// Whether the object has no own properties.
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().is_empty()
+    }
+}
+
+impl<T: Footprint> Clone for SharedCell<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T: Footprint + fmt::Debug> fmt::Debug for SharedCell<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.try_lock() {
+            Some(guard) => guard.value.fmt(f),
+            None => f.write_str("[Circular]"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +954,22 @@ mod tests {
         // Every array slot is this size: a variant that grows past it grows
         // every value a script holds.
         assert!(size_of::<JsValue>() <= 40, "{}", size_of::<JsValue>());
+    }
+
+    #[test]
+    fn object_keys_follow_es2015_order() {
+        let mut obj = JsObjectData::new();
+        obj.insert("b".to_string(), JsValue::Number(1.0));
+        obj.insert("10".to_string(), JsValue::Number(2.0));
+        obj.insert("a".to_string(), JsValue::Number(3.0));
+        obj.insert("2".to_string(), JsValue::Number(4.0));
+        obj.insert("0".to_string(), JsValue::Number(5.0));
+        // Updating an existing key preserves its position.
+        obj.insert("b".to_string(), JsValue::Number(99.0));
+        assert_eq!(obj.enumerable_keys_cloned(), vec!["0", "2", "10", "b", "a"]);
+        // Deleting and re-inserting appends at the end.
+        assert!(obj.remove("b"));
+        obj.insert("b".to_string(), JsValue::Number(100.0));
+        assert_eq!(obj.enumerable_keys_cloned(), vec!["0", "2", "10", "a", "b"]);
     }
 }

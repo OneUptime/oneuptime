@@ -3,9 +3,12 @@
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     MonitorTimelineEntry, SliType, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord,
-    SloMetricQueryConfig, SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType, StoreResult,
+    SloEventBucket, SloMetricQueryConfig, SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
+    StoreResult,
 };
+use crate::PlatformError;
 use chrono::{DateTime, Utc};
+use ou_db_ch::{parse_datetime_value, wire_value_to_f64, ChParamType, QuerySettings, Statement};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -62,17 +65,93 @@ fn truncate_chars(value: &str, max: usize) -> String {
 }
 
 impl PgPlatformStore {
-    async fn hydrate_slo(&self, row: &PgRow) -> Result<SloRecord, sqlx::Error> {
-        let slo_id: Uuid = row.try_get("_id")?;
-        let project_id = id_text(row, "projectId")?;
-        let sli_type_raw: String = row.try_get("sliType")?;
-        let window_type_raw: String = row.try_get("windowType")?;
-        let multi_mode_raw: String = row.try_get("multiMonitorMode")?;
-        let slo_status_raw: String = row.try_get("sloStatus")?;
-        let window_days_i32: i32 = row.try_get("windowDays")?;
-        let at_risk_i32: i32 = row.try_get("atRiskThresholdPercentage")?;
+    async fn fetch_slo_event_buckets(
+        &self,
+        project_id: &str,
+        slo_id: &str,
+    ) -> StoreResult<Vec<SloEventBucket>> {
+        let Some(ch) = self.clickhouse() else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = Statement::from_sql(
+            "SELECT bucketStart, metricName, argMax(value, version) AS val FROM ",
+        );
+        stmt.push_identifier(ch.database());
+        stmt.push_sql(".SloHistory WHERE projectId = ");
+        stmt.push_param(ChParamType::String, project_id.to_string());
+        stmt.push_sql(" AND sloId = ");
+        stmt.push_param(ChParamType::String, slo_id.to_string());
+        stmt.push_sql(
+            " AND metricName IN ('good.count', 'total.count') \
+             GROUP BY bucketStart, metricName \
+             ORDER BY bucketStart ASC",
+        );
+
+        let rows = ch
+            .query_statement_json_values(&stmt, &QuerySettings::interactive())
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    error = %err,
+                    project_id = %project_id,
+                    slo_id = %slo_id,
+                    "Failed to read SloHistory event buckets from ClickHouse."
+                );
+                PlatformError::ServiceUnavailable {
+                    message: "OneUptime could not reach its analytics database. Please try again in a moment."
+                        .to_string(),
+                    retry_after_secs: None,
+                }
+            })?;
+
+        let mut by_bucket: BTreeMap<DateTime<Utc>, (u64, u64)> = BTreeMap::new();
+        for row in &rows {
+            let Some(bucket_start) = row
+                .get("bucketStart")
+                .and_then(|v| parse_datetime_value(v).ok())
+            else {
+                continue;
+            };
+            let Some(metric_name) = row.get("metricName").and_then(Value::as_str) else {
+                continue;
+            };
+            let val = row
+                .get("val")
+                .and_then(|v| wire_value_to_f64(v, "SloHistory.value").ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.round() as u64)
+                .unwrap_or(0);
+            let entry = by_bucket.entry(bucket_start).or_insert((0, 0));
+            match metric_name {
+                "good.count" => entry.0 = val,
+                "total.count" => entry.1 = val,
+                _ => {}
+            }
+        }
+
+        Ok(by_bucket
+            .into_iter()
+            .map(|(bucket_start, (good_count, total_count))| SloEventBucket {
+                bucket_start,
+                good_count,
+                total_count,
+                service_version: None,
+            })
+            .collect())
+    }
+
+    async fn hydrate_slo(&self, row: &PgRow) -> StoreResult<SloRecord> {
+        let slo_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_id = id_text(row, "projectId").map_err(failed)?;
+        let sli_type_raw: String = row.try_get("sliType").map_err(failed)?;
+        let window_type_raw: String = row.try_get("windowType").map_err(failed)?;
+        let multi_mode_raw: String = row.try_get("multiMonitorMode").map_err(failed)?;
+        let slo_status_raw: String = row.try_get("sloStatus").map_err(failed)?;
+        let window_days_i32: i32 = row.try_get("windowDays").map_err(failed)?;
+        let at_risk_i32: i32 = row.try_get("atRiskThresholdPercentage").map_err(failed)?;
         let metric_query_config = row
-            .try_get::<Option<Value>, _>("metricQueryConfig")?
+            .try_get::<Option<Value>, _>("metricQueryConfig")
+            .map_err(failed)?
             .and_then(|val| serde_json::from_value::<SloMetricQueryConfig>(val).ok());
 
         let monitor_rows = sqlx::query(
@@ -84,7 +163,8 @@ impl PgPlatformStore {
         )
         .bind(slo_id)
         .fetch_all(self.pool())
-        .await?;
+        .await
+        .map_err(failed)?;
 
         let mut monitor_uuids = Vec::with_capacity(monitor_rows.len());
         let mut monitor_ids = Vec::with_capacity(monitor_rows.len());
@@ -92,10 +172,11 @@ impl PgPlatformStore {
         let mut monitor_first_measured_at = BTreeMap::new();
 
         for mrow in &monitor_rows {
-            let mid: Uuid = mrow.try_get("_id")?;
+            let mid: Uuid = mrow.try_get("_id").map_err(failed)?;
             let mid_str = mid.to_string();
-            let name: String = mrow.try_get("name")?;
-            let first_measured: Option<DateTime<Utc>> = mrow.try_get("firstMeasuredAt")?;
+            let name: String = mrow.try_get("name").map_err(failed)?;
+            let first_measured: Option<DateTime<Utc>> =
+                mrow.try_get("firstMeasuredAt").map_err(failed)?;
             monitor_uuids.push(mid);
             monitor_ids.push(mid_str.clone());
             monitor_names.insert(mid_str.clone(), name);
@@ -112,10 +193,11 @@ impl PgPlatformStore {
         )
         .bind(slo_id)
         .fetch_all(self.pool())
-        .await?;
+        .await
+        .map_err(failed)?;
         let mut downtime_status_ids = Vec::with_capacity(down_status_rows.len());
         for drow in &down_status_rows {
-            downtime_status_ids.push(id_text(drow, "monitorStatusId")?);
+            downtime_status_ids.push(id_text(drow, "monitorStatusId").map_err(failed)?);
         }
 
         let monitor_timelines = if monitor_uuids.is_empty() {
@@ -131,46 +213,59 @@ impl PgPlatformStore {
             )
             .bind(&monitor_uuids)
             .fetch_all(self.pool())
-            .await?;
+            .await
+            .map_err(failed)?;
 
             let mut entries = Vec::with_capacity(trows.len());
             for trow in &trows {
                 entries.push(MonitorTimelineEntry {
-                    monitor_id: id_text(trow, "monitorId")?,
-                    status_id: id_text(trow, "monitorStatusId")?,
-                    starts_at: trow.try_get("startsAt")?,
-                    ends_at: trow.try_get("endsAt")?,
-                    is_monitoring_off: trow.try_get("isMonitoringOff")?,
+                    monitor_id: id_text(trow, "monitorId").map_err(failed)?,
+                    status_id: id_text(trow, "monitorStatusId").map_err(failed)?,
+                    starts_at: trow.try_get("startsAt").map_err(failed)?,
+                    ends_at: trow.try_get("endsAt").map_err(failed)?,
+                    is_monitoring_off: trow.try_get("isMonitoringOff").map_err(failed)?,
                 });
             }
             entries
         };
 
+        let sli_type = parse_sli_type(&sli_type_raw);
+        let slo_id_str = slo_id.to_string();
+        let event_buckets = if sli_type.is_event_sli() {
+            self.fetch_slo_event_buckets(&project_id, &slo_id_str)
+                .await?
+        } else {
+            Vec::new()
+        };
+
         Ok(SloRecord {
-            id: slo_id.to_string(),
+            id: slo_id_str,
             project_id,
-            name: row.try_get("name")?,
-            sli_type: parse_sli_type(&sli_type_raw),
-            target_percentage: row.try_get("targetPercentage")?,
+            name: row.try_get("name").map_err(failed)?,
+            sli_type,
+            target_percentage: row.try_get("targetPercentage").map_err(failed)?,
             window_type: parse_window_type(&window_type_raw),
             window_days: u32::try_from(window_days_i32).ok(),
-            timezone: row.try_get("timezone")?,
+            timezone: row.try_get("timezone").map_err(failed)?,
             multi_monitor_mode: parse_multi_monitor_mode(&multi_mode_raw),
             monitor_ids,
             monitor_names,
             downtime_status_ids,
             monitor_timelines,
             monitor_first_measured_at,
-            event_buckets: Vec::new(),
+            event_buckets,
             metric_query_config,
             status: parse_slo_status(&slo_status_raw),
             at_risk_threshold_percentage: f64::from(at_risk_i32),
             active_policy_tier_id: row
-                .try_get::<Option<Uuid>, _>("currentErrorBudgetPolicyTierId")?
+                .try_get::<Option<Uuid>, _>("currentErrorBudgetPolicyTierId")
+                .map_err(failed)?
                 .map(|u| u.to_string()),
-            active_policy_tier_name: row.try_get("currentErrorBudgetPolicyTierName")?,
-            deployments_allowed: row.try_get("deploymentsAllowed")?,
-            deployments_frozen_at: row.try_get("deploymentsFrozenAt")?,
+            active_policy_tier_name: row
+                .try_get("currentErrorBudgetPolicyTierName")
+                .map_err(failed)?,
+            deployments_allowed: row.try_get("deploymentsAllowed").map_err(failed)?,
+            deployments_frozen_at: row.try_get("deploymentsFrozenAt").map_err(failed)?,
         })
     }
 
@@ -196,7 +291,7 @@ impl PgPlatformStore {
         else {
             return Ok(None);
         };
-        self.hydrate_slo(&row).await.map(Some).map_err(failed)
+        self.hydrate_slo(&row).await.map(Some)
     }
 
     pub(crate) async fn pg_list_slos(&self, project_id: &str) -> StoreResult<Vec<SloRecord>> {
@@ -216,7 +311,7 @@ impl PgPlatformStore {
             .map_err(failed)?;
         let mut slos = Vec::with_capacity(rows.len());
         for row in &rows {
-            slos.push(self.hydrate_slo(row).await.map_err(failed)?);
+            slos.push(self.hydrate_slo(row).await?);
         }
         Ok(slos)
     }

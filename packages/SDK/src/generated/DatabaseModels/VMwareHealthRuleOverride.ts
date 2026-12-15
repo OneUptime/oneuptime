@@ -123,8 +123,8 @@ export const VMwareHealthRuleOverrideDescriptor: DatabaseModelDescriptor<
     vmwareVCenterId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    vmwareVCenter: { type: "many-to-one", target: "VMwareVCenter", joinColumn: "vmwareVCenterId", nullable: true, onDelete: "CASCADE" },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    vmwareVCenter: { type: "many-to-one", target: "VMwareVCenter", joinColumn: "vmwareVCenterId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

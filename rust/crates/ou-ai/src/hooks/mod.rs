@@ -18,13 +18,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_db_pg::{
-    operational_wildcard_for, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
-    HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate,
-    PgHookRegistry, PgRow, PgService, RbacEngine, UpdateBy,
+    operational_wildcard_for, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy,
+    HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind,
+    OnUpdate, PgHookRegistry, PgRow, PgService, RbacEngine, UpdateBy,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
+
+use crate::daily_limits::apply_ai_daily_limit_rules;
 
 pub mod external_mcp_tool_read_only_mark;
 
@@ -295,6 +297,48 @@ impl ModelHooks for PersonalRecordHooks {
             pin_to_requesting_user(&mut delete_by.query, &delete_by.props, self.user_column)?;
         }
         Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Model hooks enforcing `ProjectService.applyAiDailyLimitRules` on `Project` creates and
+/// updates (`#14196`): blank strings clear to `null`, numeric strings coerce to numbers,
+/// out-of-range/non-whole/non-numeric values return `DbError::BadData`, and non-null spend
+/// limits are refused when billing is off.
+///
+/// Not registered by [`register_model_hooks`] because `ou-domain-core` owns the `"Project"`
+/// hook entry in the shared registry; compose via [`apply_ai_daily_limit_rules`] or register
+/// directly when running `Project` writes in isolation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProjectAiDailyLimitsHooks {
+    /// Whether billing is enabled on this server (`BILLING_ENABLED`).
+    pub billing_enabled: bool,
+}
+
+impl ProjectAiDailyLimitsHooks {
+    /// Creates `Project` AI daily limit hooks with the given billing mode.
+    pub const fn new(billing_enabled: bool) -> Self {
+        Self { billing_enabled }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for ProjectAiDailyLimitsHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        apply_ai_daily_limit_rules(&mut create_by.data, self.billing_enabled)?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        apply_ai_daily_limit_rules(&mut update_by.data, self.billing_enabled)?;
+        Ok(OnUpdate::new(update_by))
     }
 }
 

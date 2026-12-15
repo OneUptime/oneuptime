@@ -148,6 +148,11 @@ fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &Filter) {
             query.push_bind(*at);
             query.push(")");
         }
+        Filter::AtOrAfter(column, at) => {
+            query.push(format!(" AND (t0.{} >= ", ident(column)));
+            query.push_bind(*at);
+            query.push(")");
+        }
         Filter::AtOrBeforeOrUnset(column, at) => {
             let column = ident(column);
             query.push(format!(" AND (t0.{column} <= "));
@@ -167,6 +172,24 @@ fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &Filter) {
             query.push(format!(" AND t0.{column} <= "));
             query.push_bind(*to);
             query.push(")");
+        }
+        Filter::IncidentScope {
+            status_page_id,
+            only_show_scoped,
+        } => {
+            if *only_show_scoped {
+                query.push(
+                    " AND t0.\"isScopedToStatusPages\" = TRUE AND EXISTS (SELECT 1 FROM \"IncidentStatusPage\" sp WHERE sp.\"incidentId\" = t0.\"_id\" AND sp.\"statusPageId\" = ",
+                );
+                query.push_bind(*status_page_id);
+                query.push(")");
+            } else {
+                query.push(
+                    " AND (t0.\"isScopedToStatusPages\" = FALSE OR EXISTS (SELECT 1 FROM \"IncidentStatusPage\" sp WHERE sp.\"incidentId\" = t0.\"_id\" AND sp.\"statusPageId\" = ",
+                );
+                query.push_bind(*status_page_id);
+                query.push("))");
+            }
         }
     }
 }

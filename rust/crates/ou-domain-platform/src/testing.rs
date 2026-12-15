@@ -9,13 +9,16 @@
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
-    AttachmentHolder, AttachmentOwner, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent,
-    DashboardRecord, DataSourceRecord, FormFollowUpRecord, FormRecord, InMemoryPlatformStore,
-    PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
-    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
-    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord,
-    StoreResult, StoredFile, ToolImportRunRecord,
+    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
+    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
+    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
+    InMemoryPlatformStore, PlatformConfig, PlatformStore, PlaybookRunStatus,
+    ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
+    SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberFull, StatusPageSubscriberPolicy,
+    StatusPageSubscriberRecord, StoreResult, StoredFile, ToolImportRunRecord,
+    UnsubscribedSubscriberOutcome,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -324,6 +327,7 @@ impl TwinStore {
         } else {
             content.resources.clone()
         };
+        let mut first_monitor_id: Option<Uuid> = None;
         for (idx, res) in resource_items.iter().enumerate() {
             let res_id = res
                 .get("id")
@@ -336,6 +340,9 @@ impl TwinStore {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("Resource");
             let monitor_id = Uuid::new_v4();
+            if first_monitor_id.is_none() {
+                first_monitor_id = Some(monitor_id);
+            }
             sqlx::query(
                 r#"INSERT INTO "Monitor" (
                        "_id", "projectId", "name", "slug", "monitorType",
@@ -451,6 +458,16 @@ impl TwinStore {
                 .bind(page_id)
                 .execute(pool)
                 .await?;
+                if let Some(monitor_id) = first_monitor_id {
+                    sqlx::query(
+                        r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
+                           VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                    )
+                    .bind(inc_id)
+                    .bind(monitor_id)
+                    .execute(pool)
+                    .await?;
+                }
             }
 
             if !content.episodes.is_empty() {
@@ -483,6 +500,16 @@ impl TwinStore {
                         .bind(page_id)
                         .execute(pool)
                         .await?;
+                        if let Some(monitor_id) = first_monitor_id {
+                            sqlx::query(
+                                r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId")
+                                   VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                            )
+                            .bind(helper_id)
+                            .bind(monitor_id)
+                            .execute(pool)
+                            .await?;
+                        }
                         helper_id
                     }
                 };
@@ -1001,6 +1028,10 @@ async fn seed_status_page_domain(
 
 #[async_trait]
 impl PlatformStore for TwinStore {
+    fn pg_pool(&self) -> Option<&PgPool> {
+        self.postgres.as_ref().and_then(|store| store.pg_pool())
+    }
+
     async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {
         match &self.postgres {
             Some(store) => store.get_slo(project_id, slo_id).await,
@@ -1124,6 +1155,138 @@ impl PlatformStore for TwinStore {
         }
     }
 
+    async fn get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        match &self.postgres {
+            Some(store) => store.get_subscriber_full(subscriber_id).await,
+            None => self.memory.get_subscriber_full(subscriber_id).await,
+        }
+    }
+
+    async fn list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        match &self.postgres {
+            Some(store) => store.list_subscribers_full(status_page_id).await,
+            None => self.memory.list_subscribers_full(status_page_id).await,
+        }
+    }
+
+    async fn upsert_subscriber_full(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.upsert_subscriber_full(subscriber).await,
+            None => self.memory.upsert_subscriber_full(subscriber).await,
+        }
+    }
+
+    async fn soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.soft_delete_subscriber(subscriber_id).await,
+            None => self.memory.soft_delete_subscriber(subscriber_id).await,
+        }
+    }
+
+    async fn atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .atomic_unsubscribe_subscriber(status_page_id, subscriber_id, unsubscribed_at)
+                    .await
+            }
+            None => {
+                self.memory
+                    .atomic_unsubscribe_subscriber(status_page_id, subscriber_id, unsubscribed_at)
+                    .await
+            }
+        }
+    }
+
+    async fn get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .get_status_page_subscriber_policy(status_page_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .get_status_page_subscriber_policy(status_page_id)
+                    .await
+            }
+        }
+    }
+
+    async fn is_status_page_private_user_email(
+        &self,
+        status_page_id: &str,
+        email: &str,
+    ) -> StoreResult<bool> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .is_status_page_private_user_email(status_page_id, email)
+                    .await
+            }
+            None => {
+                self.memory
+                    .is_status_page_private_user_email(status_page_id, email)
+                    .await
+            }
+        }
+    }
+
+    async fn validate_status_page_resource_ids(
+        &self,
+        status_page_id: &str,
+        resource_ids: &[String],
+    ) -> StoreResult<bool> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .validate_status_page_resource_ids(status_page_id, resource_ids)
+                    .await
+            }
+            None => {
+                self.memory
+                    .validate_status_page_resource_ids(status_page_id, resource_ids)
+                    .await
+            }
+        }
+    }
+
+    async fn find_status_page_owner_emails(
+        &self,
+        status_page_id: &str,
+        creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_status_page_owner_emails(status_page_id, creator_user_id)
+                    .await
+            }
+        }
+    }
+
     async fn get_scheduled_maintenance(
         &self,
         project_id: &str,
@@ -1199,6 +1362,111 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.upsert_follow_up(record).await,
             None => self.memory.upsert_follow_up(record).await,
+        }
+    }
+
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .set_follow_up_follower_token(follower_id, access_token)
+                    .await
+            }
+            None => {
+                self.memory
+                    .set_follow_up_follower_token(follower_id, access_token)
+                    .await
+            }
+        }
+    }
+
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpDetail>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_form_follow_up_by_id(form_id, submission_or_record_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_form_follow_up_by_id(form_id, submission_or_record_id)
+                    .await
+            }
+        }
+    }
+
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_form_follow_up_by_follower(form_id, follower_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_form_follow_up_by_follower(form_id, follower_id)
+                    .await
+            }
+        }
+    }
+
+    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
+        match &self.postgres {
+            Some(store) => store.list_form_follow_ups(form_id).await,
+            None => self.memory.list_form_follow_ups(form_id).await,
+        }
+    }
+
+    async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings> {
+        match &self.postgres {
+            Some(store) => store.get_form_security_settings(form_id).await,
+            None => self.memory.get_form_security_settings(form_id).await,
+        }
+    }
+
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Option<ActiveFormPrivateUserSession>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_active_form_private_user_session(
+                        form_id,
+                        session_id,
+                        private_user_id,
+                        require_sso_for_login,
+                        now,
+                    )
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_active_form_private_user_session(
+                        form_id,
+                        session_id,
+                        private_user_id,
+                        require_sso_for_login,
+                        now,
+                    )
+                    .await
+            }
         }
     }
 
@@ -1312,6 +1580,44 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.find_dashboard(id_or_domain).await,
             None => self.memory.find_dashboard(id_or_domain).await,
+        }
+    }
+
+    async fn update_status_page_master_password(
+        &self,
+        status_page_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .update_status_page_master_password(status_page_id, secret)
+                    .await
+            }
+            None => {
+                self.memory
+                    .update_status_page_master_password(status_page_id, secret)
+                    .await
+            }
+        }
+    }
+
+    async fn update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .update_dashboard_master_password(dashboard_id, secret)
+                    .await
+            }
+            None => {
+                self.memory
+                    .update_dashboard_master_password(dashboard_id, secret)
+                    .await
+            }
         }
     }
 

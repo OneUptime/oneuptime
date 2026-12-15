@@ -948,6 +948,7 @@ fn refused_by_the_provider(provider_message: &str) -> LlmError {
         status: 400,
         message: openai_error(provider_message),
         provider_message: provider_message.to_string(),
+        hint: None,
     }
 }
 
@@ -1009,9 +1010,9 @@ async fn a_failed_call_is_logged_in_words_that_quote_nothing(stores: &Stores) ->
     );
 
     // A provider that could not be reached is a server error, logged in its first line.
-    model.answer(Err(LlmError::Transport("connection refused".to_string())));
+    let unreachable = "OpenAI API request failed: the LLM provider refused the connection.";
+    model.answer(Err(LlmError::Transport(unreachable.to_string())));
     let failed = service.execute_with_logging(ask("AI Chat")).await;
-    let unreachable = "LLM provider transport error: connection refused";
     assert!(
         matches!(&failed, Err(DbError::Database(message)) if message == unreachable),
         "{failed:?}"
@@ -1118,6 +1119,7 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
                 json!({"error": {"message": provider_message, "echoedInput": PROMPT_SECRET}})
             ),
             provider_message: provider_message.to_string(),
+            hint: None,
         })
     };
     assert_eq!(
@@ -1137,6 +1139,7 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
                 status: 400,
                 message: message.to_string(),
                 provider_message: "model not found".to_string(),
+                hint: None,
             })),
             "model not found"
         );
@@ -1147,6 +1150,7 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
             status: 500,
             message: "OpenAI API error: x".to_string(),
             provider_message: String::new(),
+            hint: None,
         })),
         LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS
     );
@@ -1157,8 +1161,20 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
             message: "OpenAI API request failed. Review the provider configuration and try again."
                 .to_string(),
             provider_message: "model not found".to_string(),
+            hint: None,
         })),
         "model not found"
+    );
+    // When a provider HTTP refusal carries a OneUptime hint, the AI Log leads with it.
+    assert_eq!(
+        format(CallFailure::Llm(LlmError::ProviderHttp {
+            status: 401,
+            message: "Azure OpenAI API error: Azure did not accept the API key. Details: {}"
+                .to_string(),
+            provider_message: "Access denied due to invalid subscription key.".to_string(),
+            hint: Some("Azure did not accept the API key.".to_string()),
+        })),
+        "Azure OpenAI API error: Azure did not accept the API key. Access denied due to invalid subscription key."
     );
 
     // OneUptime's own static errors, whole.
@@ -1177,9 +1193,10 @@ fn a_providers_error_is_logged_only_where_it_quotes_nothing() {
     );
     assert_eq!(
         format(CallFailure::Llm(LlmError::AnswerTooLarge {
+            provider: Some("OpenAI".to_string()),
             max_bytes: 16 * 1024 * 1024,
         })),
-        "LLM provider answer exceeded maximum allowed size of 16777216 bytes"
+        "OpenAI API request failed: the answer was larger than 16\u{00A0}MB, so it was not read."
     );
     // Words of OneUptime's LLM client, where they are safe.
     assert_eq!(

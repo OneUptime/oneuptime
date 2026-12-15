@@ -346,6 +346,7 @@ describe("setup-release-toolchain checks what is on PATH", () => {
 /* --------------------------------------------- every release build uses it */
 
 const RELEASE_BUILDS = [
+  ["release.yml", "infrastructure-agent-build", true],
   ["release.yml", "generate-terraform-provider", false],
   ["release.yml", "terraform-provider-build", false],
   ["release.yml", "publish-terraform-provider", false],

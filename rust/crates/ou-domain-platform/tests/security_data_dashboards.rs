@@ -586,6 +586,7 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         name: "Prom Main".to_string(),
         data_source_type: "Prometheus".to_string(),
         endpoint: "https://prom.internal".to_string(),
+        ..DataSourceRecord::default()
     });
 
     let mut dash_assets = BTreeMap::new();
@@ -603,7 +604,7 @@ async fn security_cases_data_obs_data_security_data_source_dashboards_integratio
         custom_domain: Some("dash.acme.test".to_string()),
         is_public: true,
         is_archived: false,
-        master_password: Some("dash-pass".to_string()),
+        master_password: Some(common::hashed("dash-pass")),
         stored_promql_queries: stored_q,
         view_config: json!({ "widgets": ["w-1"] }),
         assets: dash_assets,
@@ -1019,6 +1020,7 @@ async fn security_data_and_dashboard_edge_and_error_branches() -> TestResult {
         name: "DS".to_string(),
         data_source_type: "Prometheus".to_string(),
         endpoint: "".to_string(),
+        ..DataSourceRecord::default()
     });
 
     store.seed_dashboard(DashboardRecord {

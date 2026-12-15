@@ -32,12 +32,12 @@ use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::engine::WorkflowStore;
+use crate::engine::{WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS};
 use crate::run_queue::run_again_values;
 use crate::types::{
     WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
     WorkflowNode, WorkflowRunAs, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
-    WorkflowVariableType,
+    WorkflowVariableType, WorkflowWebhookState,
 };
 
 /// The most rows of one kind a read takes (`LIMIT_MAX`, `LIMIT_PER_PROJECT`).
@@ -626,6 +626,105 @@ impl WorkflowStore for PgWorkflowStore {
         .await
         .map_err(stored)?;
         Ok(ended.rows_affected() == 1)
+    }
+
+    async fn record_webhook_accepted(
+        &self,
+        workflow_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let Ok(id) = Uuid::parse_str(workflow_id) else {
+            return Ok(());
+        };
+        // Skip bumping updatedAt, matching Node's `updateColumnsByIdWithoutHooks({ skipUpdateDateColumn: true })`.
+        sqlx::query(
+            "UPDATE \"Workflow\" SET \"lastWebhookRequestAt\" = $2, \
+             \"lastWebhookError\" = NULL, \"lastWebhookErrorAt\" = NULL \
+             WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+        )
+        .bind(id)
+        .bind(at)
+        .execute(&self.pool)
+        .await
+        .map_err(stored)?;
+        Ok(())
+    }
+
+    async fn record_webhook_error(
+        &self,
+        workflow_id: &str,
+        message: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let Ok(id) = Uuid::parse_str(workflow_id) else {
+            return Ok(());
+        };
+        let existing: Option<(Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT \"lastWebhookError\", \"lastWebhookErrorAt\" FROM \"Workflow\" \
+             WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(stored)?;
+        if let Some((Some(prev_msg), Some(prev_at))) = existing {
+            if prev_msg == message
+                && (at - prev_at).num_milliseconds() < HUNTRESS_ERROR_RECORD_INTERVAL_MS
+            {
+                return Ok(());
+            }
+        }
+        sqlx::query(
+            "UPDATE \"Workflow\" SET \"lastWebhookError\" = $2, \"lastWebhookErrorAt\" = $3 \
+             WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+        )
+        .bind(id)
+        .bind(message)
+        .bind(at)
+        .execute(&self.pool)
+        .await
+        .map_err(stored)?;
+        Ok(())
+    }
+
+    async fn get_webhook_state(
+        &self,
+        workflow_id: &str,
+    ) -> Result<WorkflowWebhookState, WorkflowError> {
+        let Ok(id) = Uuid::parse_str(workflow_id) else {
+            return Ok(WorkflowWebhookState::default());
+        };
+        let row: Option<(Option<DateTime<Utc>>, Option<String>, Option<DateTime<Utc>>)> =
+            sqlx::query_as(
+                "SELECT \"lastWebhookRequestAt\", \"lastWebhookError\", \"lastWebhookErrorAt\" \
+             FROM \"Workflow\" WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(stored)?;
+        Ok(match row {
+            Some((req_at, err, err_at)) => WorkflowWebhookState {
+                last_webhook_request_at: req_at,
+                last_webhook_error: err,
+                last_webhook_error_at: err_at,
+            },
+            None => WorkflowWebhookState::default(),
+        })
+    }
+
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, WorkflowError> {
+        let Ok(id) = Uuid::parse_str(project_id) else {
+            return Ok(false);
+        };
+        let blocked: Option<Option<bool>> = sqlx::query_scalar(
+            "SELECT \"isBlocked\" FROM \"Project\" WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(stored)?;
+        Ok(blocked.flatten() == Some(true))
     }
 }
 

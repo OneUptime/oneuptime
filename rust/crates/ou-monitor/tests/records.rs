@@ -1478,21 +1478,21 @@ async fn what_node_cannot_open_is_skipped_and_said_as_node_says_it() -> TestResu
     };
     let none = DependencySuppression::default();
 
-    // Not a template, a blank title and an id PostgreSQL cannot read are
-    // skipped; the loop is written as written; the ids Node keeps are kept.
+    // Not a template, a blank title, an empty {{#each}} loop over a missing list,
+    // and an id PostgreSQL cannot read are skipped; the ids Node keeps are kept.
     let opened = records
         .open_for_criteria(RecordKind::Incident, unnamed, &[], &none)
         .await;
-    assert_eq!(opened.len(), 2);
+    assert_eq!(opened.len(), 1);
     let handed = stand_ins.handed("Incident");
-    assert_eq!(handed[0].data["title"], "{{#each list}}{{this}}{{/each}}");
+    assert_eq!(handed[0].data["title"], "Ids");
     assert_eq!(
         handed[0].data["incidentSeverityId"],
         json!(node.id("sevHigh")?)
     );
-    assert_eq!(handed[1].data["onCallDutyPolicies"], json!([policy]));
+    assert_eq!(handed[0].data["onCallDutyPolicies"], json!([policy]));
     assert_eq!(
-        Value::Object(handed[1].misc.clone()),
+        Value::Object(handed[0].misc.clone()),
         json!({
             "ownerUsers": [{ "_type": "ObjectID", "value": user.to_string() }],
             "ownerTeams": [],

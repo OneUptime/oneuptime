@@ -4,6 +4,7 @@
 //! (`ou-runbook`, Phase 6.4 / `#13749`).
 
 pub mod code_agent;
+pub mod code_fix_git;
 pub mod engine;
 pub mod governance;
 mod js_json;
@@ -19,6 +20,7 @@ pub mod runner_runtime;
 pub mod server_api;
 pub mod ssh_step;
 mod step_dirs;
+pub mod variables;
 pub mod worker_executor;
 
 pub use code_agent::{
@@ -32,8 +34,16 @@ pub use code_agent::{
     RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult, SandboxNetworkPolicy,
     SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec, TestWeakeningFinding,
     TestWeakeningGuard, WorkspaceTarget, WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES,
-    BACKEND_AI_AGENT_ENDPOINTS, RUNNER_CODE_FIX_CAPABILITIES, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
-    WORKSPACE_TOOL_NAMES,
+    BACKEND_AI_AGENT_ENDPOINTS, MAX_SANDBOX_CPUS, MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT,
+    MAX_SANDBOX_TMPFS_SIZE_MB, MIN_SANDBOX_CPUS, MIN_SANDBOX_MEMORY_MB, MIN_SANDBOX_PIDS_LIMIT,
+    MIN_SANDBOX_TMPFS_SIZE_MB, RUNNER_CODE_FIX_CAPABILITIES, RUNNER_SANDBOX_HOST_INFO_KEY,
+    UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, WORKSPACE_TOOL_NAMES,
+};
+pub use code_fix_git::{
+    checkout_new_branch, clone_repository, commit_and_push_changes, git_changed_files,
+    parse_code_repositories, parse_repository_token, resolve_clean_remote_url, ClonedRepository,
+    CodeFixRepositorySpec, CodeFixRepositoryToken, GitCredentialHandle, AI_COMMIT_AUTHOR_EMAIL,
+    AI_COMMIT_AUTHOR_NAME, GITHUB_TOKEN_USERNAME, NO_HOOKS_OPTION, SUPPORTED_CODE_HOSTS,
 };
 pub use engine::{
     clamp_claim_timeout_ms, DefaultWorkerStepExecutor, EngineError, InMemoryRunbookQueue,
@@ -88,5 +98,19 @@ pub use ssh_step::{
     host_key_mismatch_message, host_key_type_mismatch_message, read_pinned_ssh_host_keys,
     ssh_host_key_algorithms, ssh_host_key_fingerprint, unchecked_host_key_note, SshFailure,
     SshHostKey, SshRun, SshSignIn, SshTransport, SystemSshTransport,
+};
+pub use variables::{
+    describe_runbook_variable_problems, find_runbook_variable_references,
+    find_runbook_variable_references_in, get_pinned_ssh_host_keys, get_runbook_job_secret_fields,
+    get_runbook_job_variable_references, get_runbook_job_variable_texts, get_ssh_host_key_problem,
+    is_ssh_private_key, is_valid_runbook_variable_name, job_uses_runbook_variables,
+    parse_single_runbook_variable_reference, prepare_job_variables,
+    read_runbook_variable_reference, replace_runbook_variable_references,
+    resolve_runbook_variables, PreparedJobVariables, ResolvedRunbookVariable,
+    RunbookVariableAccess, RunbookVariableProblem, RunbookVariableProblemReason,
+    RunbookVariableRecord, RunbookVariableReference, RunbookVariableResolution,
+    RunbookVariableScope, KUBECONFIG_CREDENTIAL_TYPE, LEGACY_RUNBOOK_SECRET_PREFIX,
+    REMOVED_CREDENTIAL_COMMAND_REFUSAL, REMOVED_CREDENTIAL_STEP_REFUSAL,
+    RUNBOOK_VARIABLE_NAME_MAX_LENGTH, SSH_CREDENTIAL_TYPE,
 };
 pub use worker_executor::{RunbookJobExecutor, DEFAULT_RUNBOOK_JOB_TIMEOUT_MS};

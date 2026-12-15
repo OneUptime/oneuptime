@@ -143,10 +143,10 @@ export const SecurityBlockCloudWafDescriptor: DatabaseModelDescriptor<
     wafId: { type: "Long Text", sqlType: "varchar", tsType: "string", computed: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { read: TABLE_READ } },
   },
   relations: {
-    cloudConnection: { type: "many-to-one", target: "CloudConnection", joinColumn: "cloudConnectionId", nullable: true, onDelete: "CASCADE" },
-    cloudResource: { type: "many-to-one", target: "CloudResource", joinColumn: "cloudResourceId", nullable: true, onDelete: "SET NULL" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    cloudConnection: { type: "many-to-one", target: "CloudConnection", joinColumn: "cloudConnectionId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    cloudResource: { type: "many-to-one", target: "CloudResource", joinColumn: "cloudResourceId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

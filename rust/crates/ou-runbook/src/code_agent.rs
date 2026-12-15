@@ -3,8 +3,10 @@
 //! `AgentLoopDetector`, Red-to-Green `ReproductionVerification`, `BuildVerification`,
 //! and fail-closed `RunnerSandboxDriver` (`ou-runbook::code_agent`).
 
+use crate::code_fix_git::SUPPORTED_CODE_HOSTS;
 use crate::governance::{redact_secrets, SecretRedactor};
 use async_trait::async_trait;
+use ou_config::EnvSource;
 use ou_http_kit::{node_tls_config_with, CertificateCheck, TrustRoots};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
@@ -44,14 +46,32 @@ pub const DEFAULT_SANDBOX_IMAGE: &str = "node:22-bookworm-slim";
 pub const DEFAULT_SANDBOX_WORKSPACE_MOUNT: &str = "/workspace";
 /// Default non-root UID:GID inside the sandbox container.
 pub const DEFAULT_SANDBOX_USER: &str = "65532:65532";
+/// Heartbeat `hostInfo` key carrying the Runner's code-agent sandbox posture (`RUNNER_SANDBOX_HOST_INFO_KEY`).
+pub const RUNNER_SANDBOX_HOST_INFO_KEY: &str = "codeAgentSandbox";
 /// Default PIDs limit.
 pub const DEFAULT_SANDBOX_PIDS_LIMIT: u32 = 256;
+/// Minimum PIDs limit (`MIN_SANDBOX_PIDS_LIMIT`).
+pub const MIN_SANDBOX_PIDS_LIMIT: u32 = 16;
+/// Maximum PIDs limit (`MAX_SANDBOX_PIDS_LIMIT`).
+pub const MAX_SANDBOX_PIDS_LIMIT: u32 = 4096;
 /// Default CPU quota.
 pub const DEFAULT_SANDBOX_CPUS: f64 = 2.0;
+/// Minimum CPU quota (`MIN_SANDBOX_CPUS`).
+pub const MIN_SANDBOX_CPUS: f64 = 0.25;
+/// Maximum CPU quota (`MAX_SANDBOX_CPUS`).
+pub const MAX_SANDBOX_CPUS: f64 = 16.0;
 /// Default memory limit in MiB.
 pub const DEFAULT_SANDBOX_MEMORY_MB: u32 = 2048;
+/// Minimum memory limit in MiB (`MIN_SANDBOX_MEMORY_MB`).
+pub const MIN_SANDBOX_MEMORY_MB: u32 = 128;
+/// Maximum memory limit in MiB (`MAX_SANDBOX_MEMORY_MB`).
+pub const MAX_SANDBOX_MEMORY_MB: u32 = 32_768;
 /// Default `/tmp` tmpfs size in MiB.
 pub const DEFAULT_SANDBOX_TMPFS_SIZE_MB: u32 = 512;
+/// Minimum `/tmp` tmpfs size in MiB (`MIN_SANDBOX_TMPFS_SIZE_MB`).
+pub const MIN_SANDBOX_TMPFS_SIZE_MB: u32 = 32;
+/// Maximum `/tmp` tmpfs size in MiB (`MAX_SANDBOX_TMPFS_SIZE_MB`).
+pub const MAX_SANDBOX_TMPFS_SIZE_MB: u32 = 8_192;
 /// Default OCI runtime for gVisor.
 pub const DEFAULT_GVISOR_RUNTIME: &str = "runsc";
 /// Default OCI runtime for Kata Containers.
@@ -369,7 +389,11 @@ impl CodeFixBackendClient {
         url
     }
 
-    async fn post_endpoint(&self, route: &str, extra: Value) -> Result<Value, CodeAgentError> {
+    async fn post_endpoint_with_status(
+        &self,
+        route: &str,
+        extra: Value,
+    ) -> Result<Value, (Option<u16>, CodeAgentError)> {
         let mut body = self.default_auth_envelope();
         // Every caller's fields are an object; they go after the credentials, as Node's
         // `{...getDefaultRequestBody(), ...}` puts them.
@@ -383,25 +407,40 @@ impl CodeFixBackendClient {
             .send()
             .await
             .map_err(request_failure_text)
-            .map_err(backend_failure(format!("POST {route} failed")))?;
+            .map_err(|e| (None, backend_failure(format!("POST {route} failed"))(e)))?;
 
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(backend_failure(format!("reading response from {route}")))?;
+        let bytes = resp.bytes().await.map_err(|e| {
+            (
+                Some(status.as_u16()),
+                backend_failure(format!("reading response from {route}"))(e),
+            )
+        })?;
 
         // Node's BackendAPI reads an answer only when it is a 200 (HTTPResponse.isSuccess).
         if status != reqwest::StatusCode::OK {
             let msg = redact_secrets(&String::from_utf8_lossy(&bytes), &[], Some(&self.agent_key));
-            return Err(CodeAgentError::BackendError(format!(
-                "POST {route} returned HTTP {}: {msg}",
-                status.as_u16()
-            )));
+            return Err((
+                Some(status.as_u16()),
+                CodeAgentError::BackendError(format!(
+                    "POST {route} returned HTTP {}: {msg}",
+                    status.as_u16()
+                )),
+            ));
         }
 
-        serde_json::from_slice(&bytes)
-            .map_err(backend_failure(format!("invalid JSON from {route}")))
+        serde_json::from_slice(&bytes).map_err(|e| {
+            (
+                Some(status.as_u16()),
+                backend_failure(format!("invalid JSON from {route}"))(e),
+            )
+        })
+    }
+
+    async fn post_endpoint(&self, route: &str, extra: Value) -> Result<Value, CodeAgentError> {
+        self.post_endpoint_with_status(route, extra)
+            .await
+            .map_err(|(_, err)| err)
     }
 
     /// 1. `POST /api/ai-agent/alive`
@@ -411,8 +450,11 @@ impl CodeFixBackendClient {
 
     /// 2. `POST /api/ai-agent-task/get-pending-task`
     pub async fn get_pending_task(&self) -> Result<Value, CodeAgentError> {
-        self.post_endpoint("/api/ai-agent-task/get-pending-task", json!({}))
-            .await
+        self.post_endpoint(
+            "/api/ai-agent-task/get-pending-task",
+            json!({ "supportedTaskTypes": ALL_CODE_FIX_TASK_TYPES }),
+        )
+        .await
     }
 
     /// 3. `POST /api/ai-agent-task/update-task-status`
@@ -429,6 +471,32 @@ impl CodeFixBackendClient {
                 "status": status,
                 "statusMessage": status_message,
             }),
+        )
+        .await
+    }
+
+    /// 3b. `POST /api/ai-agent-task/update-task-status` with full Node `buildTaskOutcomeReport`
+    /// fields (`pullRequestUrls` omitted when empty) and HTTP status preservation so callers
+    /// can detect HTTP 400 when older servers reject `NoFixFound`.
+    pub async fn update_task_status_report(
+        &self,
+        task_id: &str,
+        status: &str,
+        status_message: Option<&str>,
+        pull_request_urls: &[String],
+    ) -> Result<Value, (Option<u16>, CodeAgentError)> {
+        let mut payload = Map::new();
+        payload.insert("taskId".to_string(), Value::String(task_id.to_string()));
+        payload.insert("status".to_string(), Value::String(status.to_string()));
+        if let Some(msg) = status_message.filter(|s| !s.is_empty()) {
+            payload.insert("statusMessage".to_string(), Value::String(msg.to_string()));
+        }
+        if !pull_request_urls.is_empty() {
+            payload.insert("pullRequestUrls".to_string(), json!(pull_request_urls));
+        }
+        self.post_endpoint_with_status(
+            "/api/ai-agent-task/update-task-status",
+            Value::Object(payload),
         )
         .await
     }
@@ -492,6 +560,7 @@ impl CodeFixBackendClient {
             json!({
                 "taskId": task_id,
                 "codeRepositoryId": code_repository_id,
+                "supportedCodeHosts": SUPPORTED_CODE_HOSTS,
             }),
         )
         .await
@@ -1442,12 +1511,30 @@ pub enum SandboxNetworkPolicy {
     AllowlistedEgress,
 }
 
+impl SandboxNetworkPolicy {
+    /// Parses `ONEUPTIME_RUNNER_SANDBOX_NETWORK_POLICY` (`parseSandboxNetworkPolicy`).
+    pub fn parse(raw: &str) -> Self {
+        if raw.trim().eq_ignore_ascii_case("allowlisted-egress") {
+            Self::AllowlistedEgress
+        } else {
+            Self::None
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Configuration for `RunnerSandboxDriver`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerSandboxConfig {
     /// Selected sandbox runtime mode.
     pub mode: SandboxRuntimeMode,
+    /// Non-`None` when `ONEUPTIME_RUNNER_SANDBOX_MODE` held an unrecognized value.
+    #[serde(default)]
+    pub invalid_mode_value: Option<String>,
     /// Hard-refuse `Host` mode when `true` (mandatory on Global Runners).
     pub require_isolated_sandbox: bool,
     /// Optional container engine binary override.
@@ -1460,18 +1547,33 @@ pub struct RunnerSandboxConfig {
     pub workspace_mount_path: String,
     /// Non-root UID:GID inside container (default `65532:65532`).
     pub user: String,
-    /// PIDs limit (default `256`).
+    /// PIDs limit (default `256`, clamped `16..=4096`).
     pub pids_limit: u32,
-    /// CPU limit (default `2.0`).
+    /// CPU limit (default `2.0`, clamped `0.25..=16.0`).
     pub cpus: f64,
-    /// Memory limit in MiB (default `2048`).
+    /// Memory limit in MiB (default `2048`, clamped `128..=32768`).
     pub memory_mb: u32,
-    /// `/tmp` tmpfs size in MiB (default `512`).
+    /// Optional memory+swap cap in MiB (`None` defaults to `memory_mb`, disabling swap).
+    #[serde(default)]
+    pub memory_swap_mb: Option<u32>,
+    /// `/tmp` tmpfs size in MiB (default `512`, clamped `32..=8192`).
     pub tmpfs_size_mb: u32,
+    /// Whether `/tmp` is mounted `noexec` (default `true`).
+    #[serde(default = "default_true")]
+    pub tmpfs_noexec: bool,
     /// Network policy (default `None` -> `--network=none`).
     pub network_policy: SandboxNetworkPolicy,
     /// Dedicated egress network name when `network_policy == AllowlistedEgress`.
     pub egress_network: Option<String>,
+    /// Optional explicit allowlisted egress hosts (`ONEUPTIME_RUNNER_SANDBOX_ALLOWED_EGRESS_HOSTS`).
+    #[serde(default)]
+    pub allowed_egress_hosts: Vec<String>,
+    /// Optional HTTP(S) egress proxy URL (`ONEUPTIME_RUNNER_SANDBOX_EGRESS_PROXY_URL`).
+    #[serde(default)]
+    pub egress_proxy_url: Option<String>,
+    /// Optional seccomp profile path (`ONEUPTIME_RUNNER_SANDBOX_SECCOMP_PROFILE`).
+    #[serde(default)]
+    pub seccomp_profile: Option<String>,
     /// Additional allowed non-secret environment variable names.
     pub extra_env_allowlist: Vec<String>,
 }
@@ -1480,6 +1582,7 @@ impl Default for RunnerSandboxConfig {
     fn default() -> Self {
         Self {
             mode: SandboxRuntimeMode::Host,
+            invalid_mode_value: None,
             require_isolated_sandbox: false,
             engine_binary: None,
             oci_runtime: None,
@@ -1489,10 +1592,147 @@ impl Default for RunnerSandboxConfig {
             pids_limit: DEFAULT_SANDBOX_PIDS_LIMIT,
             cpus: DEFAULT_SANDBOX_CPUS,
             memory_mb: DEFAULT_SANDBOX_MEMORY_MB,
+            memory_swap_mb: None,
             tmpfs_size_mb: DEFAULT_SANDBOX_TMPFS_SIZE_MB,
+            tmpfs_noexec: true,
             network_policy: SandboxNetworkPolicy::None,
             egress_network: None,
+            allowed_egress_hosts: Vec::new(),
+            egress_proxy_url: None,
+            seccomp_profile: None,
             extra_env_allowlist: Vec::new(),
+        }
+    }
+}
+
+fn parse_bounded_u32(raw: Option<&str>, default_val: u32, min: u32, max: u32) -> u32 {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default_val;
+    };
+    let Ok(parsed) = trimmed.parse::<f64>() else {
+        return default_val;
+    };
+    if !parsed.is_finite() {
+        return default_val;
+    }
+    let clamped = parsed.clamp(f64::from(min), f64::from(max)).floor();
+    clamped as u32
+}
+
+fn parse_bounded_f64(raw: Option<&str>, default_val: f64, min: f64, max: f64) -> f64 {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default_val;
+    };
+    let Ok(parsed) = trimmed.parse::<f64>() else {
+        return default_val;
+    };
+    if !parsed.is_finite() {
+        return default_val;
+    }
+    parsed.clamp(min, max)
+}
+
+fn parse_bool_with_default(raw: Option<&str>, default_val: bool) -> bool {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default_val;
+    };
+    match trimmed.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => true,
+        "false" | "0" | "no" | "off" => false,
+        _ => default_val,
+    }
+}
+
+fn parse_csv_dedup(raw: Option<&str>) -> Vec<String> {
+    let Some(text) = raw else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in text.split(',') {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+impl RunnerSandboxConfig {
+    /// Parses all `ONEUPTIME_RUNNER_SANDBOX_*` environment variables matching
+    /// legacy Node's `parseRunnerSandboxConfigFromEnv`.
+    pub fn from_env(env: &EnvSource, require_isolated_sandbox: bool) -> Self {
+        let raw_mode = env
+            .get("ONEUPTIME_RUNNER_SANDBOX_MODE")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (mode, invalid_mode_value) = match raw_mode {
+            Some(raw) => match SandboxRuntimeMode::parse(raw) {
+                Some(parsed) => (parsed, None),
+                None => (SandboxRuntimeMode::Host, Some(raw.to_string())),
+            },
+            None => (SandboxRuntimeMode::Host, None),
+        };
+
+        let non_empty = |key: &str| -> Option<String> {
+            env.get(key)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+
+        let memory_mb = parse_bounded_u32(
+            env.get("ONEUPTIME_RUNNER_SANDBOX_MEMORY_MB"),
+            DEFAULT_SANDBOX_MEMORY_MB,
+            MIN_SANDBOX_MEMORY_MB,
+            MAX_SANDBOX_MEMORY_MB,
+        );
+
+        Self {
+            mode,
+            invalid_mode_value,
+            require_isolated_sandbox,
+            engine_binary: non_empty("ONEUPTIME_RUNNER_SANDBOX_ENGINE_BINARY"),
+            oci_runtime: non_empty("ONEUPTIME_RUNNER_SANDBOX_RUNTIME"),
+            image: non_empty("ONEUPTIME_RUNNER_SANDBOX_IMAGE")
+                .unwrap_or_else(|| DEFAULT_SANDBOX_IMAGE.to_string()),
+            workspace_mount_path: DEFAULT_SANDBOX_WORKSPACE_MOUNT.to_string(),
+            user: non_empty("ONEUPTIME_RUNNER_SANDBOX_USER")
+                .unwrap_or_else(|| DEFAULT_SANDBOX_USER.to_string()),
+            pids_limit: parse_bounded_u32(
+                env.get("ONEUPTIME_RUNNER_SANDBOX_PIDS_LIMIT"),
+                DEFAULT_SANDBOX_PIDS_LIMIT,
+                MIN_SANDBOX_PIDS_LIMIT,
+                MAX_SANDBOX_PIDS_LIMIT,
+            ),
+            cpus: parse_bounded_f64(
+                env.get("ONEUPTIME_RUNNER_SANDBOX_CPUS"),
+                DEFAULT_SANDBOX_CPUS,
+                MIN_SANDBOX_CPUS,
+                MAX_SANDBOX_CPUS,
+            ),
+            memory_mb,
+            memory_swap_mb: Some(memory_mb),
+            tmpfs_size_mb: parse_bounded_u32(
+                env.get("ONEUPTIME_RUNNER_SANDBOX_TMPFS_SIZE_MB"),
+                DEFAULT_SANDBOX_TMPFS_SIZE_MB,
+                MIN_SANDBOX_TMPFS_SIZE_MB,
+                MAX_SANDBOX_TMPFS_SIZE_MB,
+            ),
+            tmpfs_noexec: parse_bool_with_default(
+                env.get("ONEUPTIME_RUNNER_SANDBOX_TMPFS_NOEXEC"),
+                true,
+            ),
+            network_policy: SandboxNetworkPolicy::parse(
+                env.get("ONEUPTIME_RUNNER_SANDBOX_NETWORK_POLICY")
+                    .unwrap_or_default(),
+            ),
+            egress_network: non_empty("ONEUPTIME_RUNNER_SANDBOX_EGRESS_NETWORK"),
+            allowed_egress_hosts: parse_csv_dedup(
+                env.get("ONEUPTIME_RUNNER_SANDBOX_ALLOWED_EGRESS_HOSTS"),
+            ),
+            egress_proxy_url: non_empty("ONEUPTIME_RUNNER_SANDBOX_EGRESS_PROXY_URL"),
+            seccomp_profile: non_empty("ONEUPTIME_RUNNER_SANDBOX_SECCOMP_PROFILE"),
+            extra_env_allowlist: parse_csv_dedup(env.get("ONEUPTIME_RUNNER_SANDBOX_ENV_ALLOWLIST")),
         }
     }
 }
@@ -1723,6 +1963,16 @@ impl RunnerSandboxDriver {
         let host_ws = Self::validate_workspace_mount(workspace_dir)?;
         Self::validate_non_root_user(&self.config.user)?;
 
+        let tmpfs_opts = if self.config.tmpfs_noexec {
+            format!(
+                "/tmp:rw,noexec,nosuid,nodev,size={}m",
+                self.config.tmpfs_size_mb
+            )
+        } else {
+            format!("/tmp:rw,nosuid,nodev,size={}m", self.config.tmpfs_size_mb)
+        };
+        let memory_swap_mb = self.config.memory_swap_mb.unwrap_or(self.config.memory_mb);
+
         let mut args = vec![
             "run".to_string(),
             "--rm".to_string(),
@@ -1730,10 +1980,7 @@ impl RunnerSandboxDriver {
             container_name.to_string(),
             "--read-only".to_string(),
             "--tmpfs".to_string(),
-            format!(
-                "/tmp:rw,noexec,nosuid,nodev,size={}m",
-                self.config.tmpfs_size_mb
-            ),
+            tmpfs_opts,
             "--user".to_string(),
             self.config.user.clone(),
             "--cap-drop=ALL".to_string(),
@@ -1741,10 +1988,21 @@ impl RunnerSandboxDriver {
             format!("--pids-limit={}", self.config.pids_limit),
             format!("--cpus={}", format_cpus(self.config.cpus)),
             format!("--memory={}m", self.config.memory_mb),
-            format!("--memory-swap={}m", self.config.memory_mb),
+            format!("--memory-swap={memory_swap_mb}m"),
         ];
 
+        if let Some(seccomp) = self
+            .config
+            .seccomp_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push(format!("--security-opt=seccomp={seccomp}"));
+        }
+
         // Network isolation
+        let mut proxy_env: Vec<(&'static str, String)> = Vec::new();
         match self.config.network_policy {
             SandboxNetworkPolicy::None => {
                 args.push("--network=none".to_string());
@@ -1767,6 +2025,27 @@ impl RunnerSandboxDriver {
                     )));
                 }
                 args.push(format!("--network={net}"));
+                if let Some(proxy_raw) = self
+                    .config
+                    .egress_proxy_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let parsed = Url::parse(proxy_raw).map_err(|e| {
+                        CodeAgentError::SandboxRefused(format!(
+                            "invalid sandbox egress proxy URL `{proxy_raw}`: {e}"
+                        ))
+                    })?;
+                    if !matches!(parsed.scheme(), "http" | "https") {
+                        return Err(CodeAgentError::SandboxRefused(format!(
+                            "sandbox egress proxy URL must use http or https: `{proxy_raw}`"
+                        )));
+                    }
+                    proxy_env.push(("HTTP_PROXY", proxy_raw.to_string()));
+                    proxy_env.push(("HTTPS_PROXY", proxy_raw.to_string()));
+                    proxy_env.push(("NO_PROXY", "localhost,127.0.0.1,::1".to_string()));
+                }
             }
         }
 
@@ -1792,6 +2071,10 @@ impl RunnerSandboxDriver {
             args.push("-e".to_string());
             args.push(format!("{k}={v}"));
         }
+        for (k, v) in proxy_env {
+            args.push("-e".to_string());
+            args.push(format!("{k}={v}"));
+        }
 
         args.push(self.config.image.clone());
         args.push("sh".to_string());
@@ -1799,6 +2082,49 @@ impl RunnerSandboxDriver {
         args.push(command.to_string());
 
         Ok((engine, args))
+    }
+
+    /// Returns Node's `RunnerSandboxCapabilityReport` JSON object for heartbeat
+    /// `hostInfo[RUNNER_SANDBOX_HOST_INFO_KEY]`.
+    pub fn capability_report(&self, verified: bool) -> Value {
+        let is_isolated = self.config.mode.is_isolated();
+        let oci_runtime = self.config.oci_runtime.clone().or_else(|| {
+            self.config
+                .mode
+                .default_oci_runtime()
+                .map(ToOwned::to_owned)
+        });
+        let allowlisted_egress_configured = self.config.network_policy
+            == SandboxNetworkPolicy::AllowlistedEgress
+            && self
+                .config
+                .egress_network
+                .as_deref()
+                .is_some_and(|n| !n.trim().is_empty());
+        json!({
+            "mode": self.config.mode,
+            "isIsolated": is_isolated,
+            "verified": verified,
+            "canRunCodeFixCommandsOnGlobalRunner": is_isolated && verified,
+            "posture": {
+                "mode": self.config.mode,
+                "isIsolated": is_isolated,
+                "readOnlyRootfs": is_isolated,
+                "ephemeralWorkspaceOnly": is_isolated,
+                "nonRootUser": is_isolated,
+                "droppedCapabilities": is_isolated,
+                "noNewPrivileges": is_isolated,
+                "pidsLimited": is_isolated,
+                "cpuLimited": is_isolated,
+                "memoryLimited": is_isolated,
+                "tmpfsLimited": is_isolated,
+                "networkIsolatedByDefault": is_isolated && self.config.network_policy == SandboxNetworkPolicy::None,
+                "allowlistedEgressConfigured": is_isolated && allowlisted_egress_configured,
+                "ociRuntime": oci_runtime,
+                "image": is_isolated.then(|| self.config.image.clone()),
+                "user": is_isolated.then(|| self.config.user.clone()),
+            }
+        })
     }
 
     /// Verifies sandbox posture & runtime availability at Runner startup (fail-closed).

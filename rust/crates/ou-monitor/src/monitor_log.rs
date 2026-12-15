@@ -2,6 +2,8 @@
 //! / `Monitor` latest-payload persistence, matching Node's `MonitorLogUtil.ts`
 //! and `MonitorProbeLastResults.ts`.
 
+use crate::evaluation_summary::MonitorEvaluationSummary;
+use crate::evidence_redaction::{strip_agent_credentials, to_stored_check};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
@@ -42,26 +44,46 @@ pub struct MonitorLogRecord {
     pub monitor_summary: Value,
     /// Structured `evaluationDetails` describing matched criteria, root cause, and opened/resolved records.
     pub evaluation_details: Value,
+    /// Structured `evaluationSummary` (`MonitorEvaluationSummary`) consumed by Dashboard UI.
+    pub evaluation_summary: Option<MonitorEvaluationSummary>,
+    /// Monitor type used to determine content-omission rules in `to_stored_check`.
+    pub monitor_type: Option<String>,
+    /// Configured step destination (preserves `{{monitorSecrets.*}}` placeholders instead of echoed secrets).
+    pub configured_destination: Option<String>,
+    /// Whether this check arrived while the monitor was paused (`MonitorNotEvaluated`).
+    pub is_not_evaluated: bool,
 }
 
 impl MonitorLogRecord {
     /// Builds the ClickHouse `MonitorLogV4` JSON row matching `MonitorLogV4Local` schema:
     /// `_id`, `createdAt`, `projectId`, `monitorId`, `time`, `logBody` (JSON string), `retentionDate`.
     pub fn to_clickhouse_row(&self) -> Value {
-        let mut body_obj =
-            match redact_check_for_log(&self.check_payload, self.keep_response_content) {
-                Value::Object(map) => map,
-                other => {
-                    let mut m = Map::new();
-                    m.insert("check".to_string(), other);
-                    m
-                }
-            };
+        let stored = to_stored_check(
+            &self.check_payload,
+            self.monitor_type.as_deref(),
+            self.configured_destination.as_deref(),
+            self.keep_response_content,
+            self.keep_response_content,
+        );
+        let mut body_obj = match stored {
+            Value::Object(map) => map,
+            other => {
+                let mut m = Map::new();
+                m.insert("check".to_string(), other);
+                m
+            }
+        };
         body_obj.insert("monitorSummary".to_string(), self.monitor_summary.clone());
         body_obj.insert(
             "evaluationDetails".to_string(),
             self.evaluation_details.clone(),
         );
+        if let Some(summary) = &self.evaluation_summary {
+            body_obj.insert("evaluationSummary".to_string(), summary.to_json_value());
+        }
+        if self.is_not_evaluated {
+            body_obj.insert("isNotEvaluated".to_string(), Value::Bool(true));
+        }
         let log_body_str = Value::Object(body_obj).to_string();
 
         let retention_days = self.retention_days.max(1);
@@ -226,13 +248,35 @@ pub async fn persist_probe_last_monitoring_log(
     Ok(())
 }
 
-/// Persists the latest server monitor payload on `"Monitor"`.
+/// Persists the latest server monitor payload on `"Monitor"`, stripping agent
+/// credentials and applying `MonitorRecordEvidence.toStoredCheck` redaction.
 pub async fn persist_server_monitor_response(
     pool: &PgPool,
     monitor_id: Uuid,
     response: &Value,
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
+    persist_server_monitor_response_with_options(pool, monitor_id, response, true, now).await
+}
+
+/// Persists the latest server monitor payload on `"Monitor"` honoring
+/// `keep_response_content`, stripping agent credentials and applying
+/// `MonitorRecordEvidence.toStoredCheck` redaction.
+pub async fn persist_server_monitor_response_with_options(
+    pool: &PgPool,
+    monitor_id: Uuid,
+    response: &Value,
+    keep_response_content: bool,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let stripped = strip_agent_credentials(response);
+    let stored = to_stored_check(
+        &stripped,
+        Some("Server"),
+        None,
+        keep_response_content,
+        keep_response_content,
+    );
     sqlx::query(
         r#"UPDATE "Monitor"
            SET "serverMonitorResponse" = $2,
@@ -241,7 +285,7 @@ pub async fn persist_server_monitor_response(
            WHERE "_id" = $1"#,
     )
     .bind(monitor_id)
-    .bind(response)
+    .bind(stored)
     .bind(now)
     .execute(pool)
     .await?;

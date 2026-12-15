@@ -38,12 +38,14 @@ pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
 pub mod llm;
+pub mod notifications;
 pub mod pipelines;
 pub mod prompt_text;
 pub mod redaction;
 pub mod rejected_parameter;
 pub mod service;
 pub mod store;
+pub mod telemetry;
 pub mod tokens;
 pub mod usage;
 
@@ -73,6 +75,7 @@ pub use agentic::{
     MAX_SCHEMA_REPAIR_ATTEMPTS, MAX_TOOL_RESULT_CHARS, MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS,
     MIN_AGENTIC_MAX_STEPS,
 };
+pub use daily_limits::{apply_ai_daily_limit_rules, coerce_numeric_column_value};
 pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
     frame_memory_reference, frame_untrusted_tool_result, get_daily_usage_lanes,
@@ -101,30 +104,51 @@ pub use governance::{
     PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME, REPEATED_FAILURE_LIMIT,
     RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
 };
+pub use hooks::ProjectAiDailyLimitsHooks;
 pub use llm::{
-    anthropic_adaptation_for_error, build_llm_ssrf_policy, build_provider_request_body,
-    describe_provider_http_error, is_retryable_status, parse_provider_response,
-    parse_tool_arguments, provider_error_text, request_adaptation_for_error, retry_deadline,
-    retry_delay, scrub_internal_addresses, AnthropicPromptCache, AttemptedTokenLimitParams,
-    DnsLookup, LLMClient, LLMCompletionRequest, LLMCompletionResponse, LLMMessage,
-    LLMProviderConfig, LLMReplyReasoning, LLMStreamedAnswer, LLMStreamedAnswerReading, LLMToolCall,
-    LLMToolDefinition, LLMUsage, LlmError, LlmType, MessageRole, ModelReasoning,
-    ModelReasoningReading, RequestAdaptation, RequestAdaptationCache, RetryClock, StaticDnsLookup,
-    StopReason, SystemDnsLookup, SystemRetryClock, TokenLimitParam, ADAPTATION_CACHE_TTL,
-    DEFAULT_REQUEST_ATTEMPTS, DEFAULT_RETRY_DEADLINE, DROPPABLE_UNSUPPORTED_PARAMETERS,
-    INTERACTIVE_AI_GENERATION_TIMEOUT_MS, LLM_PROVIDER_DEFAULT_TIMEOUT_SECS,
-    LLM_PROVIDER_MAX_ANSWER_BYTES, MAX_ADAPTATION_CACHE_ENTRIES, MAX_ANTHROPIC_CACHE_BREAKPOINTS,
-    MAX_PROVIDER_TIMEOUT_SECS, MAX_REQUEST_ADAPTATION_ATTEMPTS, MAX_RETRY_BACKOFF,
-    MAX_STREAMED_TOOL_CALLS, MIN_PROVIDER_TIMEOUT_SECS, OLLAMA_DEFAULT_TIMEOUT_SECS,
-    THINKING_ROOM_TOKENS,
+    anthropic_adaptation_for_error, azure_endpoint_uses_v1_api, build_llm_ssrf_policy,
+    build_openai_compatible_models_url, build_provider_request_body, describe_anthropic_failure,
+    describe_azure_openai_failure, describe_context_window_overflow,
+    describe_empty_model_name_models_list_hint, describe_provider_http_error,
+    describe_provider_http_error_with_hint, describe_transport_failure,
+    format_answer_too_large_error, format_egress_refusal, format_provider_transport_error,
+    format_response_size, get_first_listed_model, is_retryable_status, parse_provider_response,
+    parse_tool_arguments, provider_error_text, request_adaptation_for_error,
+    response_too_large_message, retry_deadline, retry_delay, scrub_internal_addresses,
+    AnthropicPromptCache, AttemptedTokenLimitParams, DnsLookup, LLMClient, LLMCompletionRequest,
+    LLMCompletionResponse, LLMMessage, LLMProviderConfig, LLMReplyReasoning, LLMStreamedAnswer,
+    LLMStreamedAnswerReading, LLMToolCall, LLMToolDefinition, LLMUsage, LlmError, LlmType,
+    MessageRole, ModelReasoning, ModelReasoningReading, RequestAdaptation, RequestAdaptationCache,
+    RetryClock, StaticDnsLookup, StopReason, SystemDnsLookup, SystemRetryClock, TokenLimitParam,
+    ADAPTATION_CACHE_TTL, CONTEXT_WINDOW_OVERFLOW_ERROR, DEFAULT_REQUEST_ATTEMPTS,
+    DEFAULT_RETRY_DEADLINE, DROPPABLE_UNSUPPORTED_PARAMETERS, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
+    LLM_PROVIDER_DEFAULT_TIMEOUT_SECS, LLM_PROVIDER_MAX_ANSWER_BYTES,
+    LLM_PROVIDER_MAX_MODELS_LIST_BYTES, MAX_ADAPTATION_CACHE_ENTRIES,
+    MAX_ANTHROPIC_CACHE_BREAKPOINTS, MAX_PROVIDER_TIMEOUT_SECS, MAX_REQUEST_ADAPTATION_ATTEMPTS,
+    MAX_RETRY_BACKOFF, MAX_STREAMED_TOOL_CALLS, MIN_PROVIDER_TIMEOUT_SECS,
+    OLLAMA_DEFAULT_TIMEOUT_SECS, RECOMMENDED_OLLAMA_NUM_CTX, THINKING_ROOM_TOKENS,
+};
+pub use notifications::{
+    billing_failure_notice_throttle_key, cloud_marketplace_display_name, escape_html,
+    format_reset_timestamp_utc, should_send_ai_credit_recharge_failed_notice,
+    AiAutoRechargeFailedOwnerNotice, AiBalanceRechargeOwnerNotice, AiCreditsUsedUpNoticeOutcome,
+    AiCreditsUsedUpOwnerNotice, AiNotificationSender, DailyLimitNoticeTracker,
+    HttpOperatorSlackSender, NoopAiNotificationSender, OperatorSlackMessage, OperatorSlackNotice,
+    OwnerEmailMessage, ProjectAiDailyLimitNoticeOutcome, ProjectAiDailyLimitOwnerNotice,
+    RecordingAiNotificationSender, AI_CREDIT_RECHARGE_FAILED_KIND,
+    BILLING_FAILURE_NOTICE_NAMESPACE, BILLING_FAILURE_NOTICE_WINDOW,
+    PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE, PROJECT_AI_BALANCE_OWNER_SENTENCE,
+    PROJECT_AI_CREDITS_SETTINGS_PAGE, PROJECT_AI_CREDITS_SETTINGS_PATH,
+    PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE, PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE,
+    PROJECT_AI_DAILY_LIMITS_SETTINGS_PATH, PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE,
 };
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
-    CodeFixTaskRecord, CommandPolicyVerdict, ConfidenceLevel, ConfidenceSignal,
-    ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry, InvestigationGrade,
-    InvestigationGrader, InvestigationRecord, InvestigationSubjectLock, InvestigationTldr,
-    LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
-    RemediationHandoffState, SecurityCaseAiRecord,
+    ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, CommandPolicyVerdict,
+    ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry,
+    InvestigationGrade, InvestigationGrader, InvestigationRecord, InvestigationSubjectLock,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor,
+    RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
@@ -137,6 +161,15 @@ pub use store::{
     InMemoryAiPipelinesStore, OpenPullRequestInput, PgAiPipelinesStore, PullRequestRecord,
     SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
     UpsertExternalMcpServerInput,
+};
+pub use telemetry::{
+    build_gen_ai_metric_record, cut_text, normalize_metric_model, normalize_metric_token_counts,
+    GenAiAttributes, GenAiMessage, GenAiMetricOutcome, GenAiMetricRecord, GenAiPart,
+    GenAiRequestAttributesInput, GenAiResponseAttributesInput, GenAiTelemetrySink, GenAiTextPart,
+    GenAiToolCallPart, GenAiToolCallResponsePart, InMemoryGenAiTelemetrySink, LlmCallContentLimits,
+    LlmCallTelemetry, RecordedOperationDuration, RecordedTokenUsage, TelemetryAttributeValue,
+    TracingGenAiTelemetrySink, CAPTURE_MESSAGE_CONTENT_ENV_VAR, LLM_CALL_CONTENT_LIMITS,
+    MAX_GEN_AI_METRIC_MODEL_LENGTH,
 };
 
 /// Wire-compliant HTTP error type for `ou-ai` routes.

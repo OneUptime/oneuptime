@@ -16,7 +16,9 @@
 
 pub mod authorization;
 pub mod catalog;
+pub mod closed_loop_events;
 mod consent;
+pub mod event_broadcaster;
 pub mod oauth;
 pub mod pg_store;
 mod qs;
@@ -41,7 +43,37 @@ pub use catalog::{
     CORE_TOOLSET_MAX_BYTES, CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT,
     LIST_MAX_LIMIT, MAX_SELECT_COLUMN_RETRIES,
 };
+pub use closed_loop_events::{
+    format_sse_comment, format_sse_event, format_sse_retry, matches_mcp_event_filter,
+    matches_webhook_subscription, normalize_mcp_event_severity, parse_mcp_event_filter_query,
+    redact_private_record_event, sanitize_event_for_delivery, scrub_secrets_from_record,
+    scrub_secrets_from_text, to_public_webhook_subscription, validate_mcp_closed_loop_event,
+    validate_mcp_closed_loop_event_struct, validate_webhook_subscription_input,
+    AgentEventWebhookSubscription, McpClosedLoopEvent, McpClosedLoopEventSeverity,
+    McpClosedLoopEventType, McpEventFilter, McpEventFilterQueryInput,
+    PublicAgentEventWebhookSubscription, ValidatedWebhookSubscriptionInput,
+    MAX_MCP_EVENT_DETAILS_BYTES, MAX_MCP_EVENT_DETAIL_STRING_LENGTH, MAX_MCP_EVENT_FILTER_IDS,
+    MAX_MCP_EVENT_SUMMARY_LENGTH, MAX_MCP_WEBHOOK_SECRET_LENGTH, MAX_MCP_WEBHOOK_URL_LENGTH,
+    MCP_CLOSED_LOOP_EVENT_SEVERITIES, MCP_CLOSED_LOOP_EVENT_TYPES, MCP_EVENT_REDACTED_PLACEHOLDER,
+    MIN_MCP_WEBHOOK_SECRET_LENGTH,
+};
 pub use consent::{InMemoryProjectDirectory, ProjectDirectory};
+pub use event_broadcaster::{
+    default_webhook_ssrf_policy, is_retryable_agent_webhook_status, sign_agent_webhook_payload,
+    validate_webhook_url, verify_agent_webhook_signature, webhook_dedupe_cache_key,
+    webhook_store_cache_key, AgentEventWebhookStore, AgentWebhookDeliveryResult, BroadcasterLimits,
+    CacheAgentEventWebhookStore, CiFailureInput, CodeFaultInsightInput, DeployRegressionInput,
+    FixProductionVerdict, FixVerdictInput, McpEventBroadcaster, McpEventPublishResult,
+    McpSseSubscribeRefusal, McpSseSubscription, RegisterWebhookRequest, StaticWebhookDnsResolver,
+    SystemWebhookDnsResolver, WebhookDnsResolver, WebhookRegistrationError,
+    AGENT_WEBHOOK_DEDUPE_NAMESPACE, AGENT_WEBHOOK_DEDUPE_TTL_SECONDS,
+    AGENT_WEBHOOK_DELIVERY_HEADER, AGENT_WEBHOOK_EVENT_HEADER, AGENT_WEBHOOK_MAX_ATTEMPTS,
+    AGENT_WEBHOOK_REQUEST_TIMEOUT_MS, AGENT_WEBHOOK_RETRY_DELAYS_MS,
+    AGENT_WEBHOOK_SIGNATURE_HEADER, AGENT_WEBHOOK_STORE_NAMESPACE, AGENT_WEBHOOK_STORE_TTL_SECONDS,
+    AGENT_WEBHOOK_TIMESTAMP_HEADER, AGENT_WEBHOOK_USER_AGENT, DEFAULT_MAX_SSE_QUEUE_PER_SUBSCRIBER,
+    DEFAULT_MAX_SSE_SUBSCRIBERS_PER_PROJECT, DEFAULT_MAX_TOTAL_SSE_SUBSCRIBERS,
+    DEFAULT_MAX_WEBHOOK_SUBSCRIPTIONS_PER_PROJECT, MCP_EVENTS_REDIS_CHANNEL,
+};
 pub use oauth::{
     is_loopback_redirect_uri, parse_basic_client_auth, redirect_uri_matches, redirect_uri_problem,
     validate_redirect_uri, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
@@ -72,13 +104,14 @@ pub use server::{
     build_mcp_router, decode_bounded_body, mcp_server_version, negotiate_protocol_version,
     negotiate_response_format, parse_json_body, read_bounded_body, reads_mcp_body_as_json,
     resolve_client_ip, ApiKeyIdentity, ApiKeyVerifier, BodyRefusal, InMemoryApiKeyVerifier,
-    InMemoryMcpAuditStore, McpAuditEntry, McpAuditStore, McpClosedLoopEvent, McpCredential,
-    McpState, McpWebhookSubscription, ProtocolNegotiationOutcome, ResponseFormat,
+    InMemoryMcpAuditStore, McpAuditEntry, McpAuditStore, McpCredential, McpState,
+    ProjectEventAccessGuard, ProtocolNegotiationOutcome, ResponseFormat,
     DEFAULT_TRUSTED_PROXY_HOPS, HEADER_MCP_PROTOCOL_VERSION, HEADER_MCP_SESSION_ID,
     HEADER_X_API_KEY, JSONRPC_INTERNAL_ERROR, JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST,
     JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, LATEST_PROTOCOL_VERSION, MAX_JSONRPC_BATCH_SIZE,
-    MAX_MCP_BODY_BYTES, MCP_EVENTS_HEARTBEAT_SECS, MCP_EVENTS_RETRY_MS, MCP_SERVER_NAME,
-    OAUTH_REQUEST_BODY_LIMIT, SUPPORTED_PROTOCOL_VERSIONS,
+    MAX_MCP_BODY_BYTES, MCP_EVENTS_HEARTBEAT_SECS, MCP_EVENTS_READ_PERMISSIONS,
+    MCP_EVENTS_RETRY_MS, MCP_SERVER_NAME, MCP_WEBHOOKS_WRITE_PERMISSIONS, OAUTH_REQUEST_BODY_LIMIT,
+    SUPPORTED_PROTOCOL_VERSIONS,
 };
 
 /// Builds the complete `ou-mcp` Axum router combining Streamable HTTP JSON-RPC 2.0,

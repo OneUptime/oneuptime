@@ -148,6 +148,7 @@ export interface RelationDescriptor {
   readonly joinTable?: string;
   readonly nullable?: true;
   readonly onDelete?: string;
+  readonly access?: ColumnAccess;
 }
 
 // A relation's descriptor as its field is declared (`V`): a list for many-to-many.
@@ -225,6 +226,7 @@ export interface AnalyticsColumnDescriptor {
   readonly tenantId?: true;
   // What ClickHouse fills it with when an insert leaves it out.
   readonly defaultExpression?: string;
+  readonly access?: ColumnAccess;
 }
 
 // A ClickHouse model, whatever its record: what the client reads of every descriptor.

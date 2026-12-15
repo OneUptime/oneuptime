@@ -8,17 +8,22 @@
 
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::state::{
-    AttachmentHolder, AttachmentOwner, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent,
-    DashboardRecord, DataSourceRecord, FormFollowUpRecord, FormRecord, HashedSecret,
+    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
+    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
+    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
     PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
     SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
     SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord,
-    StoreResult, StoredFile, ToolImportRunRecord,
+    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberFull,
+    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    ToolImportRunRecord, UnsubscribedSubscriberOutcome,
 };
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_base_api::SubscriptionPlan;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::PlanType;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -32,23 +37,71 @@ pub const SYSTEM_ACTOR: &str = "System";
 pub const STORE_UNAVAILABLE_MESSAGE: &str =
     "OneUptime could not reach its database. Please try again in a moment.";
 
-/// The platform's store over PostgreSQL.
+/// The platform's store over PostgreSQL (and optional ClickHouse for SLO history).
 #[derive(Debug, Clone)]
 pub struct PgPlatformStore {
     pool: PgPool,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    ch_client: Option<ClickHouseClient>,
+    is_billing_enabled: bool,
+    subscription_plans: Vec<SubscriptionPlan>,
 }
 
 impl PgPlatformStore {
     /// A store over `pool`, reading and writing encrypted columns with the
     /// installation's encryption secret (and the one before it, to read).
     pub fn new(pool: PgPool, config: &PlatformConfig) -> Self {
+        let ch_client = config
+            .clickhouse
+            .as_ref()
+            .and_then(|cfg| ClickHouseClient::new(cfg.clone()).ok());
         Self {
             pool,
             encryption_secret: config.encryption_secret.clone(),
             previous_encryption_secret: config.previous_encryption_secret.clone(),
+            ch_client,
+            is_billing_enabled: config.is_billing_enabled,
+            subscription_plans: config.subscription_plans.clone(),
         }
+    }
+
+    /// Evaluates whether a project row satisfies `required` when billing is enabled.
+    pub(crate) fn project_satisfies_plan(
+        &self,
+        required: PlanType,
+        plan_id: Option<&str>,
+        subscription_status: Option<&str>,
+        metered_status: Option<&str>,
+    ) -> bool {
+        if !self.is_billing_enabled || required == PlanType::Free {
+            return true;
+        }
+        let unpaid = [subscription_status, metered_status]
+            .into_iter()
+            .flatten()
+            .any(|s| {
+                matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "past_due" | "unpaid" | "canceled" | "incomplete" | "incomplete_expired"
+                )
+            });
+        if unpaid {
+            return false;
+        }
+        crate::state::resolve_plan_type_from_list(&self.subscription_plans, plan_id)
+            .is_some_and(|plan| plan.satisfies(required))
+    }
+
+    /// Attaches a ClickHouse client for reading `SloHistory` event buckets.
+    pub fn with_clickhouse(mut self, client: ClickHouseClient) -> Self {
+        self.ch_client = Some(client);
+        self
+    }
+
+    /// The optional ClickHouse client used for `SloHistory` reads.
+    pub fn clickhouse(&self) -> Option<&ClickHouseClient> {
+        self.ch_client.as_ref()
     }
 
     /// The pool the store reads and writes through.
@@ -517,6 +570,10 @@ impl PgPlatformStore {
 
 #[async_trait]
 impl PlatformStore for PgPlatformStore {
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        Some(self.pool())
+    }
+
     async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {
         self.pg_get_slo(project_id, slo_id).await
     }
@@ -653,6 +710,76 @@ impl PlatformStore for PgPlatformStore {
         self.write_subscriber(&subscriber).await.map_err(failed)
     }
 
+    async fn get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        self.pg_get_subscriber_full(subscriber_id).await
+    }
+
+    async fn list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        self.pg_list_subscribers_full(status_page_id).await
+    }
+
+    async fn upsert_subscriber_full(
+        &self,
+        subscriber: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        self.pg_upsert_subscriber_full(subscriber).await
+    }
+
+    async fn soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
+        self.pg_soft_delete_subscriber(subscriber_id).await
+    }
+
+    async fn atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        self.pg_atomic_unsubscribe_subscriber(status_page_id, subscriber_id, unsubscribed_at)
+            .await
+    }
+
+    async fn get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        self.pg_get_status_page_subscriber_policy(status_page_id)
+            .await
+    }
+
+    async fn is_status_page_private_user_email(
+        &self,
+        status_page_id: &str,
+        email: &str,
+    ) -> StoreResult<bool> {
+        self.pg_is_status_page_private_user_email(status_page_id, email)
+            .await
+    }
+
+    async fn validate_status_page_resource_ids(
+        &self,
+        status_page_id: &str,
+        resource_ids: &[String],
+    ) -> StoreResult<bool> {
+        self.pg_validate_status_page_resource_ids(status_page_id, resource_ids)
+            .await
+    }
+
+    async fn find_status_page_owner_emails(
+        &self,
+        status_page_id: &str,
+        creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        self.pg_find_status_page_owner_emails(status_page_id, creator_user_id)
+            .await
+    }
+
     async fn get_scheduled_maintenance(
         &self,
         project_id: &str,
@@ -763,6 +890,59 @@ impl PlatformStore for PgPlatformStore {
         self.pg_upsert_follow_up(record).await
     }
 
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()> {
+        self.pg_set_follow_up_follower_token(follower_id, access_token)
+            .await
+    }
+
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpDetail>> {
+        self.pg_find_form_follow_up_by_id(form_id, submission_or_record_id)
+            .await
+    }
+
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>> {
+        self.pg_find_form_follow_up_by_follower(form_id, follower_id)
+            .await
+    }
+
+    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
+        self.pg_list_form_follow_ups(form_id).await
+    }
+
+    async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings> {
+        self.pg_get_form_security_settings(form_id).await
+    }
+
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Option<ActiveFormPrivateUserSession>> {
+        self.pg_find_active_form_private_user_session(
+            form_id,
+            session_id,
+            private_user_id,
+            require_sso_for_login,
+            now,
+        )
+        .await
+    }
+
     async fn get_security_case(
         &self,
         project_id: &str,
@@ -831,6 +1011,39 @@ impl PlatformStore for PgPlatformStore {
 
     async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
         self.pg_find_dashboard(id_or_domain).await
+    }
+
+    async fn update_status_page_master_password(
+        &self,
+        status_page_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "masterPassword" = $2,
+                   "masterPasswordSalt" = $3,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page_uuid)
+        .bind(secret.hash)
+        .bind(secret.salt)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        self.pg_update_dashboard_master_password(dashboard_id, secret)
+            .await
     }
 
     async fn find_calendar_feed_by_token_hash(

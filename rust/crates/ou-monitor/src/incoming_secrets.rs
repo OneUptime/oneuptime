@@ -4,24 +4,33 @@
 //! (`IncomingRequestSecretPolicy`), and what is written down of a request
 //! that sent one or did not (`IncomingRequestSecretActivity`, `recordUse`).
 //!
-//! Node keeps a project's policy and a monitor's labels in Valkey for a
-//! minute; they are read from the database each time here, as Node reads
-//! them when Valkey cannot be reached.
+//! When configured with a [`ou_cache::CacheBackend`] via [`SecretGate::with_cache`],
+//! `SecretGate` shares Node's and [`crate::edge::EdgeKeys`]'s 60 s Valkey keys
+//! (`incoming-request-secret-policy-v3-<project>` and
+//! `incoming-request-monitor-labels-<monitor>`) and caches decrypted signing
+//! secret values per process (60 s TTL, max 1000 projects). Without a cache,
+//! it falls back to PostgreSQL on every call (as Node does when Valkey is unreachable).
 
+use crate::edge::{
+    kept_labels_key, kept_policy_key, LABELS_TTL, POLICY_TTL, SIGNING_VALUES_KEEP_FOR,
+    SIGNING_VALUES_MAX_PROJECTS,
+};
 use crate::incoming_request::REDACTED;
+use crate::incoming_signature::SigningSecret;
 use crate::monitor_keys::KeySecrets;
 use chrono::{DateTime, Utc};
-use ou_cache::DistributedLock;
+use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::js::{is_whitespace as is_js_whitespace, trim as js_trim};
 use ou_crypto::timing_safe_equal;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// The header a sender puts a project secret in (`INCOMING_REQUEST_SECRET_HEADER`).
@@ -390,8 +399,16 @@ pub struct WorkerDecision {
     pub request_headers: Map<String, Value>,
 }
 
+/// Decrypted signing secret values cached per process for one project
+/// (`IncomingRequestSecretValues`). Never printed.
+struct KeptSecretValues {
+    read_at: Instant,
+    values: HashMap<String, (String, String)>,
+}
+
 /// Holds requests to their project's secrets, reading the project's policy
-/// from the database and writing down what requests did with their secrets.
+/// from Valkey/cache (60 s TTL, shared with [`crate::edge::EdgeKeys`]) or
+/// PostgreSQL and writing down what requests did with their secrets.
 #[derive(Clone)]
 pub struct SecretGate {
     pool: PgPool,
@@ -400,12 +417,20 @@ pub struct SecretGate {
     /// minutes (`setStringIfNotExists`); without it nothing is written
     /// down, as Node writes nothing when Valkey cannot be reached.
     fence: Option<Arc<dyn DistributedLock>>,
+    /// Shared Valkey/cache for project secret policies (`incoming-request-secret-policy-v3-<project>`)
+    /// and monitor labels (`incoming-request-monitor-labels-<monitor>`), 60 s TTL (#14209).
+    cache: Option<Arc<dyn CacheBackend>>,
+    /// Per-process decrypted signing secret values (60 s TTL, max 1000 projects).
+    signing_values: Arc<Mutex<HashMap<Uuid, KeptSecretValues>>>,
+    signing_values_keep_for: Duration,
+    signing_values_max_projects: usize,
 }
 
 impl fmt::Debug for SecretGate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecretGate")
             .field("has_fence", &self.fence.is_some())
+            .field("has_cache", &self.cache.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -423,6 +448,208 @@ impl SecretGate {
             pool,
             secrets,
             fence,
+            cache: None,
+            signing_values: Arc::new(Mutex::new(HashMap::new())),
+            signing_values_keep_for: SIGNING_VALUES_KEEP_FOR,
+            signing_values_max_projects: SIGNING_VALUES_MAX_PROJECTS,
+        }
+    }
+
+    /// Attaches a shared [`CacheBackend`] (Valkey in production) so worker
+    /// evaluations reuse the 60 s `incoming-request-secret-policy-v3-<project>`
+    /// and `incoming-request-monitor-labels-<monitor>` keys shared with
+    /// [`crate::edge::EdgeKeys`] and Node (#14209).
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Overrides the per-process signing-secret values cache capacity and TTL
+    /// (defaults: 1000 projects, 60 s).
+    pub fn with_signing_values_kept(mut self, max_projects: usize, keep_for: Duration) -> Self {
+        self.signing_values_max_projects = max_projects;
+        self.signing_values_keep_for = keep_for;
+        self
+    }
+
+    /// Reads the project's policy from Valkey/cache (`incoming-request-secret-policy-v3-<project>`,
+    /// 60 s TTL) or loads from PostgreSQL on miss (`IncomingRequestSecretPolicy.getPolicy`).
+    pub async fn get_policy(&self, project_id: Uuid) -> Result<SecretPolicy, sqlx::Error> {
+        let key = kept_policy_key(project_id);
+        if let Some(cache) = &self.cache {
+            match cache.get(&key).await {
+                Ok(Some(kept)) => {
+                    if let Ok(policy) = serde_json::from_str::<SecretPolicy>(&kept) {
+                        return Ok(policy);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "Could not read cached incoming request secret policy.");
+                }
+            }
+        }
+        let policy = self.load_policy(project_id).await?;
+        if let Some(cache) = &self.cache {
+            if let Ok(json) = serde_json::to_string(&policy) {
+                if let Err(error) = cache.set(&key, json, POLICY_TTL).await {
+                    tracing::debug!(%error, "Could not cache incoming request secret policy.");
+                }
+            }
+        }
+        Ok(policy)
+    }
+
+    /// Reads the monitor's label IDs from Valkey/cache (`incoming-request-monitor-labels-<monitor>`,
+    /// 60 s TTL) or loads from PostgreSQL on miss (`IncomingRequestMonitorLabels.getLabelIds`).
+    pub async fn get_monitor_label_ids(
+        &self,
+        monitor_id: Uuid,
+    ) -> Result<Vec<String>, sqlx::Error> {
+        let key = kept_labels_key(monitor_id);
+        if let Some(cache) = &self.cache {
+            match cache.get(&key).await {
+                Ok(Some(kept)) => {
+                    if let Ok(labels) = serde_json::from_str::<Vec<String>>(&kept) {
+                        return Ok(labels);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "Could not read cached incoming request monitor labels.");
+                }
+            }
+        }
+        let label_ids = self.monitor_label_ids(monitor_id).await?;
+        if let Some(cache) = &self.cache {
+            if let Ok(json) = serde_json::to_string(&label_ids) {
+                if let Err(error) = cache.set(&key, json, LABELS_TTL).await {
+                    tracing::debug!(%error, "Could not cache incoming request monitor labels.");
+                }
+            }
+        }
+        Ok(label_ids)
+    }
+
+    /// Invalidates cached policy and per-process signing values for `project_id`.
+    pub async fn invalidate_policy(&self, project_id: Uuid) {
+        self.signing_values.lock().remove(&project_id);
+        if let Some(cache) = &self.cache {
+            if let Err(error) = cache.delete(&kept_policy_key(project_id)).await {
+                tracing::debug!(%error, "Could not delete cached incoming request secret policy.");
+            }
+        }
+    }
+
+    /// Invalidates cached label IDs for `monitor_id`.
+    pub async fn invalidate_monitor_labels(&self, monitor_id: Uuid) {
+        if let Some(cache) = &self.cache {
+            if let Err(error) = cache.delete(&kept_labels_key(monitor_id)).await {
+                tracing::debug!(%error, "Could not delete cached incoming request monitor labels.");
+            }
+        }
+    }
+
+    /// Decrypted values of the policy's secrets, cached per process for 60 s
+    /// across at most 1000 projects (`IncomingRequestSecretValues`).
+    pub async fn signing_secrets(
+        &self,
+        project_id: Uuid,
+        policy: &SecretPolicy,
+    ) -> Result<Vec<SigningSecret>, sqlx::Error> {
+        if policy.secrets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let has_every = |kept: &KeptSecretValues| {
+            policy.secrets.iter().all(|secret| {
+                kept.values
+                    .get(&secret.secret_id)
+                    .is_some_and(|(_, hash)| *hash == secret.secret_hash)
+            })
+        };
+        let now = Instant::now();
+        let fresh = self
+            .signing_values
+            .lock()
+            .get(&project_id)
+            .filter(|kept| {
+                now.saturating_duration_since(kept.read_at) <= self.signing_values_keep_for
+                    && has_every(kept)
+            })
+            .map(|kept| kept.values.clone());
+        let values = match fresh {
+            Some(values) => values,
+            None => {
+                let values = self.read_signing_values(project_id).await?;
+                self.keep_signing_values(project_id, values.clone());
+                values
+            }
+        };
+        Ok(policy
+            .secrets
+            .iter()
+            .filter_map(|secret| {
+                values
+                    .get(&secret.secret_id)
+                    .filter(|(_, hash)| *hash == secret.secret_hash)
+                    .map(|(value, _)| SigningSecret {
+                        secret_id: secret.secret_id.clone(),
+                        value: value.clone(),
+                    })
+            })
+            .collect())
+    }
+
+    async fn read_signing_values(
+        &self,
+        project_id: Uuid,
+    ) -> Result<HashMap<String, (String, String)>, sqlx::Error> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "secretValue" FROM "IncomingRequestSecret"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut values = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let stored: Option<String> = row.try_get("secretValue")?;
+            let value = stored
+                .and_then(|stored| self.secrets.reveal(&stored))
+                .map(|value| js_trim(&value).to_string())
+                .unwrap_or_default();
+            if value.is_empty() {
+                continue;
+            }
+            let hash = hash_secret(&value);
+            values.insert(row.try_get::<Uuid, _>("_id")?.to_string(), (value, hash));
+        }
+        Ok(values)
+    }
+
+    fn keep_signing_values(&self, project_id: Uuid, values: HashMap<String, (String, String)>) {
+        let mut kept = self.signing_values.lock();
+        if self.signing_values_max_projects == 0 {
+            kept.clear();
+            return;
+        }
+        kept.insert(
+            project_id,
+            KeptSecretValues {
+                read_at: Instant::now(),
+                values,
+            },
+        );
+        let excess = kept.len().saturating_sub(self.signing_values_max_projects);
+        if excess > 0 {
+            let mut by_age: Vec<(Instant, Uuid)> = kept
+                .iter()
+                .map(|(pid, entry)| (entry.read_at, *pid))
+                .collect();
+            by_age.sort_unstable();
+            for (_, oldest) in by_age.into_iter().take(excess) {
+                kept.remove(&oldest);
+            }
         }
     }
 
@@ -527,7 +754,7 @@ impl SecretGate {
             .chain(&presented.secret_hashes)
             .cloned()
             .collect();
-        let policy = self.load_policy(project_id).await?;
+        let policy = self.get_policy(project_id).await?;
         let has_label_scoped_secret = policy
             .secrets
             .iter()
@@ -535,7 +762,7 @@ impl SecretGate {
         let monitor = PolicyMonitor {
             monitor_id: Some(monitor_id.to_string()),
             label_ids: if has_label_scoped_secret {
-                self.monitor_label_ids(monitor_id).await?
+                self.get_monitor_label_ids(monitor_id).await?
             } else {
                 Vec::new()
             },

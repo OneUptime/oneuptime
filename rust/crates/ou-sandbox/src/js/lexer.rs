@@ -15,6 +15,8 @@ pub enum TokenKind {
     Ident(String),
     Number(f64),
     String(String),
+    /// Regular expression literal `(pattern, flags)`.
+    RegExp(String, String),
     /// Raw template literal pieces: `(literal_text, Option<expr_source>)` pairs.
     Template(RawTemplateParts),
 
@@ -29,9 +31,11 @@ pub enum TokenKind {
     If,
     Else,
     While,
+    Do,
     For,
     Of,
     In,
+    InstanceOf,
     Switch,
     Case,
     Default,
@@ -42,8 +46,13 @@ pub enum TokenKind {
     Finally,
     Throw,
     New,
+    Class,
+    Extends,
+    Super,
+    This,
     TypeOf,
     Void,
+    Delete,
     True,
     False,
     Null,
@@ -83,12 +92,14 @@ pub enum TokenKind {
     Bang,
     BangEq,
     BangEqEq,
+    Tilde,
     Lt,
     Le,
     Shl,
     Gt,
     Ge,
     Shr,
+    Ushr,
     Amp,
     AmpAmp,
     AmpAmpEq,
@@ -102,7 +113,7 @@ pub enum TokenKind {
 }
 
 /// The reserved words the interpreter reads, as written.
-static KEYWORDS: [(&str, TokenKind); 29] = [
+static KEYWORDS: [(&str, TokenKind); 36] = [
     ("const", TokenKind::Const),
     ("let", TokenKind::Let),
     ("var", TokenKind::Var),
@@ -113,9 +124,11 @@ static KEYWORDS: [(&str, TokenKind); 29] = [
     ("if", TokenKind::If),
     ("else", TokenKind::Else),
     ("while", TokenKind::While),
+    ("do", TokenKind::Do),
     ("for", TokenKind::For),
     ("of", TokenKind::Of),
     ("in", TokenKind::In),
+    ("instanceof", TokenKind::InstanceOf),
     ("switch", TokenKind::Switch),
     ("case", TokenKind::Case),
     ("default", TokenKind::Default),
@@ -126,8 +139,13 @@ static KEYWORDS: [(&str, TokenKind); 29] = [
     ("finally", TokenKind::Finally),
     ("throw", TokenKind::Throw),
     ("new", TokenKind::New),
+    ("class", TokenKind::Class),
+    ("extends", TokenKind::Extends),
+    ("super", TokenKind::Super),
+    ("this", TokenKind::This),
     ("typeof", TokenKind::TypeOf),
     ("void", TokenKind::Void),
+    ("delete", TokenKind::Delete),
     ("true", TokenKind::True),
     ("false", TokenKind::False),
     ("null", TokenKind::Null),
@@ -136,9 +154,10 @@ static KEYWORDS: [(&str, TokenKind); 29] = [
 
 /// The punctuators the interpreter reads, as written: longest first, so the
 /// longest one the source has is read.
-static PUNCTUATORS: [(&str, TokenKind); 48] = [
+static PUNCTUATORS: [(&str, TokenKind); 50] = [
     ("===", TokenKind::EqEqEq),
     ("!==", TokenKind::BangEqEq),
+    (">>>", TokenKind::Ushr),
     ("...", TokenKind::Spread),
     ("??=", TokenKind::QuestionQuestionEq),
     ("||=", TokenKind::PipePipeEq),
@@ -180,6 +199,7 @@ static PUNCTUATORS: [(&str, TokenKind); 48] = [
     ("%", TokenKind::Percent),
     ("=", TokenKind::Eq),
     ("!", TokenKind::Bang),
+    ("~", TokenKind::Tilde),
     ("<", TokenKind::Lt),
     (">", TokenKind::Gt),
     ("&", TokenKind::Amp),
@@ -208,6 +228,7 @@ impl TokenKind {
             ),
             Self::Number(_) => "Unexpected number".to_string(),
             Self::String(_) => "Unexpected string".to_string(),
+            Self::RegExp(_, _) => "Invalid regular expression".to_string(),
             Self::Template(_) => "Unexpected template string".to_string(),
             // VMRunner wraps the script in a function: what V8 meets where
             // the script ends is the brace that closes it.
@@ -235,14 +256,16 @@ fn unexpected_end() -> SandboxError {
     SandboxError::SyntaxError("Unexpected end of input".to_string())
 }
 
-/// A script's tokens, and before each whether a line ended since the one
-/// before it: where a statement may end without a semicolon.
+/// A script's tokens, their byte spans in the source, and before each whether
+/// a line ended since the one before it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tokens {
     /// The tokens, ending with `Eof`.
     pub kinds: Vec<TokenKind>,
     /// Whether a line terminator comes before each token.
     pub line_breaks: Vec<bool>,
+    /// `(start_byte, end_byte)` in the original source for each token.
+    pub spans: Vec<(usize, usize)>,
 }
 
 /// Whether `c`, beyond ASCII, is white space to JavaScript, and whether it
@@ -261,6 +284,33 @@ fn unicode_space(c: char) -> Option<bool> {
     }
 }
 
+/// Whether `/` immediately following `prev` begins a regular expression literal
+/// rather than a division operator.
+fn slash_starts_regex(prev: Option<&TokenKind>) -> bool {
+    match prev {
+        None => true,
+        Some(
+            TokenKind::Ident(_)
+            | TokenKind::Number(_)
+            | TokenKind::String(_)
+            | TokenKind::RegExp(_, _)
+            | TokenKind::Template(_)
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::Null
+            | TokenKind::Undefined
+            | TokenKind::This
+            | TokenKind::Super
+            | TokenKind::RParen
+            | TokenKind::RBracket
+            | TokenKind::RBrace
+            | TokenKind::PlusPlus
+            | TokenKind::MinusMinus,
+        ) => false,
+        Some(_) => true,
+    }
+}
+
 /// Tokenizes ECMAScript source text into a bounded vector of tokens.
 pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
     let bytes = source.as_bytes();
@@ -268,6 +318,7 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
     let mut pos = 0usize;
     let mut tokens = Vec::new();
     let mut line_breaks = Vec::new();
+    let mut spans = Vec::new();
     let mut line_break = false;
 
     while pos < len {
@@ -315,26 +366,42 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
             continue;
         }
 
+        // Regular expression literal `/pattern/flags` when `/` cannot be division.
+        if b == b'/' && slash_starts_regex(tokens.last()) {
+            let start = pos;
+            let (pattern, flags, next_pos) = read_regexp(source, pos)?;
+            tokens.push(TokenKind::RegExp(pattern, flags));
+            spans.push((start, next_pos));
+            pos = next_pos;
+            continue;
+        }
+
         // String literal `'...'` or `"..."`
         if b == b'\'' || b == b'"' {
+            let start = pos;
             let (s, next_pos) = read_string(source, pos, b)?;
             tokens.push(TokenKind::String(s));
+            spans.push((start, next_pos));
             pos = next_pos;
             continue;
         }
 
         // Template literal `` `...` ``
         if b == b'`' {
+            let start = pos;
             let (parts, next_pos) = read_template(source, pos)?;
             tokens.push(TokenKind::Template(parts));
+            spans.push((start, next_pos));
             pos = next_pos;
             continue;
         }
 
         // Number literal
         if b.is_ascii_digit() || (b == b'.' && pos + 1 < len && bytes[pos + 1].is_ascii_digit()) {
+            let start = pos;
             let (num, next_pos) = read_number(source, pos)?;
             tokens.push(TokenKind::Number(num));
+            spans.push((start, next_pos));
             pos = next_pos;
             continue;
         }
@@ -355,6 +422,7 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
                 || TokenKind::Ident(word.to_string()),
                 |(_, kind)| kind.clone(),
             ));
+            spans.push((start, pos));
             continue;
         }
 
@@ -363,8 +431,10 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
         let Some((text, kind)) = PUNCTUATORS.iter().find(|(text, _)| rest.starts_with(text)) else {
             return Err(invalid_token());
         };
-        tokens.push(kind.clone());
+        let start = pos;
         pos += text.len();
+        tokens.push(kind.clone());
+        spans.push((start, pos));
     }
 
     if tokens.len() > line_breaks.len() {
@@ -372,10 +442,64 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
     }
     tokens.push(TokenKind::Eof);
     line_breaks.push(true);
+    spans.push((len, len));
     Ok(Tokens {
         kinds: tokens,
         line_breaks,
+        spans,
     })
+}
+
+/// Reads a regular expression literal starting at `/` (`start`), honoring `\`
+/// escapes and `[...]` character classes.
+fn read_regexp(source: &str, start: usize) -> Result<(String, String, usize), SandboxError> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut pos = start + 1;
+    let mut in_class = false;
+    while pos < len {
+        let b = bytes[pos];
+        if b == b'\n' || b == b'\r' {
+            return Err(invalid_token());
+        }
+        if b == b'\\' {
+            pos += 1;
+            if pos >= len || bytes[pos] == b'\n' || bytes[pos] == b'\r' {
+                return Err(invalid_token());
+            }
+            let ch = source[pos..].chars().next().unwrap_or_default();
+            pos += ch.len_utf8();
+            continue;
+        }
+        if b == b'[' {
+            in_class = true;
+            pos += 1;
+            continue;
+        }
+        if b == b']' && in_class {
+            in_class = false;
+            pos += 1;
+            continue;
+        }
+        if b == b'/' && !in_class {
+            let pattern = source[start + 1..pos].to_string();
+            pos += 1;
+            let flags_start = pos;
+            while pos < len {
+                let ch = source[pos..].chars().next().unwrap_or_default();
+                if is_ident_continue(ch) {
+                    pos += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let flags = source[flags_start..pos].to_string();
+            return Ok((pattern, flags, pos));
+        }
+        let ch = source[pos..].chars().next().unwrap_or_default();
+        pos += ch.len_utf8();
+    }
+    Err(invalid_token())
 }
 
 /// Whether `c` starts a name: a letter, `_` or `$`.
@@ -528,6 +652,10 @@ fn read_template(source: &str, start: usize) -> Result<(RawTemplateParts, usize)
                     }
                     b'\'' | b'"' => {
                         let (_, next) = read_string(source, pos, bytes[pos])?;
+                        pos = next;
+                    }
+                    b'`' => {
+                        let (_, next) = read_template(source, pos)?;
                         pos = next;
                     }
                     _ => {

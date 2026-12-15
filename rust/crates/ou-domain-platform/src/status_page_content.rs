@@ -1,24 +1,30 @@
 //! What a status page shows, read from Node's tables as Node's
-//! `StatusPageAPI` reads it (#14031): each list a page's tabs read, and
-//! each item of them, after the reader's access is checked.
+//! `StatusPageAPI` reads it (#14031): overview, every list a page's tabs read,
+//! each item of them, and the three incident attachment routes, after the
+//! reader's access is checked.
 //!
 //! A GET of a page open to everyone carries Node's public Cache-Control
 //! and an ETag of what it answers, and a reader holding that ETag is
 //! answered 304; any other answer, and every POST, is not kept.
 
+use crate::file_response::attachment_response;
 use crate::node_rows::{
-    flag, id, object_id, related, rows_json, text, ContentRead, Filter, NodeRow, Related,
-    Selection, NEWEST_FIRST,
+    flag, id, number, object_id, related, row_json, rows_json, text, ContentRead, Filter, NodeRow,
+    Order, Related, Selection, NEWEST_FIRST,
 };
 use crate::state::PlatformDomainState;
-use crate::status_pages_forms::resolve_readable_status_page;
+use crate::status_page_uptime::compute_uptime_history;
+use crate::status_pages_forms::{attachment_not_found, is_uuid, resolve_readable_status_page};
 use crate::PlatformError;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::{Duration, Utc};
+use chrono::Duration;
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -32,8 +38,32 @@ pub const DEFAULT_HISTORY_IN_DAYS: i64 = 14;
 /// What a page's tab of announcements is told when the page shows none.
 pub const ANNOUNCEMENTS_NOT_ENABLED: &str = "Announcements are not enabled for this status page.";
 
+/// What a page's tab of incidents is told when the page shows none.
+pub const INCIDENTS_NOT_ENABLED: &str = "Incidents are not enabled on this status page.";
+
+/// What a page's tab of episodes is told when the page shows none.
+pub const EPISODES_NOT_ENABLED: &str = "Episodes are not enabled on this status page.";
+
+/// What a page's tab of maintenance is told when the page shows none.
+pub const MAINTENANCE_NOT_ENABLED: &str = "Maintenance events are not enabled on this status page";
+
 /// Node's `EXAMPLE_UUID`, what its refusal of an ID that is none shows.
 const EXAMPLE_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+const ORDER_ASC: &[(&str, Order)] = &[("order", Order::Ascending)];
+const PRIORITY_ASC: &[(&str, Order)] = &[("priority", Order::Ascending)];
+const STARTS_AT_DESC: &[(&str, Order)] = &[("startsAt", Order::Descending)];
+const STARTS_AT_ASC: &[(&str, Order)] = &[("startsAt", Order::Ascending)];
+const POSTED_AT_ASC: &[(&str, Order)] = &[("postedAt", Order::Ascending)];
+const POSTED_AT_DESC: &[(&str, Order)] = &[("postedAt", Order::Descending)];
+const DECLARED_DESC: &[(&str, Order)] = &[
+    ("declaredAt", Order::Descending),
+    ("createdAt", Order::Descending),
+];
+
+// ============================================================================
+// Selections mirroring Node's StatusPageAPI findBy selects
+// ============================================================================
 
 static PAGE_ANNOUNCEMENT_SETTINGS: Selection = Selection {
     table: "StatusPage",
@@ -45,8 +75,108 @@ static PAGE_ANNOUNCEMENT_SETTINGS: Selection = Selection {
     related: &[],
 };
 
+static PAGE_INCIDENT_SETTINGS: Selection = Selection {
+    table: "StatusPage",
+    columns: &[
+        "projectId",
+        "showIncidentHistoryInDays",
+        "showIncidentLabelsOnStatusPage",
+        "showIncidentsOnStatusPage",
+        "showEpisodesOnStatusPage",
+        "groupIncidentsByEpisode",
+        "showRelatedIncidentsOnEpisodes",
+        "onlyShowScopedIncidents",
+    ],
+    related: &[],
+};
+
+static PAGE_EPISODE_SETTINGS: Selection = Selection {
+    table: "StatusPage",
+    columns: &[
+        "projectId",
+        "showEpisodeHistoryInDays",
+        "showEpisodesOnStatusPage",
+        "showEpisodeLabelsOnStatusPage",
+        "showIncidentsOnStatusPage",
+        "groupIncidentsByEpisode",
+        "showRelatedIncidentsOnEpisodes",
+        "onlyShowScopedIncidents",
+    ],
+    related: &[],
+};
+
+static PAGE_MAINTENANCE_SETTINGS: Selection = Selection {
+    table: "StatusPage",
+    columns: &[
+        "projectId",
+        "showScheduledEventHistoryInDays",
+        "showScheduledEventLabelsOnStatusPage",
+        "showScheduledMaintenanceEventsOnStatusPage",
+    ],
+    related: &[],
+};
+
+static ID_ONLY_MONITOR_STATUS: Selection = Selection {
+    table: "MonitorStatus",
+    columns: &[],
+    related: &[],
+};
+
+static PAGE_OVERVIEW_SETTINGS: Selection = Selection {
+    table: "StatusPage",
+    columns: &[
+        "projectId",
+        "isPublicStatusPage",
+        "overviewPageDescription",
+        "showIncidentLabelsOnStatusPage",
+        "showScheduledEventLabelsOnStatusPage",
+        "showEpisodeLabelsOnStatusPage",
+        "defaultBarColor",
+        "showOverallUptimePercentOnStatusPage",
+        "overallUptimePercentPrecision",
+        "showAnnouncementsOnStatusPage",
+        "showIncidentsOnStatusPage",
+        "showEpisodesOnStatusPage",
+        "groupIncidentsByEpisode",
+        "showRelatedIncidentsOnEpisodes",
+        "showScheduledMaintenanceEventsOnStatusPage",
+        "showUptimeHistoryInDays",
+        "onlyShowScopedIncidents",
+    ],
+    related: &[Related::Many {
+        name: "downtimeMonitorStatuses",
+        join_table: "StatusPageDownMonitorStatus",
+        owner: "statusPageId",
+        other: "monitorStatusId",
+        selection: &ID_ONLY_MONITOR_STATUS,
+    }],
+};
+
+static PAGE_ATTACHMENT_SETTINGS: Selection = Selection {
+    table: "StatusPage",
+    columns: &[
+        "projectId",
+        "showIncidentsOnStatusPage",
+        "showEpisodesOnStatusPage",
+        "onlyShowScopedIncidents",
+    ],
+    related: &[],
+};
+
 static ID_ONLY_MONITOR: Selection = Selection {
     table: "Monitor",
+    columns: &[],
+    related: &[],
+};
+
+static ID_ONLY_INCIDENT: Selection = Selection {
+    table: "Incident",
+    columns: &[],
+    related: &[],
+};
+
+static ID_ONLY_EPISODE: Selection = Selection {
+    table: "IncidentEpisode",
     columns: &[],
     related: &[],
 };
@@ -54,6 +184,12 @@ static ID_ONLY_MONITOR: Selection = Selection {
 static ATTACHMENT: Selection = Selection {
     table: "File",
     columns: &["name"],
+    related: &[],
+};
+
+static LABEL_SELECT: Selection = Selection {
+    table: "Label",
+    columns: &["name", "color"],
     related: &[],
 };
 
@@ -90,12 +226,59 @@ static RESOURCE_GROUP: Selection = Selection {
     related: &[],
 };
 
+static OVERVIEW_RESOURCE_GROUP: Selection = Selection {
+    table: "StatusPageGroup",
+    columns: &[
+        "name",
+        "order",
+        "description",
+        "isExpandedByDefault",
+        "showCurrentStatus",
+        "showUptimePercent",
+        "uptimePercentPrecision",
+        "viewMode",
+        "rowAxisLabel",
+        "columnAxisLabel",
+        "rowAxisValues",
+        "columnAxisValues",
+        "parentStatusPageGroupId",
+        "statusAggregation",
+        "offlineThresholdPercent",
+    ],
+    related: &[],
+};
+
+static MONITOR_STATUS_SELECT: Selection = Selection {
+    table: "MonitorStatus",
+    columns: &[
+        "name",
+        "color",
+        "priority",
+        "isOperationalState",
+        "isOfflineState",
+        "isArchived",
+    ],
+    related: &[],
+};
+
 static LISTED_RESOURCE_MONITOR: Selection = Selection {
     table: "Monitor",
     columns: &[
         "currentMonitorStatusId",
         "isArchived",
         "disableActiveMonitoring",
+    ],
+    related: &[],
+};
+
+static OVERVIEW_RESOURCE_MONITOR: Selection = Selection {
+    table: "Monitor",
+    columns: &[
+        "currentMonitorStatusId",
+        "isArchived",
+        "disableActiveMonitoring",
+        "firstMeasuredAt",
+        "monitorType",
     ],
     related: &[],
 };
@@ -127,6 +310,38 @@ static LISTED_RESOURCE: Selection = Selection {
     ],
 };
 
+/// A page's resources as the overview reads them.
+static OVERVIEW_RESOURCE: Selection = Selection {
+    table: "StatusPageResource",
+    columns: &[
+        "statusPageGroupId",
+        "monitorId",
+        "displayTooltip",
+        "displayDescription",
+        "displayName",
+        "showStatusHistoryChart",
+        "showCurrentStatus",
+        "order",
+        "monitorGroupId",
+        "showUptimePercent",
+        "uptimePercentPrecision",
+        "rowAxisValue",
+        "columnAxisValue",
+    ],
+    related: &[
+        Related::One {
+            name: "statusPageGroup",
+            key: "statusPageGroupId",
+            selection: &RESOURCE_GROUP,
+        },
+        Related::One {
+            name: "monitor",
+            key: "monitorId",
+            selection: &OVERVIEW_RESOURCE_MONITOR,
+        },
+    ],
+};
+
 static GROUP_MEMBER_MONITOR: Selection = Selection {
     table: "Monitor",
     columns: &[
@@ -148,6 +363,358 @@ static GROUP_MEMBER: Selection = Selection {
         selection: &GROUP_MEMBER_MONITOR,
     }],
 };
+
+static BAR_COLOR_RULE: Selection = Selection {
+    table: "StatusPageHistoryChartBarColorRule",
+    columns: &[
+        "barColor",
+        "order",
+        "statusPageId",
+        "uptimePercentGreaterThanOrEqualTo",
+    ],
+    related: &[],
+};
+
+static INCIDENT_SEVERITY_SELECT: Selection = Selection {
+    table: "IncidentSeverity",
+    columns: &["name", "color"],
+    related: &[],
+};
+
+static INCIDENT_STATE_FULL: Selection = Selection {
+    table: "IncidentState",
+    columns: &[
+        "name",
+        "color",
+        "order",
+        "isCreatedState",
+        "isAcknowledgedState",
+        "isResolvedState",
+    ],
+    related: &[],
+};
+
+static INCIDENT_STATE_TIMELINE_STATE: Selection = Selection {
+    table: "IncidentState",
+    columns: &["name", "color", "isCreatedState", "isAcknowledgedState"],
+    related: &[],
+};
+
+static INCIDENT_STATE_CURRENT: Selection = Selection {
+    table: "IncidentState",
+    columns: &["name", "color", "order"],
+    related: &[],
+};
+
+static INCIDENT_STATE_TIMELINE_BASIC: Selection = Selection {
+    table: "IncidentState",
+    columns: &["name", "color"],
+    related: &[],
+};
+
+static SHOWN_INCIDENT: Selection = Selection {
+    table: "Incident",
+    columns: &[
+        "createdAt",
+        "declaredAt",
+        "updatedAt",
+        "title",
+        "description",
+        "postmortemNote",
+        "postmortemPostedAt",
+        "showPostmortemOnStatusPage",
+    ],
+    related: &[
+        Related::Many {
+            name: "postmortemAttachments",
+            join_table: "IncidentPostmortemAttachmentFile",
+            owner: "incidentId",
+            other: "fileId",
+            selection: &ATTACHMENT,
+        },
+        Related::One {
+            name: "incidentSeverity",
+            key: "incidentSeverityId",
+            selection: &INCIDENT_SEVERITY_SELECT,
+        },
+        Related::One {
+            name: "currentIncidentState",
+            key: "currentIncidentStateId",
+            selection: &INCIDENT_STATE_CURRENT,
+        },
+        Related::Many {
+            name: "monitors",
+            join_table: "IncidentMonitor",
+            owner: "incidentId",
+            other: "monitorId",
+            selection: &ID_ONLY_MONITOR,
+        },
+    ],
+};
+
+static SHOWN_INCIDENT_WITH_LABELS: Selection = Selection {
+    table: "Incident",
+    columns: SHOWN_INCIDENT.columns,
+    related: &[
+        Related::Many {
+            name: "postmortemAttachments",
+            join_table: "IncidentPostmortemAttachmentFile",
+            owner: "incidentId",
+            other: "fileId",
+            selection: &ATTACHMENT,
+        },
+        Related::One {
+            name: "incidentSeverity",
+            key: "incidentSeverityId",
+            selection: &INCIDENT_SEVERITY_SELECT,
+        },
+        Related::One {
+            name: "currentIncidentState",
+            key: "currentIncidentStateId",
+            selection: &INCIDENT_STATE_CURRENT,
+        },
+        Related::Many {
+            name: "monitors",
+            join_table: "IncidentMonitor",
+            owner: "incidentId",
+            other: "monitorId",
+            selection: &ID_ONLY_MONITOR,
+        },
+        Related::Many {
+            name: "labels",
+            join_table: "IncidentLabel",
+            owner: "incidentId",
+            other: "labelId",
+            selection: &LABEL_SELECT,
+        },
+    ],
+};
+
+static TIMELINE_INCIDENT: Selection = Selection {
+    table: "Incident",
+    columns: &["title", "declaredAt"],
+    related: &[
+        Related::One {
+            name: "incidentSeverity",
+            key: "incidentSeverityId",
+            selection: &INCIDENT_SEVERITY_SELECT,
+        },
+        Related::One {
+            name: "currentIncidentState",
+            key: "currentIncidentStateId",
+            selection: &INCIDENT_STATE_TIMELINE_BASIC,
+        },
+        Related::Many {
+            name: "monitors",
+            join_table: "IncidentMonitor",
+            owner: "incidentId",
+            other: "monitorId",
+            selection: &ID_ONLY_MONITOR,
+        },
+    ],
+};
+
+static INCIDENT_PUBLIC_NOTE: Selection = Selection {
+    table: "IncidentPublicNote",
+    columns: &["postedAt", "note", "incidentId"],
+    related: &[Related::Many {
+        name: "attachments",
+        join_table: "IncidentPublicNoteFile",
+        owner: "incidentPublicNoteId",
+        other: "fileId",
+        selection: &ATTACHMENT,
+    }],
+};
+
+static INCIDENT_STATE_TIMELINE: Selection = Selection {
+    table: "IncidentStateTimeline",
+    columns: &["createdAt", "startsAt", "incidentId", "incidentStateId"],
+    related: &[Related::One {
+        name: "incidentState",
+        key: "incidentStateId",
+        selection: &INCIDENT_STATE_TIMELINE_STATE,
+    }],
+};
+
+static EPISODE_MEMBER_SELECT: Selection = Selection {
+    table: "IncidentEpisodeMember",
+    columns: &["incidentEpisodeId", "incidentId"],
+    related: &[],
+};
+
+static SHOWN_EPISODE: Selection = Selection {
+    table: "IncidentEpisode",
+    columns: &[
+        "createdAt",
+        "declaredAt",
+        "updatedAt",
+        "title",
+        "description",
+        "episodeNumber",
+    ],
+    related: &[
+        Related::One {
+            name: "incidentSeverity",
+            key: "incidentSeverityId",
+            selection: &INCIDENT_SEVERITY_SELECT,
+        },
+        Related::One {
+            name: "currentIncidentState",
+            key: "currentIncidentStateId",
+            selection: &INCIDENT_STATE_FULL,
+        },
+    ],
+};
+
+static SHOWN_EPISODE_WITH_LABELS: Selection = Selection {
+    table: "IncidentEpisode",
+    columns: SHOWN_EPISODE.columns,
+    related: &[
+        Related::One {
+            name: "incidentSeverity",
+            key: "incidentSeverityId",
+            selection: &INCIDENT_SEVERITY_SELECT,
+        },
+        Related::One {
+            name: "currentIncidentState",
+            key: "currentIncidentStateId",
+            selection: &INCIDENT_STATE_FULL,
+        },
+        Related::Many {
+            name: "labels",
+            join_table: "IncidentEpisodeLabel",
+            owner: "incidentEpisodeId",
+            other: "labelId",
+            selection: &LABEL_SELECT,
+        },
+    ],
+};
+
+static EPISODE_SUMMARY_TITLE: Selection = Selection {
+    table: "IncidentEpisode",
+    columns: &["title"],
+    related: &[],
+};
+
+static EPISODE_PUBLIC_NOTE: Selection = Selection {
+    table: "IncidentEpisodePublicNote",
+    columns: &["postedAt", "note", "incidentEpisodeId"],
+    related: &[Related::Many {
+        name: "attachments",
+        join_table: "IncidentEpisodePublicNoteFile",
+        owner: "incidentEpisodePublicNoteId",
+        other: "fileId",
+        selection: &ATTACHMENT,
+    }],
+};
+
+static EPISODE_STATE_TIMELINE: Selection = Selection {
+    table: "IncidentEpisodeStateTimeline",
+    columns: &[
+        "createdAt",
+        "startsAt",
+        "incidentEpisodeId",
+        "incidentStateId",
+    ],
+    related: &[Related::One {
+        name: "incidentState",
+        key: "incidentStateId",
+        selection: &INCIDENT_STATE_TIMELINE_STATE,
+    }],
+};
+
+static MAINTENANCE_STATE_SELECT: Selection = Selection {
+    table: "ScheduledMaintenanceState",
+    columns: &[
+        "name",
+        "color",
+        "order",
+        "isScheduledState",
+        "isOngoingState",
+        "isEndedState",
+        "isResolvedState",
+    ],
+    related: &[],
+};
+
+static SHOWN_MAINTENANCE: Selection = Selection {
+    table: "ScheduledMaintenance",
+    columns: &[
+        "createdAt",
+        "updatedAt",
+        "version",
+        "title",
+        "description",
+        "endsAt",
+        "startsAt",
+    ],
+    related: &[
+        Related::One {
+            name: "currentScheduledMaintenanceState",
+            key: "currentScheduledMaintenanceStateId",
+            selection: &MAINTENANCE_STATE_SELECT,
+        },
+        Related::Many {
+            name: "monitors",
+            join_table: "ScheduledMaintenanceMonitor",
+            owner: "scheduledMaintenanceId",
+            other: "monitorId",
+            selection: &ID_ONLY_MONITOR,
+        },
+    ],
+};
+
+static SHOWN_MAINTENANCE_WITH_LABELS: Selection = Selection {
+    table: "ScheduledMaintenance",
+    columns: SHOWN_MAINTENANCE.columns,
+    related: &[
+        Related::One {
+            name: "currentScheduledMaintenanceState",
+            key: "currentScheduledMaintenanceStateId",
+            selection: &MAINTENANCE_STATE_SELECT,
+        },
+        Related::Many {
+            name: "monitors",
+            join_table: "ScheduledMaintenanceMonitor",
+            owner: "scheduledMaintenanceId",
+            other: "monitorId",
+            selection: &ID_ONLY_MONITOR,
+        },
+        Related::Many {
+            name: "labels",
+            join_table: "ScheduledMaintenanceLabel",
+            owner: "scheduledMaintenanceId",
+            other: "labelId",
+            selection: &LABEL_SELECT,
+        },
+    ],
+};
+
+static MAINTENANCE_PUBLIC_NOTE: Selection = Selection {
+    table: "ScheduledMaintenancePublicNote",
+    columns: &["postedAt", "note", "scheduledMaintenanceId"],
+    related: &[Related::Many {
+        name: "attachments",
+        join_table: "ScheduledMaintenancePublicNoteFile",
+        owner: "scheduledMaintenancePublicNoteId",
+        other: "fileId",
+        selection: &ATTACHMENT,
+    }],
+};
+
+static MAINTENANCE_STATE_TIMELINE: Selection = Selection {
+    table: "ScheduledMaintenanceStateTimeline",
+    columns: &["createdAt", "startsAt", "scheduledMaintenanceId"],
+    related: &[Related::One {
+        name: "scheduledMaintenanceState",
+        key: "scheduledMaintenanceStateId",
+        selection: &MAINTENANCE_STATE_SELECT,
+    }],
+};
+
+// ============================================================================
+// Common Helpers
+// ============================================================================
 
 /// The page a list is read for, once its reader may read it.
 pub(crate) struct ReadablePage {
@@ -318,6 +885,33 @@ fn history_in_days(configured: Option<&Value>) -> i64 {
     }
 }
 
+/// `StatusPageIncidentGrouping.getMode`.
+fn incident_list_mode(page: &NodeRow) -> &'static str {
+    let show_inc = flag(page, "showIncidentsOnStatusPage");
+    let show_ep = flag(page, "showEpisodesOnStatusPage");
+    let grouped = flag(page, "groupIncidentsByEpisode");
+    match (show_inc, show_ep, grouped) {
+        (true, true, true) => "GroupedByEpisode",
+        (true, true, false) => "Separate",
+        (true, false, _) => "IncidentsOnly",
+        (false, true, _) => "EpisodesOnly",
+        (false, false, _) => "None",
+    }
+}
+
+fn links_incidents_and_episodes(mode: &str) -> bool {
+    matches!(mode, "Separate" | "GroupedByEpisode")
+}
+
+fn shows_related_incidents_on_episodes(page: &NodeRow) -> bool {
+    let mode = incident_list_mode(page);
+    links_incidents_and_episodes(mode)
+        && page
+            .get("showRelatedIncidentsOnEpisodes")
+            .and_then(Value::as_bool)
+            != Some(false)
+}
+
 /// A page's resources whose monitor is not archived
 /// (`FrozenMonitorResources.withoutArchivedMonitors`).
 fn without_archived_monitors(rows: Vec<NodeRow>) -> Vec<NodeRow> {
@@ -370,6 +964,29 @@ fn monitor_group_ids(resources: &[NodeRow]) -> Vec<Uuid> {
         .collect()
 }
 
+/// Collects every distinct monitor ID listed directly or via a monitor group.
+fn monitors_on_page(resources: &[NodeRow], groups: &[(Uuid, Vec<NodeRow>)]) -> Vec<Uuid> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for resource in resources {
+        if let Some(mid) = id(resource, "monitorId") {
+            if seen.insert(mid) {
+                out.push(mid);
+            }
+        }
+    }
+    for (_, members) in groups {
+        for member in members {
+            if let Some(mid) = id(member, "monitorId") {
+                if seen.insert(mid) {
+                    out.push(mid);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `monitorsInGroup`, as Node writes it: each group's monitors by the
 /// group's ID.
 fn monitors_in_group_json(groups: &[(Uuid, Vec<NodeRow>)]) -> Value {
@@ -390,6 +1007,328 @@ fn monitors_in_group_json(groups: &[(Uuid, Vec<NodeRow>)]) -> Value {
     Value::Object(written)
 }
 
+/// `serializeIncidentsForStatusPage`: enforces `showPostmortemOnStatusPage`,
+/// strips any scope columns, and filters `monitors` to `monitors_on_page`.
+fn serialize_incidents(
+    selection: &Selection,
+    incidents: &[NodeRow],
+    monitors_on_page: &[Uuid],
+) -> Value {
+    let page_monitor_set: HashSet<String> = monitors_on_page
+        .iter()
+        .map(|m| m.to_string().to_ascii_lowercase())
+        .collect();
+    let serialized: Vec<Value> = incidents
+        .iter()
+        .map(|row| {
+            let mut val = row_json(selection, row);
+            if let Some(obj) = val.as_object_mut() {
+                if !flag(row, "showPostmortemOnStatusPage") {
+                    obj.remove("postmortemNote");
+                    obj.remove("postmortemPostedAt");
+                    obj.remove("postmortemAttachments");
+                }
+                obj.remove("statusPages");
+                obj.remove("isScopedToStatusPages");
+                obj.remove("statusPagesNotifiedOnCreation");
+                if let Some(Value::Array(monitors)) = obj.get("monitors") {
+                    let kept: Vec<Value> = monitors
+                        .iter()
+                        .filter_map(|m| m.get("_id").and_then(Value::as_str))
+                        .map(|s| s.to_ascii_lowercase())
+                        .filter(|s| page_monitor_set.contains(s))
+                        .map(|s| json!({ "_id": s }))
+                        .collect();
+                    obj.insert("monitors".to_string(), Value::Array(kept));
+                }
+            }
+            val
+        })
+        .collect();
+    Value::Array(serialized)
+}
+
+/// `serializeEpisodesForStatusPage`: attaches `monitors` (only the page's own
+/// monitors that shown member incidents affect) and `incidents` / `incidentIds`
+/// according to `incidentListMode` and `showRelatedIncidentsOnEpisodes`.
+fn serialize_episodes(
+    episode_selection: &Selection,
+    incident_selection: &Selection,
+    episodes: &[NodeRow],
+    incidents_by_episode: &HashMap<Uuid, Vec<NodeRow>>,
+    incident_list_mode: &str,
+    show_related_incidents: bool,
+    monitors_on_page: &[Uuid],
+) -> Value {
+    let page_monitor_set: HashSet<String> = monitors_on_page
+        .iter()
+        .map(|m| m.to_string().to_ascii_lowercase())
+        .collect();
+    let include_full_incidents =
+        links_incidents_and_episodes(incident_list_mode) && show_related_incidents;
+    let include_ids_only = incident_list_mode == "GroupedByEpisode" && !show_related_incidents;
+
+    let mut out = Vec::with_capacity(episodes.len());
+    for episode in episodes {
+        let ep_id = id(episode, "_id").unwrap_or_default();
+        let member_incidents = incidents_by_episode
+            .get(&ep_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut monitor_ids = Vec::new();
+        let mut seen_monitors = HashSet::new();
+        for inc in member_incidents {
+            if let Some(Value::Array(monitors)) = inc.get("monitors") {
+                for m in monitors {
+                    if let Some(mid) = m.get("_id").and_then(Value::as_str) {
+                        let lower = mid.to_ascii_lowercase();
+                        if page_monitor_set.contains(&lower) && seen_monitors.insert(lower.clone())
+                        {
+                            monitor_ids.push(json!({ "_id": lower }));
+                        }
+                    }
+                }
+            }
+        }
+        let mut val = row_json(episode_selection, episode);
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("monitors".to_string(), Value::Array(monitor_ids));
+            if include_full_incidents {
+                obj.insert(
+                    "incidents".to_string(),
+                    serialize_incidents(incident_selection, member_incidents, monitors_on_page),
+                );
+            } else if include_ids_only {
+                let ids: Vec<Value> = member_incidents
+                    .iter()
+                    .map(|inc| text(inc, "_id"))
+                    .filter(|s| !s.is_empty())
+                    .map(|s| json!(s))
+                    .collect();
+                obj.insert("incidentIds".to_string(), Value::Array(ids));
+            }
+        }
+        out.push(val);
+    }
+    Value::Array(out)
+}
+
+/// Unresolved incident state IDs for a project (`IncidentStateService.getUnresolvedIncidentStates`).
+fn unresolved_incident_state_ids(states: &[NodeRow]) -> Vec<Uuid> {
+    let resolved_order = states
+        .iter()
+        .filter(|s| flag(s, "isResolvedState"))
+        .filter_map(|s| number(s, "order"))
+        .fold(None::<f64>, |acc, ord| {
+            Some(acc.map_or(ord, |cur| cur.min(ord)))
+        });
+    states
+        .iter()
+        .filter(|s| {
+            if flag(s, "isResolvedState") {
+                return false;
+            }
+            match (resolved_order, number(s, "order")) {
+                (Some(res_ord), Some(ord)) => ord < res_ord,
+                _ => true,
+            }
+        })
+        .filter_map(|s| id(s, "_id"))
+        .collect()
+}
+
+/// Classifies `ScheduledMaintenanceState` rows into waiting-to-start, in-progress,
+/// and started state IDs (`ScheduledMaintenanceStartUtil`).
+struct MaintenanceStateGroups {
+    waiting_ids: Vec<Uuid>,
+    in_progress_ids: Vec<Uuid>,
+    started_ids: Vec<Uuid>,
+}
+
+fn classify_maintenance_states(states: &[NodeRow]) -> MaintenanceStateGroups {
+    let ongoing_order = states
+        .iter()
+        .filter(|s| flag(s, "isOngoingState"))
+        .filter_map(|s| number(s, "order"))
+        .fold(None::<f64>, |acc, o| Some(acc.map_or(o, |c| c.min(o))));
+    let ended_order = states
+        .iter()
+        .filter(|s| flag(s, "isEndedState") || flag(s, "isResolvedState"))
+        .filter_map(|s| number(s, "order"))
+        .fold(None::<f64>, |acc, o| Some(acc.map_or(o, |c| c.min(o))));
+
+    let mut waiting_ids = Vec::new();
+    let mut in_progress_ids = Vec::new();
+    let mut started_ids = Vec::new();
+
+    for state in states {
+        let Some(sid) = id(state, "_id") else {
+            continue;
+        };
+        let is_sched = flag(state, "isScheduledState");
+        let is_ongoing = flag(state, "isOngoingState");
+        let is_ended = flag(state, "isEndedState") || flag(state, "isResolvedState");
+        let ord = number(state, "order");
+
+        let is_waiting = is_sched
+            || (!is_ongoing
+                && !is_ended
+                && match (ord, ongoing_order) {
+                    (Some(o), Some(og)) => o < og,
+                    _ => false,
+                });
+        let is_in_prog = is_ongoing
+            || (!is_sched
+                && !is_ended
+                && match (ord, ongoing_order, ended_order) {
+                    (Some(o), Some(og), Some(en)) => o >= og && o < en,
+                    (Some(o), Some(og), None) => o >= og,
+                    _ => false,
+                });
+        let is_started = is_ongoing
+            || is_ended
+            || match (ord, ongoing_order) {
+                (Some(o), Some(og)) => o >= og,
+                _ => false,
+            };
+
+        if is_waiting {
+            waiting_ids.push(sid);
+        }
+        if is_in_prog {
+            in_progress_ids.push(sid);
+        }
+        if is_started {
+            started_ids.push(sid);
+        }
+    }
+
+    MaintenanceStateGroups {
+        waiting_ids,
+        in_progress_ids,
+        started_ids,
+    }
+}
+
+fn dedup_rows_by_id(primary: &mut Vec<NodeRow>, extra: Vec<NodeRow>) {
+    let mut seen: HashSet<String> = primary
+        .iter()
+        .map(|row| text(row, "_id").to_ascii_lowercase())
+        .collect();
+    for row in extra {
+        let key = text(&row, "_id").to_ascii_lowercase();
+        if !key.is_empty() && seen.insert(key) {
+            primary.push(row);
+        }
+    }
+}
+
+fn is_monitor_not_monitored_yet(monitor: &NodeRow, starting_status_ids: &HashSet<Uuid>) -> bool {
+    if flag(monitor, "isArchived") || flag(monitor, "disableActiveMonitoring") {
+        return false;
+    }
+    if text(monitor, "monitorType").eq_ignore_ascii_case("Manual") {
+        return false;
+    }
+    let has_first_measured = monitor
+        .get("firstMeasuredAt")
+        .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty()));
+    if has_first_measured {
+        return false;
+    }
+    id(monitor, "currentMonitorStatusId").is_some_and(|sid| starting_status_ids.contains(&sid))
+}
+
+fn is_monitor_nothing_live(monitor: &NodeRow, starting_status_ids: &HashSet<Uuid>) -> bool {
+    flag(monitor, "disableActiveMonitoring")
+        || is_monitor_not_monitored_yet(monitor, starting_status_ids)
+}
+
+/// Fetches shown member incidents grouped by episode ID (`StatusPageEpisodeIncidents.getShownIncidentsByEpisode`).
+async fn shown_incidents_by_episode(
+    state: &PlatformDomainState,
+    page_id: Uuid,
+    project_id: Uuid,
+    only_show_scoped: bool,
+    incident_selection: &'static Selection,
+    episode_ids: &[Uuid],
+    monitors_on_page: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<NodeRow>>, PlatformError> {
+    let mut map: HashMap<Uuid, Vec<NodeRow>> = HashMap::new();
+    if episode_ids.is_empty() || monitors_on_page.is_empty() {
+        return Ok(map);
+    }
+    let members = state
+        .store
+        .read_content(&ContentRead::of(
+            &EPISODE_MEMBER_SELECT,
+            vec![
+                Filter::IsAnyOf("incidentEpisodeId", episode_ids.to_vec()),
+                Filter::Is("projectId", project_id),
+            ],
+            NEWEST_FIRST,
+        ))
+        .await?;
+    let mut inc_ids: Vec<Uuid> = Vec::new();
+    let mut seen_inc = HashSet::new();
+    let mut ep_to_inc_ids: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for m in &members {
+        if let (Some(ep_id), Some(inc_id)) = (id(m, "incidentEpisodeId"), id(m, "incidentId")) {
+            ep_to_inc_ids.entry(ep_id).or_default().push(inc_id);
+            if seen_inc.insert(inc_id) {
+                inc_ids.push(inc_id);
+            }
+        }
+    }
+    if inc_ids.is_empty() {
+        return Ok(map);
+    }
+    let shown_incidents = state
+        .store
+        .read_content(&ContentRead::of(
+            incident_selection,
+            vec![
+                Filter::IsAnyOf("_id", inc_ids),
+                Filter::Is("projectId", project_id),
+                Filter::IsNotTrue("isPrivate"),
+                Filter::Flag("isVisibleOnStatusPage", true),
+                Filter::IncidentScope {
+                    status_page_id: page_id,
+                    only_show_scoped,
+                },
+                Filter::Pairs {
+                    join_table: "IncidentMonitor",
+                    owner: "incidentId",
+                    other: "monitorId",
+                    ids: monitors_on_page.to_vec(),
+                },
+            ],
+            DECLARED_DESC,
+        ))
+        .await?;
+    let by_id: HashMap<Uuid, NodeRow> = shown_incidents
+        .into_iter()
+        .filter_map(|row| id(&row, "_id").map(|rid| (rid, row)))
+        .collect();
+    for (ep_id, member_inc_ids) in ep_to_inc_ids {
+        let mut list = Vec::new();
+        let mut seen = HashSet::new();
+        for inc_id in member_inc_ids {
+            if seen.insert(inc_id) {
+                if let Some(row) = by_id.get(&inc_id) {
+                    list.push(row.clone());
+                }
+            }
+        }
+        map.insert(ep_id, list);
+    }
+    Ok(map)
+}
+
+// ============================================================================
+// Announcements (readShownAnnouncements)
+// ============================================================================
+
 /// `readShownAnnouncements`: the announcements the page shows, as its
 /// Announcements tab reads them, or the one asked for.
 async fn shown_announcements(
@@ -403,7 +1342,7 @@ async fn shown_announcements(
             ANNOUNCEMENTS_NOT_ENABLED.to_string(),
         ));
     }
-    let now = Utc::now();
+    let now = state.config.now();
     let history_in_days = history_in_days(page.get("showAnnouncementHistoryInDays"));
     let project_id = id(&page, "projectId").unwrap_or_default();
     let mut filters = vec![
@@ -483,4 +1422,1773 @@ pub(crate) async fn announcement(
         page.is_open_to_everyone,
         &body,
     ))
+}
+
+// ============================================================================
+// Incidents (readShownIncidents)
+// ============================================================================
+
+/// `readShownIncidents`: full `StatusPageAPI` response for `/incidents/:idOrDomain`
+/// and `/incidents/:idOrDomain/:incidentId`.
+pub(crate) async fn shown_incidents(
+    state: &PlatformDomainState,
+    page_id: Uuid,
+    incident_id: Option<&str>,
+) -> Result<Value, PlatformError> {
+    let page = page_row(state, page_id, &PAGE_INCIDENT_SETTINGS).await?;
+    if !flag(&page, "showIncidentsOnStatusPage") {
+        return Err(PlatformError::BadData(INCIDENTS_NOT_ENABLED.to_string()));
+    }
+    let project_id = id(&page, "projectId").unwrap_or_default();
+    let mode = incident_list_mode(&page);
+    let only_show_scoped = flag(&page, "onlyShowScopedIncidents");
+    let show_labels = flag(&page, "showIncidentLabelsOnStatusPage");
+    let incident_selection = if show_labels {
+        &SHOWN_INCIDENT_WITH_LABELS
+    } else {
+        &SHOWN_INCIDENT
+    };
+
+    let resources = without_archived_monitors(
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &LISTED_RESOURCE,
+                vec![Filter::Is("statusPageId", page_id)],
+                NEWEST_FIRST,
+            ))
+            .await?,
+    );
+    let groups = group_members(state, &monitor_group_ids(&resources)).await?;
+    let page_monitors = monitors_on_page(&resources, &groups);
+    let now = state.config.now();
+    let hist_days = history_in_days(page.get("showIncidentHistoryInDays"));
+
+    let incident_states = state
+        .store
+        .read_content(&ContentRead::of(
+            &INCIDENT_STATE_FULL,
+            vec![Filter::Is("projectId", project_id)],
+            ORDER_ASC,
+        ))
+        .await?;
+
+    let target_incident_uuid = match incident_id {
+        Some(raw) => Some(item_id("_id", raw)?),
+        None => None,
+    };
+
+    let mut incidents: Vec<NodeRow> = Vec::new();
+    if !page_monitors.is_empty() {
+        let mut base_filters = vec![
+            Filter::Is("projectId", project_id),
+            Filter::IsNotTrue("isPrivate"),
+            Filter::Flag("isVisibleOnStatusPage", true),
+            Filter::IncidentScope {
+                status_page_id: page_id,
+                only_show_scoped,
+            },
+            Filter::Pairs {
+                join_table: "IncidentMonitor",
+                owner: "incidentId",
+                other: "monitorId",
+                ids: page_monitors.clone(),
+            },
+        ];
+        if let Some(inc_uuid) = target_incident_uuid {
+            base_filters.push(Filter::Is("_id", inc_uuid));
+            incidents = state
+                .store
+                .read_content(&ContentRead::of(
+                    incident_selection,
+                    base_filters,
+                    DECLARED_DESC,
+                ))
+                .await?;
+        } else {
+            let mut window_filters = base_filters.clone();
+            window_filters.push(Filter::Within(
+                "createdAt",
+                now - Duration::days(hist_days),
+                now,
+            ));
+            incidents = state
+                .store
+                .read_content(&ContentRead::of(
+                    incident_selection,
+                    window_filters,
+                    DECLARED_DESC,
+                ))
+                .await?;
+            // Also fetch active (unresolved) incidents outside the history window.
+            let unresolved = unresolved_incident_state_ids(&incident_states);
+            if !unresolved.is_empty() {
+                let mut active_filters = base_filters;
+                active_filters.push(Filter::IsAnyOf("currentIncidentStateId", unresolved));
+                let active = state
+                    .store
+                    .read_content(&ContentRead::of(
+                        incident_selection,
+                        active_filters,
+                        DECLARED_DESC,
+                    ))
+                    .await?;
+                dedup_rows_by_id(&mut incidents, active);
+            }
+        }
+    }
+
+    let shown_incident_ids: Vec<Uuid> = incidents.iter().filter_map(|row| id(row, "_id")).collect();
+
+    let public_notes = if shown_incident_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &INCIDENT_PUBLIC_NOTE,
+                vec![
+                    Filter::IsAnyOf("incidentId", shown_incident_ids.clone()),
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isPublished", true),
+                ],
+                POSTED_AT_ASC,
+            ))
+            .await?
+    };
+
+    let state_timelines = if shown_incident_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &INCIDENT_STATE_TIMELINE,
+                vec![
+                    Filter::IsAnyOf("incidentId", shown_incident_ids.clone()),
+                    Filter::Is("projectId", project_id),
+                ],
+                STARTS_AT_DESC,
+            ))
+            .await?
+    };
+
+    let mut response = json!({
+        "historyInDays": hist_days,
+        "incidentListMode": mode,
+        "incidentPublicNotes": rows_json(&INCIDENT_PUBLIC_NOTE, &public_notes),
+        "incidentStates": rows_json(&INCIDENT_STATE_FULL, &incident_states),
+        "incidents": serialize_incidents(incident_selection, &incidents, &page_monitors),
+        "statusPageResources": rows_json(&LISTED_RESOURCE, &resources),
+        "incidentStateTimelines": rows_json(&INCIDENT_STATE_TIMELINE, &state_timelines),
+        "monitorsInGroup": monitors_in_group_json(&groups),
+    });
+
+    if let Some(inc_uuid) = target_incident_uuid {
+        let mut part_of_episodes: Vec<Value> = Vec::new();
+        if !incidents.is_empty() && links_incidents_and_episodes(mode) {
+            let memberships = state
+                .store
+                .read_content(&ContentRead::of(
+                    &EPISODE_MEMBER_SELECT,
+                    vec![
+                        Filter::Is("incidentId", inc_uuid),
+                        Filter::Is("projectId", project_id),
+                    ],
+                    NEWEST_FIRST,
+                ))
+                .await?;
+            let ep_ids: Vec<Uuid> = memberships
+                .iter()
+                .filter_map(|m| id(m, "incidentEpisodeId"))
+                .collect();
+            if !ep_ids.is_empty() {
+                let eps = state
+                    .store
+                    .read_content(&ContentRead::of(
+                        &EPISODE_SUMMARY_TITLE,
+                        vec![
+                            Filter::IsAnyOf("_id", ep_ids),
+                            Filter::Is("projectId", project_id),
+                            Filter::Flag("isVisibleOnStatusPage", true),
+                            Filter::IsNotTrue("isPrivate"),
+                        ],
+                        NEWEST_FIRST,
+                    ))
+                    .await?;
+                for ep in eps {
+                    part_of_episodes.push(json!({
+                        "_id": text(&ep, "_id"),
+                        "title": text(&ep, "title"),
+                    }));
+                }
+            }
+        }
+        if let Some(obj) = response.as_object_mut() {
+            obj.insert("partOfEpisodes".to_string(), Value::Array(part_of_episodes));
+        }
+    }
+
+    Ok(response)
+}
+
+// ============================================================================
+// Episodes (readShownEpisodes)
+// ============================================================================
+
+/// `readShownEpisodes`: full `StatusPageAPI` response for `/episodes/:idOrDomain`
+/// and `/episodes/:idOrDomain/:episodeId`.
+pub(crate) async fn shown_episodes(
+    state: &PlatformDomainState,
+    page_id: Uuid,
+    episode_id: Option<&str>,
+) -> Result<Value, PlatformError> {
+    let page = page_row(state, page_id, &PAGE_EPISODE_SETTINGS).await?;
+    if !flag(&page, "showEpisodesOnStatusPage") {
+        return Err(PlatformError::BadData(EPISODES_NOT_ENABLED.to_string()));
+    }
+    let project_id = id(&page, "projectId").unwrap_or_default();
+    let mode = incident_list_mode(&page);
+    let only_show_scoped = flag(&page, "onlyShowScopedIncidents");
+    let show_ep_labels = flag(&page, "showEpisodeLabelsOnStatusPage");
+    let episode_selection = if show_ep_labels {
+        &SHOWN_EPISODE_WITH_LABELS
+    } else {
+        &SHOWN_EPISODE
+    };
+
+    let resources = without_archived_monitors(
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &LISTED_RESOURCE,
+                vec![Filter::Is("statusPageId", page_id)],
+                NEWEST_FIRST,
+            ))
+            .await?,
+    );
+    let groups = group_members(state, &monitor_group_ids(&resources)).await?;
+    let page_monitors = monitors_on_page(&resources, &groups);
+    let now = state.config.now();
+    let hist_days = history_in_days(page.get("showEpisodeHistoryInDays"));
+
+    let incident_states = state
+        .store
+        .read_content(&ContentRead::of(
+            &INCIDENT_STATE_FULL,
+            vec![Filter::Is("projectId", project_id)],
+            ORDER_ASC,
+        ))
+        .await?;
+
+    let target_episode_uuid = match episode_id {
+        Some(raw) => Some(item_id("_id", raw)?),
+        None => None,
+    };
+
+    let mut episodes: Vec<NodeRow> = Vec::new();
+    if let Some(ep_uuid) = target_episode_uuid {
+        // Verify this episode belongs to this status page through at least one
+        // non-private in-scope incident on the page's monitors.
+        let members = state
+            .store
+            .read_content(&ContentRead::of(
+                &EPISODE_MEMBER_SELECT,
+                vec![
+                    Filter::Is("incidentEpisodeId", ep_uuid),
+                    Filter::Is("projectId", project_id),
+                ],
+                NEWEST_FIRST,
+            ))
+            .await?;
+        let member_inc_ids: Vec<Uuid> =
+            members.iter().filter_map(|m| id(m, "incidentId")).collect();
+        let has_matching_incident = if !page_monitors.is_empty() && !member_inc_ids.is_empty() {
+            let mut read = ContentRead::of(
+                &ID_ONLY_INCIDENT,
+                vec![
+                    Filter::IsAnyOf("_id", member_inc_ids),
+                    Filter::Is("projectId", project_id),
+                    Filter::IsNotTrue("isPrivate"),
+                    Filter::IncidentScope {
+                        status_page_id: page_id,
+                        only_show_scoped,
+                    },
+                    Filter::Pairs {
+                        join_table: "IncidentMonitor",
+                        owner: "incidentId",
+                        other: "monitorId",
+                        ids: page_monitors.clone(),
+                    },
+                ],
+                NEWEST_FIRST,
+            );
+            read.limit = Some(1);
+            !state.store.read_content(&read).await?.is_empty()
+        } else {
+            false
+        };
+        if !has_matching_incident {
+            return Err(PlatformError::NotFound("Episode not found".to_string()));
+        }
+        episodes = state
+            .store
+            .read_content(&ContentRead::of(
+                episode_selection,
+                vec![
+                    Filter::Is("_id", ep_uuid),
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isVisibleOnStatusPage", true),
+                    Filter::IsNotTrue("isPrivate"),
+                ],
+                DECLARED_DESC,
+            ))
+            .await?;
+    } else if !page_monitors.is_empty() {
+        let in_window_incidents = state
+            .store
+            .read_content(&ContentRead::of(
+                &ID_ONLY_INCIDENT,
+                vec![
+                    Filter::Is("projectId", project_id),
+                    Filter::IsNotTrue("isPrivate"),
+                    Filter::Flag("isVisibleOnStatusPage", true),
+                    Filter::IncidentScope {
+                        status_page_id: page_id,
+                        only_show_scoped,
+                    },
+                    Filter::Pairs {
+                        join_table: "IncidentMonitor",
+                        owner: "incidentId",
+                        other: "monitorId",
+                        ids: page_monitors.clone(),
+                    },
+                    Filter::Within("createdAt", now - Duration::days(hist_days), now),
+                ],
+                NEWEST_FIRST,
+            ))
+            .await?;
+        let inc_ids: Vec<Uuid> = in_window_incidents
+            .iter()
+            .filter_map(|row| id(row, "_id"))
+            .collect();
+        if !inc_ids.is_empty() {
+            let members = state
+                .store
+                .read_content(&ContentRead::of(
+                    &EPISODE_MEMBER_SELECT,
+                    vec![
+                        Filter::IsAnyOf("incidentId", inc_ids),
+                        Filter::Is("projectId", project_id),
+                    ],
+                    NEWEST_FIRST,
+                ))
+                .await?;
+            let mut ep_ids: Vec<Uuid> = Vec::new();
+            let mut seen = HashSet::new();
+            for m in &members {
+                if let Some(eid) = id(m, "incidentEpisodeId") {
+                    if seen.insert(eid) {
+                        ep_ids.push(eid);
+                    }
+                }
+            }
+            if !ep_ids.is_empty() {
+                episodes = state
+                    .store
+                    .read_content(&ContentRead::of(
+                        episode_selection,
+                        vec![
+                            Filter::IsAnyOf("_id", ep_ids.clone()),
+                            Filter::Is("projectId", project_id),
+                            Filter::Flag("isVisibleOnStatusPage", true),
+                            Filter::IsNotTrue("isPrivate"),
+                        ],
+                        DECLARED_DESC,
+                    ))
+                    .await?;
+                let unresolved = unresolved_incident_state_ids(&incident_states);
+                if !unresolved.is_empty() {
+                    let active = state
+                        .store
+                        .read_content(&ContentRead::of(
+                            episode_selection,
+                            vec![
+                                Filter::IsAnyOf("_id", ep_ids),
+                                Filter::Is("projectId", project_id),
+                                Filter::Flag("isVisibleOnStatusPage", true),
+                                Filter::IsNotTrue("isPrivate"),
+                                Filter::IsAnyOf("currentIncidentStateId", unresolved),
+                            ],
+                            DECLARED_DESC,
+                        ))
+                        .await?;
+                    dedup_rows_by_id(&mut episodes, active);
+                }
+            }
+        }
+    }
+
+    let ep_uuids: Vec<Uuid> = episodes.iter().filter_map(|e| id(e, "_id")).collect();
+    let incidents_by_ep = shown_incidents_by_episode(
+        state,
+        page_id,
+        project_id,
+        only_show_scoped,
+        &SHOWN_INCIDENT,
+        &ep_uuids,
+        &page_monitors,
+    )
+    .await?;
+
+    // List omits episodes none of whose incidents the page shows; item link keeps it.
+    if target_episode_uuid.is_none() {
+        episodes.retain(|ep| {
+            id(ep, "_id")
+                .and_then(|eid| incidents_by_ep.get(&eid))
+                .is_some_and(|list| !list.is_empty())
+        });
+    }
+
+    let final_ep_ids: Vec<Uuid> = episodes.iter().filter_map(|e| id(e, "_id")).collect();
+    let ep_notes = if final_ep_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &EPISODE_PUBLIC_NOTE,
+                vec![
+                    Filter::IsAnyOf("incidentEpisodeId", final_ep_ids.clone()),
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isPublished", true),
+                ],
+                POSTED_AT_DESC,
+            ))
+            .await?
+    };
+
+    let ep_timelines = if final_ep_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &EPISODE_STATE_TIMELINE,
+                vec![
+                    Filter::IsAnyOf("incidentEpisodeId", final_ep_ids),
+                    Filter::Is("projectId", project_id),
+                ],
+                STARTS_AT_DESC,
+            ))
+            .await?
+    };
+
+    let episodes_json = serialize_episodes(
+        episode_selection,
+        &SHOWN_INCIDENT,
+        &episodes,
+        &incidents_by_ep,
+        mode,
+        shows_related_incidents_on_episodes(&page),
+        &page_monitors,
+    );
+
+    Ok(json!({
+        "historyInDays": hist_days,
+        "incidentListMode": mode,
+        "episodePublicNotes": rows_json(&EPISODE_PUBLIC_NOTE, &ep_notes),
+        "incidentStates": rows_json(&INCIDENT_STATE_FULL, &incident_states),
+        "episodes": episodes_json,
+        "statusPageResources": rows_json(&LISTED_RESOURCE, &resources),
+        "episodeStateTimelines": rows_json(&EPISODE_STATE_TIMELINE, &ep_timelines),
+        "monitorsInGroup": monitors_in_group_json(&groups),
+    }))
+}
+
+// ============================================================================
+// Scheduled Maintenance Events (readShownScheduledMaintenanceEvents)
+// ============================================================================
+
+/// `readShownScheduledMaintenanceEvents`: full `StatusPageAPI` response for
+/// `/scheduled-maintenance-events/:idOrDomain` and `/:scheduledMaintenanceId`.
+pub(crate) async fn shown_scheduled_maintenance_events(
+    state: &PlatformDomainState,
+    page_id: Uuid,
+    maintenance_id: Option<&str>,
+) -> Result<Value, PlatformError> {
+    let page = page_row(state, page_id, &PAGE_MAINTENANCE_SETTINGS).await?;
+    if !flag(&page, "showScheduledMaintenanceEventsOnStatusPage") {
+        return Err(PlatformError::BadData(MAINTENANCE_NOT_ENABLED.to_string()));
+    }
+    let project_id = id(&page, "projectId").unwrap_or_default();
+    let show_labels = flag(&page, "showScheduledEventLabelsOnStatusPage");
+    let maint_selection = if show_labels {
+        &SHOWN_MAINTENANCE_WITH_LABELS
+    } else {
+        &SHOWN_MAINTENANCE
+    };
+    let now = state.config.now();
+    let hist_days = history_in_days(page.get("showScheduledEventHistoryInDays"));
+
+    let resources = without_archived_monitors(
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &LISTED_RESOURCE,
+                vec![Filter::Is("statusPageId", page_id)],
+                NEWEST_FIRST,
+            ))
+            .await?,
+    );
+    let groups = group_members(state, &monitor_group_ids(&resources)).await?;
+
+    let states = state
+        .store
+        .read_content(&ContentRead::of(
+            &MAINTENANCE_STATE_SELECT,
+            vec![Filter::Is("projectId", project_id)],
+            ORDER_ASC,
+        ))
+        .await?;
+    let state_groups = classify_maintenance_states(&states);
+
+    let base_filters = vec![
+        Filter::Pairs {
+            join_table: "ScheduledMaintenanceStatusPage",
+            owner: "scheduledMaintenanceId",
+            other: "statusPageId",
+            ids: vec![page_id],
+        },
+        Filter::Is("projectId", project_id),
+        Filter::Flag("isVisibleOnStatusPage", true),
+        Filter::AtOrBeforeOrUnset("publishOnStatusPageAt", now),
+    ];
+
+    let mut events = match maintenance_id {
+        Some(raw) => {
+            let mut f = base_filters;
+            f.push(Filter::Is("_id", item_id("_id", raw)?));
+            state
+                .store
+                .read_content(&ContentRead::of(maint_selection, f, STARTS_AT_DESC))
+                .await?
+        }
+        None => {
+            let mut f = base_filters.clone();
+            f.push(Filter::Within(
+                "startsAt",
+                now - Duration::days(hist_days),
+                now,
+            ));
+            let mut listed = state
+                .store
+                .read_content(&ContentRead::of(maint_selection, f, STARTS_AT_DESC))
+                .await?;
+            // Include every waiting-to-start (upcoming) and in-progress event.
+            if !state_groups.waiting_ids.is_empty() {
+                let mut wf = base_filters.clone();
+                wf.push(Filter::IsAnyOf(
+                    "currentScheduledMaintenanceStateId",
+                    state_groups.waiting_ids.clone(),
+                ));
+                let upcoming = state
+                    .store
+                    .read_content(&ContentRead::of(maint_selection, wf, STARTS_AT_ASC))
+                    .await?;
+                dedup_rows_by_id(&mut listed, upcoming);
+            }
+            if !state_groups.in_progress_ids.is_empty() {
+                let mut pf = base_filters;
+                pf.push(Filter::IsAnyOf(
+                    "currentScheduledMaintenanceStateId",
+                    state_groups.in_progress_ids.clone(),
+                ));
+                let ongoing = state
+                    .store
+                    .read_content(&ContentRead::of(maint_selection, pf, STARTS_AT_ASC))
+                    .await?;
+                dedup_rows_by_id(&mut listed, ongoing);
+            }
+            listed
+        }
+    };
+
+    let event_ids: Vec<Uuid> = events.iter().filter_map(|e| id(e, "_id")).collect();
+    let public_notes = if event_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &MAINTENANCE_PUBLIC_NOTE,
+                vec![
+                    Filter::IsAnyOf("scheduledMaintenanceId", event_ids.clone()),
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isPublished", true),
+                ],
+                POSTED_AT_ASC,
+            ))
+            .await?
+    };
+
+    let state_timelines = if event_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &MAINTENANCE_STATE_TIMELINE,
+                vec![
+                    Filter::IsAnyOf("scheduledMaintenanceId", event_ids),
+                    Filter::Is("projectId", project_id),
+                ],
+                STARTS_AT_DESC,
+            ))
+            .await?
+    };
+
+    // Keep events list untouched; serialize using Node's exact keys.
+    let _ = &mut events;
+    Ok(json!({
+        "historyInDays": hist_days,
+        "scheduledMaintenanceEventsPublicNotes": rows_json(&MAINTENANCE_PUBLIC_NOTE, &public_notes),
+        "scheduledMaintenanceStates": rows_json(&MAINTENANCE_STATE_SELECT, &states),
+        "scheduledMaintenanceEvents": rows_json(maint_selection, &events),
+        "statusPageResources": rows_json(&LISTED_RESOURCE, &resources),
+        "scheduledMaintenanceStateTimelines": rows_json(&MAINTENANCE_STATE_TIMELINE, &state_timelines),
+        "monitorsInGroup": monitors_in_group_json(&groups),
+    }))
+}
+
+// ============================================================================
+// Overview (buildOverviewBase + buildUptimeHistory)
+// ============================================================================
+
+#[derive(Debug, Deserialize, Default)]
+pub(crate) struct OverviewQuery {
+    pub timezone: Option<String>,
+}
+
+/// `buildOverviewBase` + `buildUptimeHistory`: full `StatusPageAPI` overview payload.
+pub(crate) async fn shown_overview(
+    state: &PlatformDomainState,
+    page_id: Uuid,
+    requested_timezone: Option<&str>,
+) -> Result<Value, PlatformError> {
+    let page = page_row(state, page_id, &PAGE_OVERVIEW_SETTINGS).await?;
+    let project_id = id(&page, "projectId").unwrap_or_default();
+    let only_show_scoped = flag(&page, "onlyShowScopedIncidents");
+    let mode = incident_list_mode(&page);
+    let show_incidents = flag(&page, "showIncidentsOnStatusPage");
+    let show_episodes = flag(&page, "showEpisodesOnStatusPage");
+    let show_maintenance = flag(&page, "showScheduledMaintenanceEventsOnStatusPage");
+    let show_announcements = flag(&page, "showAnnouncementsOnStatusPage");
+    let show_related = shows_related_incidents_on_episodes(&page);
+
+    let uptime_days = number(&page, "showUptimeHistoryInDays")
+        .map(|d| (d.floor() as i64).clamp(1, 90))
+        .unwrap_or(90);
+    let now = state.config.now();
+    // Quantize the uptime window to 10-second ticks (matching `max-age=10`) so
+    // consecutive public GET /overview requests produce a stable ETag and 304.
+    let uptime_end =
+        chrono::DateTime::from_timestamp((now.timestamp() / 10) * 10, 0).unwrap_or(now);
+    let start_date = uptime_end - Duration::days(uptime_days);
+
+    // 1. Monitor statuses, resource groups, and status page resources.
+    let monitor_statuses = state
+        .store
+        .read_content(&ContentRead::of(
+            &MONITOR_STATUS_SELECT,
+            vec![Filter::Is("projectId", project_id)],
+            PRIORITY_ASC,
+        ))
+        .await?;
+
+    let resource_groups = state
+        .store
+        .read_content(&ContentRead::of(
+            &OVERVIEW_RESOURCE_GROUP,
+            vec![Filter::Is("statusPageId", page_id)],
+            ORDER_ASC,
+        ))
+        .await?;
+
+    let mut resources = without_archived_monitors(
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &OVERVIEW_RESOURCE,
+                vec![Filter::Is("statusPageId", page_id)],
+                ORDER_ASC,
+            ))
+            .await?,
+    );
+
+    let group_ids = monitor_group_ids(&resources);
+    let groups = group_members(state, &group_ids).await?;
+    let page_monitors = monitors_on_page(&resources, &groups);
+
+    // Status lookup & starting (operational) status IDs.
+    let status_by_id: HashMap<Uuid, &NodeRow> = monitor_statuses
+        .iter()
+        .filter_map(|s| id(s, "_id").map(|sid| (sid, s)))
+        .collect();
+    let starting_status_ids: HashSet<Uuid> = monitor_statuses
+        .iter()
+        .filter(|s| flag(s, "isOperationalState"))
+        .filter_map(|s| id(s, "_id"))
+        .collect();
+
+    // Downtime status IDs configured on the status page.
+    let downtime_status_ids: HashSet<Uuid> = page
+        .get("downtimeMonitorStatuses")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| s.get("_id").and_then(Value::as_str))
+                .filter_map(|s| Uuid::parse_str(s).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Ranked status IDs (best -> worst; downtime statuses last/worst).
+    let mut ranked_statuses: Vec<(bool, f64, Uuid)> = monitor_statuses
+        .iter()
+        .filter_map(|s| {
+            let sid = id(s, "_id")?;
+            let is_down = downtime_status_ids.contains(&sid);
+            let prio = number(s, "priority").unwrap_or(0.0);
+            Some((is_down, prio, sid))
+        })
+        .collect();
+    ranked_statuses.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.total_cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let ranked_status_ids: Vec<Uuid> = ranked_statuses.iter().map(|(_, _, sid)| *sid).collect();
+    let status_rank: HashMap<Uuid, usize> = ranked_status_ids
+        .iter()
+        .enumerate()
+        .map(|(i, sid)| (*sid, i))
+        .collect();
+
+    // Compute monitorGroupCurrentStatuses, notMonitoredResourceIds, notMonitoredYetResourceIds.
+    let group_members_map: HashMap<Uuid, &[NodeRow]> = groups
+        .iter()
+        .map(|(gid, rows)| (*gid, rows.as_slice()))
+        .collect();
+
+    let mut monitor_group_current_statuses = Map::new();
+    let mut group_current_status_uuid: HashMap<Uuid, Uuid> = HashMap::new();
+    for (gid, members) in &groups {
+        let live_members: Vec<&NodeRow> = members
+            .iter()
+            .filter(|m| {
+                related(m, "monitor")
+                    .is_some_and(|mon| !is_monitor_nothing_live(mon, &starting_status_ids))
+            })
+            .collect();
+        if live_members.is_empty() {
+            continue;
+        }
+        let worst = live_members
+            .iter()
+            .filter_map(|m| related(m, "monitor").and_then(|mon| id(mon, "currentMonitorStatusId")))
+            .max_by_key(|sid| status_rank.get(sid).copied().unwrap_or(0));
+        if let Some(status_id) = worst {
+            monitor_group_current_statuses
+                .insert(gid.to_string(), object_id(&status_id.to_string()));
+            group_current_status_uuid.insert(*gid, status_id);
+        }
+    }
+
+    let mut not_monitored_resource_ids: Vec<String> = Vec::new();
+    let mut not_monitored_yet_resource_ids: Vec<String> = Vec::new();
+    for res in &resources {
+        let res_id = text(res, "_id");
+        if res_id.is_empty() {
+            continue;
+        }
+        if let Some(mon) = related(res, "monitor") {
+            if is_monitor_nothing_live(mon, &starting_status_ids) {
+                not_monitored_resource_ids.push(res_id.to_string());
+            }
+            if is_monitor_not_monitored_yet(mon, &starting_status_ids) {
+                not_monitored_yet_resource_ids.push(res_id.to_string());
+            }
+        } else if let Some(gid) = id(res, "monitorGroupId") {
+            let members = group_members_map.get(&gid).copied().unwrap_or(&[]);
+            if !members.is_empty() {
+                let all_off_or_unmeasured = members.iter().all(|m| {
+                    related(m, "monitor")
+                        .is_some_and(|mon| is_monitor_nothing_live(mon, &starting_status_ids))
+                });
+                if all_off_or_unmeasured {
+                    not_monitored_resource_ids.push(res_id.to_string());
+                }
+                let all_unmeasured = members.iter().all(|m| {
+                    related(m, "monitor")
+                        .is_some_and(|mon| is_monitor_not_monitored_yet(mon, &starting_status_ids))
+                });
+                if all_unmeasured {
+                    not_monitored_yet_resource_ids.push(res_id.to_string());
+                }
+            }
+        }
+    }
+
+    // Compute overallStatus across monitored resources & groups.
+    let not_monitored_set: HashSet<&str> = not_monitored_resource_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut worst_overall: Option<(usize, Uuid)> = None;
+    for res in &resources {
+        if not_monitored_set.contains(text(res, "_id")) {
+            continue;
+        }
+        let sid_opt = related(res, "monitor")
+            .and_then(|mon| id(mon, "currentMonitorStatusId"))
+            .or_else(|| {
+                id(res, "monitorGroupId")
+                    .and_then(|gid| group_current_status_uuid.get(&gid).copied())
+            });
+        if let Some(sid) = sid_opt {
+            let rank = status_rank.get(&sid).copied().unwrap_or(0);
+            if worst_overall.is_none_or(|(cur, _)| rank > cur) {
+                worst_overall = Some((rank, sid));
+            }
+        }
+    }
+    let overall_status_json = worst_overall
+        .and_then(|(_, sid)| status_by_id.get(&sid).copied())
+        .or_else(|| {
+            monitor_statuses
+                .iter()
+                .find(|s| flag(s, "isOperationalState"))
+        })
+        .map(|s| row_json(&MONITOR_STATUS_SELECT, s))
+        .unwrap_or(Value::Null);
+
+    // Strip internal not-monitored-yet fields (`firstMeasuredAt`, `monitorType`) from resource monitors.
+    for res in &mut resources {
+        if let Some(Value::Object(mon)) = res.get_mut("monitor") {
+            mon.remove("firstMeasuredAt");
+            mon.remove("monitorType");
+        }
+    }
+
+    // 2. Uptime daily aggregates + monitor group merged downtime from PostgreSQL MonitorStatusTimeline.
+    let mut monitors_for_timeline: Vec<Uuid> = Vec::new();
+    let mut seen_tl = HashSet::new();
+    let mut groups_for_uptime: Vec<(Uuid, Vec<Uuid>)> = Vec::new();
+    let mut seen_uptime_groups = HashSet::new();
+    let mut merged_downtime_group_ids: HashSet<Uuid> = HashSet::new();
+
+    for res in &resources {
+        let wants_chart = flag(res, "showStatusHistoryChart");
+        let wants_pct = flag(res, "showUptimePercent");
+        if !wants_chart && !wants_pct {
+            continue;
+        }
+        if let Some(mid) = id(res, "monitorId") {
+            if seen_tl.insert(mid) {
+                monitors_for_timeline.push(mid);
+            }
+        }
+        if let Some(gid) = id(res, "monitorGroupId") {
+            let member_ids: Vec<Uuid> = group_members_map
+                .get(&gid)
+                .copied()
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|m| id(m, "monitorId"))
+                .collect();
+            for mid in &member_ids {
+                if seen_tl.insert(*mid) {
+                    monitors_for_timeline.push(*mid);
+                }
+            }
+            if seen_uptime_groups.insert(gid) {
+                groups_for_uptime.push((gid, member_ids));
+            }
+            if wants_pct {
+                merged_downtime_group_ids.insert(gid);
+            }
+        }
+    }
+
+    let uptime = if let Some(pool) = state.store.pg_pool() {
+        compute_uptime_history(
+            pool,
+            &monitors_for_timeline,
+            &groups_for_uptime,
+            &merged_downtime_group_ids,
+            &ranked_status_ids,
+            &downtime_status_ids,
+            start_date,
+            uptime_end,
+            requested_timezone,
+        )
+        .await?
+    } else {
+        crate::status_page_uptime::UptimeHistoryJson {
+            uptime_daily_aggregate: json!({
+                "monitors": [],
+                "isComplete": true,
+                "completeFrom": Value::Null,
+                "timezone": "UTC",
+            }),
+            monitor_group_uptime_daily_aggregate: json!({
+                "monitorGroups": [],
+                "timezone": "UTC",
+            }),
+            monitor_group_merged_downtime: json!({}),
+        }
+    };
+
+    // 3. Active incidents, active episodes, scheduled maintenance, active announcements, bar color rules.
+    let all_incident_states = state
+        .store
+        .read_content(&ContentRead::of(
+            &INCIDENT_STATE_FULL,
+            vec![Filter::Is("projectId", project_id)],
+            ORDER_ASC,
+        ))
+        .await?;
+    let unresolved_ids = unresolved_incident_state_ids(&all_incident_states);
+
+    let inc_selection = if flag(&page, "showIncidentLabelsOnStatusPage") {
+        &SHOWN_INCIDENT_WITH_LABELS
+    } else {
+        &SHOWN_INCIDENT
+    };
+    let active_incidents =
+        if show_incidents && !page_monitors.is_empty() && !unresolved_ids.is_empty() {
+            state
+                .store
+                .read_content(&ContentRead::of(
+                    inc_selection,
+                    vec![
+                        Filter::Is("projectId", project_id),
+                        Filter::IsNotTrue("isPrivate"),
+                        Filter::Flag("isVisibleOnStatusPage", true),
+                        Filter::IncidentScope {
+                            status_page_id: page_id,
+                            only_show_scoped,
+                        },
+                        Filter::Pairs {
+                            join_table: "IncidentMonitor",
+                            owner: "incidentId",
+                            other: "monitorId",
+                            ids: page_monitors.clone(),
+                        },
+                        Filter::IsAnyOf("currentIncidentStateId", unresolved_ids.clone()),
+                    ],
+                    DECLARED_DESC,
+                ))
+                .await?
+        } else {
+            Vec::new()
+        };
+    let active_inc_ids: Vec<Uuid> = active_incidents
+        .iter()
+        .filter_map(|row| id(row, "_id"))
+        .collect();
+    let incident_public_notes = if active_inc_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &INCIDENT_PUBLIC_NOTE,
+                vec![
+                    Filter::IsAnyOf("incidentId", active_inc_ids.clone()),
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isPublished", true),
+                ],
+                POSTED_AT_ASC,
+            ))
+            .await?
+    };
+    let incident_state_timelines = if active_inc_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &INCIDENT_STATE_TIMELINE,
+                vec![
+                    Filter::IsAnyOf("incidentId", active_inc_ids),
+                    Filter::Is("projectId", project_id),
+                ],
+                STARTS_AT_DESC,
+            ))
+            .await?
+    };
+
+    // Active episodes.
+    let ep_selection = if flag(&page, "showEpisodeLabelsOnStatusPage") {
+        &SHOWN_EPISODE_WITH_LABELS
+    } else {
+        &SHOWN_EPISODE
+    };
+    let mut active_episodes: Vec<NodeRow> = Vec::new();
+    let mut active_episodes_json = Value::Array(Vec::new());
+    if show_episodes && !page_monitors.is_empty() && !unresolved_ids.is_empty() {
+        let candidate_eps = state
+            .store
+            .read_content(&ContentRead::of(
+                ep_selection,
+                vec![
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isVisibleOnStatusPage", true),
+                    Filter::IsNotTrue("isPrivate"),
+                    Filter::IsAnyOf("currentIncidentStateId", unresolved_ids),
+                ],
+                DECLARED_DESC,
+            ))
+            .await?;
+        let ep_ids: Vec<Uuid> = candidate_eps.iter().filter_map(|e| id(e, "_id")).collect();
+        if !ep_ids.is_empty() {
+            let by_ep = shown_incidents_by_episode(
+                state,
+                page_id,
+                project_id,
+                only_show_scoped,
+                &SHOWN_INCIDENT,
+                &ep_ids,
+                &page_monitors,
+            )
+            .await?;
+            active_episodes = candidate_eps
+                .into_iter()
+                .filter(|ep| {
+                    id(ep, "_id")
+                        .and_then(|eid| by_ep.get(&eid))
+                        .is_some_and(|list| !list.is_empty())
+                })
+                .collect();
+            active_episodes_json = serialize_episodes(
+                ep_selection,
+                &SHOWN_INCIDENT,
+                &active_episodes,
+                &by_ep,
+                mode,
+                show_related,
+                &page_monitors,
+            );
+        }
+    }
+    let active_ep_ids: Vec<Uuid> = active_episodes
+        .iter()
+        .filter_map(|e| id(e, "_id"))
+        .collect();
+    let episode_public_notes = if active_ep_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &EPISODE_PUBLIC_NOTE,
+                vec![
+                    Filter::IsAnyOf("incidentEpisodeId", active_ep_ids.clone()),
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isPublished", true),
+                ],
+                POSTED_AT_DESC,
+            ))
+            .await?
+    };
+    let episode_state_timelines = if active_ep_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &EPISODE_STATE_TIMELINE,
+                vec![
+                    Filter::IsAnyOf("incidentEpisodeId", active_ep_ids),
+                    Filter::Is("projectId", project_id),
+                ],
+                STARTS_AT_DESC,
+            ))
+            .await?
+    };
+
+    // Scheduled maintenance events (in-progress + upcoming).
+    let maint_states = state
+        .store
+        .read_content(&ContentRead::of(
+            &MAINTENANCE_STATE_SELECT,
+            vec![Filter::Is("projectId", project_id)],
+            ORDER_ASC,
+        ))
+        .await?;
+    let maint_groups = classify_maintenance_states(&maint_states);
+    let maint_selection = if flag(&page, "showScheduledEventLabelsOnStatusPage") {
+        &SHOWN_MAINTENANCE_WITH_LABELS
+    } else {
+        &SHOWN_MAINTENANCE
+    };
+    let mut active_maint: Vec<NodeRow> = Vec::new();
+    if show_maintenance {
+        let base = vec![
+            Filter::Pairs {
+                join_table: "ScheduledMaintenanceStatusPage",
+                owner: "scheduledMaintenanceId",
+                other: "statusPageId",
+                ids: vec![page_id],
+            },
+            Filter::Is("projectId", project_id),
+            Filter::Flag("isVisibleOnStatusPage", true),
+            Filter::AtOrBeforeOrUnset("publishOnStatusPageAt", now),
+        ];
+        if !maint_groups.in_progress_ids.is_empty() {
+            let mut f = base.clone();
+            f.push(Filter::IsAnyOf(
+                "currentScheduledMaintenanceStateId",
+                maint_groups.in_progress_ids.clone(),
+            ));
+            active_maint = state
+                .store
+                .read_content(&ContentRead::of(maint_selection, f, STARTS_AT_ASC))
+                .await?;
+        }
+        if !maint_groups.waiting_ids.is_empty() {
+            let mut f = base;
+            f.push(Filter::IsAnyOf(
+                "currentScheduledMaintenanceStateId",
+                maint_groups.waiting_ids.clone(),
+            ));
+            let upcoming = state
+                .store
+                .read_content(&ContentRead::of(maint_selection, f, STARTS_AT_ASC))
+                .await?;
+            dedup_rows_by_id(&mut active_maint, upcoming);
+        }
+    }
+    let active_maint_ids: Vec<Uuid> = active_maint.iter().filter_map(|e| id(e, "_id")).collect();
+    let maint_notes = if active_maint_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &MAINTENANCE_PUBLIC_NOTE,
+                vec![
+                    Filter::IsAnyOf("scheduledMaintenanceId", active_maint_ids.clone()),
+                    Filter::Is("projectId", project_id),
+                    Filter::Flag("isPublished", true),
+                ],
+                POSTED_AT_ASC,
+            ))
+            .await?
+    };
+    let maint_timelines = if active_maint_ids.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &MAINTENANCE_STATE_TIMELINE,
+                vec![
+                    Filter::IsAnyOf("scheduledMaintenanceId", active_maint_ids),
+                    Filter::Is("projectId", project_id),
+                ],
+                STARTS_AT_DESC,
+            ))
+            .await?
+    };
+
+    // Active announcements.
+    let active_announcements = if show_announcements {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &SHOWN_ANNOUNCEMENT,
+                vec![
+                    Filter::Pairs {
+                        join_table: "AnnouncementStatusPage",
+                        owner: "announcementId",
+                        other: "statusPageId",
+                        ids: vec![page_id],
+                    },
+                    Filter::Is("projectId", project_id),
+                    Filter::AtOrBefore("showAnnouncementAt", now),
+                    Filter::AfterOrUnset("endAnnouncementAt", now),
+                ],
+                NEWEST_FIRST,
+            ))
+            .await?
+    } else {
+        Vec::new()
+    };
+
+    // Bar color rules.
+    let bar_color_rules = state
+        .store
+        .read_content(&ContentRead::of(
+            &BAR_COLOR_RULE,
+            vec![Filter::Is("statusPageId", page_id)],
+            ORDER_ASC,
+        ))
+        .await?;
+
+    // Timeline incidents & timeline scheduled maintenance over [start_date, now].
+    let timeline_incidents = if show_incidents && !page_monitors.is_empty() {
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &TIMELINE_INCIDENT,
+                vec![
+                    Filter::Is("projectId", project_id),
+                    Filter::IsNotTrue("isPrivate"),
+                    Filter::Flag("isVisibleOnStatusPage", true),
+                    Filter::IncidentScope {
+                        status_page_id: page_id,
+                        only_show_scoped,
+                    },
+                    Filter::Pairs {
+                        join_table: "IncidentMonitor",
+                        owner: "incidentId",
+                        other: "monitorId",
+                        ids: page_monitors.clone(),
+                    },
+                    Filter::Within("declaredAt", start_date, now),
+                ],
+                DECLARED_DESC,
+            ))
+            .await?
+    } else {
+        Vec::new()
+    };
+
+    let timeline_maintenance =
+        if show_maintenance && !page_monitors.is_empty() && !maint_groups.started_ids.is_empty() {
+            state
+                .store
+                .read_content(&ContentRead::of(
+                    maint_selection,
+                    vec![
+                        Filter::Pairs {
+                            join_table: "ScheduledMaintenanceStatusPage",
+                            owner: "scheduledMaintenanceId",
+                            other: "statusPageId",
+                            ids: vec![page_id],
+                        },
+                        Filter::Is("projectId", project_id),
+                        Filter::Flag("isVisibleOnStatusPage", true),
+                        Filter::AtOrBeforeOrUnset("publishOnStatusPageAt", now),
+                        Filter::IsAnyOf(
+                            "currentScheduledMaintenanceStateId",
+                            maint_groups.started_ids,
+                        ),
+                        Filter::AtOrBefore("startsAt", now),
+                        Filter::AtOrAfter("endsAt", start_date),
+                    ],
+                    STARTS_AT_DESC,
+                ))
+                .await?
+        } else {
+            Vec::new()
+        };
+
+    // Incident states only emitted when an active incident or episode is shown (Node line 8432).
+    let shown_inc_states = if !active_incidents.is_empty() || !active_episodes.is_empty() {
+        rows_json(&INCIDENT_STATE_FULL, &all_incident_states)
+    } else {
+        Value::Array(Vec::new())
+    };
+
+    // Strip internal statusPage fields (`projectId`, `onlyShowScopedIncidents`).
+    let mut status_page_json_val = row_json(&PAGE_OVERVIEW_SETTINGS, &page);
+    if let Some(obj) = status_page_json_val.as_object_mut() {
+        obj.remove("projectId");
+        obj.remove("onlyShowScopedIncidents");
+    }
+
+    Ok(json!({
+        "overallStatus": overall_status_json,
+        "scheduledMaintenanceEventsPublicNotes": rows_json(&MAINTENANCE_PUBLIC_NOTE, &maint_notes),
+        "statusPageHistoryChartBarColorRules": rows_json(&BAR_COLOR_RULE, &bar_color_rules),
+        "scheduledMaintenanceEvents": rows_json(maint_selection, &active_maint),
+        "activeAnnouncements": rows_json(&SHOWN_ANNOUNCEMENT, &active_announcements),
+        "incidentPublicNotes": rows_json(&INCIDENT_PUBLIC_NOTE, &incident_public_notes),
+        "activeIncidents": serialize_incidents(inc_selection, &active_incidents, &page_monitors),
+        "incidentStates": shown_inc_states,
+        "activeEpisodes": active_episodes_json,
+        "episodePublicNotes": rows_json(&EPISODE_PUBLIC_NOTE, &episode_public_notes),
+        "episodeStateTimelines": rows_json(&EPISODE_STATE_TIMELINE, &episode_state_timelines),
+        "monitorGroupMergedDowntime": uptime.monitor_group_merged_downtime,
+        "uptimeDailyAggregate": uptime.uptime_daily_aggregate,
+        "monitorGroupUptimeDailyAggregate": uptime.monitor_group_uptime_daily_aggregate,
+        "resourceGroups": rows_json(&OVERVIEW_RESOURCE_GROUP, &resource_groups),
+        "monitorStatuses": rows_json(&MONITOR_STATUS_SELECT, &monitor_statuses),
+        "statusPageResources": rows_json(&OVERVIEW_RESOURCE, &resources),
+        "incidentStateTimelines": rows_json(&INCIDENT_STATE_TIMELINE, &incident_state_timelines),
+        "statusPage": status_page_json_val,
+        "scheduledMaintenanceStateTimelines": rows_json(&MAINTENANCE_STATE_TIMELINE, &maint_timelines),
+        "scheduledMaintenanceStates": rows_json(&MAINTENANCE_STATE_SELECT, &maint_states),
+        "monitorGroupCurrentStatuses": Value::Object(monitor_group_current_statuses),
+        "notMonitoredResourceIds": not_monitored_resource_ids,
+        "notMonitoredYetResourceIds": not_monitored_yet_resource_ids,
+        "monitorsInGroup": monitors_in_group_json(&groups),
+        "timelineIncidents": serialize_incidents(&TIMELINE_INCIDENT, &timeline_incidents, &page_monitors),
+        "timelineEpisodes": Value::Array(Vec::new()),
+        "incidentListMode": mode,
+        "timelineScheduledMaintenanceEvents": rows_json(maint_selection, &timeline_maintenance),
+    }))
+}
+
+/// Extracts an optional `timezone` parameter from query string or POST JSON body.
+pub(crate) fn extract_overview_timezone(query: &OverviewQuery, body: &Bytes) -> Option<String> {
+    if let Some(ref tz) = query.timezone {
+        if !tz.trim().is_empty() {
+            return Some(tz.trim().to_string());
+        }
+    }
+    if !body.is_empty() {
+        if let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(body) {
+            if let Some(tz) = map.get("timezone").and_then(Value::as_str) {
+                if !tz.trim().is_empty() {
+                    return Some(tz.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+// ============================================================================
+// HTTP Handlers for Overview / Incidents / Episodes / Maintenances
+// ============================================================================
+
+/// `GET|POST /status-page/overview/:statusPageIdOrDomain` (PostgreSQL full payload).
+pub(crate) async fn overview(
+    state: &PlatformDomainState,
+    method: &Method,
+    headers: &HeaderMap,
+    id_or_domain: &str,
+    query: &OverviewQuery,
+    body: &Bytes,
+) -> Result<Response, PlatformError> {
+    let page = readable_page(state, headers, id_or_domain).await?;
+    let tz = extract_overview_timezone(query, body);
+    let payload = shown_overview(state, page.id, tz.as_deref()).await?;
+    Ok(status_page_json(
+        method,
+        headers,
+        page.is_open_to_everyone,
+        &payload,
+    ))
+}
+
+/// `GET|POST /status-page/incidents/:statusPageIdOrDomain` (PostgreSQL full payload).
+pub(crate) async fn incidents(
+    state: &PlatformDomainState,
+    method: &Method,
+    headers: &HeaderMap,
+    id_or_domain: &str,
+    incident_id: Option<&str>,
+) -> Result<Response, PlatformError> {
+    let page = readable_page(state, headers, id_or_domain).await?;
+    let payload = shown_incidents(state, page.id, incident_id).await?;
+    Ok(status_page_json(
+        method,
+        headers,
+        page.is_open_to_everyone,
+        &payload,
+    ))
+}
+
+/// `GET|POST /status-page/episodes/:statusPageIdOrDomain` (PostgreSQL full payload).
+pub(crate) async fn episodes(
+    state: &PlatformDomainState,
+    method: &Method,
+    headers: &HeaderMap,
+    id_or_domain: &str,
+    episode_id: Option<&str>,
+) -> Result<Response, PlatformError> {
+    let page = readable_page(state, headers, id_or_domain).await?;
+    let payload = shown_episodes(state, page.id, episode_id).await?;
+    Ok(status_page_json(
+        method,
+        headers,
+        page.is_open_to_everyone,
+        &payload,
+    ))
+}
+
+/// `GET|POST /status-page/scheduled-maintenance-events/:statusPageIdOrDomain` (PostgreSQL full payload).
+pub(crate) async fn maintenances(
+    state: &PlatformDomainState,
+    method: &Method,
+    headers: &HeaderMap,
+    id_or_domain: &str,
+    maintenance_id: Option<&str>,
+) -> Result<Response, PlatformError> {
+    let page = readable_page(state, headers, id_or_domain).await?;
+    let payload = shown_scheduled_maintenance_events(state, page.id, maintenance_id).await?;
+    Ok(status_page_json(
+        method,
+        headers,
+        page.is_open_to_everyone,
+        &payload,
+    ))
+}
+
+// ============================================================================
+// Incident Attachment Routes (3 routes replacing INCIDENT_ATTACHMENTS_NOT_SERVED)
+// ============================================================================
+
+async fn page_monitor_ids_for_attachment(
+    state: &PlatformDomainState,
+    page_id: Uuid,
+) -> Result<Vec<Uuid>, PlatformError> {
+    let resources = without_archived_monitors(
+        state
+            .store
+            .read_content(&ContentRead::of(
+                &LISTED_RESOURCE,
+                vec![Filter::Is("statusPageId", page_id)],
+                NEWEST_FIRST,
+            ))
+            .await?,
+    );
+    let groups = group_members(state, &monitor_group_ids(&resources)).await?;
+    Ok(monitors_on_page(&resources, &groups))
+}
+
+async fn load_project_owned_attached_file(
+    state: &PlatformDomainState,
+    attachments: Option<&Value>,
+    file_id: &str,
+    project_id: &str,
+) -> Result<Option<crate::state::StoredFile>, PlatformError> {
+    let target_lower = file_id.to_ascii_lowercase();
+    let is_attached = attachments.and_then(Value::as_array).is_some_and(|arr| {
+        arr.iter()
+            .filter_map(|item| item.get("_id").and_then(Value::as_str))
+            .any(|aid| aid.eq_ignore_ascii_case(&target_lower))
+    });
+    if !is_attached {
+        return Ok(None);
+    }
+    Ok(state.store.get_file(&target_lower).await?.filter(|file| {
+        file.project_id
+            .as_deref()
+            .is_some_and(|owner| owner.eq_ignore_ascii_case(project_id))
+    }))
+}
+
+/// `GET /status-page/incident-public-note/attachment/{statusPageId}/{incidentId}/{noteId}/{fileId}`.
+pub(crate) async fn incident_public_note_attachment(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
+    Path((status_page_id, incident_id, note_id, file_id)): Path<(String, String, String, String)>,
+) -> Result<Response, PlatformError> {
+    if ![&status_page_id, &incident_id, &note_id, &file_id]
+        .iter()
+        .all(|raw| is_uuid(raw))
+    {
+        return Err(attachment_not_found());
+    }
+    let page_record = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    if state.store.pg_pool().is_none() {
+        return Err(attachment_not_found());
+    }
+    let (Ok(page_uuid), Ok(inc_uuid), Ok(note_uuid)) = (
+        Uuid::parse_str(&page_record.id),
+        Uuid::parse_str(&incident_id),
+        Uuid::parse_str(&note_id),
+    ) else {
+        return Err(attachment_not_found());
+    };
+
+    let page_row = page_row(&state, page_uuid, &PAGE_ATTACHMENT_SETTINGS)
+        .await
+        .map_err(|_| attachment_not_found())?;
+    let Some(project_uuid) = id(&page_row, "projectId") else {
+        return Err(attachment_not_found());
+    };
+    if !flag(&page_row, "showIncidentsOnStatusPage") {
+        return Err(attachment_not_found());
+    }
+    let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
+    if page_monitors.is_empty() {
+        return Err(attachment_not_found());
+    }
+    let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
+    // Incident must be visible on status page, not private, on page monitors, and in scope.
+    let mut inc_read = ContentRead::of(
+        &ID_ONLY_INCIDENT,
+        vec![
+            Filter::Is("_id", inc_uuid),
+            Filter::Is("projectId", project_uuid),
+            Filter::IsNotTrue("isPrivate"),
+            Filter::Flag("isVisibleOnStatusPage", true),
+            Filter::IncidentScope {
+                status_page_id: page_uuid,
+                only_show_scoped,
+            },
+            Filter::Pairs {
+                join_table: "IncidentMonitor",
+                owner: "incidentId",
+                other: "monitorId",
+                ids: page_monitors,
+            },
+        ],
+        NEWEST_FIRST,
+    );
+    inc_read.limit = Some(1);
+    if state.store.read_content(&inc_read).await?.is_empty() {
+        return Err(attachment_not_found());
+    }
+
+    // Public note must be published and belong to this incident + project.
+    let mut note_read = ContentRead::of(
+        &INCIDENT_PUBLIC_NOTE,
+        vec![
+            Filter::Is("_id", note_uuid),
+            Filter::Is("incidentId", inc_uuid),
+            Filter::Is("projectId", project_uuid),
+            Filter::Flag("isPublished", true),
+        ],
+        NEWEST_FIRST,
+    );
+    note_read.limit = Some(1);
+    let Some(note_row) = state
+        .store
+        .read_content(&note_read)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Err(attachment_not_found());
+    };
+
+    let file = load_project_owned_attached_file(
+        &state,
+        note_row.get("attachments"),
+        &file_id,
+        &project_uuid.to_string(),
+    )
+    .await?
+    .ok_or_else(attachment_not_found)?;
+    Ok(attachment_response(&file, &headers))
+}
+
+/// `GET /status-page/incident-episode-public-note/attachment/{statusPageId}/{episodeId}/{noteId}/{fileId}`.
+pub(crate) async fn incident_episode_public_note_attachment(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
+    Path((status_page_id, episode_id, note_id, file_id)): Path<(String, String, String, String)>,
+) -> Result<Response, PlatformError> {
+    if ![&status_page_id, &episode_id, &note_id, &file_id]
+        .iter()
+        .all(|raw| is_uuid(raw))
+    {
+        return Err(attachment_not_found());
+    }
+    let page_record = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    if state.store.pg_pool().is_none() {
+        return Err(attachment_not_found());
+    }
+    let (Ok(page_uuid), Ok(ep_uuid), Ok(note_uuid)) = (
+        Uuid::parse_str(&page_record.id),
+        Uuid::parse_str(&episode_id),
+        Uuid::parse_str(&note_id),
+    ) else {
+        return Err(attachment_not_found());
+    };
+
+    let page_row = page_row(&state, page_uuid, &PAGE_ATTACHMENT_SETTINGS)
+        .await
+        .map_err(|_| attachment_not_found())?;
+    let Some(project_uuid) = id(&page_row, "projectId") else {
+        return Err(attachment_not_found());
+    };
+    if !flag(&page_row, "showEpisodesOnStatusPage") {
+        return Err(attachment_not_found());
+    }
+    let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
+    if page_monitors.is_empty() {
+        return Err(attachment_not_found());
+    }
+    let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
+
+    // Episode must have at least one shown, non-private, in-scope member incident on page monitors.
+    let members = state
+        .store
+        .read_content(&ContentRead::of(
+            &EPISODE_MEMBER_SELECT,
+            vec![
+                Filter::Is("incidentEpisodeId", ep_uuid),
+                Filter::Is("projectId", project_uuid),
+            ],
+            NEWEST_FIRST,
+        ))
+        .await?;
+    let member_inc_ids: Vec<Uuid> = members.iter().filter_map(|m| id(m, "incidentId")).collect();
+    if member_inc_ids.is_empty() {
+        return Err(attachment_not_found());
+    }
+    let mut inc_read = ContentRead::of(
+        &ID_ONLY_INCIDENT,
+        vec![
+            Filter::IsAnyOf("_id", member_inc_ids),
+            Filter::Is("projectId", project_uuid),
+            Filter::IsNotTrue("isPrivate"),
+            Filter::Flag("isVisibleOnStatusPage", true),
+            Filter::IncidentScope {
+                status_page_id: page_uuid,
+                only_show_scoped,
+            },
+            Filter::Pairs {
+                join_table: "IncidentMonitor",
+                owner: "incidentId",
+                other: "monitorId",
+                ids: page_monitors,
+            },
+        ],
+        NEWEST_FIRST,
+    );
+    inc_read.limit = Some(1);
+    if state.store.read_content(&inc_read).await?.is_empty() {
+        return Err(attachment_not_found());
+    }
+
+    // Episode itself must be visible on status page and not private.
+    let mut ep_read = ContentRead::of(
+        &ID_ONLY_EPISODE,
+        vec![
+            Filter::Is("_id", ep_uuid),
+            Filter::Is("projectId", project_uuid),
+            Filter::Flag("isVisibleOnStatusPage", true),
+            Filter::IsNotTrue("isPrivate"),
+        ],
+        NEWEST_FIRST,
+    );
+    ep_read.limit = Some(1);
+    if state.store.read_content(&ep_read).await?.is_empty() {
+        return Err(attachment_not_found());
+    }
+
+    // Public note must be published and belong to this episode + project.
+    let mut note_read = ContentRead::of(
+        &EPISODE_PUBLIC_NOTE,
+        vec![
+            Filter::Is("_id", note_uuid),
+            Filter::Is("incidentEpisodeId", ep_uuid),
+            Filter::Is("projectId", project_uuid),
+            Filter::Flag("isPublished", true),
+        ],
+        NEWEST_FIRST,
+    );
+    note_read.limit = Some(1);
+    let Some(note_row) = state
+        .store
+        .read_content(&note_read)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Err(attachment_not_found());
+    };
+
+    let file = load_project_owned_attached_file(
+        &state,
+        note_row.get("attachments"),
+        &file_id,
+        &project_uuid.to_string(),
+    )
+    .await?
+    .ok_or_else(attachment_not_found)?;
+    Ok(attachment_response(&file, &headers))
+}
+
+/// `GET /status-page/incident/postmortem/attachment/{statusPageId}/{incidentId}/{fileId}`.
+pub(crate) async fn incident_postmortem_attachment(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: HeaderMap,
+    Path((status_page_id, incident_id, file_id)): Path<(String, String, String)>,
+) -> Result<Response, PlatformError> {
+    if ![&status_page_id, &incident_id, &file_id]
+        .iter()
+        .all(|raw| is_uuid(raw))
+    {
+        return Err(attachment_not_found());
+    }
+    let page_record = resolve_readable_status_page(&state, &headers, &status_page_id).await?;
+    if state.store.pg_pool().is_none() {
+        return Err(attachment_not_found());
+    }
+    let (Ok(page_uuid), Ok(inc_uuid)) = (
+        Uuid::parse_str(&page_record.id),
+        Uuid::parse_str(&incident_id),
+    ) else {
+        return Err(attachment_not_found());
+    };
+
+    let page_row = page_row(&state, page_uuid, &PAGE_ATTACHMENT_SETTINGS)
+        .await
+        .map_err(|_| attachment_not_found())?;
+    let Some(project_uuid) = id(&page_row, "projectId") else {
+        return Err(attachment_not_found());
+    };
+    if !flag(&page_row, "showIncidentsOnStatusPage") {
+        return Err(attachment_not_found());
+    }
+    let page_monitors = page_monitor_ids_for_attachment(&state, page_uuid).await?;
+    if page_monitors.is_empty() {
+        return Err(attachment_not_found());
+    }
+    let only_show_scoped = flag(&page_row, "onlyShowScopedIncidents");
+
+    // Incident must be visible, not private, on page monitors, in scope, AND showPostmortemOnStatusPage = true.
+    let mut inc_read = ContentRead::of(
+        &SHOWN_INCIDENT,
+        vec![
+            Filter::Is("_id", inc_uuid),
+            Filter::Is("projectId", project_uuid),
+            Filter::IsNotTrue("isPrivate"),
+            Filter::Flag("isVisibleOnStatusPage", true),
+            Filter::Flag("showPostmortemOnStatusPage", true),
+            Filter::IncidentScope {
+                status_page_id: page_uuid,
+                only_show_scoped,
+            },
+            Filter::Pairs {
+                join_table: "IncidentMonitor",
+                owner: "incidentId",
+                other: "monitorId",
+                ids: page_monitors,
+            },
+        ],
+        NEWEST_FIRST,
+    );
+    inc_read.limit = Some(1);
+    let Some(inc_row) = state
+        .store
+        .read_content(&inc_read)
+        .await?
+        .into_iter()
+        .next()
+    else {
+        return Err(attachment_not_found());
+    };
+
+    let file = load_project_owned_attached_file(
+        &state,
+        inc_row.get("postmortemAttachments"),
+        &file_id,
+        &project_uuid.to_string(),
+    )
+    .await?
+    .ok_or_else(attachment_not_found)?;
+    Ok(attachment_response(&file, &headers))
 }

@@ -131,9 +131,9 @@ export const IncidentMeasurementValueDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    incident: { type: "many-to-one", target: "Incident", joinColumn: "incidentId", onDelete: "CASCADE" },
-    incidentMeasurement: { type: "many-to-one", target: "IncidentMeasurement", joinColumn: "incidentMeasurementId", onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    incident: { type: "many-to-one", target: "Incident", joinColumn: "incidentId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    incidentMeasurement: { type: "many-to-one", target: "IncidentMeasurement", joinColumn: "incidentMeasurementId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

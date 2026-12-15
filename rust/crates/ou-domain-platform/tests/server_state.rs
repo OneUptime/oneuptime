@@ -447,12 +447,23 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         ("google-meet", "Google Meet"),
         ("microsoft-teams", "Microsoft Teams"),
     ] {
-        for path in ["authorize-url", "callback?code=abc&state=s1"] {
-            let uri = format!("/api/video-call-oauth/{provider}/{path}");
-            let answer = send(&router, Method::GET, &uri, &owner, None).await?;
-            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
-            assert_eq!(answer.json()?["message"], not_set_up(title), "{uri}");
-        }
+        let uri = format!("/api/video-call-oauth/{provider}/authorize-url");
+        let answer = send(&router, Method::GET, &uri, &owner, None).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(answer.json()?["message"], not_set_up(title), "{uri}");
+
+        // Callback without a valid browser-bound WorkspaceOAuthState redirects to connect-return?error=link-invalid.
+        let cb_uri = format!("/api/video-call-oauth/{provider}/callback?code=abc&state=s1");
+        let cb_answer = send(&router, Method::GET, &cb_uri, &[], None).await?;
+        assert_eq!(cb_answer.status, StatusCode::FOUND, "{cb_uri}");
+        assert!(
+            cb_answer
+                .header("location")
+                .unwrap_or_default()
+                .contains("error=link-invalid"),
+            "{cb_uri}: {:?}",
+            cb_answer.header("location")
+        );
     }
     let events = json!({ "event": "endpoint.url_validation", "payload": { "plainToken": "t" } });
     let answer = send_json(
@@ -466,7 +477,8 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     assert_eq!(answer.json()?["message"], ZOOM_EVENTS_NOT_SET_UP);
 
-    // Every app set up.
+    // Every app set up: authorize-url now serves real OAuth URLs with browser-binding cookie,
+    // and unsigned Zoom webhook events are refused with 422.
     let set_up = EnvSource::from_pairs([
         ("ZOOM_APP_CLIENT_ID", "zoom-client"),
         ("ZOOM_APP_CLIENT_SECRET", "zoom-secret"),
@@ -486,15 +498,24 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         }
     );
     let router = common::router(server(Arc::new(InMemoryPlatformStore::new()), &set_up));
-    for (provider, title) in [
-        ("zoom", "Zoom"),
-        ("google-meet", "Google Meet"),
-        ("microsoft-teams", "Microsoft Teams"),
+    for (provider, expected_host) in [
+        ("zoom", "https://zoom.us/oauth/authorize"),
+        (
+            "google-meet",
+            "https://accounts.google.com/o/oauth2/v2/auth",
+        ),
+        (
+            "microsoft-teams",
+            "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+        ),
     ] {
         let uri = format!("/api/video-call-oauth/{provider}/authorize-url");
         let answer = send(&router, Method::GET, &uri, &owner, None).await?;
-        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(answer.json()?["message"], not_served(title), "{uri}");
+        assert_eq!(answer.status, StatusCode::OK, "{uri}");
+        let body = answer.json()?;
+        let auth_url = body["authorizationUrl"].as_str().unwrap_or_default();
+        assert!(auth_url.starts_with(expected_host), "{uri}: {auth_url}");
+        assert!(answer.header("set-cookie").is_some(), "{uri}");
     }
     let answer = send_json(
         &router,
@@ -504,17 +525,18 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         &events,
     )
     .await?;
-    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         answer.json()?["message"],
-        "Zoom's events are not served by this OneUptime server yet."
+        "This event is not signed by Zoom."
     );
+    let _ = not_served;
     Ok(())
 }
 
-/// A data source, a project's metrics and another tool's records are not
-/// read by this server yet: each is refused, and nothing made up is
-/// answered in their place.
+/// Data sources run through `LiveDataSourceExecutor` on `for_server` (enforcing
+/// SSRF egress guard and ClickHouse config rather than returning "not served"),
+/// while tool imports remain refused via `NotServed` until ported (#14136).
 #[tokio::test]
 async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResult {
     let project_id = Uuid::new_v4().to_string();
@@ -525,11 +547,14 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         project_id: project_id.clone(),
         name: "Prometheus".to_string(),
         data_source_type: "Prometheus".to_string(),
-        endpoint: "https://prometheus.example.test".to_string(),
+        endpoint: "http://127.0.0.1:9090".to_string(),
+        ..DataSourceRecord::default()
     };
     store.seed_data_source(source.clone());
     let router = common::router(server(Arc::clone(&store), &EnvSource::new()));
 
+    // `for_server` mounts `LiveDataSourceExecutor`: loopback target is blocked by
+    // the egress guard rather than answering "not served".
     let tested = send_json(
         &router,
         Method::POST,
@@ -539,22 +564,18 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
     )
     .await?;
     assert_eq!(tested.status, StatusCode::OK);
-    assert_eq!(
-        tested.json()?,
-        json!({
-            "ok": false,
-            "message": "Connecting to a data source is not served by this OneUptime server yet.",
-        })
+    let tested_body = tested.json()?;
+    assert_eq!(tested_body["ok"], false);
+    assert!(
+        tested_body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("egress guard"),
+        "{tested_body}"
     );
-    for (data_source_id, refusal) in [
-        (
-            json!("project-metrics"),
-            "Querying a project's metrics is not served by this OneUptime server yet.",
-        ),
-        (
-            json!(source.id),
-            "Querying a data source is not served by this OneUptime server yet.",
-        ),
+    for (data_source_id, expected_substring) in [
+        (json!("project-metrics"), "ClickHouse"),
+        (json!(source.id), "egress guard"),
     ] {
         let answer = send_json(
             &router,
@@ -570,26 +591,55 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         )
         .await?;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{data_source_id}");
-        assert_eq!(answer.json()?["message"], refusal, "{data_source_id}");
+        let msg = answer.json()?["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(msg.contains(expected_substring), "{data_source_id}: {msg}");
     }
 
+    // `for_server` mounts `LiveImporterClient`: uploads run the real Uptime Kuma
+    // parser and Grafana OnCall enforces the SSRF egress guard rather than "not served".
+    let bad_upload = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/upload",
+        &owner,
+        &json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
+    )
+    .await?;
+    assert_eq!(bad_upload.status, StatusCode::OK);
+    let bad_upload_json = bad_upload.json()?;
+    assert_eq!(bad_upload_json["status"], "Failed");
+    assert_eq!(
+        bad_upload_json["error"],
+        "This file is not an Uptime Kuma backup: it has no list of monitors."
+    );
+
+    let blocked_grafana = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/read",
+        &owner,
+        &json!({
+            "source": "GrafanaOnCall",
+            "apiKey": "write-only-secret",
+            "apiUrl": "http://127.0.0.1:9000/oncall"
+        }),
+    )
+    .await?;
+    assert_eq!(blocked_grafana.status, StatusCode::OK);
+    let blocked_grafana_json = blocked_grafana.json()?;
+    assert_eq!(blocked_grafana_json["status"], "Failed");
+    assert!(
+        blocked_grafana_json["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("egress guard"),
+        "{blocked_grafana_json}"
+    );
+
     let refused = "Importing from other tools is not served by this OneUptime server yet.";
-    for (path, body) in [
-        (
-            "/api/tool-import/read",
-            json!({ "source": "PagerDuty", "apiKey": "write-only" }),
-        ),
-        (
-            "/api/tool-import/upload",
-            json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
-        ),
-    ] {
-        let run = send_json(&router, Method::POST, path, &owner, &body).await?;
-        assert_eq!(run.status, StatusCode::OK, "{path}");
-        let run = run.json()?;
-        assert_eq!(run["status"], "Failed", "{path}");
-        assert_eq!(run["error"], refused, "{path}");
-    }
     let importing = NotServed::default()
         .import_selected(
             ToolImportSource::PagerDuty,
@@ -599,10 +649,19 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         .await;
     assert_eq!(importing.err().as_deref(), Some(refused));
 
-    // Asked directly, the executor refuses as the routes show.
+    // Asked directly, `NotServed` still refuses as before.
     let now = Utc::now();
+    assert_eq!(
+        NotServed::default()
+            .test_connection(&source)
+            .await
+            .err()
+            .as_deref(),
+        Some("Connecting to a data source is not served by this OneUptime server yet.")
+    );
     let query = NotServed::default()
         .execute_query(DataSourceQueryRequest {
+            project_id: &project_id,
             source: Some(&source),
             query: "up",
             result_kind: "TimeSeries",

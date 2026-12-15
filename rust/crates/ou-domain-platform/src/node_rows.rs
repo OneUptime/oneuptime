@@ -102,6 +102,8 @@ pub enum Filter {
     },
     /// The column is at or before this moment (`QueryHelper.lessThanEqualTo`).
     AtOrBefore(&'static str, DateTime<Utc>),
+    /// The column is at or after this moment (`QueryHelper.greaterThanEqualTo`).
+    AtOrAfter(&'static str, DateTime<Utc>),
     /// The column is at or before this moment, or not set
     /// (`QueryHelper.lessThanEqualToOrNull`).
     AtOrBeforeOrUnset(&'static str, DateTime<Utc>),
@@ -109,6 +111,16 @@ pub enum Filter {
     AfterOrUnset(&'static str, DateTime<Utc>),
     /// The column is within these moments, both included (`QueryHelper.inBetween`).
     Within(&'static str, DateTime<Utc>, DateTime<Utc>),
+    /// Node's `IncidentStatusPageScope` filter in SQL (applied before `LIMIT`):
+    /// when `only_show_scoped` is true, requires `isScopedToStatusPages = true` AND
+    /// a matching `"IncidentStatusPage"` row for `status_page_id`; otherwise requires
+    /// `isScopedToStatusPages = false` OR a matching `"IncidentStatusPage"` row.
+    IncidentScope {
+        /// Status page being rendered.
+        status_page_id: Uuid,
+        /// Whether the status page only shows incidents explicitly scoped to it.
+        only_show_scoped: bool,
+    },
 }
 
 /// One read of a page's contents.
@@ -248,4 +260,17 @@ pub fn related<'a>(row: &'a NodeRow, name: &str) -> Option<&'a NodeRow> {
 /// A row's ID column as a UUID, when it holds one.
 pub fn id(row: &NodeRow, column: &str) -> Option<Uuid> {
     Uuid::parse_str(text(row, column)).ok()
+}
+
+/// A row's numeric column, when it holds one.
+pub fn number(row: &NodeRow, column: &str) -> Option<f64> {
+    row.get(column).and_then(Value::as_f64)
+}
+
+/// A row's timestamp column parsed from RFC 3339, when it holds one.
+pub fn timestamp(row: &NodeRow, column: &str) -> Option<DateTime<Utc>> {
+    let raw = row.get(column).and_then(Value::as_str)?;
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|at| at.with_timezone(&Utc))
 }

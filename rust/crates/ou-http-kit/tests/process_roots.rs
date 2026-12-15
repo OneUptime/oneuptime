@@ -14,7 +14,7 @@ use ou_http_kit::testing::{run_again, TestCa, TestError};
 use ou_http_kit::{
     node_tls_config, process_extra_certificates_pem, send_pinned_request,
     send_pinned_request_direct, trusting_only, trusting_process_roots, AllowlistEntry,
-    CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy, TrustRoots,
+    CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
@@ -158,6 +158,7 @@ async fn every_default_client(
         headers: HeaderMap::new(),
         body: None,
         certificate_check: CertificateCheck::Required,
+        tls_options: TlsOptions::default(),
     };
     let checked = request()
         .send_direct(&policy(), &retry())
@@ -408,6 +409,7 @@ async fn the_web_pki_and_a_file_of_extra_certificates_are_trusted_as_nodes_app_t
             headers: HeaderMap::new(),
             body: None,
             certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
         }
         .send_direct_trusting(&policy(), &retry(), &roots)
         .await

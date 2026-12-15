@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * Metric: a record of the ClickHouse table `MetricItemV3`, with the API at `/api/metrics`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface Metric {
   _id?: string;
@@ -37,7 +38,6 @@ export interface Metric {
   primaryEntityId?: string;
   primaryEntityType?: string | null;
   projectId?: string;
-  retentionDate?: Date;
   scale?: number | null;
   serviceEntityKey?: string;
   spanId?: string | null;
@@ -82,7 +82,6 @@ export type MetricColumn =
   | "primaryEntityId"
   | "primaryEntityType"
   | "projectId"
-  | "retentionDate"
   | "scale"
   | "serviceEntityKey"
   | "spanId"
@@ -122,46 +121,45 @@ export const MetricDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: true,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    aggregationTemporality: { type: "Text", tsType: "string", nullable: true },
-    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)" },
-    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    bucketCounts: { type: "Array of Big Numbers", tsType: "Array<number>", required: true },
-    containerEntityKey: { type: "Text", tsType: "string", required: true },
-    count: { type: "Big Number", tsType: "number", nullable: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    entityKeys: { type: "Array of Text", tsType: "Array<string>", required: true },
-    explicitBounds: { type: "Array of Decimals", tsType: "Array<number>", required: true },
-    hostEntityKey: { type: "Text", tsType: "string", required: true },
-    isMonotonic: { type: "Boolean", tsType: "boolean", nullable: true },
-    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sNodeEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sPodEntityKey: { type: "Text", tsType: "string", required: true },
-    max: { type: "Decimal", tsType: "number", nullable: true },
-    metricPointType: { type: "Text", tsType: "string", nullable: true },
-    min: { type: "Decimal", tsType: "number", nullable: true },
-    monitorStepId: { type: "Text", tsType: "string", required: true, defaultExpression: "attributes['monitorStepId']" },
-    name: { type: "Text", tsType: "string", required: true },
-    negativeBucketCounts: { type: "Array of Big Numbers", tsType: "Array<number>", required: true },
-    negativeOffset: { type: "Number", tsType: "number", nullable: true },
-    positiveBucketCounts: { type: "Array of Big Numbers", tsType: "Array<number>", required: true },
-    positiveOffset: { type: "Number", tsType: "number", nullable: true },
-    primaryEntityId: { type: "Object ID", tsType: "string", required: true },
-    primaryEntityType: { type: "Text", tsType: "string", nullable: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    scale: { type: "Number", tsType: "number", nullable: true },
-    serviceEntityKey: { type: "Text", tsType: "string", required: true },
-    spanId: { type: "Text", tsType: "string", nullable: true },
-    startTime: { type: "DateTime64", tsType: "Date", nullable: true },
-    startTimeUnixNano: { type: "UInt64", tsType: "number", nullable: true },
-    sum: { type: "Decimal", tsType: "number", nullable: true },
-    summaryQuantiles: { type: "Array of Decimals", tsType: "Array<number>", required: true },
-    summaryValues: { type: "Array of Decimals", tsType: "Array<number>", required: true },
-    time: { type: "DateTime64", tsType: "Date", required: true },
-    timeUnixNano: { type: "UInt64", tsType: "number", required: true },
-    traceId: { type: "Text", tsType: "string", nullable: true },
-    value: { type: "Decimal", tsType: "number", nullable: true },
-    zeroCount: { type: "Big Number", tsType: "number", nullable: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    aggregationTemporality: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    bucketCounts: { type: "Array of Big Numbers", tsType: "Array<number>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    containerEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    count: { type: "Big Number", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    entityKeys: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    explicitBounds: { type: "Array of Decimals", tsType: "Array<number>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    hostEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    isMonotonic: { type: "Boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sNodeEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sPodEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    max: { type: "Decimal", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    metricPointType: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    min: { type: "Decimal", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    monitorStepId: { type: "Text", tsType: "string", required: true, defaultExpression: "attributes['monitorStepId']", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    name: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    negativeBucketCounts: { type: "Array of Big Numbers", tsType: "Array<number>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    negativeOffset: { type: "Number", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    positiveBucketCounts: { type: "Array of Big Numbers", tsType: "Array<number>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    positiveOffset: { type: "Number", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityId: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityType: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    scale: { type: "Number", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    serviceEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    spanId: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    startTime: { type: "DateTime64", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    startTimeUnixNano: { type: "UInt64", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    sum: { type: "Decimal", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    summaryQuantiles: { type: "Array of Decimals", tsType: "Array<number>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    summaryValues: { type: "Array of Decimals", tsType: "Array<number>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    time: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    timeUnixNano: { type: "UInt64", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    traceId: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    value: { type: "Decimal", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    zeroCount: { type: "Big Number", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

@@ -14,12 +14,10 @@
 //! `miscData.updatedFields`. It is queued as [`PgRunQueue`] queues it, on the queue the
 //! runner reads. Nothing here fails the write: what fails is logged.
 //!
-//! What the database layer tells of a write decides the rest, and it differs from Node's:
-//! an update's `updatedFields` are the columns it wrote, with the values it wrote them with
-//! (an encrypted or hashed column's as it was stored), where Node's are those whose value
-//! changed; an update carries no `isPartOfCreate` nor `heardOnlyWhereWatched`; and the layer
-//! tells no update nor delete of a private-capable record (an incident, an alert or an
-//! episode) and no hard delete.
+//! Each update event reports only the columns whose stored values changed (including M2M
+//! list changes and `updatedCustomFields`), carries `isPartOfCreate` (so `-on-create-or-update`
+//! triggers skip updates made during the record's own create) and `heardOnlyWhereWatched`
+//! (for bookkeeping updates that should reach only workflows watching a changed field).
 
 use std::fmt;
 use std::sync::Arc;
@@ -116,6 +114,12 @@ impl PgWorkflowTriggerEmitter {
         let mut runs = Vec::with_capacity(workflows.len());
         for workflow in workflows {
             let is_create_or_update = trigger_ids.get(1) == Some(&workflow.trigger_id);
+            // Node's OnTriggerBaseModel.initTrigger: an update the record's own create made
+            // (before its `on-create` event went out) is skipped by `-on-create-or-update`,
+            // while `-on-update` still hears it.
+            if event.trigger == "on-update" && event.is_part_of_create && is_create_or_update {
+                continue;
+            }
             if event.trigger == "on-update"
                 && !is_update_watched(&workflow.trigger_arguments, Some(&data), table)
             {
@@ -210,10 +214,15 @@ impl PgWorkflowTriggerEmitter {
         data.insert("_id".into(), Value::from(event.record_id.as_str()));
         if event.trigger == "on-update" {
             let updated_fields = self.updated_fields(table, event).await?;
-            data.insert(
-                "miscData".into(),
-                json!({ "updatedFields": updated_fields }),
-            );
+            let mut misc = Map::new();
+            misc.insert("updatedFields".into(), Value::Object(updated_fields));
+            if event.heard_only_where_watched {
+                misc.insert("heardOnlyWhereWatched".into(), Value::Bool(true));
+            }
+            if let Some(ref changed_custom_fields) = event.updated_custom_fields {
+                misc.insert("updatedCustomFields".into(), json!(changed_custom_fields));
+            }
+            data.insert("miscData".into(), Value::Object(misc));
         }
         Ok(Value::Object(data))
     }

@@ -1,0 +1,563 @@
+//! PostgreSQL persistence for `StatusPageSubscriberService` (#14032):
+//! full multi-channel subscriber records with encrypted secrets, atomic
+//! single-statement idempotent unsubscribe, page/project subscriber policies,
+//! private-user email checks, resource validation, and owner email lookup.
+
+use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
+use crate::state::{
+    StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
+    UnsubscribedSubscriberOutcome,
+};
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use sqlx::postgres::PgRow;
+use sqlx::Row;
+use std::collections::HashSet;
+use uuid::Uuid;
+
+impl PgPlatformStore {
+    fn decrypt_opt(&self, stored: Option<String>) -> Option<String> {
+        stored
+            .map(|raw| self.decrypted(raw))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn encrypt_opt(&self, plain: Option<&str>) -> Option<String> {
+        plain
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| self.encrypted(s))
+    }
+
+    fn subscriber_full_of(&self, row: &PgRow) -> Result<StatusPageSubscriberFull, sqlx::Error> {
+        let unsubscribe_token = row
+            .try_get::<Option<String>, _>("unsubscribeToken")?
+            .map(|stored| self.decrypted(stored))
+            .unwrap_or_default();
+        let event_types_val: Option<Value> = row.try_get("statusPageEventTypes")?;
+        let status_page_event_types: Vec<String> = event_types_val
+            .and_then(|v| v.as_array().cloned())
+            .map(|arr| {
+                arr.into_iter()
+                    .filter_map(|item| item.as_str().map(ToString::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let record = StatusPageSubscriberRecord {
+            id: id_text(row, "_id")?,
+            status_page_id: id_text(row, "statusPageId")?,
+            project_id: id_text(row, "projectId")?,
+            subscriber_email: row.try_get("subscriberEmail")?,
+            unsubscribe_token,
+            is_confirmed: row.try_get("isSubscriptionConfirmed")?,
+            is_unsubscribed: row.try_get("isUnsubscribed")?,
+            subscribed_resource_ids: row.try_get("resourceIds")?,
+        };
+        Ok(StatusPageSubscriberFull {
+            record,
+            subscriber_phone: row.try_get("subscriberPhone")?,
+            slack_incoming_webhook_url: self.decrypt_opt(row.try_get("slackIncomingWebhookUrl")?),
+            slack_workspace_name: row.try_get("slackWorkspaceName")?,
+            microsoft_teams_incoming_webhook_url: self
+                .decrypt_opt(row.try_get("microsoftTeamsIncomingWebhookUrl")?),
+            microsoft_teams_workspace_name: row.try_get("microsoftTeamsWorkspaceName")?,
+            subscriber_webhook: self.decrypt_opt(row.try_get("subscriberWebhook")?),
+            subscription_confirmation_token: row.try_get("subscriptionConfirmationToken")?,
+            is_added_by_team: row.try_get("isAddedByTeam")?,
+            send_you_have_subscribed_message: row.try_get("sendYouHaveSubscribedMessage")?,
+            language: row.try_get("language")?,
+            created_at: row.try_get("createdAt")?,
+            unsubscribed_at: row.try_get("unsubscribedAt")?,
+            created_by_user_id: row
+                .try_get::<Option<Uuid>, _>("createdByUserId")?
+                .map(|u| u.to_string()),
+            is_subscribed_to_all_resources: row.try_get("isSubscribedToAllResources")?,
+            is_subscribed_to_all_event_types: row.try_get("isSubscribedToAllEventTypes")?,
+            status_page_event_types,
+        })
+    }
+
+    pub(crate) async fn pg_get_subscriber_full(
+        &self,
+        subscriber_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberFull>> {
+        let Some(sub_uuid) = id_of(subscriber_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT s."_id", s."statusPageId", s."projectId",
+                      s."subscriberEmail", s."subscriberPhone",
+                      s."slackIncomingWebhookUrl", s."slackWorkspaceName",
+                      s."microsoftTeamsIncomingWebhookUrl", s."microsoftTeamsWorkspaceName",
+                      s."subscriberWebhook", s."unsubscribeToken",
+                      s."subscriptionConfirmationToken",
+                      s."isSubscriptionConfirmed", s."isUnsubscribed",
+                      s."isAddedByTeam", s."sendYouHaveSubscribedMessage",
+                      s."language", s."createdAt", s."unsubscribedAt",
+                      s."createdByUserId", s."isSubscribedToAllResources",
+                      s."isSubscribedToAllEventTypes", s."statusPageEventTypes",
+                      COALESCE(ARRAY(
+                          SELECT r."statusPageResourceId"::text
+                          FROM "StatusPageSubscriberStatusPageResource" r
+                          WHERE r."statusPageSubscriberId" = s."_id"
+                          ORDER BY r."statusPageResourceId" ASC
+                      ), ARRAY[]::text[]) AS "resourceIds"
+               FROM "StatusPageSubscriber" s
+               WHERE s."_id" = $1 AND s."deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(sub_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        row.as_ref()
+            .map(|r| self.subscriber_full_of(r))
+            .transpose()
+            .map_err(failed)
+    }
+
+    pub(crate) async fn pg_list_subscribers_full(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Vec<StatusPageSubscriberFull>> {
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT s."_id", s."statusPageId", s."projectId",
+                      s."subscriberEmail", s."subscriberPhone",
+                      s."slackIncomingWebhookUrl", s."slackWorkspaceName",
+                      s."microsoftTeamsIncomingWebhookUrl", s."microsoftTeamsWorkspaceName",
+                      s."subscriberWebhook", s."unsubscribeToken",
+                      s."subscriptionConfirmationToken",
+                      s."isSubscriptionConfirmed", s."isUnsubscribed",
+                      s."isAddedByTeam", s."sendYouHaveSubscribedMessage",
+                      s."language", s."createdAt", s."unsubscribedAt",
+                      s."createdByUserId", s."isSubscribedToAllResources",
+                      s."isSubscribedToAllEventTypes", s."statusPageEventTypes",
+                      COALESCE(ARRAY(
+                          SELECT r."statusPageResourceId"::text
+                          FROM "StatusPageSubscriberStatusPageResource" r
+                          WHERE r."statusPageSubscriberId" = s."_id"
+                          ORDER BY r."statusPageResourceId" ASC
+                      ), ARRAY[]::text[]) AS "resourceIds"
+               FROM "StatusPageSubscriber" s
+               WHERE s."statusPageId" = $1 AND s."deletedAt" IS NULL
+               ORDER BY s."createdAt" DESC, s."_id" ASC"#,
+        )
+        .bind(page_uuid)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(|r| self.subscriber_full_of(r))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) async fn pg_upsert_subscriber_full(
+        &self,
+        sub: StatusPageSubscriberFull,
+    ) -> StoreResult<()> {
+        let (Some(sub_uuid), Some(page_uuid), Some(project_uuid)) = (
+            id_of(&sub.record.id),
+            id_of(&sub.record.status_page_id),
+            id_of(&sub.record.project_id),
+        ) else {
+            return Ok(());
+        };
+        let enc_unsub = self.encrypted(&sub.record.unsubscribe_token);
+        let enc_slack = self.encrypt_opt(sub.slack_incoming_webhook_url.as_deref());
+        let enc_teams = self.encrypt_opt(sub.microsoft_teams_incoming_webhook_url.as_deref());
+        let enc_webhook = self.encrypt_opt(sub.subscriber_webhook.as_deref());
+        let event_types = Value::Array(
+            sub.status_page_event_types
+                .iter()
+                .map(|s| Value::String(s.clone()))
+                .collect(),
+        );
+        let creator_uuid = sub.created_by_user_id.as_deref().and_then(id_of);
+        let created_at = sub.created_at.unwrap_or_else(Utc::now);
+
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageSubscriber" (
+                 "_id", "projectId", "statusPageId",
+                 "subscriberEmail", "subscriberPhone",
+                 "slackIncomingWebhookUrl", "slackWorkspaceName",
+                 "microsoftTeamsIncomingWebhookUrl", "microsoftTeamsWorkspaceName",
+                 "subscriberWebhook", "unsubscribeToken",
+                 "subscriptionConfirmationToken",
+                 "isSubscriptionConfirmed", "isUnsubscribed", "unsubscribedAt",
+                 "isAddedByTeam", "sendYouHaveSubscribedMessage",
+                 "language", "createdByUserId",
+                 "isSubscribedToAllResources", "isSubscribedToAllEventTypes",
+                 "statusPageEventTypes", "version", "createdByActorType",
+                 "createdAt", "updatedAt"
+               ) VALUES (
+                 $1, $2, $3,
+                 $4, $5,
+                 $6, $7,
+                 $8, $9,
+                 $10, $11,
+                 $12,
+                 $13, $14, $15,
+                 $16, $17,
+                 $18, $19,
+                 $20, $21,
+                 $22::jsonb, 1, $23,
+                 $24, NOW()
+               )
+               ON CONFLICT ("_id") DO UPDATE SET
+                 "subscriberEmail" = EXCLUDED."subscriberEmail",
+                 "subscriberPhone" = EXCLUDED."subscriberPhone",
+                 "slackIncomingWebhookUrl" = EXCLUDED."slackIncomingWebhookUrl",
+                 "slackWorkspaceName" = EXCLUDED."slackWorkspaceName",
+                 "microsoftTeamsIncomingWebhookUrl" = EXCLUDED."microsoftTeamsIncomingWebhookUrl",
+                 "microsoftTeamsWorkspaceName" = EXCLUDED."microsoftTeamsWorkspaceName",
+                 "subscriberWebhook" = EXCLUDED."subscriberWebhook",
+                 "unsubscribeToken" = EXCLUDED."unsubscribeToken",
+                 "subscriptionConfirmationToken" = EXCLUDED."subscriptionConfirmationToken",
+                 "isSubscriptionConfirmed" = EXCLUDED."isSubscriptionConfirmed",
+                 "isUnsubscribed" = EXCLUDED."isUnsubscribed",
+                 "unsubscribedAt" = EXCLUDED."unsubscribedAt",
+                 "isAddedByTeam" = EXCLUDED."isAddedByTeam",
+                 "sendYouHaveSubscribedMessage" = EXCLUDED."sendYouHaveSubscribedMessage",
+                 "language" = EXCLUDED."language",
+                 "isSubscribedToAllResources" = EXCLUDED."isSubscribedToAllResources",
+                 "isSubscribedToAllEventTypes" = EXCLUDED."isSubscribedToAllEventTypes",
+                 "statusPageEventTypes" = EXCLUDED."statusPageEventTypes",
+                 "deletedAt" = NULL,
+                 "updatedAt" = NOW()"#,
+        )
+        .bind(sub_uuid)
+        .bind(project_uuid)
+        .bind(page_uuid)
+        .bind(&sub.record.subscriber_email)
+        .bind(&sub.subscriber_phone)
+        .bind(&enc_slack)
+        .bind(&sub.slack_workspace_name)
+        .bind(&enc_teams)
+        .bind(&sub.microsoft_teams_workspace_name)
+        .bind(&enc_webhook)
+        .bind(&enc_unsub)
+        .bind(&sub.subscription_confirmation_token)
+        .bind(sub.record.is_confirmed)
+        .bind(sub.record.is_unsubscribed)
+        .bind(sub.unsubscribed_at)
+        .bind(sub.is_added_by_team)
+        .bind(sub.send_you_have_subscribed_message)
+        .bind(&sub.language)
+        .bind(creator_uuid)
+        .bind(sub.is_subscribed_to_all_resources)
+        .bind(sub.is_subscribed_to_all_event_types)
+        .bind(event_types)
+        .bind(SYSTEM_ACTOR)
+        .bind(created_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+
+        // Sync resource memberships.
+        sqlx::query(
+            r#"DELETE FROM "StatusPageSubscriberStatusPageResource"
+               WHERE "statusPageSubscriberId" = $1"#,
+        )
+        .bind(sub_uuid)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+
+        let mut seen_res = HashSet::new();
+        for res_id in &sub.record.subscribed_resource_ids {
+            if let Some(res_uuid) = id_of(res_id) {
+                if seen_res.insert(res_uuid) {
+                    sqlx::query(
+                        r#"INSERT INTO "StatusPageSubscriberStatusPageResource"
+                             ("statusPageSubscriberId", "statusPageResourceId")
+                           VALUES ($1, $2)
+                           ON CONFLICT DO NOTHING"#,
+                    )
+                    .bind(sub_uuid)
+                    .bind(res_uuid)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(failed)?;
+                }
+            }
+        }
+
+        tx.commit().await.map_err(failed)
+    }
+
+    pub(crate) async fn pg_soft_delete_subscriber(&self, subscriber_id: &str) -> StoreResult<()> {
+        let Some(sub_uuid) = id_of(subscriber_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "StatusPageSubscriber"
+               SET "deletedAt" = NOW(), "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(sub_uuid)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Exact single-statement idempotent unsubscribe matching Node's
+    /// `StatusPageSubscriberService.unsubscribe()`: transitions
+    /// `isUnsubscribed` from `false` to `true` atomically and returns `Some`
+    /// ONLY for the caller that won the transition.
+    pub(crate) async fn pg_atomic_unsubscribe_subscriber(
+        &self,
+        status_page_id: &str,
+        subscriber_id: &str,
+        unsubscribed_at: DateTime<Utc>,
+    ) -> StoreResult<Option<UnsubscribedSubscriberOutcome>> {
+        let (Some(page_uuid), Some(sub_uuid)) = (id_of(status_page_id), id_of(subscriber_id))
+        else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"UPDATE "StatusPageSubscriber"
+               SET "isUnsubscribed" = true,
+                   "unsubscribedAt" = $1,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $2
+                 AND "statusPageId" = $3
+                 AND "isUnsubscribed" = false
+                 AND "deletedAt" IS NULL
+               RETURNING "_id", "projectId", "statusPageId""#,
+        )
+        .bind(unsubscribed_at)
+        .bind(sub_uuid)
+        .bind(page_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(UnsubscribedSubscriberOutcome {
+            subscriber_id: id_text(&row, "_id").map_err(failed)?,
+            project_id: id_text(&row, "projectId").map_err(failed)?,
+            status_page_id: id_text(&row, "statusPageId").map_err(failed)?,
+        }))
+    }
+
+    pub(crate) async fn pg_get_status_page_subscriber_policy(
+        &self,
+        status_page_id: &str,
+    ) -> StoreResult<Option<StatusPageSubscriberPolicy>> {
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT sp."_id",
+                      sp."projectId",
+                      COALESCE(NULLIF(TRIM(sp."pageTitle"), ''), sp."name", 'Status Page') AS "pageTitle",
+                      COALESCE(sp."isArchived", false) AS "isArchived",
+                      COALESCE(p."isBlocked", false) AS "isProjectBlocked",
+                      COALESCE(sp."enableEmailSubscribers", true) AS "enableEmailSubscribers",
+                      COALESCE(sp."enableSmsSubscribers", false) AS "enableSmsSubscribers",
+                      COALESCE(sp."enableSlackSubscribers", false) AS "enableSlackSubscribers",
+                      COALESCE(sp."enableMicrosoftTeamsSubscribers", false) AS "enableMicrosoftTeamsSubscribers",
+                      COALESCE(sp."enableWebhookSubscribers", false) AS "enableWebhookSubscribers",
+                      COALESCE(sp."limitSubscribersToPrivateUsers", false) AS "limitSubscribersToPrivateUsers",
+                      sp."allowedSubscriberEmailDomains",
+                      p."planName",
+                      p."paymentProviderSubscriptionStatus",
+                      (SELECT d."fullDomain"
+                         FROM "StatusPageDomain" d
+                        WHERE d."statusPageId" = sp."_id"
+                          AND d."deletedAt" IS NULL
+                          AND d."isCnameVerified" = true
+                        ORDER BY d."createdAt" ASC
+                        LIMIT 1) AS "customDomain",
+                      (SELECT COUNT(*)::bigint
+                         FROM "StatusPageSubscriber" s
+                        WHERE s."projectId" = sp."projectId"
+                          AND s."deletedAt" IS NULL) AS "subscriberCount"
+               FROM "StatusPage" sp
+               LEFT JOIN "Project" p
+                 ON p."_id" = sp."projectId" AND p."deletedAt" IS NULL
+               WHERE sp."_id" = $1 AND sp."deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(page_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let allowed_raw: Option<String> = row
+            .try_get("allowedSubscriberEmailDomains")
+            .map_err(failed)?;
+        let allowed_subscriber_email_domains: Vec<String> = allowed_raw
+            .unwrap_or_default()
+            .split(['\n', ',', ';'])
+            .map(|s| s.trim().trim_start_matches('@').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let plan_name: Option<String> = row.try_get("planName").map_err(failed)?;
+        let sub_status: Option<String> = row
+            .try_get("paymentProviderSubscriptionStatus")
+            .map_err(failed)?;
+        let is_free_plan = plan_name
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case("Free"));
+        let is_subscription_unpaid = sub_status
+            .as_deref()
+            .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "unpaid" | "past_due"));
+        let custom_domain: Option<String> = row.try_get("customDomain").map_err(failed)?;
+        let id_str = id_text(&row, "_id").map_err(failed)?;
+        let status_page_url = match custom_domain {
+            Some(dom) if !dom.trim().is_empty() => format!("https://{}", dom.trim()),
+            _ => format!("/status-page/{id_str}"),
+        };
+        let subscriber_count: i64 = row.try_get("subscriberCount").map_err(failed)?;
+
+        Ok(Some(StatusPageSubscriberPolicy {
+            status_page_id: id_str,
+            project_id: id_text(&row, "projectId").map_err(failed)?,
+            page_title: row.try_get("pageTitle").map_err(failed)?,
+            status_page_url,
+            is_archived: row.try_get("isArchived").map_err(failed)?,
+            is_project_blocked: row.try_get("isProjectBlocked").map_err(failed)?,
+            enable_email_subscribers: row.try_get("enableEmailSubscribers").map_err(failed)?,
+            enable_sms_subscribers: row.try_get("enableSmsSubscribers").map_err(failed)?,
+            enable_slack_subscribers: row.try_get("enableSlackSubscribers").map_err(failed)?,
+            enable_microsoft_teams_subscribers: row
+                .try_get("enableMicrosoftTeamsSubscribers")
+                .map_err(failed)?,
+            enable_webhook_subscribers: row.try_get("enableWebhookSubscribers").map_err(failed)?,
+            limit_subscribers_to_private_users: row
+                .try_get("limitSubscribersToPrivateUsers")
+                .map_err(failed)?,
+            allowed_subscriber_email_domains,
+            is_free_plan,
+            is_subscription_unpaid,
+            project_subscriber_count: u64::try_from(subscriber_count).unwrap_or(0),
+        }))
+    }
+
+    pub(crate) async fn pg_is_status_page_private_user_email(
+        &self,
+        status_page_id: &str,
+        email: &str,
+    ) -> StoreResult<bool> {
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(false);
+        };
+        let found: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id"
+               FROM "StatusPagePrivateUser"
+               WHERE "statusPageId" = $1
+                 AND "deletedAt" IS NULL
+                 AND lower(TRIM("email")) = lower(TRIM($2))
+               LIMIT 1"#,
+        )
+        .bind(page_uuid)
+        .bind(email)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(found.is_some())
+    }
+
+    pub(crate) async fn pg_validate_status_page_resource_ids(
+        &self,
+        status_page_id: &str,
+        resource_ids: &[String],
+    ) -> StoreResult<bool> {
+        if resource_ids.is_empty() {
+            return Ok(true);
+        }
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(false);
+        };
+        let mut requested: Vec<Uuid> = Vec::with_capacity(resource_ids.len());
+        let mut distinct: HashSet<Uuid> = HashSet::new();
+        for raw in resource_ids {
+            let Some(uid) = id_of(raw) else {
+                return Ok(false);
+            };
+            if distinct.insert(uid) {
+                requested.push(uid);
+            }
+        }
+        let found_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint
+               FROM "StatusPageResource" r
+               LEFT JOIN "Monitor" m ON m."_id" = r."monitorId" AND m."deletedAt" IS NULL
+               WHERE r."statusPageId" = $1
+                 AND r."_id" = ANY($2)
+                 AND r."deletedAt" IS NULL
+                 AND COALESCE(m."isArchived", false) = false"#,
+        )
+        .bind(page_uuid)
+        .bind(&requested)
+        .fetch_one(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(found_count == requested.len() as i64)
+    }
+
+    pub(crate) async fn pg_find_status_page_owner_emails(
+        &self,
+        status_page_id: &str,
+        creator_user_id: Option<&str>,
+    ) -> StoreResult<Vec<String>> {
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(Vec::new());
+        };
+        let creator_uuid = creator_user_id.and_then(id_of);
+        let emails: Vec<String> = sqlx::query_scalar(
+            r#"SELECT DISTINCT lower(TRIM(u."email")) AS "email"
+               FROM "StatusPage" sp
+               JOIN "TeamMember" pm
+                 ON pm."projectId" = sp."projectId"
+                AND pm."deletedAt" IS NULL
+                AND COALESCE(pm."hasAcceptedInvitation", true) = true
+               JOIN "User" u
+                 ON u."_id" = pm."userId"
+                AND u."deletedAt" IS NULL
+                AND u."email" IS NOT NULL
+                AND TRIM(u."email") <> ''
+               WHERE sp."_id" = $1
+                 AND sp."deletedAt" IS NULL
+                 AND (
+                     u."_id" = $2
+                     OR EXISTS (
+                         SELECT 1 FROM "StatusPageOwnerUser" ou
+                         WHERE ou."statusPageId" = sp."_id"
+                           AND ou."userId" = u."_id"
+                           AND ou."deletedAt" IS NULL
+                     )
+                     OR EXISTS (
+                         SELECT 1 FROM "StatusPageOwnerTeam" ot
+                         JOIN "TeamMember" tm
+                           ON tm."teamId" = ot."teamId"
+                          AND tm."userId" = u."_id"
+                          AND tm."deletedAt" IS NULL
+                          AND COALESCE(tm."hasAcceptedInvitation", true) = true
+                         WHERE ot."statusPageId" = sp."_id"
+                           AND ot."deletedAt" IS NULL
+                     )
+                 )
+               ORDER BY lower(TRIM(u."email")) ASC"#,
+        )
+        .bind(page_uuid)
+        .bind(creator_uuid)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(emails)
+    }
+}

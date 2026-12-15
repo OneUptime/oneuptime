@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * Cloud Cost: a record of the ClickHouse table `CloudCostV1`, with the API at `/api/cloud-cost`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface CloudCost {
   _id?: string;
@@ -80,25 +81,25 @@ export const CloudCostDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    accountId: { type: "Text", tsType: "string", required: true },
-    amortizedCost: { type: "Decimal", tsType: "number", required: true, defaultExpression: "cost" },
-    amortizedCostInUsd: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(upper(currency) = 'USD', amortizedCost, 0)" },
-    cloudAccountId: { type: "Object ID", tsType: "string", required: true },
-    cloudConnectionId: { type: "Object ID", tsType: "string", required: true },
-    cost: { type: "Decimal", tsType: "number", required: true },
-    costInUsd: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(upper(currency) = 'USD', cost, 0)" },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    currency: { type: "Text", tsType: "string", required: true },
-    day: { type: "Date", tsType: "Date", required: true },
-    netCost: { type: "Decimal", tsType: "number", required: true, defaultExpression: "cost" },
-    netCostInUsd: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(upper(currency) = 'USD', netCost, 0)" },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    provider: { type: "Text", tsType: "string", required: true },
-    readAt: { type: "Date", tsType: "Date", required: true },
-    region: { type: "Text", tsType: "string", required: true },
-    resourceId: { type: "Text", tsType: "string", required: true },
-    service: { type: "Text", tsType: "string", required: true },
-    tags: { type: "Map(String, String)", tsType: "JSONObject", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    accountId: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    amortizedCost: { type: "Decimal", tsType: "number", required: true, defaultExpression: "cost", access: { read: TABLE_READ } },
+    amortizedCostInUsd: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(upper(currency) = 'USD', amortizedCost, 0)", access: { read: TABLE_READ } },
+    cloudAccountId: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    cloudConnectionId: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    cost: { type: "Decimal", tsType: "number", required: true, access: { read: TABLE_READ } },
+    costInUsd: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(upper(currency) = 'USD', cost, 0)", access: { read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    currency: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    day: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    netCost: { type: "Decimal", tsType: "number", required: true, defaultExpression: "cost", access: { read: TABLE_READ } },
+    netCostInUsd: { type: "Decimal", tsType: "number", required: true, defaultExpression: "if(upper(currency) = 'USD', netCost, 0)", access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { read: TABLE_READ } },
+    provider: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    readAt: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    region: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    resourceId: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    service: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    tags: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { read: TABLE_READ } },
   },
 };

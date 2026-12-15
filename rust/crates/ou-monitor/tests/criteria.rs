@@ -164,14 +164,22 @@ fn leaves_unjudged_what_node_judges_with_more_than_the_check() {
     let plain = criteria(json!({"checkOn": "Is Online", "filterType": "True"}));
     assert!(judge_criteria(other_type, &json!({}), &plain).is_err());
 
+    // Active hours are now evaluated synchronously by `judge_step`: a criteria
+    // outside its active window is skipped cleanly (no `NotJudged` error).
     let mut step = Map::new();
     step.insert(
         "monitorCriteria".to_string(),
         json!({"value": {"monitorCriteriaInstanceArray": [
-            {"value": {"activeHours": {"days": [1]}, "filters": []}}
+            {"value": {
+                "id": "active-hours-crit",
+                "activeHoursTimezone": "UTC",
+                "activeHours": {"days": [0], "from": "08:00", "to": "09:00"},
+                "filters": [{"checkOn": "Is Online", "filterType": "True"}]
+            }}
         ]}}),
     );
-    assert!(judge_step(monitor, &step, &json!({})).is_err());
+    let active_hours_verdict = judge_step(monitor, &step, &json!({"isOnline": true}));
+    assert!(active_hours_verdict.is_ok());
     let mut step = Map::new();
     step.insert(
         "monitorCriteria".to_string(),
@@ -236,20 +244,51 @@ fn judges_certificate_filters_as_node_does() -> TestResult {
         );
     }
 
-    // What is not ported yet is left unjudged.
-    let revoked = json!({"isOnline": true, "sslResponse": {"isValidCertificate": false, "revocationStatus": "Revoked"}});
-    for check_on in [
-        "Is Not A Valid Certificate",
-        "Is Revoked Certificate",
-        "Supports Post-Quantum Key Exchange",
-    ] {
-        let filter = json!({"checkOn": check_on, "filterType": "True"});
-        let filter = filter.as_object().ok_or("a filter")?;
-        assert!(
-            judge_certificate_filter(&revoked, filter, node_ran_at()?).is_err(),
-            "{check_on}"
-        );
-    }
+    // SSL revocation and post-quantum key exchange filters are now ported directly.
+    let revoked = json!({
+        "isOnline": true,
+        "sslResponse": {
+            "isValidCertificate": false,
+            "revocationStatus": "Revoked",
+            "revocationReason": "keyCompromise",
+            "supportsPostQuantumKeyExchange": true,
+            "postQuantumKeyExchangeGroup": "X25519MLKEM768"
+        }
+    });
+    let invalid_filter = json!({"checkOn": "Is Not A Valid Certificate", "filterType": "True"});
+    let invalid_finding = judge_certificate_filter(
+        &revoked,
+        invalid_filter.as_object().ok_or("a filter")?,
+        node_ran_at()?,
+    )?;
+    assert_eq!(
+        invalid_finding.as_deref(),
+        Some("SSL certificate is not valid: the certificate has been revoked by its issuer (reason: keyCompromise).")
+    );
+
+    let revoked_filter = json!({"checkOn": "Is Revoked Certificate", "filterType": "True"});
+    let revoked_finding = judge_certificate_filter(
+        &revoked,
+        revoked_filter.as_object().ok_or("a filter")?,
+        node_ran_at()?,
+    )?;
+    assert_eq!(
+        revoked_finding.as_deref(),
+        Some("SSL certificate has been revoked by its issuer (reason: keyCompromise).")
+    );
+
+    let pqc_filter = json!({"checkOn": "Supports Post-Quantum Key Exchange", "filterType": "True"});
+    let pqc_finding = judge_certificate_filter(
+        &revoked,
+        pqc_filter.as_object().ok_or("a filter")?,
+        node_ran_at()?,
+    )?;
+    assert_eq!(
+        pqc_finding.as_deref(),
+        Some("Endpoint supports post-quantum hybrid TLS key exchange (X25519MLKEM768).")
+    );
+
+    // Sync judge_certificate_filter still leaves JavaScript Expression to async judge_step_async.
     let script = json!({"checkOn": "JavaScript Expression", "value": "true"});
     assert!(judge_certificate_filter(
         &revoked,

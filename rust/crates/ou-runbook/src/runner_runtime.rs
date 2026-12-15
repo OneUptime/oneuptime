@@ -7,7 +7,12 @@
 use crate::code_agent::{
     is_same_server_redirect, without_runner_own_environment, CodeAgentRunOutcome,
     CodeFixBackendClient, CodeFixTaskContext, CodeFixTaskType, InHouseCodeAgent,
-    RunnerSandboxConfig, RunnerSandboxDriver, SandboxRuntimeMode, TaskHandlerRegistry,
+    OpenPullRequestRequest, RunnerSandboxConfig, RunnerSandboxDriver, SandboxRuntimeMode,
+    TaskHandlerRegistry, RUNNER_SANDBOX_HOST_INFO_KEY,
+};
+use crate::code_fix_git::{
+    checkout_new_branch, clone_repository, commit_and_push_changes, git_changed_files,
+    parse_code_repositories, parse_repository_token, CodeFixRepositorySpec,
 };
 use crate::governance::{
     build_runbook_input_env, evaluate_kubectl_argv, redact_runner_own_credentials,
@@ -208,6 +213,9 @@ pub struct RunnerConfig {
     pub mcp_stdio_allowlist: Vec<String>,
     /// Sandbox mode (`ONEUPTIME_RUNNER_SANDBOX_MODE`).
     pub sandbox_mode: SandboxRuntimeMode,
+    /// Full sandbox configuration parsed from all `ONEUPTIME_RUNNER_SANDBOX_*` environment variables.
+    #[serde(default)]
+    pub sandbox: RunnerSandboxConfig,
     /// Kubectl security posture (`ONEUPTIME_KUBECTL_ALLOW_WRITES`,
     /// `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`,
     /// `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_RUNNER_POD_NAMESPACE`).
@@ -275,6 +283,7 @@ impl fmt::Debug for RunnerConfig {
             .field("local_overrides", &self.local_overrides)
             .field("mcp_stdio_allowlist", &self.mcp_stdio_allowlist)
             .field("sandbox_mode", &self.sandbox_mode)
+            .field("sandbox", &self.sandbox)
             .field("kubectl_posture", &self.kubectl_posture)
             .field("is_global_runner", &self.is_global_runner)
             .field("is_kubernetes_agent_mode", &self.is_kubernetes_agent_mode)
@@ -344,21 +353,15 @@ impl RunnerConfig {
                 && cluster_identifier.is_some()
                 && env.get_non_empty("ONEUPTIME_INGESTION_KEY").is_some());
 
-        // Node's `parseSandboxRuntimeMode`: a mode it does not know is host
-        // mode, and it says so.
-        let sandbox_mode = match env
-            .get("ONEUPTIME_RUNNER_SANDBOX_MODE")
-            .map(js_trim)
-            .filter(|raw| !raw.is_empty())
-        {
-            Some(raw) => SandboxRuntimeMode::parse(raw).unwrap_or_else(|| {
-                warnings.push(format!(
-                    "ONEUPTIME_RUNNER_SANDBOX_MODE=\"{raw}\" is not a recognised sandbox mode; falling back to un-sandboxed host mode (refused on Global Runners). Valid values: host, docker, podman, gvisor, kata."
-                ));
-                SandboxRuntimeMode::Host
-            }),
-            None => SandboxRuntimeMode::Host,
-        };
+        // Node's `parseRunnerSandboxConfigFromEnv`: parse all `ONEUPTIME_RUNNER_SANDBOX_*`
+        // variables; an unrecognized mode falls back to host mode and warns.
+        let sandbox = RunnerSandboxConfig::from_env(env, is_global_runner);
+        let sandbox_mode = sandbox.mode;
+        if let Some(ref raw) = sandbox.invalid_mode_value {
+            warnings.push(format!(
+                "ONEUPTIME_RUNNER_SANDBOX_MODE=\"{raw}\" is not a recognised sandbox mode; falling back to un-sandboxed host mode (refused on Global Runners). Valid values: host, docker, podman, gvisor, kata."
+            ));
+        }
 
         // Node's `parseMcpStdioAllowlist`: valid commands only, split at
         // commas, semicolons and line ends.
@@ -416,6 +419,7 @@ impl RunnerConfig {
             },
             mcp_stdio_allowlist,
             sandbox_mode,
+            sandbox,
             kubectl_posture: KubectlPosture {
                 allow_writes,
                 allow_node_operations,
@@ -504,11 +508,10 @@ impl RunnerConfig {
 
     /// Builds the `RunnerSandboxConfig` enforcing Global Runner isolation requirements.
     pub fn sandbox_config(&self) -> RunnerSandboxConfig {
-        RunnerSandboxConfig {
-            mode: self.sandbox_mode,
-            require_isolated_sandbox: self.is_global_runner,
-            ..RunnerSandboxConfig::default()
-        }
+        let mut cfg = self.sandbox.clone();
+        cfg.mode = self.sandbox_mode;
+        cfg.require_isolated_sandbox = self.is_global_runner;
+        cfg
     }
 
     /// Whether this Runner says, on every heartbeat, that it takes AI code
@@ -3035,35 +3038,99 @@ impl Drop for CodeFixWorkspaceCleanup {
     }
 }
 
+/// RAII guard stopping the background code-fix task lease heartbeat on drop.
+struct CodeFixHeartbeatGuard {
+    stop_tx: watch::Sender<bool>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl CodeFixHeartbeatGuard {
+    fn spawn(client: CodeFixBackendClient, interval: Duration) -> Self {
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let tick_every = interval.max(Duration::from_millis(25));
+        let handle = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(tick_every);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Skip immediate tick so we heartbeat after the first interval.
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown(&mut stop_rx) => break,
+                    _ = ticker.tick() => {
+                        let _ = client.alive().await;
+                    }
+                }
+            }
+        });
+        Self { stop_tx, handle }
+    }
+}
+
+impl Drop for CodeFixHeartbeatGuard {
+    fn drop(&mut self) {
+        let _ = self.stop_tx.send(true);
+        self.handle.abort();
+    }
+}
+
+/// Reports a task's final status with bounded retry backoff.
+///
+/// Mirrors legacy Node `PollCodeFixWork.ts`: when reporting `"NoFixFound"` to
+/// an older server that rejects it with HTTP 400, falls back to `"Completed"`
+/// so the task is not left stranded until the stale-run sweeper kills it.
 async fn report_code_fix_final_status(
     client: &CodeFixBackendClient,
     task_id: &str,
     status: &str,
     status_message: Option<&str>,
-) {
+    pull_request_urls: &[String],
+) -> String {
+    let mut rejected_with_400 = false;
     for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
-        if client
-            .update_task_status(task_id, status, status_message)
+        match client
+            .update_task_status_report(task_id, status, status_message, pull_request_urls)
             .await
-            .is_ok()
         {
-            return;
+            Ok(_) => return status.to_string(),
+            Err((Some(400), _)) => {
+                rejected_with_400 = true;
+                break;
+            }
+            Err(_) => {}
         }
         if attempt + 1 < CODE_FIX_FINAL_STATUS_RETRIES {
             tokio::time::sleep(Duration::from_millis(250 * (1u64 << attempt))).await;
         }
     }
+
+    if status == "NoFixFound" && rejected_with_400 {
+        for attempt in 0..CODE_FIX_FINAL_STATUS_RETRIES {
+            if client
+                .update_task_status_report(task_id, "Completed", status_message, &[])
+                .await
+                .is_ok()
+            {
+                return "Completed".to_string();
+            }
+            if attempt + 1 < CODE_FIX_FINAL_STATUS_RETRIES {
+                tokio::time::sleep(Duration::from_millis(250 * (1u64 << attempt))).await;
+            }
+        }
+    }
+
+    status.to_string()
 }
 
 /// Fetches optional task details from the handler's backend endpoint and builds a
-/// [`CodeFixTaskContext`] from the claimed task + fetched detail payload.
+/// [`CodeFixTaskContext`] + any inline repositories from the claimed task + fetched payload.
 async fn build_code_fix_task_context(
     client: &CodeFixBackendClient,
     task: &Value,
     task_id: &str,
     task_type: CodeFixTaskType,
     detail_endpoint: &str,
-) -> CodeFixTaskContext {
+) -> (CodeFixTaskContext, Vec<CodeFixRepositorySpec>) {
     let fetched = match detail_endpoint {
         "/api/ai-agent-data/get-exception-details" => {
             client.get_exception_details(task_id).await.ok()
@@ -3080,11 +3147,26 @@ async fn build_code_fix_task_context(
         _ => None,
     };
 
+    let inline_repos = fetched
+        .as_ref()
+        .map(parse_code_repositories)
+        .unwrap_or_default();
+
     let str_field = |key: &str| -> Option<String> {
         fetched
             .as_ref()
             .and_then(|v| v.get(key))
             .or_else(|| task.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    let nested_exception_str = |key: &str| -> Option<String> {
+        fetched
+            .as_ref()
+            .and_then(|v| v.get("exception"))
+            .and_then(|ex| ex.get(key))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -3104,13 +3186,15 @@ async fn build_code_fix_task_context(
     let subject_title = str_field("subjectTitle")
         .or_else(|| str_field("title"))
         .or_else(|| str_field("exceptionMessage"))
+        .or_else(|| nested_exception_str("message"))
         .unwrap_or_else(|| format!("Code fix task {task_id}"));
     let analysis_markdown = str_field("analysisMarkdown")
         .or_else(|| str_field("description"))
         .or_else(|| str_field("stackTrace"))
+        .or_else(|| nested_exception_str("stackTrace"))
         .unwrap_or_default();
 
-    CodeFixTaskContext {
+    let ctx = CodeFixTaskContext {
         task_id: task_id.to_string(),
         task_type,
         code_repository_id,
@@ -3122,13 +3206,53 @@ async fn build_code_fix_task_context(
         setup_command: str_field("setupCommand"),
         build_command: str_field("buildCommand"),
         test_command: str_field("testCommand"),
+    };
+
+    (ctx, inline_repos)
+}
+
+fn select_target_repository<'a>(
+    repos: &'a [CodeFixRepositorySpec],
+    preferred_id: &str,
+) -> Option<&'a CodeFixRepositorySpec> {
+    if !preferred_id.is_empty() {
+        if let Some(found) = repos.iter().find(|r| r.id == preferred_id) {
+            return Some(found);
+        }
+    }
+    repos.first()
+}
+
+fn merge_repo_into_context(ctx: &mut CodeFixTaskContext, repo: &CodeFixRepositorySpec) {
+    if ctx.code_repository_id.is_empty() {
+        ctx.code_repository_id = repo.id.clone();
+    }
+    if let Some(ref branch) = repo.main_branch_name {
+        if ctx.base_branch.is_empty() || ctx.base_branch == "main" {
+            ctx.base_branch = branch.clone();
+        }
+    }
+    if ctx.setup_command.is_none() {
+        ctx.setup_command = repo.setup_command.clone();
+    }
+    if ctx.build_command.is_none() {
+        ctx.build_command = repo.build_command.clone();
+    }
+    if ctx.test_command.is_none() {
+        ctx.test_command = repo.test_command.clone();
+    }
+    if ctx.memory_brief.is_none() {
+        ctx.memory_brief = repo.memory_brief.clone();
     }
 }
 
 /// Executes a single `PollCodeFixWork` iteration: checks effective capabilities,
-/// polls `/api/ai-agent-task/get-pending-task`, transitions `InProgress`, runs
-/// [`InHouseCodeAgent`] inside an ephemeral workspace under `config.temp_dir`,
-/// and reports `Completed` or `Error` back to OneUptime.
+/// polls `/api/ai-agent-task/get-pending-task`, transitions `InProgress`, keeps
+/// the Runner lease alive via periodic `/api/ai-agent/alive` heartbeats, fetches
+/// repository metadata + ephemeral token, clones/branches/commits/pushes via git,
+/// runs [`InHouseCodeAgent`] inside the sandboxed workspace, opens a pull request
+/// via `/api/ai-agent-data/open-pull-request`, and reports `Completed`,
+/// `NoFixFound` (with HTTP 400 fallback to `Completed`), or `Error`.
 pub async fn poll_code_fix_work_once(
     client: &CodeFixBackendClient,
     config: &RunnerConfig,
@@ -3170,27 +3294,39 @@ pub async fn poll_code_fix_work_once(
         return Err(RunnerRuntimeError::Ingest(err.to_string()));
     }
 
+    // Keep the task lease / agent liveness fresh throughout clone, agent run, and push.
+    let _lease_heartbeat = CodeFixHeartbeatGuard::spawn(
+        client.clone(),
+        Duration::from_millis(config.job_heartbeat_interval_ms),
+    );
+
     let registry = TaskHandlerRegistry::new();
-    let detail_endpoint = registry
-        .get(task_type)
+    let handler_spec = registry.get(task_type);
+    let detail_endpoint = handler_spec
         .map(|spec| spec.detail_endpoint)
         .unwrap_or("/api/ai-agent-data/get-exception-details");
-    let posts_github_review = registry
-        .get(task_type)
-        .is_some_and(|spec| spec.posts_github_review);
+    let posts_github_review = handler_spec.is_some_and(|spec| spec.posts_github_review);
 
-    let ctx = build_code_fix_task_context(client, task, &task_id, task_type, detail_endpoint).await;
+    let (mut ctx, mut repos) =
+        build_code_fix_task_context(client, task, &task_id, task_type, detail_endpoint).await;
+
+    if repos.is_empty() {
+        if let Ok(repo_resp) = client.get_code_repositories(&task_id).await {
+            repos = parse_code_repositories(&repo_resp);
+        }
+    }
 
     let workspace_dir = config
         .temp_dir
         .join(format!("oneuptime-code-fix-{}", Uuid::new_v4()));
     if let Err(err) = std::fs::create_dir_all(&workspace_dir) {
         let msg = format!("failed to prepare code-fix workspace: {err}");
-        report_code_fix_final_status(client, &task_id, "Error", Some(&msg)).await;
+        let reported =
+            report_code_fix_final_status(client, &task_id, "Error", Some(&msg), &[]).await;
         return Ok(Some(CodeFixPollOutcome {
             task_id,
             task_type,
-            reported_status: "Error".to_string(),
+            reported_status: reported,
             run_outcome: None,
             error_message: Some(msg),
         }));
@@ -3211,8 +3347,285 @@ pub async fn poll_code_fix_work_once(
         "oneuptime/fix-{}",
         task_id.chars().take(12).collect::<String>()
     );
-    let open_pr = !ctx.code_repository_id.is_empty();
 
+    if let Some(target_repo) = select_target_repository(&repos, &ctx.code_repository_id).cloned() {
+        merge_repo_into_context(&mut ctx, &target_repo);
+
+        // Fetch ephemeral repository token, clone, and branch before invoking the agent.
+        let token_payload = match client.get_repository_token(&task_id, &target_repo.id).await {
+            Ok(payload) => payload,
+            Err(err) => {
+                let msg = redactor.redact(&err.to_string(), &[]);
+                let reported =
+                    report_code_fix_final_status(client, &task_id, "Error", Some(&msg), &[]).await;
+                return Ok(Some(CodeFixPollOutcome {
+                    task_id,
+                    task_type,
+                    reported_status: reported,
+                    run_outcome: None,
+                    error_message: Some(msg),
+                }));
+            }
+        };
+        let Some(token_info) = parse_repository_token(&token_payload) else {
+            let msg = "repository token response did not include a non-empty token".to_string();
+            let reported =
+                report_code_fix_final_status(client, &task_id, "Error", Some(&msg), &[]).await;
+            return Ok(Some(CodeFixPollOutcome {
+                task_id,
+                task_type,
+                reported_status: reported,
+                run_outcome: None,
+                error_message: Some(msg),
+            }));
+        };
+        redactor.register(&token_info.token, "repository-token");
+
+        let cloned = match clone_repository(
+            &target_repo,
+            &token_info,
+            &workspace_dir,
+            &config.temp_dir,
+            Some(&ctx.base_branch),
+            &redactor,
+        )
+        .await
+        {
+            Ok(cloned) => cloned,
+            Err(err) => {
+                let msg = redactor.redact(&err.to_string(), &[]);
+                let reported =
+                    report_code_fix_final_status(client, &task_id, "Error", Some(&msg), &[]).await;
+                return Ok(Some(CodeFixPollOutcome {
+                    task_id,
+                    task_type,
+                    reported_status: reported,
+                    run_outcome: None,
+                    error_message: Some(msg),
+                }));
+            }
+        };
+        ctx.base_branch = cloned.base_branch.clone();
+
+        if !posts_github_review {
+            if let Err(err) = checkout_new_branch(&cloned.repo_path, &head_branch, &redactor).await
+            {
+                let msg = redactor.redact(&err.to_string(), &[]);
+                let reported =
+                    report_code_fix_final_status(client, &task_id, "Error", Some(&msg), &[]).await;
+                return Ok(Some(CodeFixPollOutcome {
+                    task_id,
+                    task_type,
+                    reported_status: reported,
+                    run_outcome: None,
+                    error_message: Some(msg),
+                }));
+            }
+        }
+
+        match agent
+            .run(&ctx, &cloned.repo_path, &head_branch, false)
+            .await
+        {
+            Ok(mut outcome) => {
+                let summary = redactor.redact(&outcome.summary, &[]);
+                if posts_github_review && !summary.is_empty() {
+                    let _ = client
+                        .post_github_review(&task_id, &summary, "COMMENT")
+                        .await;
+                    let status_msg = (!summary.is_empty()).then_some(summary.as_str());
+                    let reported = report_code_fix_final_status(
+                        client,
+                        &task_id,
+                        "Completed",
+                        status_msg,
+                        &[],
+                    )
+                    .await;
+                    return Ok(Some(CodeFixPollOutcome {
+                        task_id,
+                        task_type,
+                        reported_status: reported,
+                        run_outcome: Some(outcome),
+                        error_message: None,
+                    }));
+                }
+
+                if outcome.asked_question.is_some() {
+                    let status_msg = (!summary.is_empty()).then_some(summary.as_str());
+                    let reported = report_code_fix_final_status(
+                        client,
+                        &task_id,
+                        "Completed",
+                        status_msg,
+                        &[],
+                    )
+                    .await;
+                    return Ok(Some(CodeFixPollOutcome {
+                        task_id,
+                        task_type,
+                        reported_status: reported,
+                        run_outcome: Some(outcome),
+                        error_message: None,
+                    }));
+                }
+
+                let git_files = match git_changed_files(&cloned.repo_path, &redactor).await {
+                    Ok(files) => files,
+                    Err(err) => {
+                        let msg = redactor.redact(&err.to_string(), &[]);
+                        let reported = report_code_fix_final_status(
+                            client,
+                            &task_id,
+                            "Error",
+                            Some(&msg),
+                            &[],
+                        )
+                        .await;
+                        return Ok(Some(CodeFixPollOutcome {
+                            task_id,
+                            task_type,
+                            reported_status: reported,
+                            run_outcome: None,
+                            error_message: Some(msg),
+                        }));
+                    }
+                };
+
+                if git_files.is_empty() {
+                    let status_msg = (!summary.is_empty()).then_some(summary.as_str());
+                    let reported = report_code_fix_final_status(
+                        client,
+                        &task_id,
+                        "NoFixFound",
+                        status_msg,
+                        &[],
+                    )
+                    .await;
+                    return Ok(Some(CodeFixPollOutcome {
+                        task_id,
+                        task_type,
+                        reported_status: reported,
+                        run_outcome: Some(outcome),
+                        error_message: None,
+                    }));
+                }
+
+                for file in git_files {
+                    if !outcome.changed_files.contains(&file) {
+                        outcome.changed_files.push(file);
+                    }
+                }
+                outcome.changed_files.sort();
+
+                let pr_meta = handler_spec
+                    .map(|spec| spec.build_pr_metadata(&ctx, &summary))
+                    .unwrap_or(crate::code_agent::PullRequestMetadata {
+                        title: format!("fix: {}", ctx.subject_title),
+                        body: summary.clone(),
+                    });
+
+                if let Err(err) = commit_and_push_changes(
+                    &cloned.repo_path,
+                    &head_branch,
+                    &pr_meta.title,
+                    &token_info,
+                    &cloned.remote_url,
+                    &config.temp_dir,
+                    &redactor,
+                )
+                .await
+                {
+                    let msg = redactor.redact(&err.to_string(), &[]);
+                    let reported =
+                        report_code_fix_final_status(client, &task_id, "Error", Some(&msg), &[])
+                            .await;
+                    return Ok(Some(CodeFixPollOutcome {
+                        task_id,
+                        task_type,
+                        reported_status: reported,
+                        run_outcome: None,
+                        error_message: Some(msg),
+                    }));
+                }
+
+                let pr_req = OpenPullRequestRequest {
+                    task_id: task_id.clone(),
+                    code_repository_id: ctx.code_repository_id.clone(),
+                    head_branch: head_branch.clone(),
+                    base_branch: ctx.base_branch.clone(),
+                    title: pr_meta.title,
+                    body: pr_meta.body,
+                };
+                let mut pull_request_urls = Vec::new();
+                match client.open_pull_request(&pr_req).await {
+                    Ok(resp) => {
+                        if let Some(url) = resp
+                            .get("pullRequestUrl")
+                            .or_else(|| resp.get("url"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let redacted_url = redactor.redact(url, &[]);
+                            outcome.pull_request_url = Some(redacted_url.clone());
+                            pull_request_urls.push(redacted_url);
+                        }
+                    }
+                    Err(err) => {
+                        let msg = redactor.redact(&err.to_string(), &[]);
+                        let reported = report_code_fix_final_status(
+                            client,
+                            &task_id,
+                            "Error",
+                            Some(&msg),
+                            &[],
+                        )
+                        .await;
+                        return Ok(Some(CodeFixPollOutcome {
+                            task_id,
+                            task_type,
+                            reported_status: reported,
+                            run_outcome: None,
+                            error_message: Some(msg),
+                        }));
+                    }
+                }
+
+                let status_msg = (!summary.is_empty()).then_some(summary.as_str());
+                let reported = report_code_fix_final_status(
+                    client,
+                    &task_id,
+                    "Completed",
+                    status_msg,
+                    &pull_request_urls,
+                )
+                .await;
+                return Ok(Some(CodeFixPollOutcome {
+                    task_id,
+                    task_type,
+                    reported_status: reported,
+                    run_outcome: Some(outcome),
+                    error_message: None,
+                }));
+            }
+            Err(err) => {
+                let msg = redactor.redact(&err.to_string(), &[]);
+                let reported =
+                    report_code_fix_final_status(client, &task_id, "Error", Some(&msg), &[]).await;
+                return Ok(Some(CodeFixPollOutcome {
+                    task_id,
+                    task_type,
+                    reported_status: reported,
+                    run_outcome: None,
+                    error_message: Some(msg),
+                }));
+            }
+        }
+    }
+
+    // No repository metadata returned by server: run inside the ephemeral workspace directly.
+    let open_pr = !ctx.code_repository_id.is_empty();
     match agent.run(&ctx, &workspace_dir, &head_branch, open_pr).await {
         Ok(outcome) => {
             if posts_github_review && !outcome.summary.is_empty() {
@@ -3222,22 +3635,40 @@ pub async fn poll_code_fix_work_once(
             }
             let summary = redactor.redact(&outcome.summary, &[]);
             let status_msg = (!summary.is_empty()).then_some(summary.as_str());
-            report_code_fix_final_status(client, &task_id, "Completed", status_msg).await;
+            let pr_urls: Vec<String> = outcome.pull_request_url.iter().cloned().collect();
+            let desired_status = if !posts_github_review
+                && outcome.asked_question.is_none()
+                && outcome.changed_files.is_empty()
+                && open_pr
+            {
+                "NoFixFound"
+            } else {
+                "Completed"
+            };
+            let reported = report_code_fix_final_status(
+                client,
+                &task_id,
+                desired_status,
+                status_msg,
+                &pr_urls,
+            )
+            .await;
             Ok(Some(CodeFixPollOutcome {
                 task_id,
                 task_type,
-                reported_status: "Completed".to_string(),
+                reported_status: reported,
                 run_outcome: Some(outcome),
                 error_message: None,
             }))
         }
         Err(err) => {
             let msg = redactor.redact(&err.to_string(), &[]);
-            report_code_fix_final_status(client, &task_id, "Error", Some(&msg)).await;
+            let reported =
+                report_code_fix_final_status(client, &task_id, "Error", Some(&msg), &[]).await;
             Ok(Some(CodeFixPollOutcome {
                 task_id,
                 task_type,
-                reported_status: "Error".to_string(),
+                reported_status: reported,
                 run_outcome: None,
                 error_message: Some(msg),
             }))
@@ -3361,11 +3792,16 @@ impl RunnerRuntime {
                     // What the server says replaces what it said before; an
                     // answer that says nothing of one leaves it (Node's
                     // Heartbeat job). The executor reads the same standing.
+                    let mut sandbox_cfg = self.config.sandbox_config();
+                    sandbox_cfg.require_isolated_sandbox = standing.is_global_runner();
+                    let sandbox_report = RunnerSandboxDriver::new(sandbox_cfg)
+                        .capability_report(true);
                     match self.ingest_client.heartbeat(
                         &self.config.runner_version,
                         json!({
                             "sandboxMode": self.config.sandbox_mode,
                             "isKubernetesAgentMode": self.config.is_kubernetes_agent_mode,
+                            RUNNER_SANDBOX_HOST_INFO_KEY: sandbox_report,
                         }),
                         self.config.takes_code_fixes(),
                     ).await {

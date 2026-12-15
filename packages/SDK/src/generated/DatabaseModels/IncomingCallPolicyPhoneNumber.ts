@@ -122,9 +122,9 @@ export const IncomingCallPolicyPhoneNumberDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    incomingCallPolicy: { type: "many-to-one", target: "IncomingCallPolicy", joinColumn: "incomingCallPolicyId", onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE" },
-    projectCallSMSConfig: { type: "many-to-one", target: "ProjectCallSMSConfig", joinColumn: "projectCallSMSConfigId", onDelete: "CASCADE" },
+    incomingCallPolicy: { type: "many-to-one", target: "IncomingCallPolicy", joinColumn: "incomingCallPolicyId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    projectCallSMSConfig: { type: "many-to-one", target: "ProjectCallSMSConfig", joinColumn: "projectCallSMSConfigId", onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

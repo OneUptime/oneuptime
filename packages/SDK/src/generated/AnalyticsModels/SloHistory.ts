@@ -6,7 +6,8 @@ import type { AnalyticsModelDescriptor, PermissionList } from "../../runtime/Des
  * SLO History: a record of the ClickHouse table `SloHistory`, with the API at `/api/slo-history`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface SloHistory {
   _id?: string;
@@ -55,13 +56,13 @@ export const SloHistoryDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    bucketStart: { type: "Date", tsType: "Date", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    metricName: { type: "Text", tsType: "string", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    sloId: { type: "Object ID", tsType: "string", required: true },
-    value: { type: "Decimal", tsType: "number", required: true },
-    version: { type: "UInt64", tsType: "number", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    bucketStart: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    metricName: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { read: TABLE_READ } },
+    sloId: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    value: { type: "Decimal", tsType: "number", required: true, access: { read: TABLE_READ } },
+    version: { type: "UInt64", tsType: "number", required: true, access: { read: TABLE_READ } },
   },
 };
