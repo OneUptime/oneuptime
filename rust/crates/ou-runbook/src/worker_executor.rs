@@ -51,6 +51,7 @@ impl RunbookJobExecutor {
         engine: Arc<RunbookExecutionEngine>,
         pg_store: Arc<PgRunbookStore>,
     ) -> Self {
+        engine.set_pg_store(pg_store.clone());
         Self {
             engine,
             pg_store: Some(pg_store),
@@ -132,16 +133,30 @@ impl RunbookJobExecutor {
             .map_err(|err| HandlerError::Failed(err.to_string()))?;
 
         if let Some(ref store) = self.pg_store {
-            store
-                .upsert_execution(&updated)
+            let applied = store
+                .upsert_execution_if_active(&updated)
                 .await
                 .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            for job in self.engine.jobs_for_execution(execution_id) {
-                let claimer = self.engine.job_claimer(job.job_id);
-                store
-                    .upsert_job(&job, claimer, updated.next_look_at)
+            if applied {
+                for job in self.engine.jobs_for_execution(execution_id) {
+                    let claimer = self.engine.job_claimer(job.job_id);
+                    store
+                        .upsert_job(&job, claimer, updated.next_look_at)
+                        .await
+                        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                }
+            } else {
+                // Another replica already finalized (e.g. Cancelled) this execution
+                // while we ran. Do not persist newly created active jobs; cancel any
+                // in-memory jobs and re-hydrate the authoritative terminal state.
+                self.engine.cancel_jobs_for_execution(execution_id);
+                if let Some(terminal) = store
+                    .get_execution(execution_id)
                     .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
+                    .map_err(|e| HandlerError::Failed(e.to_string()))?
+                {
+                    self.engine.upsert_execution(terminal);
+                }
             }
         }
 

@@ -45,6 +45,11 @@ use ou_http_kit::{
 use ou_sandbox::{SandboxOptions, SandboxRunner};
 use parking_lot::{Mutex, RwLock};
 use rand::Rng as _;
+use reqwest::header::{
+    HeaderMap as ReqwestHeaderMap, HeaderName as ReqwestHeaderName,
+    HeaderValue as ReqwestHeaderValue, CONTENT_TYPE as REQWEST_CONTENT_TYPE,
+    RETRY_AFTER as REQWEST_RETRY_AFTER,
+};
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -66,6 +71,8 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::{watch, Semaphore};
+use tracing::level_filters::LevelFilter;
+use tracing::Instrument as _;
 use url::Url;
 use uuid::Uuid;
 
@@ -82,6 +89,16 @@ pub type BoxedFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub const DEFAULT_RUNNER_CONCURRENCY: usize = 1;
 /// Default poll interval in ms (`ONEUPTIME_RUNNER_POLL_INTERVAL_MS`).
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 5_000;
+/// Maximum poll backoff delay after consecutive failures (60s, Node's `MAX_POLL_BACKOFF_MS`).
+pub const MAX_POLL_BACKOFF_MS: u64 = 60_000;
+/// Maximum poll interval after consecutive empty polls (15s, Node's `MAX_IDLE_POLL_INTERVAL_MS`).
+pub const MAX_IDLE_POLL_INTERVAL_MS: u64 = 15_000;
+/// Maximum `Retry-After` floor honored by the poll loop (5m, Node's `MAX_RETRY_AFTER_MS`).
+pub const MAX_RETRY_AFTER_MS: u64 = 300_000;
+/// Number of consecutive empty polls before idle poll backoff starts.
+const IDLE_BACKOFF_THRESHOLD: u32 = 3;
+/// Default OTLP self-telemetry metrics export cadence (60s).
+const DEFAULT_OTLP_METRICS_INTERVAL_SECS: u64 = 60;
 /// Default code-fix poll interval in ms (Node's `SLEEP_WHEN_NO_TASKS_MS = 60_000`).
 pub const DEFAULT_CODE_FIX_POLL_INTERVAL_MS: u64 = 60_000;
 /// Retry attempts for final code-fix status reports (Node's `FINAL_STATUS_REPORT_RETRIES`).
@@ -134,11 +151,15 @@ pub const RUNNER_ID_NOT_SET_MESSAGE: &str = "ONEUPTIME_RUNNER_ID is not set. Cre
 /// Node's words for a Runner started without its key (Runner/Config.ts).
 pub const RUNNER_KEY_NOT_SET_MESSAGE: &str = "ONEUPTIME_RUNNER_KEY is not set. Create a Runner in your OneUptime dashboard (Runbooks > Runners) and copy its id and key into this container.";
 
-/// Why a Runner the Kubernetes agent's chart installed (an ingestion key and
-/// a cluster's name, no id) does not start here: Node's Runner registers it
-/// with that key (`/runner-ingest/register-kubernetes-agent`), and this one
-/// does not.
+/// Retained message constant describing legacy Kubernetes-agent registration
+/// deprecation (charts 14.0.2–14.0.8 are now supported with a deprecation warning
+/// while operators upgrade to the Kubernetes AI agent).
 pub const KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE: &str = "ONEUPTIME_RUNNER_ID is not set, and this Runner does not register as the Kubernetes agent's in-cluster Runner with ONEUPTIME_INGESTION_KEY and ONEUPTIME_KUBERNETES_CLUSTER_NAME. Upgrade the Kubernetes agent chart so the Kubernetes AI agent replaces this Runner, or create a Runner in your OneUptime dashboard (Runbooks > Runners) and copy its id and key into this container.";
+
+/// Deprecation warning emitted when starting in legacy kubernetes-agent chart
+/// 14.0.2–14.0.8 registration mode (`ONEUPTIME_INGESTION_KEY` +
+/// `ONEUPTIME_KUBERNETES_CLUSTER_NAME` without `ONEUPTIME_RUNNER_ID`).
+pub const KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING: &str = "Kubernetes-agent in-cluster Runner registration (ONEUPTIME_INGESTION_KEY + ONEUPTIME_KUBERNETES_CLUSTER_NAME without ONEUPTIME_RUNNER_ID) is deprecated; upgrade the kubernetes-agent Helm chart so the Kubernetes AI agent replaces this Runner.";
 
 // ============================================================================
 // Errors
@@ -263,13 +284,77 @@ pub struct RunnerConfig {
     /// store (`NODE_EXTRA_CA_CERTS`, as Node's Runner read it).
     #[serde(default)]
     pub extra_ca_certs: Option<PathBuf>,
+    /// Project telemetry ingestion key used only in deprecated kubernetes-agent
+    /// registration mode (`ONEUPTIME_INGESTION_KEY`).
+    #[serde(skip_serializing, default)]
+    pub ingestion_key: Option<String>,
+    /// Optional Helm chart version reported during legacy kubernetes-agent
+    /// registration (`ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION`).
+    #[serde(default)]
+    pub kubernetes_agent_chart_version: Option<String>,
+    /// Optional OTLP HTTP endpoint (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` or
+    /// `OTEL_EXPORTER_OTLP_ENDPOINT`) for Runner self-telemetry traces & metrics.
+    #[serde(default)]
+    pub otlp_endpoint: Option<String>,
+    /// Optional OTLP HTTP headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS` or
+    /// `OTEL_EXPORTER_OTLP_HEADERS`). May contain bearer tokens — never serialized or logged.
+    #[serde(skip_serializing, default)]
+    pub otlp_headers: Vec<(String, String)>,
+    /// Whether Runner self-telemetry export is disabled (`DISABLE_TELEMETRY=true`).
+    #[serde(default)]
+    pub disable_telemetry: bool,
+    /// Service name attached to Runner OTLP traces and metrics (`OTEL_SERVICE_NAME` /
+    /// `SERVICE_NAME`, defaulting to `"oneuptime-runner"`).
+    #[serde(default = "default_otlp_service_name")]
+    pub otlp_service_name: String,
 }
 
 fn default_runner_version() -> String {
     "1.0.0".to_string()
 }
 
-/// Its key is a secret: it is not printed.
+fn default_otlp_service_name() -> String {
+    "oneuptime-runner".to_string()
+}
+
+/// How this Runner establishes its identity with OneUptime on startup.
+#[derive(Clone, PartialEq, Eq)]
+pub enum RunnerRegistrationMode {
+    /// Standard Runner configured with `ONEUPTIME_RUNNER_ID` and `ONEUPTIME_RUNNER_KEY`.
+    Static {
+        /// Runner UUID.
+        runner_id: Uuid,
+        /// Runner secret key.
+        runner_key: String,
+    },
+    /// Deprecated in-cluster Kubernetes-agent Runner (charts 14.0.2–14.0.8) that
+    /// exchanges `ONEUPTIME_INGESTION_KEY` + `ONEUPTIME_KUBERNETES_CLUSTER_NAME`
+    /// for a server-issued Runner identity via `/runner-ingest/register-kubernetes-agent`.
+    KubernetesAgent {
+        /// Cluster name bound to the in-cluster Runner.
+        cluster_name: String,
+        /// Project telemetry ingestion key presented in `x-oneuptime-token`.
+        ingestion_key: String,
+    },
+}
+
+/// Neither `runner_key` nor `ingestion_key` is printed.
+impl fmt::Debug for RunnerRegistrationMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Static { runner_id, .. } => f
+                .debug_struct("Static")
+                .field("runner_id", runner_id)
+                .finish_non_exhaustive(),
+            Self::KubernetesAgent { cluster_name, .. } => f
+                .debug_struct("KubernetesAgent")
+                .field("cluster_name", cluster_name)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+/// Its key, ingestion key, and OTLP headers are secrets: none are printed.
 impl fmt::Debug for RunnerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RunnerConfig")
@@ -291,6 +376,13 @@ impl fmt::Debug for RunnerConfig {
             .field("runner_version", &self.runner_version)
             .field("temp_dir", &self.temp_dir)
             .field("extra_ca_certs", &self.extra_ca_certs)
+            .field(
+                "kubernetes_agent_chart_version",
+                &self.kubernetes_agent_chart_version,
+            )
+            .field("otlp_endpoint", &self.otlp_endpoint)
+            .field("disable_telemetry", &self.disable_telemetry)
+            .field("otlp_service_name", &self.otlp_service_name)
             .finish_non_exhaustive()
     }
 }
@@ -347,11 +439,33 @@ impl RunnerConfig {
         // off.
         let runner_id = env.get_non_empty("ONEUPTIME_RUNNER_ID");
         let cluster_identifier = env.get_non_empty("ONEUPTIME_KUBERNETES_CLUSTER_NAME");
+        let ingestion_key = env.get_non_empty("ONEUPTIME_INGESTION_KEY");
+        let kubernetes_agent_chart_version =
+            env.get_non_empty("ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION");
+        let uses_legacy_k8s_registration =
+            runner_id.is_none() && cluster_identifier.is_some() && ingestion_key.is_some();
         let is_kubernetes_agent_mode = parse_opt_bool_env(env, "ONEUPTIME_KUBERNETES_AGENT_MODE")
             == Some(true)
-            || (runner_id.is_none()
-                && cluster_identifier.is_some()
-                && env.get_non_empty("ONEUPTIME_INGESTION_KEY").is_some());
+            || uses_legacy_k8s_registration;
+        if uses_legacy_k8s_registration {
+            warnings.push(KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING.to_string());
+        }
+
+        let disable_telemetry = parse_opt_bool_env(env, "DISABLE_TELEMETRY").unwrap_or(false);
+        let otlp_endpoint = env
+            .get_non_empty("OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT")
+            .or_else(|| env.get_non_empty("OTEL_EXPORTER_OTLP_ENDPOINT"))
+            .map(|ep| ep.trim().trim_end_matches('/').to_string())
+            .filter(|ep| !ep.is_empty());
+        let otlp_headers = env
+            .get_non_empty("OPENTELEMETRY_EXPORTER_OTLP_HEADERS")
+            .or_else(|| env.get_non_empty("OTEL_EXPORTER_OTLP_HEADERS"))
+            .map(|raw| parse_otlp_headers(&raw))
+            .unwrap_or_default();
+        let otlp_service_name = env
+            .get_non_empty("OTEL_SERVICE_NAME")
+            .or_else(|| env.get_non_empty("SERVICE_NAME"))
+            .unwrap_or_else(default_otlp_service_name);
 
         // Node's `parseRunnerSandboxConfigFromEnv`: parse all `ONEUPTIME_RUNNER_SANDBOX_*`
         // variables; an unrecognized mode falls back to host mode and warns.
@@ -449,7 +563,22 @@ impl RunnerConfig {
             shutdown_overall_timeout_ms,
             temp_dir: node_temp_dir(env),
             extra_ca_certs: env.get_non_empty("NODE_EXTRA_CA_CERTS").map(PathBuf::from),
+            ingestion_key,
+            kubernetes_agent_chart_version,
+            otlp_endpoint,
+            otlp_headers,
+            disable_telemetry,
+            otlp_service_name,
         })
+    }
+
+    /// Whether OTLP self-telemetry export is active for this Runner.
+    pub fn otlp_telemetry_enabled(&self) -> bool {
+        !self.disable_telemetry
+            && self
+                .otlp_endpoint
+                .as_deref()
+                .is_some_and(|ep| !ep.is_empty())
     }
 
     /// The certificates the Runner's own HTTPS clients trust: Node's
@@ -461,8 +590,7 @@ impl RunnerConfig {
     }
 
     /// The most detailed log line the Runner writes, as `LOG_LEVEL` says.
-    pub fn log_level_filter(&self) -> tracing::level_filters::LevelFilter {
-        use tracing::level_filters::LevelFilter;
+    pub fn log_level_filter(&self) -> LevelFilter {
         match self.log_level.as_str() {
             "DEBUG" => LevelFilter::DEBUG,
             "WARN" => LevelFilter::WARN,
@@ -472,13 +600,11 @@ impl RunnerConfig {
         }
     }
 
-    /// What the Runner needs to start, checked in the order Node's
-    /// Runner/Config.ts checks it, and refused in its words: OneUptime's
-    /// address, no shared Runner switch, then its id and key. A Runner the
-    /// Kubernetes agent's chart installed, which registers with its
-    /// ingestion key instead, is refused too: this Runner does not register
-    /// that way.
-    pub fn validate_for_run(&self) -> Result<(Uuid, String), RunnerRuntimeError> {
+    /// Validates startup settings and resolves how this Runner establishes its
+    /// identity (either static `ONEUPTIME_RUNNER_ID` + `ONEUPTIME_RUNNER_KEY`, or
+    /// deprecated kubernetes-agent registration with `ONEUPTIME_INGESTION_KEY` +
+    /// `ONEUPTIME_KUBERNETES_CLUSTER_NAME`).
+    pub fn validate_registration(&self) -> Result<RunnerRegistrationMode, RunnerRuntimeError> {
         let refuse = |reason: &str| RunnerRuntimeError::Config(reason.to_string());
         if self.oneuptime_url.is_empty() {
             return Err(refuse("ONEUPTIME_URL is not set"));
@@ -487,7 +613,22 @@ impl RunnerConfig {
             return Err(refuse(SHARED_RUNNER_REMOVED_MESSAGE));
         }
         if self.runner_id.is_none() && self.is_kubernetes_agent_mode {
-            return Err(refuse(KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE));
+            if let (Some(cluster_name), Some(ingestion_key)) = (
+                self.cluster_identifier
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                self.ingestion_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                return Ok(RunnerRegistrationMode::KubernetesAgent {
+                    cluster_name: cluster_name.to_string(),
+                    ingestion_key: ingestion_key.to_string(),
+                });
+            }
+            return Err(refuse(RUNNER_ID_NOT_SET_MESSAGE));
         }
         let id_str = self
             .runner_id
@@ -503,7 +644,25 @@ impl RunnerConfig {
             .clone()
             .filter(|k| !k.is_empty())
             .ok_or_else(|| refuse(RUNNER_KEY_NOT_SET_MESSAGE))?;
-        Ok((id, key))
+        Ok(RunnerRegistrationMode::Static {
+            runner_id: id,
+            runner_key: key,
+        })
+    }
+
+    /// What the Runner needs to start, checked in the order Node's
+    /// Runner/Config.ts checks it, and refused in its words: OneUptime's
+    /// address, no shared Runner switch, then its id and key — or legacy
+    /// kubernetes-agent registration credentials (returns `Uuid::nil()` and an
+    /// empty key until `/runner-ingest/register-kubernetes-agent` issues them).
+    pub fn validate_for_run(&self) -> Result<(Uuid, String), RunnerRuntimeError> {
+        match self.validate_registration()? {
+            RunnerRegistrationMode::Static {
+                runner_id,
+                runner_key,
+            } => Ok((runner_id, runner_key)),
+            RunnerRegistrationMode::KubernetesAgent { .. } => Ok((Uuid::nil(), String::new())),
+        }
     }
 
     /// Builds the `RunnerSandboxConfig` enforcing Global Runner isolation requirements.
@@ -980,6 +1139,419 @@ fn retry_after_from(body: &Value, header: Option<&str>) -> Option<Duration> {
         })
 }
 
+/// Parses comma-separated `key=value` OTLP headers (`OPENTELEMETRY_EXPORTER_OTLP_HEADERS`
+/// / `OTEL_EXPORTER_OTLP_HEADERS`).
+fn parse_otlp_headers(raw: &str) -> Vec<(String, String)> {
+    raw.split(',')
+        .filter_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            let key = k.trim();
+            let val = v.trim();
+            if key.is_empty() {
+                None
+            } else {
+                Some((key.to_string(), val.to_string()))
+            }
+        })
+        .collect()
+}
+
+/// Computes the next `PollRunbookWork` sleep delay, mirroring Node's
+/// `PollRunbookWork.computeNextPollDelayMs`:
+/// - On failures: honors server `Retry-After` (capped at `MAX_RETRY_AFTER_MS`) + up to
+///   25%/5s positive jitter; otherwise retries first failure within base interval and
+///   backs off exponentially up to `MAX_POLL_BACKOFF_MS` (60s) with ±25% jitter.
+/// - On repeated empty polls (`>= 3`): ramps up linearly to `MAX_IDLE_POLL_INTERVAL_MS` (15s).
+/// - Steady state: mild negative jitter (85%–100% of `base_interval_ms`).
+pub fn compute_next_poll_delay_ms(
+    base_interval_ms: u64,
+    consecutive_failures: u32,
+    consecutive_empty_polls: u32,
+    retry_after: Option<Duration>,
+    jitter_unit: f64,
+) -> Duration {
+    let rand = if jitter_unit.is_finite() {
+        jitter_unit.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let base_ms = base_interval_ms.max(100) as f64;
+
+    if consecutive_failures > 0 {
+        let retry_after_ms = retry_after
+            .map(|d| (d.as_secs_f64() * 1000.0).ceil())
+            .filter(|ms| ms.is_finite() && *ms > 0.0)
+            .map(|ms| ms.min(MAX_RETRY_AFTER_MS as f64))
+            .unwrap_or(0.0);
+
+        if retry_after_ms > 0.0 {
+            let spread_ms = (rand * (retry_after_ms * 0.25).min(5_000.0)).round();
+            let total_ms =
+                (retry_after_ms + spread_ms).clamp(100.0, (MAX_RETRY_AFTER_MS + 5_000) as f64);
+            return Duration::from_millis(total_ms as u64);
+        }
+
+        if consecutive_failures == 1 {
+            let ms = (base_ms * (0.85 + rand * 0.15)).round().max(100.0);
+            return Duration::from_millis(ms as u64);
+        }
+
+        let exp = 2.0_f64.powi(
+            i32::try_from(consecutive_failures.saturating_sub(1))
+                .unwrap_or(16)
+                .min(16),
+        );
+        let exp_ms = (base_ms * exp).min(MAX_POLL_BACKOFF_MS as f64);
+        let ms = (exp_ms * (0.75 + rand * 0.5)).round().max(100.0);
+        return Duration::from_millis(ms as u64);
+    }
+
+    if consecutive_empty_polls >= IDLE_BACKOFF_THRESHOLD {
+        let idle_step = f64::from(consecutive_empty_polls - IDLE_BACKOFF_THRESHOLD + 1);
+        let idle_target_ms =
+            (base_ms * (1.0 + idle_step * 0.5)).min(base_ms.max(MAX_IDLE_POLL_INTERVAL_MS as f64));
+        let ms = (idle_target_ms * (0.85 + rand * 0.3)).round().max(100.0);
+        return Duration::from_millis(ms as u64);
+    }
+
+    let ms = (base_ms * (0.85 + rand * 0.15)).round().max(100.0);
+    Duration::from_millis(ms as u64)
+}
+
+fn encode_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[usize::from(b >> 4)] as char);
+        out.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    out
+}
+
+/// Optional OTLP HTTP/JSON self-telemetry exporter for the Runner
+/// (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT`),
+/// sending periodic Runner metrics to `/v1/metrics` and `runner.job` spans to
+/// `/v1/traces` without adding external OpenTelemetry SDK dependencies.
+#[derive(Clone)]
+pub struct RunnerOtlpExporter {
+    endpoint: String,
+    service_name: String,
+    runner_version: String,
+    headers: Vec<(String, String)>,
+    http: reqwest::Client,
+}
+
+/// OTLP headers may contain bearer tokens / ingestion keys: never printed.
+impl fmt::Debug for RunnerOtlpExporter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunnerOtlpExporter")
+            .field("endpoint", &self.endpoint)
+            .field("service_name", &self.service_name)
+            .field("runner_version", &self.runner_version)
+            .field("header_count", &self.headers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RunnerOtlpExporter {
+    /// Builds an OTLP exporter when telemetry is enabled in `config`, or `None`
+    /// when `DISABLE_TELEMETRY=true` or no OTLP endpoint is configured.
+    pub fn from_config(config: &RunnerConfig, roots: &TrustRoots) -> Option<Self> {
+        if !config.otlp_telemetry_enabled() {
+            return None;
+        }
+        let endpoint = config.otlp_endpoint.clone()?;
+        let tls = node_tls_config_with(CertificateCheck::Required, roots).ok();
+        let http = tls
+            .into_iter()
+            .fold(reqwest::Client::builder(), |builder, tls| {
+                builder.use_preconfigured_tls(tls)
+            })
+            .timeout(Duration::from_secs(10))
+            .build()
+            .ok()?;
+        Some(Self {
+            endpoint,
+            service_name: config.otlp_service_name.clone(),
+            runner_version: config.runner_version.clone(),
+            headers: config.otlp_headers.clone(),
+            http,
+        })
+    }
+
+    /// Resolved OTLP metrics ingest URL (`{endpoint}/v1/metrics`).
+    pub fn metrics_url(&self) -> String {
+        if self.endpoint.ends_with("/v1/metrics") {
+            self.endpoint.clone()
+        } else {
+            format!("{}/v1/metrics", self.endpoint.trim_end_matches('/'))
+        }
+    }
+
+    /// Resolved OTLP traces ingest URL (`{endpoint}/v1/traces`).
+    pub fn traces_url(&self) -> String {
+        if self.endpoint.ends_with("/v1/traces") {
+            self.endpoint.clone()
+        } else {
+            format!("{}/v1/traces", self.endpoint.trim_end_matches('/'))
+        }
+    }
+
+    fn build_headers(&self) -> ReqwestHeaderMap {
+        let mut headers = ReqwestHeaderMap::new();
+        headers.insert(
+            REQWEST_CONTENT_TYPE,
+            ReqwestHeaderValue::from_static("application/json"),
+        );
+        for (k, v) in &self.headers {
+            if let (Ok(name), Ok(val)) = (
+                ReqwestHeaderName::from_bytes(k.as_bytes()),
+                ReqwestHeaderValue::from_str(v),
+            ) {
+                headers.insert(name, val);
+            }
+        }
+        headers
+    }
+
+    /// Exports a single OTLP HTTP/JSON metrics snapshot for Runner self-telemetry.
+    pub async fn export_metrics_once(
+        &self,
+        metrics: &RunnerMetricsState,
+        uptime_seconds: f64,
+    ) -> Result<(), String> {
+        let now_nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string();
+        let active = metrics.active_jobs.load(Ordering::Relaxed);
+        let completed = metrics.completed_jobs.load(Ordering::Relaxed);
+        let failed = metrics.failed_jobs.load(Ordering::Relaxed);
+        let payload = json!({
+            "resourceMetrics": [{
+                "resource": {
+                    "attributes": [
+                        { "key": "service.name", "value": { "stringValue": self.service_name } },
+                        { "key": "service.version", "value": { "stringValue": self.runner_version } },
+                    ]
+                },
+                "scopeMetrics": [{
+                    "scope": { "name": "ou-runbook", "version": self.runner_version },
+                    "metrics": [
+                        {
+                            "name": "oneuptime.runner.up",
+                            "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": "1" }] }
+                        },
+                        {
+                            "name": "oneuptime.runner.uptime_seconds",
+                            "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asDouble": uptime_seconds }] }
+                        },
+                        {
+                            "name": "oneuptime.runner.jobs.active",
+                            "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": active.to_string() }] }
+                        },
+                        {
+                            "name": "oneuptime.runner.jobs.completed",
+                            "sum": {
+                                "isMonotonic": true,
+                                "aggregationTemporality": 2,
+                                "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": completed.to_string() }]
+                            }
+                        },
+                        {
+                            "name": "oneuptime.runner.jobs.failed",
+                            "sum": {
+                                "isMonotonic": true,
+                                "aggregationTemporality": 2,
+                                "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": failed.to_string() }]
+                            }
+                        }
+                    ]
+                }]
+            }]
+        });
+        let resp = self
+            .http
+            .post(self.metrics_url())
+            .headers(self.build_headers())
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "OTLP metrics endpoint answered HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Exports a single `runner.job` span to `/v1/traces` (`runner.job {job_kind}/{job_subtype}`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn export_job_span(
+        &self,
+        job_kind: &str,
+        job_subtype: &str,
+        job_id: &str,
+        outcome: &str,
+        error_message: Option<&str>,
+        start_time: DateTime<Utc>,
+        end_time: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let trace_id = {
+            let bytes: [u8; 16] = rand::thread_rng().gen();
+            encode_lower_hex(&bytes)
+        };
+        let span_id = {
+            let bytes: [u8; 8] = rand::thread_rng().gen();
+            encode_lower_hex(&bytes)
+        };
+        let start_nanos = start_time.timestamp_nanos_opt().unwrap_or(0).to_string();
+        let end_nanos = end_time.timestamp_nanos_opt().unwrap_or(0).to_string();
+        let status = if outcome == "success" {
+            json!({ "code": 1 })
+        } else {
+            json!({
+                "code": 2,
+                "message": error_message.unwrap_or("Runner job failed"),
+            })
+        };
+        let payload = json!({
+            "resourceSpans": [{
+                "resource": {
+                    "attributes": [
+                        { "key": "service.name", "value": { "stringValue": self.service_name } },
+                        { "key": "service.version", "value": { "stringValue": self.runner_version } },
+                    ]
+                },
+                "scopeSpans": [{
+                    "scope": { "name": "ou-runbook", "version": self.runner_version },
+                    "spans": [{
+                        "traceId": trace_id,
+                        "spanId": span_id,
+                        "name": format!("runner.job {job_kind}/{job_subtype}"),
+                        "kind": 1,
+                        "startTimeUnixNano": start_nanos,
+                        "endTimeUnixNano": end_nanos,
+                        "attributes": [
+                            { "key": "job.kind", "value": { "stringValue": job_kind } },
+                            { "key": "job.subtype", "value": { "stringValue": job_subtype } },
+                            { "key": "runner.job.id", "value": { "stringValue": job_id } },
+                            { "key": "runner.job.outcome", "value": { "stringValue": outcome } },
+                        ],
+                        "status": status,
+                    }]
+                }]
+            }]
+        });
+        let resp = self
+            .http
+            .post(self.traces_url())
+            .headers(self.build_headers())
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "OTLP traces endpoint answered HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Identity returned by `POST /runner-ingest/register-kubernetes-agent` for legacy
+/// kubernetes-agent Helm charts 14.0.2–14.0.8.
+#[derive(Clone)]
+pub struct RegisteredKubernetesAgentIdentity {
+    /// Server-issued Runner UUID.
+    pub runner_id: Uuid,
+    /// Server-issued Runner secret key (rotated on every registration).
+    pub runner_key: String,
+    /// Server-granted capabilities.
+    pub capabilities: Option<RunnerCapabilitySet>,
+    /// Cluster binding state (`first_bind` / `already_bound`).
+    pub binding_state: Option<String>,
+}
+
+/// Its server-issued key is a secret: never printed.
+impl fmt::Debug for RegisteredKubernetesAgentIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegisteredKubernetesAgentIdentity")
+            .field("runner_id", &self.runner_id)
+            .field("capabilities", &self.capabilities)
+            .field("binding_state", &self.binding_state)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Failure returned by `POST /runner-ingest/register-kubernetes-agent`.
+#[derive(Debug, Clone)]
+pub struct KubernetesAgentRegistrationError {
+    /// Human-readable reason (with ingestion key redacted).
+    pub message: String,
+    /// Optional HTTP status returned by the server.
+    pub status: Option<u16>,
+    /// Optional machine-readable server refusal reason (e.g. `previous_instance_online`).
+    pub reason: Option<String>,
+    /// Optional server-requested retry delay (`retryAfterSeconds` / `Retry-After`).
+    pub retry_after: Option<Duration>,
+}
+
+/// Internal claim failure carrying `Retry-After` and retryability for the poll loop.
+#[derive(Debug)]
+struct ClaimFailure {
+    message: String,
+    retry_after: Option<Duration>,
+    non_retryable: bool,
+}
+
+fn build_runner_http_client(
+    oneuptime_url: &str,
+    roots: Option<&TrustRoots>,
+) -> Result<(Url, reqwest::Client), RunnerRuntimeError> {
+    let parsed = Url::parse(oneuptime_url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or_else(|| {
+            RunnerRuntimeError::Config(format!(
+                "invalid ONEUPTIME_URL `{oneuptime_url}`: expected an http or https address"
+            ))
+        })?;
+    let origin = parsed.clone();
+    let redirect_policy = RedirectPolicy::custom(move |attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error("too many redirects")
+        } else if is_same_server_redirect(&origin, attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("refused cross-server redirect")
+        }
+    });
+    // reqwest's own TLS if the Runner's could not be set up.
+    let tls = roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
+    let http = tls
+        .into_iter()
+        .fold(reqwest::Client::builder(), |builder, tls| {
+            builder.use_preconfigured_tls(tls)
+        })
+        .redirect(redirect_policy)
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(ingest_error)?;
+    Ok((parsed, http))
+}
+
+fn runner_ingest_endpoint(base_url: &Url, route: &str) -> Url {
+    let mut url = base_url.clone();
+    let path = format!(
+        "{}/runner-ingest{route}",
+        base_url.path().trim_end_matches('/')
+    );
+    url.set_path(&path);
+    url
+}
+
 /// HTTP client talking to `/runner-ingest/*` with same-server redirect protection.
 #[derive(Clone)]
 pub struct RunnerIngestClient {
@@ -1032,36 +1604,7 @@ impl RunnerIngestClient {
         runner_key: String,
         roots: Option<&TrustRoots>,
     ) -> Result<Self, RunnerRuntimeError> {
-        let parsed = Url::parse(oneuptime_url)
-            .ok()
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .ok_or_else(|| {
-                RunnerRuntimeError::Config(format!(
-                    "invalid ONEUPTIME_URL `{oneuptime_url}`: expected an http or https address"
-                ))
-            })?;
-        let origin = parsed.clone();
-        let redirect_policy = RedirectPolicy::custom(move |attempt| {
-            if attempt.previous().len() >= 5 {
-                attempt.error("too many redirects")
-            } else if is_same_server_redirect(&origin, attempt.url()) {
-                attempt.follow()
-            } else {
-                attempt.error("refused cross-server redirect")
-            }
-        });
-        // reqwest's own TLS if the Runner's could not be set up.
-        let tls =
-            roots.and_then(|roots| node_tls_config_with(CertificateCheck::Required, roots).ok());
-        let http = tls
-            .into_iter()
-            .fold(reqwest::Client::builder(), |builder, tls| {
-                builder.use_preconfigured_tls(tls)
-            })
-            .redirect(redirect_policy)
-            .timeout(Duration::from_secs(30))
-            .build();
-        let http = http.map_err(ingest_error)?;
+        let (parsed, http) = build_runner_http_client(oneuptime_url, roots)?;
 
         Ok(Self {
             base_url: parsed,
@@ -1070,6 +1613,155 @@ impl RunnerIngestClient {
             http,
             result_base_delay_ms: RESULT_SUBMIT_BASE_DELAY_MS,
             result_max_delay_ms: RESULT_SUBMIT_MAX_DELAY_MS,
+        })
+    }
+
+    /// Registers a legacy kubernetes-agent chart (14.0.2–14.0.8) in-cluster Runner
+    /// via `POST {oneuptime_url}/runner-ingest/register-kubernetes-agent`, exchanging
+    /// the project's telemetry ingestion key (`x-oneuptime-token`) and cluster name
+    /// for a server-issued Runner identity and rotated key.
+    pub fn register_kubernetes_agent<'a>(
+        oneuptime_url: &'a str,
+        cluster_name: &'a str,
+        ingestion_key: &'a str,
+        config: &'a RunnerConfig,
+        previous_runner_key: Option<&'a str>,
+        roots: Option<&'a TrustRoots>,
+    ) -> BoxedFuture<'a, Result<RegisteredKubernetesAgentIdentity, KubernetesAgentRegistrationError>>
+    {
+        Box::pin(Self::send_register_kubernetes_agent(
+            oneuptime_url,
+            cluster_name,
+            ingestion_key,
+            config,
+            previous_runner_key,
+            roots,
+        ))
+    }
+
+    async fn send_register_kubernetes_agent(
+        oneuptime_url: &str,
+        cluster_name: &str,
+        ingestion_key: &str,
+        config: &RunnerConfig,
+        previous_runner_key: Option<&str>,
+        roots: Option<&TrustRoots>,
+    ) -> Result<RegisteredKubernetesAgentIdentity, KubernetesAgentRegistrationError> {
+        let (base_url, http) = build_runner_http_client(oneuptime_url, roots).map_err(|err| {
+            KubernetesAgentRegistrationError {
+                message: err.to_string(),
+                status: None,
+                reason: None,
+                retry_after: None,
+            }
+        })?;
+        let url = runner_ingest_endpoint(&base_url, "/register-kubernetes-agent");
+        let token_header = ReqwestHeaderValue::from_str(ingestion_key).map_err(|_| {
+            KubernetesAgentRegistrationError {
+                message: "ONEUPTIME_INGESTION_KEY contains invalid HTTP header characters"
+                    .to_string(),
+                status: None,
+                reason: None,
+                retry_after: None,
+            }
+        })?;
+        let mut payload = json!({
+            "clusterName": cluster_name,
+            "agentVersion": config.runner_version,
+            "allowWrites": config.kubectl_posture.allow_writes,
+            "allowNodeOperations": config.kubectl_posture.allow_node_operations,
+            "writeNamespaces": config.kubectl_posture.write_namespaces,
+        });
+        if let Some(ref ns) = config.kubectl_posture.runner_pod_namespace {
+            payload["podNamespace"] = json!(ns);
+        }
+        if let Some(ref chart_version) = config.kubernetes_agent_chart_version {
+            payload["agentChartVersion"] = json!(chart_version);
+        }
+        if let Some(prev) = previous_runner_key.filter(|k| !k.is_empty()) {
+            payload["previousRunnerKey"] = json!(prev);
+        }
+
+        let resp = http
+            .post(url)
+            .header("x-oneuptime-token", token_header)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| KubernetesAgentRegistrationError {
+                message: err
+                    .to_string()
+                    .replace(ingestion_key, "[redacted ingestion key]"),
+                status: None,
+                reason: None,
+                retry_after: None,
+            })?;
+
+        let status = resp.status();
+        let retry_header = resp
+            .headers()
+            .get(REQWEST_RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let body: Value = resp.json().await.unwrap_or(Value::Null);
+
+        if !status.is_success() {
+            let raw_msg = body
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+            let message = if ingestion_key.is_empty() {
+                raw_msg
+            } else {
+                raw_msg.replace(ingestion_key, "[redacted ingestion key]")
+            };
+            let reason = body
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            return Err(KubernetesAgentRegistrationError {
+                message,
+                status: Some(status.as_u16()),
+                reason,
+                retry_after: retry_after_from(&body, retry_header.as_deref()),
+            });
+        }
+
+        let runner_id = body
+            .get("runnerId")
+            .and_then(Value::as_str)
+            .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+            .ok_or_else(|| KubernetesAgentRegistrationError {
+                message: "register-kubernetes-agent answer omitted a valid runnerId".to_string(),
+                status: Some(status.as_u16()),
+                reason: None,
+                retry_after: None,
+            })?;
+        let runner_key = body
+            .get("runnerKey")
+            .and_then(Value::as_str)
+            .filter(|k| !k.is_empty())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| KubernetesAgentRegistrationError {
+                message: "register-kubernetes-agent answer omitted runnerKey".to_string(),
+                status: Some(status.as_u16()),
+                reason: None,
+                retry_after: None,
+            })?;
+        let reply = RunnerHeartbeatReply::from_answer(&body);
+        let binding_state = body
+            .get("bindingState")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+
+        Ok(RegisteredKubernetesAgentIdentity {
+            runner_id,
+            runner_key,
+            capabilities: reply.capabilities,
+            binding_state,
         })
     }
 
@@ -1089,13 +1781,7 @@ impl RunnerIngestClient {
     /// path, as Node's `URL.addRoute` does, so a OneUptime served under a
     /// path (`https://example.com/oneuptime`) is reached there.
     fn endpoint(&self, route: &str) -> Url {
-        let mut url = self.base_url.clone();
-        let path = format!(
-            "{}/runner-ingest{route}",
-            self.base_url.path().trim_end_matches('/')
-        );
-        url.set_path(&path);
-        url
+        runner_ingest_endpoint(&self.base_url, route)
     }
 
     fn auth_body(&self, extra: Value) -> Value {
@@ -1166,6 +1852,25 @@ impl RunnerIngestClient {
         step_types: &[RunbookStepType],
         cluster_identifier: Option<&str>,
     ) -> Result<Option<ClaimedRunnerJob>, RunnerRuntimeError> {
+        match self
+            .send_claim_for_loop(allowed_origins, step_types, cluster_identifier)
+            .await
+        {
+            Ok(job) => Ok(job),
+            Err(failure) if failure.non_retryable => {
+                tracing::warn!(error = %failure.message, "claim-next-job refused");
+                Ok(None)
+            }
+            Err(failure) => Err(RunnerRuntimeError::Ingest(failure.message)),
+        }
+    }
+
+    async fn send_claim_for_loop(
+        &self,
+        allowed_origins: &[RunnerJobOrigin],
+        step_types: &[RunbookStepType],
+        cluster_identifier: Option<&str>,
+    ) -> Result<Option<ClaimedRunnerJob>, ClaimFailure> {
         let url = self.endpoint("/claim-next-job");
         let resp = self
             .http
@@ -1178,26 +1883,48 @@ impl RunnerIngestClient {
             })))
             .send()
             .await
-            .map_err(ingest_error)?;
+            .map_err(|err| ClaimFailure {
+                message: err.to_string(),
+                retry_after: None,
+                non_retryable: false,
+            })?;
 
-        // As Node's `claimNextJob`: a status worth retrying says the server
-        // could not answer; any other refusal, or an answer without a job,
-        // means there is none.
-        if is_retryable_ingest_status(resp.status()) {
-            return Err(RunnerRuntimeError::Ingest(format!(
-                "claim-next-job returned HTTP {}",
-                resp.status().as_u16()
-            )));
-        }
-        if !resp.status().is_success() {
-            return Ok(None);
+        let status = resp.status();
+        if !status.is_success() {
+            let retry_header = resp
+                .headers()
+                .get(REQWEST_RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            let body: Value = resp.json().await.unwrap_or(Value::Null);
+            let detail = body
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let message = match detail {
+                Some(detail) => format!(
+                    "claim-next-job returned HTTP {} ({detail})",
+                    status.as_u16()
+                ),
+                None => format!("claim-next-job returned HTTP {}", status.as_u16()),
+            };
+            return Err(ClaimFailure {
+                message,
+                retry_after: retry_after_from(&body, retry_header.as_deref()),
+                non_retryable: !is_retryable_ingest_status(status),
+            });
         }
         let body: Value = resp.json().await.unwrap_or_default();
         let Some(job_val) = body.get("job").filter(|v| !v.is_null()) else {
             return Ok(None);
         };
-        let job: ClaimedRunnerJob = serde_json::from_value(job_val.clone())
-            .map_err(|e| RunnerRuntimeError::Ingest(format!("invalid claimed job JSON: {e}")))?;
+        let job: ClaimedRunnerJob =
+            serde_json::from_value(job_val.clone()).map_err(|e| ClaimFailure {
+                message: format!("invalid claimed job JSON: {e}"),
+                retry_after: None,
+                non_retryable: false,
+            })?;
         Ok(Some(job))
     }
 
@@ -1820,6 +2547,8 @@ pub struct RunnerStepExecutor {
     pub config: RunnerConfig,
     /// Runner's own key for Runner-side redaction.
     pub runner_key: String,
+    /// Dynamically registered Runner key (set after legacy kubernetes-agent registration).
+    dynamic_runner_key: RwLock<Option<String>>,
     /// JavaScript step evaluator.
     pub js_evaluator: Arc<dyn JsStepEvaluator>,
     /// SSH transport.
@@ -1878,12 +2607,19 @@ impl RunnerStepExecutor {
             }),
             config,
             runner_key: runner_key.into(),
+            dynamic_runner_key: RwLock::new(None),
             kubectl_binary: "kubectl".to_string(),
             service_account_dir: PathBuf::from(SERVICE_ACCOUNT_DIR),
             work_dir: None,
             base_env_override: None,
             mcp_egress_allowlist: Vec::new(),
         }
+    }
+
+    /// Updates the Runner's active key for output redaction (used after legacy
+    /// kubernetes-agent registration issues a rotated `runnerKey`).
+    pub fn set_runner_key(&self, key: impl Into<String>) {
+        *self.dynamic_runner_key.write() = Some(key.into());
     }
 
     /// Where a kubectl step's private directory is made.
@@ -2489,15 +3225,20 @@ impl RunnerStepExecutor {
         .await
     }
 
-    /// The Runner's own credentials: the key it presents, and the ones it
-    /// was started with (RunnerCredentialRedaction).
+    /// The Runner's own credentials: the key it presents, any dynamically
+    /// registered key or ingestion key, and the ones it was started with
+    /// (RunnerCredentialRedaction).
     fn own_credentials(&self, base: &BTreeMap<String, String>) -> Vec<String> {
+        let dynamic_key = self.dynamic_runner_key.read().clone();
         std::iter::once(self.runner_key.clone())
+            .chain(dynamic_key)
+            .chain(self.config.ingestion_key.clone())
             .chain(
                 RUNNER_OWN_CREDENTIAL_NAMES
                     .iter()
                     .filter_map(|name| base.get(*name).cloned()),
             )
+            .filter(|secret| !secret.is_empty())
             .collect()
     }
 }
@@ -2804,6 +3545,17 @@ async fn run_claimed_job(
     job: ClaimedRunnerJob,
     job_heartbeat_interval: Duration,
 ) -> Result<bool, RunnerRuntimeError> {
+    let (_step_ok, _err_msg, delivered) =
+        run_claimed_job_detailed(client, executor, job, job_heartbeat_interval).await;
+    delivered
+}
+
+async fn run_claimed_job_detailed(
+    client: &RunnerIngestClient,
+    executor: &RunnerStepExecutor,
+    job: ClaimedRunnerJob,
+    job_heartbeat_interval: Duration,
+) -> (bool, Option<String>, Result<bool, RunnerRuntimeError>) {
     let lease = Arc::new(Mutex::new(JobLease::starting_now()));
     let renewals = tokio::spawn(renew_lease_in_background(
         client.clone(),
@@ -2812,6 +3564,8 @@ async fn run_claimed_job(
         lease.clone(),
     ));
     let result = run_step(client, executor, &job, &lease).await;
+    let step_succeeded = result.success;
+    let step_error = result.error_message.clone();
     let delivered = client
         .deliver_job_result(
             job.job_id,
@@ -2820,7 +3574,7 @@ async fn run_claimed_job(
         )
         .await;
     renewals.abort();
-    delivered
+    (step_succeeded, step_error, delivered)
 }
 
 // ============================================================================
@@ -2852,6 +3606,8 @@ pub struct RunnerMetricsState {
     pub active_jobs: AtomicU64,
     /// Total completed runbook/AI jobs.
     pub completed_jobs: AtomicU64,
+    /// Total failed runbook/AI jobs.
+    pub failed_jobs: AtomicU64,
     /// Optional code-fix backend client for KEDA pending task count scraping.
     pub code_fix_client: Option<CodeFixBackendClient>,
     /// The queue size OneUptime last gave and until when it is kept (10s).
@@ -2872,6 +3628,7 @@ impl RunnerMetricsState {
             capabilities: RwLock::new(initial_caps),
             active_jobs: AtomicU64::new(0),
             completed_jobs: AtomicU64::new(0),
+            failed_jobs: AtomicU64::new(0),
             code_fix_client,
             cached_queue_size: tokio::sync::Mutex::new(None),
             readiness: Mutex::new(Readiness::default()),
@@ -2996,9 +3753,11 @@ async fn handle_prometheus_metrics(
 ) -> impl IntoResponse {
     let active = state.active_jobs.load(Ordering::Relaxed);
     let completed = state.completed_jobs.load(Ordering::Relaxed);
+    let failed = state.failed_jobs.load(Ordering::Relaxed);
     let mut body = format!(
         "# TYPE oneuptime_runner_active_jobs gauge\noneuptime_runner_active_jobs {active}\n\
-         # TYPE oneuptime_runner_jobs_completed_total counter\noneuptime_runner_jobs_completed_total {completed}\n"
+         # TYPE oneuptime_runner_jobs_completed_total counter\noneuptime_runner_jobs_completed_total {completed}\n\
+         # TYPE oneuptime_runner_jobs_failed_total counter\noneuptime_runner_jobs_failed_total {failed}\n"
     );
     // A queue size OneUptime does not give is left out, not reported as 0.
     if let Ok(queue_size) = state.get_queue_size().await {
@@ -3677,52 +4436,73 @@ pub async fn poll_code_fix_work_once(
 }
 
 /// Production Runner runtime orchestrating all 3 concurrent loops (`Heartbeat`,
-/// `PollRunbookWork`, and `PollCodeFixWork`) + `/metrics` server.
+/// `PollRunbookWork`, and `PollCodeFixWork`), legacy kubernetes-agent registration
+/// when configured, optional OTLP self-telemetry export, and the `/metrics` server.
 #[derive(Debug)]
 pub struct RunnerRuntime {
     config: RunnerConfig,
-    ingest_client: RunnerIngestClient,
+    registration_mode: RunnerRegistrationMode,
+    ingest_client: Option<RunnerIngestClient>,
     code_fix_client: Option<CodeFixBackendClient>,
     code_fix_poll_interval: Duration,
     executor: Arc<RunnerStepExecutor>,
     metrics: Arc<RunnerMetricsState>,
+    otlp_exporter: Option<RunnerOtlpExporter>,
 }
 
 impl RunnerRuntime {
     /// Constructs a ready-to-run `RunnerRuntime` from `RunnerConfig`.
     pub fn from_config(config: RunnerConfig) -> Result<Self, RunnerRuntimeError> {
-        let (runner_id, runner_key) = config.validate_for_run()?;
-        let executor = Arc::new(RunnerStepExecutor::new(config.clone(), runner_key.clone()));
-        let ingest_client = RunnerIngestClient::trusting(
-            &config.oneuptime_url,
-            runner_id,
-            runner_key.clone(),
-            &executor.trust_roots,
-        )?;
-        let code_fix_client = if config.takes_code_fixes() {
-            Some(
-                CodeFixBackendClient::trusting(
+        let registration_mode = config.validate_registration()?;
+        let (ingest_client, code_fix_client, executor) = match &registration_mode {
+            RunnerRegistrationMode::Static {
+                runner_id,
+                runner_key,
+            } => {
+                let executor =
+                    Arc::new(RunnerStepExecutor::new(config.clone(), runner_key.clone()));
+                let ingest_client = RunnerIngestClient::trusting(
                     &config.oneuptime_url,
-                    runner_id.to_string(),
-                    runner_key,
+                    *runner_id,
+                    runner_key.clone(),
                     &executor.trust_roots,
-                )
-                .map_err(|err| RunnerRuntimeError::Config(err.to_string()))?,
-            )
-        } else {
-            None
+                )?;
+                let code_fix_client = if config.takes_code_fixes() {
+                    Some(
+                        CodeFixBackendClient::trusting(
+                            &config.oneuptime_url,
+                            runner_id.to_string(),
+                            runner_key.clone(),
+                            &executor.trust_roots,
+                        )
+                        .map_err(|err| RunnerRuntimeError::Config(err.to_string()))?,
+                    )
+                } else {
+                    None
+                };
+                (Some(ingest_client), code_fix_client, executor)
+            }
+            RunnerRegistrationMode::KubernetesAgent { .. } => {
+                // Validate ONEUPTIME_URL scheme up front before starting any loops.
+                let _ = build_runner_http_client(&config.oneuptime_url, None)?;
+                let executor = Arc::new(RunnerStepExecutor::new(config.clone(), String::new()));
+                (None, None, executor)
+            }
         };
+        let otlp_exporter = RunnerOtlpExporter::from_config(&config, &executor.trust_roots);
         let metrics = Arc::new(RunnerMetricsState::new(
             executor.standing.capabilities(),
             code_fix_client.clone(),
         ));
         Ok(Self {
             config,
+            registration_mode,
             ingest_client,
             code_fix_client,
             code_fix_poll_interval: Duration::from_millis(DEFAULT_CODE_FIX_POLL_INTERVAL_MS),
             executor,
             metrics,
+            otlp_exporter,
         })
     }
 
@@ -3755,6 +4535,7 @@ impl RunnerRuntime {
         // drain, a SIGKILL) left on disk goes before anything runs.
         reclaim_step_dirs(&self.config.temp_dir);
 
+        let started_at = Instant::now();
         let addr = SocketAddr::from(([0, 0, 0, 0], self.config.metrics_port));
         let listener = TcpListener::bind(addr)
             .await
@@ -3771,14 +4552,172 @@ impl RunnerRuntime {
         });
 
         let standing = self.executor.standing.clone();
+
+        // Optional OTLP periodic metrics exporter task (Finding 9).
+        let otlp_metrics_task = self.otlp_exporter.clone().map(|exporter| {
+            let metrics = self.metrics.clone();
+            let mut otlp_shutdown = shutdown_rx.clone();
+            tokio::spawn(async move {
+                let mut ticker =
+                    tokio::time::interval(Duration::from_secs(DEFAULT_OTLP_METRICS_INTERVAL_SECS));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // First tick waits one interval so startup work isn't blocked.
+                ticker.tick().await;
+                let mut last_err: Option<String> = None;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = wait_for_shutdown(&mut otlp_shutdown) => break,
+                        _ = ticker.tick() => {
+                            let uptime = started_at.elapsed().as_secs_f64();
+                            match exporter.export_metrics_once(&metrics, uptime).await {
+                                Ok(()) => {
+                                    if last_err.take().is_some() {
+                                        tracing::info!("Runner OTLP metrics export recovered.");
+                                    }
+                                }
+                                Err(err) => {
+                                    if last_err.as_deref() != Some(err.as_str()) {
+                                        tracing::warn!(error = %err, "Runner OTLP metrics export failed");
+                                        last_err = Some(err);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
+        // Establish RunnerIngestClient: immediately for static credentials, or via
+        // `/runner-ingest/register-kubernetes-agent` retry loop for deprecated
+        // kubernetes-agent Helm charts 14.0.2–14.0.8 (Finding 10).
+        let ingest_client = match self.ingest_client {
+            Some(client) => client,
+            None => {
+                let RunnerRegistrationMode::KubernetesAgent {
+                    ref cluster_name,
+                    ref ingestion_key,
+                } = self.registration_mode
+                else {
+                    return Err(RunnerRuntimeError::Config(
+                        RUNNER_ID_NOT_SET_MESSAGE.to_string(),
+                    ));
+                };
+                tracing::warn!(
+                    cluster = %cluster_name,
+                    "{KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING}"
+                );
+                let mut reg_failures: u32 = 0;
+                let mut last_reg_error: Option<String> = None;
+                let registered_client = loop {
+                    if *shutdown_rx.borrow() {
+                        break None;
+                    }
+                    let attempt = tokio::select! {
+                        biased;
+                        _ = wait_for_shutdown(&mut shutdown_rx) => None,
+                        res = RunnerIngestClient::register_kubernetes_agent(
+                            &self.config.oneuptime_url,
+                            cluster_name,
+                            ingestion_key,
+                            &self.config,
+                            None,
+                            Some(&self.executor.trust_roots),
+                        ) => Some(res),
+                    };
+                    match attempt {
+                        None => break None,
+                        Some(Ok(identity)) => {
+                            self.executor.set_runner_key(identity.runner_key.clone());
+                            standing.note_heartbeat(&RunnerHeartbeatReply {
+                                capabilities: identity.capabilities,
+                                is_global_runner: Some(false),
+                                raised_log_level: None,
+                            });
+                            *self.metrics.capabilities.write() = standing.capabilities();
+                            self.metrics.note_heartbeat_answered();
+                            tracing::info!(
+                                runner_id = %identity.runner_id,
+                                cluster = %cluster_name,
+                                binding_state = identity.binding_state.as_deref().unwrap_or("unknown"),
+                                "Registered legacy kubernetes-agent Runner with OneUptime"
+                            );
+                            let client = RunnerIngestClient::trusting(
+                                &self.config.oneuptime_url,
+                                identity.runner_id,
+                                identity.runner_key,
+                                &self.executor.trust_roots,
+                            )?;
+                            break Some(client);
+                        }
+                        Some(Err(err)) => {
+                            reg_failures = reg_failures.saturating_add(1);
+                            self.metrics.note_heartbeat_failed(&err.message);
+                            if last_reg_error.as_deref() != Some(err.message.as_str()) {
+                                tracing::warn!(
+                                    cluster = %cluster_name,
+                                    status = ?err.status,
+                                    reason = ?err.reason,
+                                    error = %err.message,
+                                    "Legacy kubernetes-agent Runner registration failed; retrying"
+                                );
+                                last_reg_error = Some(err.message.clone());
+                            }
+                            let jitter: f64 = rand::thread_rng().gen();
+                            let wait = err.retry_after.unwrap_or_else(|| {
+                                compute_next_poll_delay_ms(
+                                    self.config.poll_interval_ms,
+                                    reg_failures,
+                                    0,
+                                    None,
+                                    jitter,
+                                )
+                            });
+                            tokio::select! {
+                                biased;
+                                _ = wait_for_shutdown(&mut shutdown_rx) => break None,
+                                () = tokio::time::sleep(wait) => {}
+                            }
+                        }
+                    }
+                };
+                match registered_client {
+                    Some(client) => client,
+                    None => {
+                        if let Some(task) = otlp_metrics_task {
+                            task.abort();
+                        }
+                        remove_step_dirs(&self.config.temp_dir);
+                        if tokio::time::timeout(
+                            Duration::from_millis(METRICS_SERVER_DRAIN_MS),
+                            &mut metrics_task,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            metrics_task.abort();
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        };
+
         let concurrency_sem = Arc::new(Semaphore::new(self.config.concurrency));
         let code_fix_sem = Arc::new(Semaphore::new(1));
         let mut hb_interval =
             tokio::time::interval(Duration::from_millis(self.config.heartbeat_interval_ms));
-        let mut poll_interval =
-            tokio::time::interval(Duration::from_millis(self.config.poll_interval_ms));
         let mut code_fix_interval = tokio::time::interval(self.code_fix_poll_interval);
         code_fix_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        let poll_sleep = tokio::time::sleep(Duration::ZERO);
+        tokio::pin!(poll_sleep);
+
+        let mut last_heartbeat_error: Option<String> = None;
+        let mut last_claim_error: Option<String> = None;
+        let mut consecutive_claim_failures: u32 = 0;
+        let mut consecutive_empty_polls: u32 = 0;
 
         loop {
             tokio::select! {
@@ -3796,7 +4735,7 @@ impl RunnerRuntime {
                     sandbox_cfg.require_isolated_sandbox = standing.is_global_runner();
                     let sandbox_report = RunnerSandboxDriver::new(sandbox_cfg)
                         .capability_report(true);
-                    match self.ingest_client.heartbeat(
+                    match ingest_client.heartbeat(
                         &self.config.runner_version,
                         json!({
                             "sandboxMode": self.config.sandbox_mode,
@@ -3806,61 +4745,205 @@ impl RunnerRuntime {
                         self.config.takes_code_fixes(),
                     ).await {
                         Ok(reply) => {
+                            if last_heartbeat_error.take().is_some() {
+                                tracing::info!("Runner heartbeat recovered.");
+                            }
                             self.metrics.note_heartbeat_answered();
                             standing.note_heartbeat(&reply);
                             *self.metrics.capabilities.write() = standing.capabilities();
                         }
-                        Err(err) => self.metrics.note_heartbeat_failed(err.reason()),
+                        Err(err) => {
+                            let reason = err.reason().to_string();
+                            self.metrics.note_heartbeat_failed(&reason);
+                            if last_heartbeat_error.as_deref() != Some(reason.as_str()) {
+                                tracing::warn!(error = %reason, "Runner heartbeat failed");
+                                last_heartbeat_error = Some(reason);
+                            }
+                        }
                     }
                 }
-                _ = poll_interval.tick() => {
-                    let caps = standing.capabilities();
-                    let mut origins = Vec::new();
-                    if caps.can_run_runbooks {
-                        origins.push(RunnerJobOrigin::Runbook);
-                    }
-                    if caps.can_run_ai_commands {
-                        origins.push(RunnerJobOrigin::AiRemediation);
-                        origins.push(RunnerJobOrigin::AiInvestigation);
-                    }
-                    if origins.is_empty() {
-                        continue;
-                    }
-                    let Ok(permit) = concurrency_sem.clone().try_acquire_owned() else {
-                        continue;
-                    };
-                    let step_types = if standing.is_global_runner() {
-                        vec![RunbookStepType::JavaScript]
-                    } else if self.config.is_kubernetes_agent_mode {
-                        vec![RunbookStepType::Kubectl, RunbookStepType::Kubernetes]
-                    } else {
-                        vec![
-                            RunbookStepType::JavaScript,
-                            RunbookStepType::Bash,
-                            RunbookStepType::Ssh,
-                            RunbookStepType::Kubernetes,
-                            RunbookStepType::Kubectl,
-                            RunbookStepType::McpProxy,
-                        ]
-                    };
+                _ = &mut poll_sleep => {
+                    let next_delay = {
+                        let caps = standing.capabilities();
+                        let mut origins = Vec::new();
+                        if caps.can_run_runbooks {
+                            origins.push(RunnerJobOrigin::Runbook);
+                        }
+                        if caps.can_run_ai_commands {
+                            origins.push(RunnerJobOrigin::AiRemediation);
+                            origins.push(RunnerJobOrigin::AiInvestigation);
+                        }
+                        if origins.is_empty() {
+                            consecutive_claim_failures = 0;
+                            consecutive_empty_polls = 0;
+                            Duration::from_millis(self.config.poll_interval_ms)
+                        } else {
+                            let step_types = if standing.is_global_runner() {
+                                vec![RunbookStepType::JavaScript]
+                            } else if self.config.is_kubernetes_agent_mode {
+                                vec![RunbookStepType::Kubectl, RunbookStepType::Kubernetes]
+                            } else {
+                                vec![
+                                    RunbookStepType::JavaScript,
+                                    RunbookStepType::Bash,
+                                    RunbookStepType::Ssh,
+                                    RunbookStepType::Kubernetes,
+                                    RunbookStepType::Kubectl,
+                                    RunbookStepType::McpProxy,
+                                ]
+                            };
 
-                    if let Ok(Some(job)) = self.ingest_client.claim_next_job(
-                        &origins,
-                        &step_types,
-                        self.config.cluster_identifier.as_deref(),
-                    ).await {
-                        let client = self.ingest_client.clone();
-                        let executor = self.executor.clone();
-                        let metrics = self.metrics.clone();
-                        let job_hb = Duration::from_millis(self.config.job_heartbeat_interval_ms);
-                        metrics.active_jobs.fetch_add(1, Ordering::Relaxed);
-                        tokio::spawn(async move {
-                            let _permit = permit;
-                            let _ = run_claimed_job_lifecycle(&client, &executor, job, job_hb).await;
-                            metrics.active_jobs.fetch_sub(1, Ordering::Relaxed);
-                            metrics.completed_jobs.fetch_add(1, Ordering::Relaxed);
-                        });
-                    }
+                            let mut claimed_in_tick: usize = 0;
+                            let mut had_error = false;
+                            let mut last_retry_after: Option<Duration> = None;
+
+                            // Fill ALL available concurrency slots per tick (Node's PollRunbookWork.ts).
+                            while let Ok(permit) = concurrency_sem.clone().try_acquire_owned() {
+                                if *shutdown_rx.borrow() {
+                                    drop(permit);
+                                    break;
+                                }
+                                match ingest_client
+                                    .send_claim_for_loop(
+                                        &origins,
+                                        &step_types,
+                                        self.config.cluster_identifier.as_deref(),
+                                    )
+                                    .await
+                                {
+                                    Ok(Some(job)) => {
+                                        if last_claim_error.take().is_some() {
+                                            tracing::info!("Runner claim-next-job recovered.");
+                                        }
+                                        claimed_in_tick += 1;
+                                        let client = ingest_client.clone();
+                                        let executor = self.executor.clone();
+                                        let metrics = self.metrics.clone();
+                                        let otlp = self.otlp_exporter.clone();
+                                        let job_hb = Duration::from_millis(
+                                            self.config.job_heartbeat_interval_ms,
+                                        );
+                                        let job_id_str = job.job_id.to_string();
+                                        let subtype = step_type_name(job.step_type);
+                                        let span = tracing::info_span!(
+                                            "runner.job",
+                                            job.kind = "runbook",
+                                            job.subtype = %subtype,
+                                            runner.job.id = %job_id_str,
+                                        );
+                                        metrics.active_jobs.fetch_add(1, Ordering::Relaxed);
+                                        tokio::spawn(
+                                            async move {
+                                                let _permit = permit;
+                                                let start_time = Utc::now();
+                                                let (step_ok, step_err, delivered) =
+                                                    run_claimed_job_detailed(
+                                                        &client, &executor, job, job_hb,
+                                                    )
+                                                    .await;
+                                                let end_time = Utc::now();
+                                                metrics.active_jobs.fetch_sub(1, Ordering::Relaxed);
+                                                metrics
+                                                    .completed_jobs
+                                                    .fetch_add(1, Ordering::Relaxed);
+                                                let (outcome, err_msg) = match delivered {
+                                                    Ok(_) if step_ok => ("success", None),
+                                                    Ok(_) => {
+                                                        metrics
+                                                            .failed_jobs
+                                                            .fetch_add(1, Ordering::Relaxed);
+                                                        ("failed", step_err)
+                                                    }
+                                                    Err(err) => {
+                                                        metrics
+                                                            .failed_jobs
+                                                            .fetch_add(1, Ordering::Relaxed);
+                                                        tracing::warn!(
+                                                            job_id = %job_id_str,
+                                                            error = %err,
+                                                            "Runner failed to deliver job result"
+                                                        );
+                                                        ("error", Some(err.to_string()))
+                                                    }
+                                                };
+                                                if let Some(exporter) = otlp {
+                                                    if let Err(err) = exporter
+                                                        .export_job_span(
+                                                            "runbook",
+                                                            &subtype,
+                                                            &job_id_str,
+                                                            outcome,
+                                                            err_msg.as_deref(),
+                                                            start_time,
+                                                            end_time,
+                                                        )
+                                                        .await
+                                                    {
+                                                        tracing::debug!(
+                                                            job_id = %job_id_str,
+                                                            error = %err,
+                                                            "Runner OTLP span export failed"
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            .instrument(span),
+                                        );
+                                    }
+                                    Ok(None) => {
+                                        if last_claim_error.take().is_some() {
+                                            tracing::info!("Runner claim-next-job recovered.");
+                                        }
+                                        drop(permit);
+                                        break;
+                                    }
+                                    Err(failure) => {
+                                        drop(permit);
+                                        had_error = true;
+                                        consecutive_claim_failures =
+                                            consecutive_claim_failures.saturating_add(1);
+                                        consecutive_empty_polls = 0;
+                                        last_retry_after = failure.retry_after;
+                                        if last_claim_error.as_deref()
+                                            != Some(failure.message.as_str())
+                                        {
+                                            tracing::warn!(
+                                                error = %failure.message,
+                                                non_retryable = failure.non_retryable,
+                                                retry_after_secs = failure.retry_after.map(|d| d.as_secs()),
+                                                "Runner claim-next-job failed"
+                                            );
+                                            last_claim_error = Some(failure.message);
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if !had_error {
+                                consecutive_claim_failures = 0;
+                                last_retry_after = None;
+                                if claimed_in_tick > 0 || concurrency_sem.available_permits() == 0 {
+                                    consecutive_empty_polls = 0;
+                                } else {
+                                    consecutive_empty_polls =
+                                        consecutive_empty_polls.saturating_add(1);
+                                }
+                            }
+
+                            let jitter: f64 = rand::thread_rng().gen();
+                            compute_next_poll_delay_ms(
+                                self.config.poll_interval_ms,
+                                consecutive_claim_failures,
+                                consecutive_empty_polls,
+                                last_retry_after,
+                                jitter,
+                            )
+                        }
+                    };
+                    poll_sleep
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + next_delay);
                 }
                 _ = code_fix_interval.tick(), if self.code_fix_client.is_some() => {
                     if !standing.capabilities().can_run_code_fix_tasks {
@@ -3873,13 +4956,44 @@ impl RunnerRuntime {
                         let cfg = self.config.clone();
                         let st = standing.clone();
                         let metrics = self.metrics.clone();
+                        let otlp = self.otlp_exporter.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
+                            let start_time = Utc::now();
                             metrics.active_jobs.fetch_add(1, Ordering::Relaxed);
                             let ran = poll_code_fix_work_once(&client, &cfg, &st).await;
+                            let end_time = Utc::now();
                             metrics.active_jobs.fetch_sub(1, Ordering::Relaxed);
-                            if matches!(ran, Ok(Some(_))) {
-                                metrics.completed_jobs.fetch_add(1, Ordering::Relaxed);
+                            match ran {
+                                Ok(Some(outcome)) => {
+                                    metrics.completed_jobs.fetch_add(1, Ordering::Relaxed);
+                                    let is_err = outcome.reported_status == "Error";
+                                    if is_err {
+                                        metrics.failed_jobs.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                    if let Some(exporter) = otlp {
+                                        let subtype = serde_json::to_value(outcome.task_type)
+                                            .ok()
+                                            .and_then(|v| v.as_str().map(ToOwned::to_owned))
+                                            .unwrap_or_else(|| format!("{:?}", outcome.task_type));
+                                        let status_label = if is_err { "failed" } else { "success" };
+                                        let _ = exporter
+                                            .export_job_span(
+                                                "code_fix",
+                                                &subtype,
+                                                &outcome.task_id,
+                                                status_label,
+                                                outcome.error_message.as_deref(),
+                                                start_time,
+                                                end_time,
+                                            )
+                                            .await;
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(err) => {
+                                    tracing::warn!(error = %err, "Runner code-fix poll failed");
+                                }
                             }
                         });
                     }
@@ -3887,10 +5001,13 @@ impl RunnerRuntime {
             }
         }
 
+        if let Some(task) = otlp_metrics_task {
+            task.abort();
+        }
         // Every step's secrets go at the stop, a step's still running too.
         remove_step_dirs(&self.config.temp_dir);
         // Clean shutdown sign-off (`/runner-ingest/disconnect`).
-        let _ = self.ingest_client.disconnect().await;
+        let _ = ingest_client.disconnect().await;
         // The server took no connection after the stop, and closes each one as
         // its answer goes out. One that has not sent a whole request is never
         // answered (axum sets no time for a request's head to come), and would

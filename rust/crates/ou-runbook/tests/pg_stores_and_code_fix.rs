@@ -19,7 +19,7 @@ use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
     PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
     RunbookStep, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
-    RunnerRuntime, ServerSecurityConfig, RUNBOOK_QUEUE_NAME,
+    RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, RUNBOOK_QUEUE_NAME,
 };
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
@@ -356,7 +356,14 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
         .get_execution(exec_id)
         .await?
         .ok_or("missing waiting execution in PG")?;
-    assert_eq!(waiting_exec.status, RunbookExecutionStatus::WaitingOnRunner);
+    // Node/Dashboard `RunbookExecutionStatus.ts` stores runner-waiting executions as `"Running"`.
+    assert_eq!(waiting_exec.status, RunbookExecutionStatus::Running);
+    let raw_exec_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "RunbookExecution" WHERE "_id" = $1"#)
+            .bind(exec_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(raw_exec_status, "Running");
     let pg_runner_jobs = store.list_jobs_for_execution(exec_id).await?;
     assert_eq!(pg_runner_jobs.len(), 1);
 
@@ -454,6 +461,13 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
         .get_job(claimed_job_id)
         .await?
         .ok_or("completed job missing from PG")?;
+    assert_eq!(pg_job_done.status, RunnerJobStatus::Completed);
+    let raw_job_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(claimed_job_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(raw_job_status, "Succeeded");
     let stored_output = pg_job_done
         .result
         .as_ref()
