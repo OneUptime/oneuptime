@@ -510,7 +510,7 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
                 "/marketplace/azure/webhook",
                 &[("authorization", "Bearer azure-bearer-123")],
                 Some(serde_json::to_vec(
-                    &json!({"id":"op1","subscriptionId":"sub-ext-1","action":action})
+                    &json!({"id": format!("op-{action}"),"subscriptionId":"sub-ext-1","action":action})
                 )?),
                 Some("application/json"),
             )
@@ -682,9 +682,26 @@ async fn pg_marketplace_store_and_cloud_vercel_routers() -> TestResult {
             true,
         )
         .await?;
-    // Complete claim without project_id covers optional project update branch; unknown marketplace row is safely skipped.
-    store
+    // Second claim of an already-linked subscription is atomically refused (#13902).
+    assert!(store
         .complete_claim(sub_id, user_id, None, CloudMarketplaceKind::Aws)
+        .await
+        .is_err());
+    // Claiming a fresh unclaimed subscription without project_id covers optional project update branch.
+    let _ = store
+        .record_claim(CloudMarketplaceKind::Aws, "sub-ext-unlinked-opt")
+        .await?;
+    let opt_sub_id: Uuid = sqlx::query_scalar(
+        r#"SELECT _id FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'sub-ext-unlinked-opt' AND marketplace = 'aws'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    store
+        .complete_claim(opt_sub_id, user_id, None, CloudMarketplaceKind::Aws)
+        .await?;
+    sqlx::query(r#"DELETE FROM "MarketplaceSubscription" WHERE _id = $1"#)
+        .bind(opt_sub_id)
+        .execute(&pool)
         .await?;
     sqlx::query(
         r#"INSERT INTO "MarketplaceSubscription"

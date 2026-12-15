@@ -30,6 +30,7 @@ use std::time::Duration;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 
+pub use crate::marketplace_clients::*;
 pub use crate::pg_marketplace::*;
 
 /// Compiled-in allowlist of AWS EKS self-hosted Marketplace product codes
@@ -1391,13 +1392,25 @@ async fn purchase_complete_handler(
         Ok(claimed) => claimed,
         Err(refusal) => return refusal,
     };
-    state
-        .claims
-        .write()
-        .entry(key)
-        .and_modify(|stored| stored.completed = true);
+    let mut claims = state.claims.write();
+    if claims.get(&key).is_none_or(|stored| stored.completed) {
+        return thrown(
+            StatusCode::CONFLICT,
+            "This purchase has already been claimed.",
+        );
+    }
+    if let Some(stored) = claims.get_mut(&key) {
+        stored.completed = true;
+    }
+    drop(claims);
     (
         StatusCode::OK,
+        [(
+            header::SET_COOKIE,
+            format!(
+                "{MARKETPLACE_CLAIM_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"
+            ),
+        )],
         Json(serde_json::json!({ "completed": true, "marketplace": claim.marketplace })),
     )
         .into_response()

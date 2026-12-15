@@ -23,6 +23,7 @@ pub mod governance;
 pub mod license;
 pub mod license_hooks;
 pub mod marketplace;
+pub mod marketplace_clients;
 pub mod pg_billing;
 pub mod pg_governance;
 pub mod pg_license;
