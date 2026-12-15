@@ -49,20 +49,20 @@ const REAUTHENTICATION_UNAVAILABLE_MESSAGE: &str =
     "We could not confirm it's you right now. Try again in a minute.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReauthenticationPurpose {
+pub(crate) enum ReauthenticationPurpose {
     OwnSignIn,
     AdminChange,
 }
 
 impl ReauthenticationPurpose {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::OwnSignIn => "OwnSignIn",
             Self::AdminChange => "AdminChange",
         }
     }
 
-    const fn required_message(self) -> &'static str {
+    pub(crate) const fn required_message(self) -> &'static str {
         match self {
             Self::OwnSignIn => {
                 "Confirm it's you before you change how you sign in, then try again."
@@ -71,7 +71,7 @@ impl ReauthenticationPurpose {
         }
     }
 
-    const fn not_from_a_session_message(self) -> &'static str {
+    pub(crate) const fn not_from_a_session_message(self) -> &'static str {
         match self {
             Self::OwnSignIn => {
                 "How you sign in can only be changed from a session you signed in to, after you confirm it's you."
@@ -115,49 +115,59 @@ impl UserTotpAuthHooks {
         props: &InteractionProps,
         purpose: ReauthenticationPurpose,
     ) -> Result<(), DbError> {
-        if props.is_root {
-            return Ok(());
-        }
-        let user_id = props
-            .user_id
-            .as_deref()
-            .map(js::trim)
-            .filter(|s| !s.is_empty());
-        let session_id = props
-            .session_id
-            .as_deref()
-            .map(js::trim)
-            .filter(|s| !s.is_empty());
-        let (Some(user_id), Some(session_id)) = (user_id, session_id) else {
-            return Err(DbError::BadData(
-                purpose.not_from_a_session_message().to_string(),
-            ));
-        };
-        let Some(cache) = self.cache.as_deref() else {
-            return Err(DbError::ReauthenticationRequired {
-                message: purpose.required_message().to_string(),
-                purpose: purpose.as_str().to_string(),
-            });
-        };
-        let key = format!(
-            "{REAUTHENTICATION_CONFIRMED_KEY_PREFIX}{}",
-            session_id.to_ascii_lowercase()
-        );
-        let raw = cache.get(&key).await.map_err(|_| {
-            DbError::ServiceUnavailable(REAUTHENTICATION_UNAVAILABLE_MESSAGE.to_string())
-        })?;
-        let now_ms = Utc::now().timestamp_millis();
-        if raw
-            .as_deref()
-            .is_some_and(|val| is_confirmation_valid(val, user_id, now_ms))
-        {
-            return Ok(());
-        }
-        Err(DbError::ReauthenticationRequired {
+        assert_reauthenticated(self.cache.as_deref(), props, purpose).await
+    }
+}
+
+/// Checks that a non-root caller comes from an interactive session whose recent
+/// reauthentication confirmation is present and unexpired in `cache`.
+pub(crate) async fn assert_reauthenticated(
+    cache: Option<&dyn HookCache>,
+    props: &InteractionProps,
+    purpose: ReauthenticationPurpose,
+) -> Result<(), DbError> {
+    if props.is_root {
+        return Ok(());
+    }
+    let user_id = props
+        .user_id
+        .as_deref()
+        .map(js::trim)
+        .filter(|s| !s.is_empty());
+    let session_id = props
+        .session_id
+        .as_deref()
+        .map(js::trim)
+        .filter(|s| !s.is_empty());
+    let (Some(user_id), Some(session_id)) = (user_id, session_id) else {
+        return Err(DbError::BadData(
+            purpose.not_from_a_session_message().to_string(),
+        ));
+    };
+    let Some(cache) = cache else {
+        return Err(DbError::ReauthenticationRequired {
             message: purpose.required_message().to_string(),
             purpose: purpose.as_str().to_string(),
-        })
+        });
+    };
+    let key = format!(
+        "{REAUTHENTICATION_CONFIRMED_KEY_PREFIX}{}",
+        session_id.to_ascii_lowercase()
+    );
+    let raw = cache.get(&key).await.map_err(|_| {
+        DbError::ServiceUnavailable(REAUTHENTICATION_UNAVAILABLE_MESSAGE.to_string())
+    })?;
+    let now_ms = Utc::now().timestamp_millis();
+    if raw
+        .as_deref()
+        .is_some_and(|val| is_confirmation_valid(val, user_id, now_ms))
+    {
+        return Ok(());
     }
+    Err(DbError::ReauthenticationRequired {
+        message: purpose.required_message().to_string(),
+        purpose: purpose.as_str().to_string(),
+    })
 }
 
 /// Checks whether a cached reauthentication JSON payload (`{"userId","confirmedAt"}`)
@@ -204,7 +214,9 @@ fn is_api_key_caller(props: &InteractionProps) -> bool {
     props.user_type == UserType::Api || props.api_key_id.is_some() || props.api_key_name.is_some()
 }
 
-async fn is_master_admin_two_factor_required(ctx: HookContext<'_>) -> Result<bool, DbError> {
+pub(crate) async fn is_master_admin_two_factor_required(
+    ctx: HookContext<'_>,
+) -> Result<bool, DbError> {
     let Some(gc_table) = find_pg_table("GlobalConfig") else {
         return Ok(false);
     };
@@ -233,7 +245,7 @@ async fn is_master_admin_two_factor_required(ctx: HookContext<'_>) -> Result<boo
         .unwrap_or(false))
 }
 
-async fn count_verified_two_factor_methods(
+pub(crate) async fn count_verified_two_factor_methods(
     ctx: HookContext<'_>,
     user_id: &str,
 ) -> Result<u64, DbError> {
@@ -241,11 +253,15 @@ async fn count_verified_two_factor_methods(
     query.insert("userId".to_string(), Value::String(user_id.to_string()));
     query.insert("isVerified".to_string(), Value::Bool(true));
 
-    let totp_count = ctx
-        .service
-        .count_by(ctx.table, query.clone(), None, &root_no_hooks(), false)
-        .await?
-        .count;
+    let totp_count = match find_pg_table("UserTotpAuth") {
+        Some(totp_table) => {
+            ctx.service
+                .count_by(totp_table, query.clone(), None, &root_no_hooks(), false)
+                .await?
+                .count
+        }
+        None => 0,
+    };
 
     let webauthn_count = match find_pg_table("UserWebAuthn") {
         Some(webauthn_table) => {
@@ -258,6 +274,101 @@ async fn count_verified_two_factor_methods(
     };
 
     Ok(totp_count + webauthn_count)
+}
+
+/// Enforces the last-second-factor guard across `UserTotpAuth` and `UserWebAuthn` for the
+/// rows being deleted, returning `true` if at least one row being deleted is verified.
+pub(crate) async fn assert_two_factor_auth_keeps_a_second_step(
+    ctx: HookContext<'_>,
+    rows: &[PgRow],
+) -> Result<bool, DbError> {
+    let mut any_verified = false;
+    let mut verified_removed_by_user: HashMap<String, u64> = HashMap::new();
+    for row in rows {
+        if row.get("isVerified") != Some(&Value::Bool(true)) {
+            continue;
+        }
+        any_verified = true;
+        if let Some(uid) = row
+            .get("userId")
+            .and_then(Value::as_str)
+            .map(|s| s.to_ascii_lowercase())
+        {
+            *verified_removed_by_user.entry(uid).or_insert(0) += 1;
+        }
+    }
+
+    if !any_verified {
+        return Ok(false);
+    }
+
+    if let Some(user_table) = find_pg_table("User") {
+        let mut master_admin_2fa_required_cache: Option<bool> = None;
+
+        for (user_id, verified_removed) in verified_removed_by_user {
+            let mut user_query = Map::new();
+            user_query.insert("_id".to_string(), Value::String(user_id.clone()));
+            let user_select = Map::from_iter([
+                ("_id".to_string(), Value::Bool(true)),
+                ("enableTwoFactorAuth".to_string(), Value::Bool(true)),
+                ("isMasterAdmin".to_string(), Value::Bool(true)),
+            ]);
+            let users = ctx
+                .service
+                .find_by(
+                    user_table,
+                    user_query,
+                    Some(&user_select),
+                    None,
+                    0,
+                    1,
+                    &root_no_hooks(),
+                    false,
+                )
+                .await?;
+            let Some(user) = users.rows.first() else {
+                continue;
+            };
+
+            let user_enabled = user
+                .get("enableTwoFactorAuth")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let is_master_admin = user
+                .get("isMasterAdmin")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let requires_2fa = if user_enabled {
+                true
+            } else if is_master_admin {
+                match master_admin_2fa_required_cache {
+                    Some(v) => v,
+                    None => {
+                        let v = is_master_admin_two_factor_required(ctx).await?;
+                        master_admin_2fa_required_cache = Some(v);
+                        v
+                    }
+                }
+            } else {
+                false
+            };
+
+            if !requires_2fa {
+                continue;
+            }
+
+            let total_verified = count_verified_two_factor_methods(ctx, &user_id).await?;
+            if total_verified.saturating_sub(verified_removed) < 1 {
+                return Err(DbError::BadData(
+                    "You cannot delete your last verified two-factor authentication method while two-factor authentication is enabled."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(true)
 }
 
 #[async_trait]
@@ -498,90 +609,10 @@ impl ModelHooks for UserTotpAuthHooks {
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
 
-        let mut any_verified = false;
-        let mut verified_removed_by_user: HashMap<String, u64> = HashMap::new();
-        for row in &rows {
-            if row.get("isVerified") != Some(&Value::Bool(true)) {
-                continue;
-            }
-            any_verified = true;
-            if let Some(uid) = row
-                .get("userId")
-                .and_then(Value::as_str)
-                .map(|s| s.to_ascii_lowercase())
-            {
-                *verified_removed_by_user.entry(uid).or_insert(0) += 1;
-            }
-        }
+        let any_verified = assert_two_factor_auth_keeps_a_second_step(ctx, &rows).await?;
 
         if !any_verified {
             return Ok(OnDelete::new(delete_by));
-        }
-
-        if let Some(user_table) = find_pg_table("User") {
-            let mut master_admin_2fa_required_cache: Option<bool> = None;
-
-            for (user_id, verified_removed) in verified_removed_by_user {
-                let mut user_query = Map::new();
-                user_query.insert("_id".to_string(), Value::String(user_id.clone()));
-                let user_select = Map::from_iter([
-                    ("_id".to_string(), Value::Bool(true)),
-                    ("enableTwoFactorAuth".to_string(), Value::Bool(true)),
-                    ("isMasterAdmin".to_string(), Value::Bool(true)),
-                ]);
-                let users = ctx
-                    .service
-                    .find_by(
-                        user_table,
-                        user_query,
-                        Some(&user_select),
-                        None,
-                        0,
-                        1,
-                        &root_no_hooks(),
-                        false,
-                    )
-                    .await?;
-                let Some(user) = users.rows.first() else {
-                    continue;
-                };
-
-                let user_enabled = user
-                    .get("enableTwoFactorAuth")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let is_master_admin = user
-                    .get("isMasterAdmin")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-
-                let requires_2fa = if user_enabled {
-                    true
-                } else if is_master_admin {
-                    match master_admin_2fa_required_cache {
-                        Some(v) => v,
-                        None => {
-                            let v = is_master_admin_two_factor_required(ctx).await?;
-                            master_admin_2fa_required_cache = Some(v);
-                            v
-                        }
-                    }
-                } else {
-                    false
-                };
-
-                if !requires_2fa {
-                    continue;
-                }
-
-                let total_verified = count_verified_two_factor_methods(ctx, &user_id).await?;
-                if total_verified.saturating_sub(verified_removed) < 1 {
-                    return Err(DbError::BadData(
-                        "You cannot delete your last verified two-factor authentication method while two-factor authentication is enabled."
-                            .to_string(),
-                    ));
-                }
-            }
         }
 
         self.assert_reauthenticated(&delete_by.props, ReauthenticationPurpose::OwnSignIn)
