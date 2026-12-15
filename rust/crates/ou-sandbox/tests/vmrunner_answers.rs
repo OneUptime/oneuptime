@@ -1561,11 +1561,10 @@ async fn args_are_the_json_the_run_was_given() {
     );
 }
 
-/// A function the script wrote, or one of VMRunner's shim, prints in
-/// VMRunner as its source (`() => 1`, `async function sandboxSleep(ms...`),
-/// which the interpreter does not keep: here it prints as `[Function]`. The
-/// engine's own functions print as V8 prints them, as the tables above
-/// check.
+/// A function the script wrote prints its original source text (`() => 1`,
+/// `function f(a) { return a; }`) as V8 does (#13959); host shims without
+/// JS source print as `[Function]`. The engine's own functions print as V8
+/// prints them, as the tables above check.
 #[tokio::test]
 async fn a_function_without_its_source_prints_as_a_function() {
     let result = SandboxRunner::new()
@@ -1578,7 +1577,18 @@ async fn a_function_without_its_source_prints_as_a_function() {
         .await;
     assert_eq!(
         result.return_value,
-        json!(vec!["[Function]"; 10]),
+        json!([
+            "() => 1",
+            "function f(a) { return a; }",
+            "[Function]",
+            "[Function]",
+            "[Function]",
+            "[Function]",
+            "[Function]",
+            "[Function]",
+            "[Function]",
+            "[Function]"
+        ]),
         "{result:?}"
     );
 }

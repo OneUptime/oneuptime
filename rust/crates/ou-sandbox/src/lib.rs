@@ -44,8 +44,8 @@ pub const MIN_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 /// Default memory budget (`64 MiB`).
 pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = MAX_MEMORY_LIMIT_BYTES;
-/// Default instruction/step fuel ceiling (`1,000,000` operations).
-pub const DEFAULT_FUEL_LIMIT: u64 = 1_000_000;
+/// Default instruction/step fuel ceiling (`100,000,000` operations, #13959).
+pub const DEFAULT_FUEL_LIMIT: u64 = 100_000_000;
 
 /// Per-invocation options configuring timeouts, budgets, and host capabilities.
 #[derive(Debug, Clone)]

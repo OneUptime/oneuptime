@@ -465,7 +465,7 @@ async fn the_body_reads_as_its_response_type_and_encoding_ask() {
     )
     .await;
     assert_eq!(result.script_error, None, "{result:?}");
-    let keys = json!(["config", "headers", "request", "status", "statusText"]);
+    let keys = json!(["status", "statusText", "headers", "config", "request"]);
     assert_eq!(
         result.return_value,
         json!([
@@ -492,7 +492,7 @@ async fn the_body_reads_as_its_response_type_and_encoding_ask() {
                 "ERR_BAD_RESPONSE",
                 true,
                 200,
-                ["config", "data", "headers", "request", "status", "statusText"],
+                ["status", "statusText", "headers", "config", "request", "data"],
                 "hello"
             ],
             ["string", "{\"a\":1}"],
