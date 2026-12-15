@@ -1,0 +1,1082 @@
+//! Wave 2 SCIM parity suite (`#13987`, `#13989`, `#14243`):
+//! - OAuth client-secret responses (`clientId`, 64-hex `clientSecret`, ISO expiries, `tokenEndpoint`,
+//!   `200 OK` on DELETE previous) and HS256/HS384/HS512 SCIM access tokens (`#13989`)
+//! - `autoProvisionUsers`, `autoDeprovisionUsers`, `enablePushGroups`, default teams
+//!   (`"ProjectScimTeam"`), group adoption by `displayName` returning `200 OK` (`SCIMGroupMatch`),
+//!   authenticate-before-JSON + 50 MiB / 1M-value limits, and `getScimStoppedMessage("Scale")` (`#13987`)
+//! - `ProjectSCIM` & `StatusPageSCIM` `ModelHooks` (auto-generate, SHA-256 hash at rest, return
+//!   plaintext once on create, hash on update, key-rotation & legacy-plaintext verification) and
+//!   sanitized `"ProjectSCIMLog"` / `"StatusPageSCIMLog"` writes (`#14243`).
+
+#[path = "support/identity.rs"]
+mod identity;
+
+use aws_lc_rs::hmac;
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt;
+use identity::Identities;
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_ee::license::{
+    InMemoryLicenseInputsLoader, LicenseInputs, LicenseProvider, TrustedLicenseKeyRing,
+};
+use ou_ee::pg_scim::{
+    build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
+    PgScimApiState, PgScimStore, ScimBearerTokenHooks, PROJECT_AUTO_DEPROVISION_DISABLED,
+    PROJECT_AUTO_PROVISION_DISABLED, PROJECT_SCIM_TABLE, STATUS_PAGE_AUTO_DEPROVISION_DISABLED,
+    STATUS_PAGE_AUTO_PROVISION_DISABLED, STATUS_PAGE_SCIM_TABLE,
+};
+use ou_ee::scim::{
+    build_scim_api_router, build_scim_identity_router, generate_scim_client_secret,
+    get_scim_stopped_message, hash_scim_bearer_token, is_same_scim_name, is_stored_bearer_hash,
+    normalize_scim_name, parse_scim_json_body_with_limits, read_scim_access_token,
+    scim_client_secret_fingerprint, ScimApiState, ScimConnectionConfig, ScimConnectionType,
+    SCIM_REQUIRED_PLAN,
+};
+use parking_lot::RwLock;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn active_license() -> Arc<LicenseProvider> {
+    Arc::new(LicenseProvider::new(
+        Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs {
+            is_billing_enabled: true,
+            ..Default::default()
+        })),
+        TrustedLicenseKeyRing::empty(),
+    ))
+}
+
+fn sign_raw_hmac_jwt(
+    alg_name: &str,
+    alg: hmac::Algorithm,
+    secret: &str,
+    payload: &Value,
+) -> String {
+    let header = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"{alg_name}","typ":"JWT"}}"#));
+    let claims = URL_SAFE_NO_PAD.encode(payload.to_string());
+    let signing_input = format!("{header}.{claims}");
+    let key = hmac::Key::new(alg, secret.as_bytes());
+    let sig = URL_SAFE_NO_PAD.encode(hmac::sign(&key, signing_input.as_bytes()).as_ref());
+    format!("{signing_input}.{sig}")
+}
+
+async fn send_raw(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> TestResult<(StatusCode, axum::http::HeaderMap, Value)> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = builder.body(Body::from(body))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let resp_headers = resp.headers().clone();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    Ok((status, resp_headers, parsed))
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> TestResult<(StatusCode, axum::http::HeaderMap, Value)> {
+    let mut hdrs = headers.to_vec();
+    let bytes = match body {
+        Some(v) => {
+            hdrs.push(("content-type", "application/json"));
+            serde_json::to_vec(&v)?
+        }
+        None => Vec::new(),
+    };
+    send_raw(app, method, uri, &hdrs, bytes).await
+}
+
+fn is_64_lower_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[tokio::test]
+async fn scim_unit_and_in_memory_parity_13987_13989() -> TestResult {
+    // 1. Secret generation, bearer hash helpers, name normalization, and stopped message.
+    let s1 = generate_scim_client_secret();
+    let s2 = generate_scim_client_secret();
+    assert!(is_64_lower_hex(&s1));
+    assert!(is_64_lower_hex(&s2));
+    assert_ne!(s1, s2);
+
+    let hashed = hash_scim_bearer_token(&s1, "enc-secret");
+    assert!(is_stored_bearer_hash(&hashed));
+    assert!(!is_stored_bearer_hash(&s1));
+    assert_eq!(
+        normalize_scim_name("  Platform\u{00A0}\tOps  "),
+        "Platform Ops"
+    );
+    assert!(is_same_scim_name("  Platform\tOps ", "platform ops"));
+    assert!(!is_same_scim_name("   ", "   "));
+
+    let expected_stopped = get_scim_stopped_message(SCIM_REQUIRED_PLAN);
+    assert!(expected_stopped.contains("SCIM provisioning needs the Scale plan."));
+    assert!(expected_stopped.contains("upgrade the project to Scale"));
+
+    // 2. Bearer verification across sha256$ (plain + current/previous encryption secret),
+    //    bare 64-hex SHA-256 (rejecting raw hash), and legacy unhashed plaintext.
+    let mut cfg = ScimConnectionConfig {
+        id: Uuid::new_v4(),
+        scope_id: Uuid::new_v4().to_string(),
+        below_plan: false,
+        project_plan: Some("Free".to_string()),
+        bearer_token_hash: Some(hashed.clone()),
+        oauth_client_secret_hash: Some(ScimConnectionConfig::hash_secret("sec-1")),
+        oauth_client_secret_expires_at: Some(Utc::now() + ChronoDuration::days(30)),
+        oauth_previous_client_secret_hash: None,
+        oauth_previous_client_secret_expires_at: None,
+    };
+    assert!(!cfg.verify_bearer_token_with_secrets("", Some("enc-secret"), None));
+    assert!(!cfg.verify_bearer_token_with_secrets(&hashed, Some("enc-secret"), None));
+    assert!(cfg.verify_bearer_token_with_secrets(&s1, Some("enc-secret"), None));
+    assert!(cfg.verify_bearer_token_with_secrets(&s1, Some("new-secret"), Some("enc-secret")));
+    assert!(!cfg.verify_bearer_token_with_secrets(&s1, Some("other"), Some("also-other")));
+
+    // Plain sha256$<sha256(token)> works even without encryption_secret.
+    cfg.bearer_token_hash = Some(format!(
+        "sha256${}",
+        ScimConnectionConfig::hash_secret("plain-tok")
+    ));
+    assert!(cfg.verify_bearer_token("plain-tok"));
+    // Bare 64-hex legacy_hash_bare with encryption_secret works while rejecting raw hash.
+    let bare_salted = ou_crypto::legacy_hash_bare("salted-tok", "enc-secret");
+    cfg.bearer_token_hash = Some(bare_salted.clone());
+    assert!(!cfg.verify_bearer_token_with_secrets(&bare_salted, Some("enc-secret"), None));
+    assert!(cfg.verify_bearer_token_with_secrets("salted-tok", Some("enc-secret"), None));
+    // Legacy unhashed plaintext token works.
+    cfg.bearer_token_hash = Some("legacy-unhashed-token".to_string());
+    assert!(cfg.verify_bearer_token("legacy-unhashed-token"));
+    assert!(!cfg.verify_bearer_token("wrong-token"));
+
+    // 3. JWT HS256 / HS384 / HS512 acceptance + malformed/time-claim rejections (#13989).
+    let signing_key =
+        TokenSigningKey::from_encryption_secret(Some("wave2-scim-signing-secret-key-01"));
+    let conn_id = cfg.id.to_string();
+    let fp = scim_client_secret_fingerprint(&ScimConnectionConfig::hash_secret("sec-1"));
+    let now = Utc::now();
+    let valid_payload = json!({
+        "purpose": "scim-access-token",
+        "scimConnectionId": conn_id.to_lowercase(),
+        "scimConnectionType": "project",
+        "secret": fp,
+        "nbf": (now - ChronoDuration::seconds(10)).timestamp(),
+        "exp": (now + ChronoDuration::seconds(3600)).timestamp(),
+    });
+    for (alg_name, alg) in [
+        ("HS256", hmac::HMAC_SHA256),
+        ("HS384", hmac::HMAC_SHA384),
+        ("HS512", hmac::HMAC_SHA512),
+    ] {
+        let tok = sign_raw_hmac_jwt(alg_name, alg, signing_key.active_key(), &valid_payload);
+        let claims = read_scim_access_token(&signing_key, &tok, &conn_id, now)
+            .ok_or(format!("{alg_name} token must verify"))?;
+        assert_eq!(claims.connection_type, ScimConnectionType::Project);
+        assert_eq!(claims.secret_fingerprint, fp);
+    }
+    // Unsupported alg, bad base64, future nbf, invalid nbf, expired exp, invalid exp, non-object payload.
+    let bad_alg = sign_raw_hmac_jwt(
+        "RS256",
+        hmac::HMAC_SHA256,
+        signing_key.active_key(),
+        &valid_payload,
+    );
+    assert!(read_scim_access_token(&signing_key, &bad_alg, &conn_id, now).is_none());
+    let future_nbf = sign_raw_hmac_jwt(
+        "HS384",
+        hmac::HMAC_SHA384,
+        signing_key.active_key(),
+        &json!({ "purpose": "scim-access-token", "scimConnectionId": conn_id.to_lowercase(), "scimConnectionType": "project", "secret": fp, "nbf": (now + ChronoDuration::seconds(60)).timestamp() }),
+    );
+    assert!(read_scim_access_token(&signing_key, &future_nbf, &conn_id, now).is_none());
+    let bad_nbf = sign_raw_hmac_jwt(
+        "HS256",
+        hmac::HMAC_SHA256,
+        signing_key.active_key(),
+        &json!({ "nbf": "later" }),
+    );
+    assert!(read_scim_access_token(&signing_key, &bad_nbf, &conn_id, now).is_none());
+    let expired_exp = sign_raw_hmac_jwt(
+        "HS512",
+        hmac::HMAC_SHA512,
+        signing_key.active_key(),
+        &json!({ "purpose": "scim-access-token", "scimConnectionId": conn_id.to_lowercase(), "scimConnectionType": "project", "secret": fp, "exp": (now - ChronoDuration::seconds(1)).timestamp() }),
+    );
+    assert!(read_scim_access_token(&signing_key, &expired_exp, &conn_id, now).is_none());
+    let bad_exp = sign_raw_hmac_jwt(
+        "HS256",
+        hmac::HMAC_SHA256,
+        signing_key.active_key(),
+        &json!({ "exp": "never" }),
+    );
+    assert!(read_scim_access_token(&signing_key, &bad_exp, &conn_id, now).is_none());
+    let array_payload = sign_raw_hmac_jwt(
+        "HS256",
+        hmac::HMAC_SHA256,
+        signing_key.active_key(),
+        &json!([1, 2]),
+    );
+    assert!(read_scim_access_token(&signing_key, &array_payload, &conn_id, now).is_none());
+    assert!(read_scim_access_token(&signing_key, "!!!.!!!.!!!", &conn_id, now).is_none());
+    // 4-part JWT and JWT without `exp` claim are handled cleanly.
+    assert!(read_scim_access_token(&signing_key, "a.b.c.d", &conn_id, now).is_none());
+    let no_exp_jwt = sign_raw_hmac_jwt(
+        "HS256",
+        hmac::HMAC_SHA256,
+        signing_key.active_key(),
+        &json!({
+            "purpose": "scim-access-token",
+            "scimConnectionId": conn_id.to_lowercase(),
+            "scimConnectionType": "project",
+            "secret": fp,
+        }),
+    );
+    assert!(read_scim_access_token(&signing_key, &no_exp_jwt, &conn_id, now).is_some());
+
+    // 4. Body size and JSON value-count limits (#13987).
+    let too_big = parse_scim_json_body_with_limits(b"12345", 4, 100)
+        .err()
+        .ok_or("expected 413 for size")?;
+    assert_eq!(too_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let bad_json = parse_scim_json_body_with_limits(b"{bad", 100, 100)
+        .err()
+        .ok_or("expected 400 for syntax")?;
+    assert_eq!(bad_json.status(), StatusCode::BAD_REQUEST);
+    let too_many = parse_scim_json_body_with_limits(br#"{"a":[1,2,3],"b":{"c":4}}"#, 100, 5)
+        .err()
+        .ok_or("expected 413 for value count")?;
+    assert_eq!(too_many.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 5. In-memory SCIM router: auth before JSON, group adoption (200 OK), PUT group, and below-plan 402 wording.
+    let ids = Identities::new();
+    let project = ids.project();
+    let owner = ids.member(project, &["ProjectOwner"])?;
+    let mut mem_conn = cfg.clone();
+    mem_conn.scope_id = project.to_string();
+    mem_conn.bearer_token_hash = Some(ScimConnectionConfig::hash_secret("mem-bearer"));
+    let state = Arc::new(ScimApiState {
+        license: active_license(),
+        token_signing_key: signing_key.clone(),
+        public_url: "https://oneuptime.test/".to_string(),
+        project_connections: RwLock::new(HashMap::from([(mem_conn.id, mem_conn.clone())])),
+        status_page_connections: RwLock::new(HashMap::new()),
+        users: RwLock::new(HashMap::new()),
+        groups: RwLock::new(HashMap::new()),
+    });
+    let id_app = build_scim_identity_router(Arc::clone(&state));
+    let api_app = build_scim_api_router(Arc::clone(&state), ids.auth());
+
+    // Unauthenticated invalid JSON -> 401 (auth runs BEFORE JSON parse!).
+    for (method, path) in [
+        ("POST", format!("/scim/v2/{conn_id}/Users")),
+        ("PUT", format!("/scim/v2/{conn_id}/Users/u1")),
+        ("PATCH", format!("/scim/v2/{conn_id}/Users/u1")),
+        ("POST", format!("/scim/v2/{conn_id}/Groups")),
+        ("PUT", format!("/scim/v2/{conn_id}/Groups/g1")),
+        ("PATCH", format!("/scim/v2/{conn_id}/Groups/g1")),
+        ("POST", format!("/scim/v2/{conn_id}/Bulk")),
+    ] {
+        let (st, _, _) = send_raw(&id_app, method, &path, &[], b"{invalid".to_vec()).await?;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{method} {path}");
+        let (st_authed, _, err_body) = send_raw(
+            &id_app,
+            method,
+            &path,
+            &[("authorization", "Bearer mem-bearer")],
+            b"{invalid".to_vec(),
+        )
+        .await?;
+        assert_eq!(st_authed, StatusCode::BAD_REQUEST, "{method} {path}");
+        assert_eq!(err_body["scimType"], json!("invalidSyntax"));
+    }
+
+    // Create user, create group (201), adopt same group with different casing (200), Bulk adopt (200), PUT group (200).
+    let hs512_tok = sign_raw_hmac_jwt(
+        "HS512",
+        hmac::HMAC_SHA512,
+        signing_key.active_key(),
+        &valid_payload,
+    );
+    let hs512_hdr = format!("Bearer {hs512_tok}");
+    let (st, _, u) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{conn_id}/Users"),
+        &[("authorization", &hs512_hdr)],
+        Some(json!({ "userName": "ada@example.com" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let uid = u["id"].as_str().ok_or("no uid")?.to_string();
+
+    let (st, _, g1) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{conn_id}/Groups"),
+        &[("authorization", &hs512_hdr)],
+        Some(json!({ "displayName": "engineering", "members": [{ "value": uid }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let gid = g1["id"].as_str().ok_or("no gid")?.to_string();
+
+    // Re-POST with different case adopts existing group and returns 200 OK!
+    let (st, _, g2) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{conn_id}/Groups"),
+        &[("authorization", &hs512_hdr)],
+        Some(json!({ "displayName": "Engineering" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(g2["id"], json!(gid));
+    assert_eq!(g2["displayName"], json!("Engineering"));
+    assert_eq!(g2["members"].as_array().map(Vec::len), Some(1));
+
+    // Bulk POST of existing group also adopts with "200".
+    let (st, _, bulk) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{conn_id}/Bulk"),
+        &[("authorization", &hs512_hdr)],
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
+            "Operations": [{ "method": "POST", "path": "/Groups", "bulkId": "b1", "data": { "displayName": "Engineering" } }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bulk["Operations"][0]["status"], json!("200"));
+
+    // Direct PUT Group works on active plan, and returns plan-specific 402 below plan.
+    let (st, _, g_put) = send_json(
+        &id_app,
+        "PUT",
+        &format!("/scim/v2/{conn_id}/Groups/{gid}"),
+        &[("authorization", &hs512_hdr)],
+        Some(json!({ "displayName": "Platform", "members": [] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(g_put["displayName"], json!("Platform"));
+
+    if let Some(c) = state.project_connections.write().get_mut(&mem_conn.id) {
+        c.below_plan = true;
+    }
+    let (st, _, b402) = send_json(
+        &id_app,
+        "PUT",
+        &format!("/scim/v2/{conn_id}/Groups/{gid}"),
+        &[("authorization", &hs512_hdr)],
+        Some(json!({ "displayName": "Blocked", "members": [] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(b402["detail"], json!(expected_stopped));
+
+    // Client secret rotation & revoke on in-memory API router.
+    let (st, hdrs, rot) = send_json(
+        &api_app,
+        "POST",
+        &format!("/project-scim/{conn_id}/oauth-client-secret"),
+        &[owner, ("tenantid", project)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(rot["clientId"], json!(conn_id));
+    assert!(is_64_lower_hex(rot["clientSecret"].as_str().unwrap_or("")));
+    assert_eq!(
+        rot["tokenEndpoint"],
+        json!("https://oneuptime.test/identity/scim/oauth/token")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let enc_secret = Arc::new(RwLock::new("wave2-pg-enc-secret".to_string()));
+    // Exercise Debug & empty-secret fallback on ScimBearerTokenHooks.
+    let empty_hooks = ScimBearerTokenHooks::new(Arc::new(RwLock::new(String::new())));
+    assert!(format!("{empty_hooks:?}").contains("ScimBearerTokenHooks"));
+    let mut hooks = PgHookRegistry::new();
+    register_scim_model_hooks(&mut hooks, Arc::clone(&enc_secret))?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    // Seed Project + StatusPage + Default Team + Editable/System Teams.
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "planName")
+           VALUES ($1, 1, 'SCIM Wave2 Org', $2, 'Scale')"#,
+    )
+    .bind(project_id)
+    .bind(format!("scim-w2-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let status_page_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPage" (_id, version, "projectId", name, slug)
+           VALUES ($1, 1, $2, 'SCIM Status', $3)"#,
+    )
+    .bind(status_page_id)
+    .bind(project_id)
+    .bind(format!("sp-w2-{}", status_page_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let default_team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug, "isTeamEditable")
+           VALUES ($1, 1, $2, 'Default SCIM Team', $3, true)"#,
+    )
+    .bind(default_team_id)
+    .bind(project_id)
+    .bind(format!("def-team-{}", default_team_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let editable_team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug, "isTeamEditable")
+           VALUES ($1, 1, $2, 'engineering', $3, true)"#,
+    )
+    .bind(editable_team_id)
+    .bind(project_id)
+    .bind(format!("eng-team-{}", editable_team_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    let system_team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug, "isTeamEditable")
+           VALUES ($1, 1, $2, 'Owners', $3, false)"#,
+    )
+    .bind(system_team_id)
+    .bind(project_id)
+    .bind(format!("owners-team-{}", system_team_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // ---- 1. ProjectSCIM & StatusPageSCIM ModelHooks (#14243) ----
+    let proj_scim_table = ou_db_pg::find_table(PROJECT_SCIM_TABLE).ok_or("no ProjectSCIM")?;
+    let sp_scim_table = ou_db_pg::find_table(STATUS_PAGE_SCIM_TABLE).ok_or("no StatusPageSCIM")?;
+    let root = InteractionProps::root();
+
+    // Create ProjectSCIM WITHOUT bearerToken -> auto-generated 64-hex plaintext returned ONCE,
+    // while PostgreSQL stores sha256$<hex>!
+    let mut create_data = Map::new();
+    create_data.insert("projectId".into(), json!(project_id.to_string()));
+    create_data.insert("name".into(), json!("Okta Main"));
+    create_data.insert("autoProvisionUsers".into(), json!(true));
+    create_data.insert("autoDeprovisionUsers".into(), json!(true));
+    create_data.insert("enablePushGroups".into(), json!(false));
+    let created = service
+        .create(proj_scim_table, create_data, &root, Vec::new())
+        .await?;
+    let proj_scim_id = Uuid::parse_str(created.record["_id"].as_str().ok_or("no id")?)?;
+    let plain_bearer = created.record["bearerToken"]
+        .as_str()
+        .ok_or("missing returned plaintext bearerToken")?
+        .to_string();
+    assert!(is_64_lower_hex(&plain_bearer));
+
+    let stored_bearer: String =
+        sqlx::query_scalar(r#"SELECT "bearerToken" FROM "ProjectSCIM" WHERE _id = $1"#)
+            .bind(proj_scim_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(is_stored_bearer_hash(&stored_bearer));
+    assert_ne!(stored_bearer, plain_bearer);
+
+    // Link default team in "ProjectScimTeam".
+    sqlx::query(r#"INSERT INTO "ProjectScimTeam" ("projectScimId", "teamId") VALUES ($1, $2)"#)
+        .bind(proj_scim_id)
+        .bind(default_team_id)
+        .execute(&pool)
+        .await?;
+
+    // Create StatusPageSCIM WITH wrapped HashedString bearerToken + already-hashed create + update hash!
+    let mut sp_create = Map::new();
+    sp_create.insert("projectId".into(), json!(project_id.to_string()));
+    sp_create.insert("statusPageId".into(), json!(status_page_id.to_string()));
+    sp_create.insert("name".into(), json!("SP Okta"));
+    sp_create.insert(
+        "bearerToken".into(),
+        json!({ "_type": "HashedString", "value": "sp-initial-plain-token" }),
+    );
+    sp_create.insert("autoProvisionUsers".into(), json!(true));
+    sp_create.insert("autoDeprovisionUsers".into(), json!(true));
+    let sp_created = service
+        .create(sp_scim_table, sp_create, &root, Vec::new())
+        .await?;
+    let sp_scim_id = Uuid::parse_str(sp_created.record["_id"].as_str().ok_or("no sp id")?)?;
+    assert_eq!(
+        sp_created.record["bearerToken"],
+        json!("sp-initial-plain-token")
+    );
+    // Update bearerToken -> hashed in DB.
+    let mut sp_upd = Map::new();
+    sp_upd.insert("bearerToken".into(), json!("sp-rotated-plain-token"));
+    service
+        .update_one_by_id(sp_scim_table, sp_scim_id, sp_upd, None, &root)
+        .await?;
+    let sp_stored: String =
+        sqlx::query_scalar(r#"SELECT "bearerToken" FROM "StatusPageSCIM" WHERE _id = $1"#)
+            .bind(sp_scim_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(is_stored_bearer_hash(&sp_stored));
+
+    // Also test creating a row with an already-hashed sha256$<hex> token and empty-secret fallback hook.
+    let mut prehashed_data = Map::new();
+    prehashed_data.insert("projectId".into(), json!(project_id.to_string()));
+    prehashed_data.insert("name".into(), json!("Prehashed"));
+    prehashed_data.insert("bearerToken".into(), json!(stored_bearer.clone()));
+    prehashed_data.insert("autoProvisionUsers".into(), json!(false));
+    prehashed_data.insert("autoDeprovisionUsers".into(), json!(false));
+    let disabled_created = service
+        .create(proj_scim_table, prehashed_data, &root, Vec::new())
+        .await?;
+    let disabled_scim_id =
+        Uuid::parse_str(disabled_created.record["_id"].as_str().ok_or("no id")?)?;
+    // Create a second StatusPageSCIM with flags disabled + non-string bearerToken (falls back to generated).
+    let mut empty_hook_reg = PgHookRegistry::new();
+    register_scim_model_hooks(&mut empty_hook_reg, Arc::new(RwLock::new(String::new())))?;
+    let empty_secret_svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: empty_hook_reg,
+            ..PgServiceConfig::default()
+        },
+    );
+    let mut sp_disabled_data = Map::new();
+    sp_disabled_data.insert("projectId".into(), json!(project_id.to_string()));
+    sp_disabled_data.insert("statusPageId".into(), json!(status_page_id.to_string()));
+    sp_disabled_data.insert("name".into(), json!("SP Disabled"));
+    sp_disabled_data.insert("bearerToken".into(), json!(12345));
+    sp_disabled_data.insert("autoProvisionUsers".into(), json!(false));
+    sp_disabled_data.insert("autoDeprovisionUsers".into(), json!(false));
+    let sp_disabled_created = empty_secret_svc
+        .create(sp_scim_table, sp_disabled_data, &root, Vec::new())
+        .await?;
+    let sp_disabled_id =
+        Uuid::parse_str(sp_disabled_created.record["_id"].as_str().ok_or("no id")?)?;
+    let sp_disabled_token = sp_disabled_created.record["bearerToken"]
+        .as_str()
+        .ok_or("no sp_disabled token")?
+        .to_string();
+
+    // ---- 2. Live PgScimApiState using the hook-hashed bearer tokens ----
+    let signing_key = TokenSigningKey::from_encryption_secret(Some("wave2-pg-signing-key-01"));
+    let store = Arc::new(
+        PgScimStore::new(pool.clone(), true).with_encryption_secrets(
+            "wave2-pg-enc-secret".to_string(),
+            Some("secret".to_string()),
+        ),
+    );
+    let state = Arc::new(PgScimApiState {
+        license: active_license(),
+        token_signing_key: signing_key.clone(),
+        public_url: "https://oneuptime.test".to_string(),
+        store: Arc::clone(&store),
+    });
+    let ids = Identities::new();
+    let p_str = ids.known_project(&project_id.to_string());
+    let owner = ids.member(p_str, &["ProjectOwner"])?;
+    let id_app = build_pg_scim_identity_router(Arc::clone(&state));
+    let api_app = build_pg_scim_api_router(Arc::clone(&state), ids.auth());
+
+    let proj_auth = format!("Bearer {plain_bearer}");
+    let sp_auth = "Bearer sp-rotated-plain-token";
+    let sp_disabled_auth = format!("Bearer {sp_disabled_token}");
+    let raw_hash_auth = format!("Bearer {stored_bearer}");
+
+    // Presenting the raw stored sha256$<hex> hash is REFUSED (401)!
+    let (st, _, _) = send_json(
+        &id_app,
+        "GET",
+        &format!("/scim/v2/{proj_scim_id}/ServiceProviderConfig"),
+        &[("authorization", &raw_hash_auth)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // Unauthenticated invalid JSON -> 401 (auth BEFORE JSON parse on PG routes!).
+    let (st, _, _) = send_raw(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Users"),
+        &[],
+        b"{broken".to_vec(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, err_json) = send_raw(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Users"),
+        &[("authorization", &proj_auth)],
+        b"{broken".to_vec(),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err_json["scimType"], json!("invalidSyntax"));
+
+    // ---- 3. Default teams ("ProjectScimTeam") when enablePushGroups = false (#14243) ----
+    let (st, _, alice) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Users"),
+        &[("authorization", &proj_auth)],
+        Some(json!({
+            "userName": "alice@wave2.test",
+            "displayName": "Alice W2",
+            "password": "must-be-redacted-in-logs",
+            "active": true
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let alice_id = Uuid::parse_str(alice["id"].as_str().ok_or("no alice id")?)?;
+    assert_eq!(alice["unassignedTeam"], json!(false));
+    let alice_in_default: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember"
+           WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(default_team_id)
+    .bind(alice_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(alice_in_default, 1);
+
+    // Deactivate & reactivate Alice -> re-added to default team!
+    let (st, _, _) = send_json(
+        &id_app,
+        "PATCH",
+        &format!("/scim/v2/{proj_scim_id}/Users/{alice_id}"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "Operations": [{ "op": "replace", "path": "active", "value": false }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, reactivated) = send_json(
+        &id_app,
+        "PATCH",
+        &format!("/scim/v2/{proj_scim_id}/Users/{alice_id}"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "Operations": [{ "op": "replace", "path": "active", "value": true }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reactivated["unassignedTeam"], json!(false));
+
+    // ---- 4. Group adoption by displayName returning 200 OK (#13987) ----
+    // Pre-existing editable unlinked team "engineering" -> adopted, renamed to "Engineering", 200 OK!
+    let (st, _, adopted_g) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Groups"),
+        &[("authorization", &proj_auth)],
+        Some(json!({
+            "displayName": "Engineering",
+            "members": [{ "value": alice_id.to_string() }]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(adopted_g["id"], json!(editable_team_id.to_string()));
+    assert_eq!(adopted_g["displayName"], json!("Engineering"));
+    assert_eq!(adopted_g["members"].as_array().map(Vec::len), Some(1));
+
+    // Bulk POST of existing exact group also adopts with "200".
+    let (st, _, bulk_adopt) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Bulk"),
+        &[("authorization", &proj_auth)],
+        Some(json!({
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:BulkRequest"],
+            "Operations": [
+                { "method": "POST", "path": "/Groups", "bulkId": "b1", "data": { "displayName": "Engineering" } }
+            ]
+        })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(bulk_adopt["Operations"][0]["status"], json!("200"));
+
+    // Non-editable system team "Owners": different case creates NEW team (201), exact spelling adopts (200).
+    let (st, _, lower_owners) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Groups"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "displayName": "owners" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_ne!(lower_owners["id"], json!(system_team_id.to_string()));
+    let (st, _, exact_owners) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Groups"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "displayName": "Owners" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exact_owners["id"], json!(system_team_id.to_string()));
+
+    // ---- 5. autoProvisionUsers=false & autoDeprovisionUsers=false (#13987, #14243) ----
+    // Project SCIM with autoProvisionUsers=false refuses POST /Users with 400.
+    let (st, _, err_ap) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{disabled_scim_id}/Users"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "userName": "blocked@wave2.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err_ap["detail"], json!(PROJECT_AUTO_PROVISION_DISABLED));
+
+    // Seed a user on disabled_scim_id -> DELETE refused (400), PATCH active=false leaves TeamMember intact!
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIMUser" (_id, version, "projectId", "projectScimId", "userId", "isActive", "userName")
+           VALUES ($1, 1, $2, $3, $4, true, 'alice@wave2.test')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(disabled_scim_id)
+    .bind(alice_id)
+    .execute(&pool)
+    .await?;
+    let (st, _, err_ad) = send_json(
+        &id_app,
+        "DELETE",
+        &format!("/scim/v2/{disabled_scim_id}/Users/{alice_id}"),
+        &[("authorization", &proj_auth)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err_ad["detail"], json!(PROJECT_AUTO_DEPROVISION_DISABLED));
+    let (st, _, _) = send_json(
+        &id_app,
+        "PATCH",
+        &format!("/scim/v2/{disabled_scim_id}/Users/{alice_id}"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "Operations": [{ "op": "replace", "path": "active", "value": false }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let still_member: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(alice_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(still_member >= 1);
+
+    // StatusPage SCIM with autoProvisionUsers=false / autoDeprovisionUsers=false.
+    let (st, _, sp_ap_err) = send_json(
+        &id_app,
+        "POST",
+        &format!("/status-page-scim/v2/{sp_disabled_id}/Users"),
+        &[("authorization", &sp_disabled_auth)],
+        Some(json!({ "userName": "spblocked@wave2.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        sp_ap_err["detail"],
+        json!(STATUS_PAGE_AUTO_PROVISION_DISABLED)
+    );
+    let (st, _, sp_u) = send_json(
+        &id_app,
+        "POST",
+        &format!("/status-page-scim/v2/{sp_scim_id}/Users"),
+        &[("authorization", sp_auth)],
+        Some(json!({ "userName": "viewer@wave2.test", "secret": "hide-me", "nested": [{ "token": "t1" }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    let sp_uid = sp_u["id"].as_str().ok_or("no sp uid")?.to_string();
+    let (st, _, sp_ad_err) = send_json(
+        &id_app,
+        "DELETE",
+        &format!("/status-page-scim/v2/{sp_disabled_id}/Users/{sp_uid}"),
+        &[("authorization", &sp_disabled_auth)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        sp_ad_err["detail"],
+        json!(STATUS_PAGE_AUTO_DEPROVISION_DISABLED)
+    );
+    // Deactivating via PATCH on sp_disabled_id leaves StatusPagePrivateUser alive!
+    let (st, _, sp_deact) = send_json(
+        &id_app,
+        "PATCH",
+        &format!("/status-page-scim/v2/{sp_disabled_id}/Users/{sp_uid}"),
+        &[("authorization", &sp_disabled_auth)],
+        Some(json!({ "Operations": [{ "op": "replace", "path": "active", "value": false }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sp_deact["active"], json!(false));
+    let sp_alive: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "StatusPagePrivateUser" WHERE _id = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(Uuid::parse_str(&sp_uid)?)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sp_alive, 1);
+
+    // ---- 6. Verify ProjectSCIMLog & StatusPageSCIMLog rows & redaction (#14243) ----
+    let proj_logs: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "operationType", status, "logBody" FROM "ProjectSCIMLog" WHERE "projectScimId" = $1"#,
+    )
+    .bind(proj_scim_id)
+    .fetch_all(&pool)
+    .await?;
+    assert!(!proj_logs.is_empty());
+    assert!(proj_logs.iter().any(|(op, st, body)| {
+        op == "CreateUser"
+            && st == "Success"
+            && body.as_deref().is_some_and(|b| {
+                b.contains("[REDACTED]") && !b.contains("must-be-redacted-in-logs")
+            })
+    }));
+    assert!(proj_logs
+        .iter()
+        .any(|(op, st, _)| op == "CreateGroup" && st == "Success"));
+
+    let sp_logs: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "operationType", status, "logBody" FROM "StatusPageSCIMLog" WHERE "statusPageScimId" = $1"#,
+    )
+    .bind(sp_scim_id)
+    .fetch_all(&pool)
+    .await?;
+    assert!(sp_logs.iter().any(|(op, st, body)| {
+        op == "CreateUser"
+            && st == "Success"
+            && body.as_deref().is_some_and(|b| {
+                b.contains("[REDACTED]") && !b.contains("hide-me") && !b.contains("t1")
+            })
+    }));
+
+    // ---- 7. PG OAuth client-secret response contract & HS384/HS512 live token auth (#13989) ----
+    let tenant_str = project_id.to_string();
+    let (st, hdrs, rot1) = send_json(
+        &api_app,
+        "POST",
+        &format!("/project-scim/{proj_scim_id}/oauth-client-secret"),
+        &[owner, ("tenantid", &tenant_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(rot1["clientId"], json!(proj_scim_id.to_string()));
+    let sec1 = rot1["clientSecret"].as_str().ok_or("no secret")?;
+    assert!(is_64_lower_hex(sec1));
+    assert!(rot1["clientSecretExpiresAt"].is_string());
+    assert!(rot1["previousClientSecretExpiresAt"].is_null());
+    assert_eq!(
+        rot1["tokenEndpoint"],
+        json!("https://oneuptime.test/identity/scim/oauth/token")
+    );
+
+    // Sign an HS384 token referencing sec1's fingerprint and call live PG SCIM route!
+    let fp1 = scim_client_secret_fingerprint(&ScimConnectionConfig::hash_secret(sec1));
+    let hs384 = sign_raw_hmac_jwt(
+        "HS384",
+        hmac::HMAC_SHA384,
+        signing_key.active_key(),
+        &json!({
+            "purpose": "scim-access-token",
+            "scimConnectionId": proj_scim_id.to_string(),
+            "scimConnectionType": "project",
+            "secret": fp1,
+            "exp": (Utc::now() + ChronoDuration::hours(1)).timestamp(),
+        }),
+    );
+    let (st, _, _) = send_json(
+        &id_app,
+        "GET",
+        &format!("/scim/v2/{proj_scim_id}/ServiceProviderConfig"),
+        &[("authorization", &format!("Bearer {hs384}"))],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Second rotation populates previousClientSecretExpiresAt; DELETE previous returns 200 OK with body.
+    let (st, _, rot2) = send_json(
+        &api_app,
+        "POST",
+        &format!("/project-scim/{proj_scim_id}/oauth-client-secret"),
+        &[owner, ("tenantid", &tenant_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert!(rot2["previousClientSecretExpiresAt"].is_string());
+    let (st, _, rev) = send_json(
+        &api_app,
+        "DELETE",
+        &format!("/project-scim/{proj_scim_id}/oauth-client-secret/previous"),
+        &[owner, ("tenantid", &tenant_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        rev,
+        json!({
+            "clientId": proj_scim_id.to_string(),
+            "previousClientSecretExpiresAt": null,
+        })
+    );
+
+    // ---- 8. Below-plan 402 plan-specific wording & SCIM log recording (#13987) ----
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Free' WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let expected_msg = get_scim_stopped_message(SCIM_REQUIRED_PLAN);
+    let (st, _, p402) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Users"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "userName": "free-denied@wave2.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(p402["detail"], json!(expected_msg));
+    let (st, _, g402) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Groups"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "displayName": "FreeDeniedGroup" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(g402["detail"], json!(expected_msg));
+    let (st, _, patch_u402) = send_json(
+        &id_app,
+        "PATCH",
+        &format!("/scim/v2/{proj_scim_id}/Users/{alice_id}"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "Operations": [{ "op": "replace", "path": "displayName", "value": "No" }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(patch_u402["detail"], json!(expected_msg));
+    // Also check CreateGroup bad request log path (missing displayName).
+    let (st, _, _) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Groups"),
+        &[("authorization", &proj_auth)],
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::PAYMENT_REQUIRED);
+    // Restore Scale plan and verify CreateGroup bad request (400) & UpdateUser not-found (404) log error paths.
+    sqlx::query(r#"UPDATE "Project" SET "planName" = 'Scale' WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let (st, _, _) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Groups"),
+        &[("authorization", &proj_auth)],
+        Some(json!({})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = send_json(
+        &id_app,
+        "PATCH",
+        &format!("/scim/v2/{proj_scim_id}/Users/{}", Uuid::new_v4()),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "Operations": [{ "op": "replace", "path": "active", "value": false }] })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Empty encryption secret leaves default intact; dropping ProjectSCIMLog proves fail-open SCIM logging.
+    let default_store =
+        PgScimStore::new(pool.clone(), false).with_encryption_secrets(String::new(), None);
+    assert_eq!(default_store.encryption_secret(), "secret");
+    sqlx::query(r#"DROP TABLE "ProjectSCIMLog" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    let (st, _, _) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Groups"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "displayName": "FailOpenLogGroup" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
+    Ok(())
+}

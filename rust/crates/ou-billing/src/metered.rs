@@ -59,6 +59,21 @@ impl ProductType {
             Self::WatchedTables => "Watched Tables",
         }
     }
+
+    /// Parses Node's stored `TelemetryUsageBilling.productType` string.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "Logs" => Some(Self::Logs),
+            "Traces" => Some(Self::Traces),
+            "Metrics" => Some(Self::Metrics),
+            "Profiles" => Some(Self::Profiles),
+            "Session Replay" => Some(Self::SessionReplay),
+            "Security Events" => Some(Self::SecurityEvents),
+            "Active Monitoring" => Some(Self::ActiveMonitoring),
+            "Watched Tables" => Some(Self::WatchedTables),
+            _ => None,
+        }
+    }
 }
 
 /// A metered plan, as the payment provider is handed one (Node's
@@ -95,6 +110,14 @@ pub struct LiveUsageAuthorization {
 }
 
 impl LiveUsageAuthorization {
+    /// Mints a live authorization token after a fresh live check of `project_id`.
+    pub fn new(project_id: impl Into<String>, decided_at_ms: i64) -> Self {
+        Self {
+            project_id: project_id.into(),
+            decided_at_ms,
+        }
+    }
+
     /// The project it was decided for.
     pub fn project_id(&self) -> &str {
         &self.project_id

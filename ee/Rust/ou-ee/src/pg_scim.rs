@@ -9,32 +9,63 @@
 use crate::caller::{thrown, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::scim::{
-    bad_token_request, callers_project, evaluate_below_plan_scim, group_to_scim_json,
-    hyphenated_uuid, listed_member_ids, may_update, parse_scim_filter, plan_scim_group_patch,
-    read_bulk_request, read_scim_access_token, requested_user_active, rotated_secret_columns,
-    scim_answer, scim_deleted, scim_error_response, scim_group_patch_below_plan,
-    scim_json_response, scim_unauthorized, sign_scim_access_token, token_client_credentials,
-    token_response, unanswered_user_filter, user_to_scim_json, BelowPlanDecision, BulkAction,
-    BulkDone, BulkOperation, ScimConnectionConfig, ScimConnectionType, ScimFailure, ScimFilterTerm,
+    bad_token_request, callers_project, evaluate_below_plan_scim, generate_scim_client_secret,
+    group_to_scim_json, hash_scim_bearer_token, hyphenated_uuid, is_same_scim_name,
+    is_stored_bearer_hash, listed_member_ids, may_update, parse_scim_filter, parse_scim_json_body,
+    plan_scim_group_patch, read_bulk_request, read_scim_access_token, requested_user_active,
+    revoke_previous_secret_response, rotate_secret_response, rotated_secret_columns, scim_answer,
+    scim_deleted, scim_error_response, scim_group_patch_below_plan, scim_json_response,
+    scim_unauthorized, sign_scim_access_token, token_client_credentials, token_response,
+    unanswered_user_filter, user_to_scim_json, BelowPlanDecision, BulkAction, BulkDone,
+    BulkOperation, ScimConnectionConfig, ScimConnectionType, ScimFailure, ScimFilterTerm,
     ScimGroupPatchAction, ScimGroupRecord, ScimUpdateBelowPlan, ScimUserRecord,
     ACCESS_TOKEN_SECRET_ENDED, BEARER_REQUIRED, INVALID_CLIENT, NO_CONNECTION_TAKES_THEM,
     PROJECT_GROUP_NOT_FOUND, PROJECT_USER_NOT_FOUND, SCIM_BULK_MAX_OPERATIONS,
-    SCIM_BULK_RESPONSE_SCHEMA, SCIM_GROUP_SCHEMA, SCIM_LIST_SCHEMA, SCIM_UNAVAILABLE_MESSAGE,
-    SCIM_USER_SCHEMA, SERVER_ERROR, UNASSIGNED_TEAM_NAME,
+    SCIM_BULK_RESPONSE_SCHEMA, SCIM_GROUP_SCHEMA, SCIM_LIST_SCHEMA, SCIM_MAX_BODY_BYTES,
+    SCIM_UNAVAILABLE_MESSAGE, SCIM_USER_SCHEMA, SERVER_ERROR, UNASSIGNED_TEAM_NAME,
 };
-use axum::extract::{Path as AxumPath, Query, State};
+use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{delete, get, post};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Router};
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_db_pg::{
+    CarryForward, CreateBy, DbError, HookContext, HookRegistryError, ModelHooks, OnCreate,
+    OnUpdate, PgHookRegistry, PgRow, UpdateBy,
+};
+use parking_lot::RwLock;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// Table name for Project SCIM connections.
+pub const PROJECT_SCIM_TABLE: &str = "ProjectSCIM";
+
+/// Table name for Status Page SCIM connections.
+pub const STATUS_PAGE_SCIM_TABLE: &str = "StatusPageSCIM";
+
+/// Node's refusal when `autoProvisionUsers` is disabled on a Project SCIM connection.
+pub const PROJECT_AUTO_PROVISION_DISABLED: &str = "Auto-provisioning is disabled for this project";
+
+/// Node's refusal when `autoDeprovisionUsers` is disabled on a Project SCIM connection.
+pub const PROJECT_AUTO_DEPROVISION_DISABLED: &str =
+    "Auto-deprovisioning is disabled for this project";
+
+/// Node's refusal when `autoProvisionUsers` is disabled on a Status Page SCIM connection.
+pub const STATUS_PAGE_AUTO_PROVISION_DISABLED: &str =
+    "Auto-provisioning is disabled for this status page";
+
+/// Node's refusal when `autoDeprovisionUsers` is disabled on a Status Page SCIM connection.
+pub const STATUS_PAGE_AUTO_DEPROVISION_DISABLED: &str =
+    "Auto-deprovisioning is disabled for this status page";
 
 /// Loaded SCIM connection row from `"ProjectSCIM"` or `"StatusPageSCIM"`.
 #[derive(Debug, Clone)]
@@ -45,6 +76,14 @@ pub struct PgScimConnection {
     pub project_id: Uuid,
     /// Owning status page UUID (for `StatusPageSCIM` only).
     pub status_page_id: Option<Uuid>,
+    /// Whether `POST /Users` is allowed for this connection.
+    pub auto_provision_users: bool,
+    /// Whether `DELETE /Users` and deactivation team/session removal are allowed.
+    pub auto_deprovision_users: bool,
+    /// Whether SCIM push groups manage team membership (`ProjectSCIM.enablePushGroups`).
+    pub enable_push_groups: bool,
+    /// Default team IDs linked via `"ProjectScimTeam"` (used when `!enable_push_groups`).
+    pub default_team_ids: Vec<Uuid>,
 }
 
 /// PostgreSQL store for Project SCIM and StatusPage SCIM provisioning.
@@ -52,6 +91,8 @@ pub struct PgScimConnection {
 pub struct PgScimStore {
     pool: PgPool,
     is_billing_enabled: bool,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
 }
 
 impl fmt::Debug for PgScimStore {
@@ -70,6 +111,9 @@ type ProjectScimConnRow = (
     Option<DateTime<Utc>>,
     Option<String>,
     Option<DateTime<Utc>>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
     Option<String>,
 );
 
@@ -82,8 +126,178 @@ type StatusPageScimConnRow = (
     Option<DateTime<Utc>>,
     Option<String>,
     Option<DateTime<Utc>>,
+    Option<bool>,
+    Option<bool>,
     Option<String>,
 );
+
+type TeamCandidateRow = (Uuid, String, Option<bool>, Option<DateTime<Utc>>);
+
+/// Sanitized SCIM log entry persisted to `"ProjectSCIMLog"` or `"StatusPageSCIMLog"`.
+#[derive(Debug)]
+struct ScimLogEntry<'a> {
+    operation_type: &'a str,
+    status: &'a str,
+    status_message: &'a str,
+    http_method: &'a str,
+    request_path: String,
+    http_status_code: i32,
+    affected_user_email: Option<String>,
+    affected_group_name: Option<String>,
+    request_body: Option<&'a Value>,
+    response_body: Option<&'a Value>,
+}
+
+fn is_sensitive_scim_log_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    [
+        "password",
+        "bearertoken",
+        "bearer_token",
+        "authorization",
+        "token",
+        "secret",
+        "apikey",
+        "api_key",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Redacts sensitive credential keys inside SCIM log JSON (`SCIMLogger.ts`).
+pub(crate) fn sanitize_scim_log_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| {
+                    if is_sensitive_scim_log_key(k) {
+                        (k.clone(), Value::String("[REDACTED]".to_string()))
+                    } else {
+                        (k.clone(), sanitize_scim_log_value(v))
+                    }
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(sanitize_scim_log_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn extract_bearer_token_input(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.trim().to_string()),
+        Value::Object(map) => map
+            .get("value")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// `ModelHooks` for `"ProjectSCIM"` and `"StatusPageSCIM"` (`ProjectSCIMService.ts` /
+/// `StatusPageSCIMService.ts` + `PresentedKey.toStoredHash`): auto-generates 32 random
+/// bytes (64 hex chars) when `bearerToken` is omitted, stores only its `sha256$<hex>` hash
+/// at rest, returns the plaintext token once on create via `CarryForward`, and hashes any
+/// newly written `bearerToken` on update.
+pub struct ScimBearerTokenHooks {
+    encryption_secret: Arc<RwLock<String>>,
+}
+
+impl fmt::Debug for ScimBearerTokenHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScimBearerTokenHooks")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScimBearerTokenHooks {
+    /// Creates SCIM bearer-token model hooks backed by the shared encryption secret cell.
+    pub fn new(encryption_secret: Arc<RwLock<String>>) -> Self {
+        Self { encryption_secret }
+    }
+
+    fn current_secret(&self) -> String {
+        let guard = self.encryption_secret.read();
+        if guard.is_empty() {
+            "secret".to_string()
+        } else {
+            guard.clone()
+        }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for ScimBearerTokenHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let provided = create_by
+            .data
+            .get("bearerToken")
+            .and_then(extract_bearer_token_input)
+            .filter(|s| !s.is_empty());
+        let raw = provided.unwrap_or_else(generate_scim_client_secret);
+        if is_stored_bearer_hash(&raw) {
+            create_by
+                .data
+                .insert("bearerToken".to_string(), Value::String(raw));
+            return Ok(OnCreate::new(create_by));
+        }
+        let secret = self.current_secret();
+        let hashed = hash_scim_bearer_token(&raw, &secret);
+        create_by
+            .data
+            .insert("bearerToken".to_string(), Value::String(hashed));
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(raw),
+        ))
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some(plain) = on_create.carry_forward.take::<String>() {
+            created.insert("bearerToken".to_string(), Value::String(plain));
+        }
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(raw) = update_by
+            .data
+            .get("bearerToken")
+            .and_then(extract_bearer_token_input)
+            .filter(|s| !s.is_empty() && !is_stored_bearer_hash(s))
+        {
+            let secret = self.current_secret();
+            let hashed = hash_scim_bearer_token(&raw, &secret);
+            update_by
+                .data
+                .insert("bearerToken".to_string(), Value::String(hashed));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// Registers `ProjectSCIM` and `StatusPageSCIM` bearer-token hashing hooks.
+pub fn register_scim_model_hooks(
+    registry: &mut PgHookRegistry,
+    encryption_secret: Arc<RwLock<String>>,
+) -> Result<(), HookRegistryError> {
+    let hooks: Arc<dyn ModelHooks> = Arc::new(ScimBearerTokenHooks::new(encryption_secret));
+    registry.register(PROJECT_SCIM_TABLE, Arc::clone(&hooks))?;
+    registry.register(STATUS_PAGE_SCIM_TABLE, hooks)
+}
 
 fn is_plan_below_scim(is_billing_enabled: bool, plan_name: Option<&str>) -> bool {
     if !is_billing_enabled {
@@ -111,10 +325,34 @@ impl PgScimStore {
         Self {
             pool,
             is_billing_enabled,
+            encryption_secret: "secret".to_string(),
+            previous_encryption_secret: None,
         }
     }
 
-    /// Loads one `"ProjectSCIM"` connection joined with its `"Project"."planName"`.
+    /// Configures current and optional previous `ENCRYPTION_SECRET` values used to verify
+    /// Node `PresentedKey.toStoredHash` (`sha256$<hex>`) bearer tokens.
+    #[must_use]
+    pub fn with_encryption_secrets(mut self, current: String, previous: Option<String>) -> Self {
+        if !current.is_empty() {
+            self.encryption_secret = current;
+        }
+        self.previous_encryption_secret = previous.filter(|p| !p.is_empty());
+        self
+    }
+
+    /// Active encryption secret used for SCIM bearer token hashing.
+    pub fn encryption_secret(&self) -> &str {
+        &self.encryption_secret
+    }
+
+    /// Optional previous encryption secret during key rotation.
+    pub fn previous_encryption_secret(&self) -> Option<&str> {
+        self.previous_encryption_secret.as_deref()
+    }
+
+    /// Loads one `"ProjectSCIM"` connection joined with its `"Project"."planName"`
+    /// and configured default teams from `"ProjectScimTeam"`.
     pub async fn find_project_connection(
         &self,
         scim_id: Uuid,
@@ -123,6 +361,7 @@ impl PgScimStore {
             r#"SELECT s._id, s."projectId", s."bearerToken",
                       s."oauthClientSecretHash", s."oauthClientSecretExpiresAt",
                       s."oauthPreviousClientSecretHash", s."oauthPreviousClientSecretExpiresAt",
+                      s."autoProvisionUsers", s."autoDeprovisionUsers", s."enablePushGroups",
                       p."planName"
                FROM "ProjectSCIM" s
                JOIN "Project" p ON p._id = s."projectId" AND p."deletedAt" IS NULL
@@ -133,27 +372,55 @@ impl PgScimStore {
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(
-            |(id, project_id, bearer, cur_hash, cur_exp, prev_hash, prev_exp, plan_name)| {
-                PgScimConnection {
-                    config: ScimConnectionConfig {
-                        id,
-                        scope_id: project_id.to_string(),
-                        below_plan: is_plan_below_scim(
-                            self.is_billing_enabled,
-                            plan_name.as_deref(),
-                        ),
-                        bearer_token_hash: Some(bearer),
-                        oauth_client_secret_hash: cur_hash,
-                        oauth_client_secret_expires_at: cur_exp,
-                        oauth_previous_client_secret_hash: prev_hash,
-                        oauth_previous_client_secret_expires_at: prev_exp,
-                    },
-                    project_id,
-                    status_page_id: None,
-                }
+        let Some((
+            id,
+            project_id,
+            bearer,
+            cur_hash,
+            cur_exp,
+            prev_hash,
+            prev_exp,
+            auto_provision,
+            auto_deprovision,
+            enable_push_groups,
+            plan_name,
+        )) = row
+        else {
+            return Ok(None);
+        };
+
+        let default_team_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT pst."teamId"
+               FROM "ProjectScimTeam" pst
+               JOIN "Team" t ON t._id = pst."teamId"
+                            AND t."projectId" = $2
+                            AND t."deletedAt" IS NULL
+               WHERE pst."projectScimId" = $1"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(Some(PgScimConnection {
+            config: ScimConnectionConfig {
+                id,
+                scope_id: project_id.to_string(),
+                below_plan: is_plan_below_scim(self.is_billing_enabled, plan_name.as_deref()),
+                project_plan: plan_name,
+                bearer_token_hash: Some(bearer),
+                oauth_client_secret_hash: cur_hash,
+                oauth_client_secret_expires_at: cur_exp,
+                oauth_previous_client_secret_hash: prev_hash,
+                oauth_previous_client_secret_expires_at: prev_exp,
             },
-        ))
+            project_id,
+            status_page_id: None,
+            auto_provision_users: auto_provision.unwrap_or(false),
+            auto_deprovision_users: auto_deprovision.unwrap_or(false),
+            enable_push_groups: enable_push_groups.unwrap_or(false),
+            default_team_ids,
+        }))
     }
 
     /// Loads one `"StatusPageSCIM"` connection joined with its `"Project"."planName"`.
@@ -165,6 +432,7 @@ impl PgScimStore {
             r#"SELECT s._id, s."projectId", s."statusPageId", s."bearerToken",
                       s."oauthClientSecretHash", s."oauthClientSecretExpiresAt",
                       s."oauthPreviousClientSecretHash", s."oauthPreviousClientSecretExpiresAt",
+                      s."autoProvisionUsers", s."autoDeprovisionUsers",
                       p."planName"
                FROM "StatusPageSCIM" s
                JOIN "Project" p ON p._id = s."projectId" AND p."deletedAt" IS NULL
@@ -185,12 +453,15 @@ impl PgScimStore {
                 cur_exp,
                 prev_hash,
                 prev_exp,
+                auto_provision,
+                auto_deprovision,
                 plan_name,
             )| PgScimConnection {
                 config: ScimConnectionConfig {
                     id,
                     scope_id: project_id.to_string(),
                     below_plan: is_plan_below_scim(self.is_billing_enabled, plan_name.as_deref()),
+                    project_plan: plan_name,
                     bearer_token_hash: Some(bearer),
                     oauth_client_secret_hash: cur_hash,
                     oauth_client_secret_expires_at: cur_exp,
@@ -199,6 +470,10 @@ impl PgScimStore {
                 },
                 project_id,
                 status_page_id: Some(status_page_id),
+                auto_provision_users: auto_provision.unwrap_or(false),
+                auto_deprovision_users: auto_deprovision.unwrap_or(false),
+                enable_push_groups: false,
+                default_team_ids: Vec::new(),
             },
         ))
     }
@@ -318,6 +593,39 @@ impl PgScimStore {
         Ok(ids.into_iter().map(|u| u.to_string()).collect())
     }
 
+    async fn ensure_team_membership(
+        &self,
+        project_id: Uuid,
+        team_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        let exists: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "TeamMember"
+               WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(team_id)
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if exists.is_none() {
+            sqlx::query(
+                r#"INSERT INTO "TeamMember"
+                   (_id, version, "teamId", "projectId", "userId",
+                    "hasAcceptedInvitation", "invitationAcceptedAt")
+                   VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(team_id)
+            .bind(project_id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Reconciles a user's membership in `"Unassigned"` based on whether they have any real groups.
     async fn reconcile_unassigned_membership(
         &self,
@@ -327,30 +635,8 @@ impl PgScimStore {
         let real = self.real_group_ids_for_user(project_id, user_id).await?;
         let unassigned_id = self.ensure_unassigned_team(project_id).await?;
         if real.is_empty() {
-            let exists: Option<Uuid> = sqlx::query_scalar(
-                r#"SELECT _id FROM "TeamMember"
-                   WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(unassigned_id)
-            .bind(user_id)
-            .fetch_optional(&self.pool)
-            .await?;
-            if exists.is_none() {
-                sqlx::query(
-                    r#"INSERT INTO "TeamMember"
-                       (_id, version, "teamId", "projectId", "userId",
-                        "hasAcceptedInvitation", "invitationAcceptedAt")
-                       VALUES ($1, 1, $2, $3, $4, true, NOW())"#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(unassigned_id)
-                .bind(project_id)
-                .bind(user_id)
-                .execute(&self.pool)
+            self.ensure_team_membership(project_id, unassigned_id, user_id)
                 .await?;
-            }
         } else {
             sqlx::query(
                 r#"UPDATE "TeamMember"
@@ -364,6 +650,70 @@ impl PgScimStore {
             .await?;
         }
         Ok(())
+    }
+
+    /// Best-effort insert into `"ProjectSCIMLog"` or `"StatusPageSCIMLog"` (`SCIMLogger.ts`).
+    async fn record_scim_log(&self, conn: &PgScimConnection, entry: ScimLogEntry<'_>) {
+        let now_iso = Utc::now().to_rfc3339();
+        let mut payload = Map::new();
+        payload.insert("timestamp".into(), Value::String(now_iso.clone()));
+        payload.insert("executedAt".into(), Value::String(now_iso));
+        if let Some(req) = entry.request_body {
+            payload.insert("request".into(), sanitize_scim_log_value(req));
+        }
+        if let Some(resp) = entry.response_body {
+            payload.insert("response".into(), sanitize_scim_log_value(resp));
+        }
+        let log_body = Value::Object(payload).to_string();
+        let result = if let Some(status_page_id) = conn.status_page_id {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageSCIMLog"
+                   (_id, version, "projectId", "statusPageId", "statusPageScimId",
+                    "operationType", status, "statusMessage", "logBody",
+                    "httpMethod", "requestPath", "httpStatusCode", "affectedUserEmail")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(conn.project_id)
+            .bind(status_page_id)
+            .bind(conn.config.id)
+            .bind(entry.operation_type)
+            .bind(entry.status)
+            .bind(entry.status_message)
+            .bind(&log_body)
+            .bind(entry.http_method)
+            .bind(&entry.request_path)
+            .bind(entry.http_status_code)
+            .bind(entry.affected_user_email.as_deref())
+            .execute(&self.pool)
+            .await
+        } else {
+            sqlx::query(
+                r#"INSERT INTO "ProjectSCIMLog"
+                   (_id, version, "projectId", "projectScimId",
+                    "operationType", status, "statusMessage", "logBody",
+                    "httpMethod", "requestPath", "httpStatusCode",
+                    "affectedUserEmail", "affectedGroupName")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(conn.project_id)
+            .bind(conn.config.id)
+            .bind(entry.operation_type)
+            .bind(entry.status)
+            .bind(entry.status_message)
+            .bind(&log_body)
+            .bind(entry.http_method)
+            .bind(&entry.request_path)
+            .bind(entry.http_status_code)
+            .bind(entry.affected_user_email.as_deref())
+            .bind(entry.affected_group_name.as_deref())
+            .execute(&self.pool)
+            .await
+        };
+        if let Err(err) = result {
+            tracing::warn!("SCIM log persistence failed: {err}");
+        }
     }
 
     /// Lists Project SCIM users matching `terms`.
@@ -474,6 +824,9 @@ impl PgScimStore {
         conn: &PgScimConnection,
         body: &serde_json::Value,
     ) -> Result<ScimUserRecord, ScimFailure> {
+        if !conn.auto_provision_users {
+            return Err(ScimFailure::bad_request(PROJECT_AUTO_PROVISION_DISABLED));
+        }
         let user_name = body
             .get("userName")
             .and_then(|v| v.as_str())
@@ -560,6 +913,13 @@ impl PgScimStore {
         }
 
         if active {
+            if !conn.enable_push_groups && !conn.default_team_ids.is_empty() {
+                for &team_id in &conn.default_team_ids {
+                    self.ensure_team_membership(conn.project_id, team_id, user_id)
+                        .await
+                        .map_err(db_fail)?;
+                }
+            }
             self.reconcile_unassigned_membership(conn.project_id, user_id)
                 .await
                 .map_err(db_fail)?;
@@ -590,7 +950,7 @@ impl PgScimStore {
             .execute(&self.pool)
             .await
             .map_err(db_fail)?;
-            if !active {
+            if !active && conn.auto_deprovision_users {
                 sqlx::query(
                     r#"UPDATE "TeamMember"
                        SET "deletedAt" = NOW(), "updatedAt" = NOW()
@@ -602,6 +962,16 @@ impl PgScimStore {
                 .await
                 .map_err(db_fail)?;
                 user.groups.clear();
+            } else if active && !conn.enable_push_groups && !conn.config.below_plan {
+                for &team_id in &conn.default_team_ids {
+                    self.ensure_team_membership(conn.project_id, team_id, user_id)
+                        .await
+                        .map_err(db_fail)?;
+                }
+                user.groups = self
+                    .real_group_ids_for_user(conn.project_id, user_id)
+                    .await
+                    .map_err(db_fail)?;
             }
         }
         if is_put {
@@ -625,7 +995,23 @@ impl PgScimStore {
         user_id_raw: &str,
     ) -> Result<(), ScimFailure> {
         let user_id = parse_uuid_or_not_found(user_id_raw, PROJECT_USER_NOT_FOUND)?;
-        let res = sqlx::query(
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id FROM "ProjectSCIMUser"
+               WHERE "projectScimId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(conn.config.id)
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_fail)?;
+        if existing.is_none() {
+            return Err(ScimFailure::not_found(PROJECT_USER_NOT_FOUND));
+        }
+        if !conn.auto_deprovision_users {
+            return Err(ScimFailure::bad_request(PROJECT_AUTO_DEPROVISION_DISABLED));
+        }
+        sqlx::query(
             r#"UPDATE "ProjectSCIMUser"
                SET "deletedAt" = NOW(), "isActive" = false, "updatedAt" = NOW()
                WHERE "projectScimId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
@@ -635,9 +1021,6 @@ impl PgScimStore {
         .execute(&self.pool)
         .await
         .map_err(db_fail)?;
-        if res.rows_affected() == 0 {
-            return Err(ScimFailure::not_found(PROJECT_USER_NOT_FOUND));
-        }
         sqlx::query(
             r#"UPDATE "TeamMember"
                SET "deletedAt" = NOW(), "updatedAt" = NOW()
@@ -795,12 +1178,14 @@ impl PgScimStore {
         Ok(())
     }
 
-    /// Creates a SCIM-linked `"Team"` and diff-adds valid SCIM members.
+    /// Creates or adopts a SCIM-linked `"Team"` (`SCIMGroupMatch`) and adds valid SCIM
+    /// members without dropping existing members. Returns `(group, created_new)` so callers
+    /// answer `201 Created` for a new team and `200 OK` when adopting an existing team.
     pub(crate) async fn create_project_group(
         &self,
         conn: &PgScimConnection,
         body: &serde_json::Value,
-    ) -> Result<ScimGroupRecord, ScimFailure> {
+    ) -> Result<(ScimGroupRecord, bool), ScimFailure> {
         let display_name = body
             .get("displayName")
             .and_then(|v| v.as_str())
@@ -808,24 +1193,84 @@ impl PgScimStore {
             .filter(|n| !n.is_empty())
             .ok_or_else(|| ScimFailure::bad_request("displayName is required"))?;
         let member_ids = listed_member_ids(body.get("members"))?;
-        let team_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Team"
-               (_id, version, "projectId", name, slug, "scimGroupLinkedAt")
-               VALUES ($1, 1, $2, $3, $4, NOW())"#,
+
+        let candidates: Vec<TeamCandidateRow> = sqlx::query_as(
+            r#"SELECT _id, name, "isTeamEditable", "scimGroupLinkedAt"
+               FROM "Team"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC"#,
         )
-        .bind(team_id)
         .bind(conn.project_id)
-        .bind(display_name)
-        .bind(slug_for("scim-team", team_id))
-        .execute(&self.pool)
+        .fetch_all(&self.pool)
         .await
         .map_err(db_fail)?;
 
-        let desired: BTreeSet<String> = member_ids.into_iter().collect();
-        self.sync_group_members_diff(conn, team_id, &BTreeSet::new(), &desired)
-            .await?;
-        self.get_project_group(conn, &team_id.to_string()).await
+        let adopted = candidates
+            .iter()
+            .find(|(_, name, _, _)| name == display_name)
+            .or_else(|| {
+                candidates.iter().find(|(_, name, editable, linked_at)| {
+                    is_same_scim_name(name, display_name)
+                        && linked_at.is_none()
+                        && *editable != Some(false)
+                })
+            })
+            .cloned();
+
+        let (team_id, created_new) = if let Some((existing_id, existing_name, _, linked_at)) =
+            adopted
+        {
+            if existing_name != display_name {
+                sqlx::query(
+                    r#"UPDATE "Team" SET name = $2, "updatedAt" = NOW() WHERE _id = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(existing_id)
+                .bind(display_name)
+                .execute(&self.pool)
+                .await
+                .map_err(db_fail)?;
+            }
+            if linked_at.is_none() {
+                sqlx::query(
+                    r#"UPDATE "Team" SET "scimGroupLinkedAt" = NOW(), "updatedAt" = NOW() WHERE _id = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(existing_id)
+                .execute(&self.pool)
+                .await
+                .map_err(db_fail)?;
+            }
+            let existing_members = self
+                .group_members(conn.project_id, existing_id)
+                .await
+                .map_err(db_fail)?;
+            let mut desired = existing_members.clone();
+            desired.extend(member_ids);
+            self.sync_group_members_diff(conn, existing_id, &existing_members, &desired)
+                .await?;
+            (existing_id, false)
+        } else {
+            let team_id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Team"
+                   (_id, version, "projectId", name, slug,
+                    "isTeamEditable", "isTeamDeleteable", "shouldHaveAtLeastOneMember",
+                    "scimGroupLinkedAt")
+                   VALUES ($1, 1, $2, $3, $4, true, true, false, NOW())"#,
+            )
+            .bind(team_id)
+            .bind(conn.project_id)
+            .bind(display_name)
+            .bind(slug_for("scim-team", team_id))
+            .execute(&self.pool)
+            .await
+            .map_err(db_fail)?;
+            let desired: BTreeSet<String> = member_ids.into_iter().collect();
+            self.sync_group_members_diff(conn, team_id, &BTreeSet::new(), &desired)
+                .await?;
+            (team_id, true)
+        };
+        let group = self.get_project_group(conn, &team_id.to_string()).await?;
+        Ok((group, created_new))
     }
 
     /// Applies RFC 7644 group PATCH operations with diff-only `"TeamMember"` updates.
@@ -842,9 +1287,7 @@ impl PgScimStore {
             let (verdict, allowed) =
                 scim_group_patch_below_plan(&actions, &group.display_name, &group.members);
             if verdict == ScimUpdateBelowPlan::Refused {
-                return Err(ScimFailure::below_plan(
-                    "Upgrade your plan to modify SCIM groups",
-                ));
+                return Err(ScimFailure::below_plan(&conn.config.stopped_message()));
             }
             actions = allowed;
         }
@@ -1038,6 +1481,11 @@ impl PgScimStore {
         conn: &PgScimConnection,
         body: &serde_json::Value,
     ) -> Result<ScimUserRecord, ScimFailure> {
+        if !conn.auto_provision_users {
+            return Err(ScimFailure::bad_request(
+                STATUS_PAGE_AUTO_PROVISION_DISABLED,
+            ));
+        }
         let status_page_id = conn.status_page_id.unwrap_or_default();
         let user_name = body
             .get("userName")
@@ -1096,7 +1544,9 @@ impl PgScimStore {
         let mut user = self.get_status_page_user(conn, user_id_raw).await?;
         let user_id = parse_uuid_or_not_found(&user.id, "User not found")?;
         if requested_user_active(body, is_put) == Some(false) {
-            self.delete_status_page_user(conn, user_id_raw).await?;
+            if conn.auto_deprovision_users {
+                self.delete_status_page_user(conn, user_id_raw).await?;
+            }
             user.active = false;
             return Ok(user_to_scim_json(&user));
         }
@@ -1129,6 +1579,11 @@ impl PgScimStore {
         conn: &PgScimConnection,
         user_id_raw: &str,
     ) -> Result<(), ScimFailure> {
+        if !conn.auto_deprovision_users {
+            return Err(ScimFailure::bad_request(
+                STATUS_PAGE_AUTO_DEPROVISION_DISABLED,
+            ));
+        }
         let status_page_id = conn.status_page_id.unwrap_or_default();
         let user_id = parse_uuid_or_not_found(user_id_raw, "User not found")?;
         let res = sqlx::query(
@@ -1250,6 +1705,7 @@ pub fn build_pg_scim_identity_router(state: Arc<PgScimApiState>) -> Router {
                 .patch(pg_status_page_patch_user)
                 .delete(pg_status_page_delete_user),
         )
+        .layer(DefaultBodyLimit::max(SCIM_MAX_BODY_BYTES))
         .with_state(state)
 }
 
@@ -1333,7 +1789,13 @@ async fn pg_gate_and_auth(
             None => Err(scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
         },
         None => connection
-            .filter(|conn| conn.config.verify_bearer_token(bearer))
+            .filter(|conn| {
+                conn.config.verify_bearer_token_with_secrets(
+                    bearer,
+                    Some(state.store.encryption_secret()),
+                    state.store.previous_encryption_secret(),
+                )
+            })
             .ok_or_else(|| scim_unauthorized(NO_CONNECTION_TAKES_THEM)),
     }
 }
@@ -1570,51 +2032,125 @@ async fn pg_status_page_list_users(
     pg_list_users(&state, &scim_id, q.filter.as_deref(), &headers, true).await
 }
 
+fn scim_route_path(is_status_page: bool, scim_id: &str, suffix: &str) -> String {
+    if is_status_page {
+        format!("/status-page-scim/v2/{scim_id}/{suffix}")
+    } else {
+        format!("/scim/v2/{scim_id}/{suffix}")
+    }
+}
+
 async fn pg_create_user(
     state: &PgScimApiState,
     scim_id: &str,
     headers: &HeaderMap,
-    body: serde_json::Value,
+    raw_body: &[u8],
     is_status_page: bool,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(state, scim_id, headers, is_status_page).await?;
+    let body = parse_scim_json_body(raw_body)?;
+    let path = scim_route_path(is_status_page, scim_id, "Users");
+    let email = body
+        .get("userName")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
     if evaluate_below_plan_scim(conn.config.below_plan, &Method::POST, "Users", Some(&body))
         == BelowPlanDecision::Reject402
     {
+        let msg = conn.config.stopped_message();
+        state
+            .store
+            .record_scim_log(
+                &conn,
+                ScimLogEntry {
+                    operation_type: "CreateUser",
+                    status: "Error",
+                    status_message: &msg,
+                    http_method: "POST",
+                    request_path: path,
+                    http_status_code: 402,
+                    affected_user_email: email,
+                    affected_group_name: None,
+                    request_body: Some(&body),
+                    response_body: None,
+                },
+            )
+            .await;
         return Ok(scim_error_response(
             StatusCode::PAYMENT_REQUIRED,
             None,
-            "Upgrade your plan to provision new SCIM users",
+            &msg,
         ));
     }
-    let u = if is_status_page {
+    let outcome = if is_status_page {
         state.store.create_status_page_user(&conn, &body).await
     } else {
         state.store.create_project_user(&conn, &body).await
+    };
+    match outcome {
+        Ok(u) => {
+            let resp_json = user_to_scim_json(&u);
+            state
+                .store
+                .record_scim_log(
+                    &conn,
+                    ScimLogEntry {
+                        operation_type: "CreateUser",
+                        status: "Success",
+                        status_message: "User provisioned",
+                        http_method: "POST",
+                        request_path: path,
+                        http_status_code: 201,
+                        affected_user_email: Some(u.user_name.clone()),
+                        affected_group_name: None,
+                        request_body: Some(&body),
+                        response_body: Some(&resp_json),
+                    },
+                )
+                .await;
+            Ok(scim_json_response(StatusCode::CREATED, resp_json))
+        }
+        Err(failure) => {
+            let failure_body = failure.body();
+            state
+                .store
+                .record_scim_log(
+                    &conn,
+                    ScimLogEntry {
+                        operation_type: "CreateUser",
+                        status: "Error",
+                        status_message: &failure.detail,
+                        http_method: "POST",
+                        request_path: path,
+                        http_status_code: i32::from(failure.status.as_u16()),
+                        affected_user_email: email,
+                        affected_group_name: None,
+                        request_body: Some(&body),
+                        response_body: Some(&failure_body),
+                    },
+                )
+                .await;
+            Err(failure.into_response())
+        }
     }
-    .map_err(ScimFailure::into_response)?;
-    Ok(scim_json_response(
-        StatusCode::CREATED,
-        user_to_scim_json(&u),
-    ))
 }
 
 async fn pg_project_create_user(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
-    pg_create_user(&state, &scim_id, &headers, body, false).await
+    pg_create_user(&state, &scim_id, &headers, &body, false).await
 }
 
 async fn pg_status_page_create_user(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
-    pg_create_user(&state, &scim_id, &headers, body, true).await
+    pg_create_user(&state, &scim_id, &headers, &body, true).await
 }
 
 async fn pg_project_get_user(
@@ -1652,21 +2188,43 @@ async fn pg_modify_user(
     scim_id: &str,
     user_id: &str,
     headers: &HeaderMap,
-    body: serde_json::Value,
+    raw_body: &[u8],
     is_put: bool,
     is_status_page: bool,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(state, scim_id, headers, is_status_page).await?;
+    let body = parse_scim_json_body(raw_body)?;
     let method = if is_put { Method::PUT } else { Method::PATCH };
+    let method_str = if is_put { "PUT" } else { "PATCH" };
+    let path = scim_route_path(is_status_page, scim_id, &format!("Users/{user_id}"));
     let effective =
         match evaluate_below_plan_scim(conn.config.below_plan, &method, "Users", Some(&body)) {
-            BelowPlanDecision::Allow => body,
+            BelowPlanDecision::Allow => body.clone(),
             BelowPlanDecision::AllowDeprovisionOnly(stripped) => stripped,
             BelowPlanDecision::Reject402 => {
+                let msg = conn.config.stopped_message();
+                state
+                    .store
+                    .record_scim_log(
+                        &conn,
+                        ScimLogEntry {
+                            operation_type: "UpdateUser",
+                            status: "Error",
+                            status_message: &msg,
+                            http_method: method_str,
+                            request_path: path,
+                            http_status_code: 402,
+                            affected_user_email: None,
+                            affected_group_name: None,
+                            request_body: Some(&body),
+                            response_body: None,
+                        },
+                    )
+                    .await;
                 return Ok(scim_error_response(
                     StatusCode::PAYMENT_REQUIRED,
                     None,
-                    "Upgrade your plan to update SCIM users",
+                    &msg,
                 ));
             }
         };
@@ -1681,6 +2239,53 @@ async fn pg_modify_user(
             .update_project_user(&conn, user_id, &effective, is_put)
             .await
     };
+    match &outcome {
+        Ok(resp_json) => {
+            let email = resp_json
+                .get("userName")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            state
+                .store
+                .record_scim_log(
+                    &conn,
+                    ScimLogEntry {
+                        operation_type: "UpdateUser",
+                        status: "Success",
+                        status_message: "User updated",
+                        http_method: method_str,
+                        request_path: path,
+                        http_status_code: 200,
+                        affected_user_email: email,
+                        affected_group_name: None,
+                        request_body: Some(&body),
+                        response_body: Some(resp_json),
+                    },
+                )
+                .await;
+        }
+        Err(failure) => {
+            let failure_body = failure.body();
+            state
+                .store
+                .record_scim_log(
+                    &conn,
+                    ScimLogEntry {
+                        operation_type: "UpdateUser",
+                        status: "Error",
+                        status_message: &failure.detail,
+                        http_method: method_str,
+                        request_path: path,
+                        http_status_code: i32::from(failure.status.as_u16()),
+                        affected_user_email: None,
+                        affected_group_name: None,
+                        request_body: Some(&body),
+                        response_body: Some(&failure_body),
+                    },
+                )
+                .await;
+        }
+    }
     Ok(scim_answer(outcome))
 }
 
@@ -1688,36 +2293,75 @@ async fn pg_project_put_user(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
-    pg_modify_user(&state, &scim_id, &user_id, &headers, body, true, false).await
+    pg_modify_user(&state, &scim_id, &user_id, &headers, &body, true, false).await
 }
 
 async fn pg_project_patch_user(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
-    pg_modify_user(&state, &scim_id, &user_id, &headers, body, false, false).await
+    pg_modify_user(&state, &scim_id, &user_id, &headers, &body, false, false).await
 }
 
 async fn pg_status_page_put_user(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
-    pg_modify_user(&state, &scim_id, &user_id, &headers, body, true, true).await
+    pg_modify_user(&state, &scim_id, &user_id, &headers, &body, true, true).await
 }
 
 async fn pg_status_page_patch_user(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
-    pg_modify_user(&state, &scim_id, &user_id, &headers, body, false, true).await
+    pg_modify_user(&state, &scim_id, &user_id, &headers, &body, false, true).await
+}
+
+async fn pg_delete_user_inner(
+    state: &PgScimApiState,
+    scim_id: &str,
+    user_id: &str,
+    headers: &HeaderMap,
+    is_status_page: bool,
+) -> Result<Response, Response> {
+    let conn = pg_gate_and_auth(state, scim_id, headers, is_status_page).await?;
+    let path = scim_route_path(is_status_page, scim_id, &format!("Users/{user_id}"));
+    let outcome = if is_status_page {
+        state.store.delete_status_page_user(&conn, user_id).await
+    } else {
+        state.store.delete_project_user(&conn, user_id).await
+    };
+    let (status_label, msg, code) = match &outcome {
+        Ok(()) => ("Success", "User deprovisioned", 204),
+        Err(f) => ("Error", f.detail.as_str(), i32::from(f.status.as_u16())),
+    };
+    state
+        .store
+        .record_scim_log(
+            &conn,
+            ScimLogEntry {
+                operation_type: "DeleteUser",
+                status: status_label,
+                status_message: msg,
+                http_method: "DELETE",
+                request_path: path,
+                http_status_code: code,
+                affected_user_email: None,
+                affected_group_name: None,
+                request_body: None,
+                response_body: None,
+            },
+        )
+        .await;
+    Ok(scim_deleted(outcome))
 }
 
 async fn pg_project_delete_user(
@@ -1725,10 +2369,7 @@ async fn pg_project_delete_user(
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
-    let conn = pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
-    Ok(scim_deleted(
-        state.store.delete_project_user(&conn, &user_id).await,
-    ))
+    pg_delete_user_inner(&state, &scim_id, &user_id, &headers, false).await
 }
 
 async fn pg_status_page_delete_user(
@@ -1736,10 +2377,7 @@ async fn pg_status_page_delete_user(
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, Response> {
-    let conn = pg_gate_and_auth(&state, &scim_id, &headers, true).await?;
-    Ok(scim_deleted(
-        state.store.delete_status_page_user(&conn, &user_id).await,
-    ))
+    pg_delete_user_inner(&state, &scim_id, &user_id, &headers, true).await
 }
 
 async fn pg_project_list_groups(
@@ -1768,27 +2406,98 @@ async fn pg_project_create_group(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
+    let body = parse_scim_json_body(&body)?;
+    let path = scim_route_path(false, &scim_id, "Groups");
+    let group_name = body
+        .get("displayName")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string());
     if evaluate_below_plan_scim(conn.config.below_plan, &Method::POST, "Groups", Some(&body))
         == BelowPlanDecision::Reject402
     {
+        let msg = conn.config.stopped_message();
+        state
+            .store
+            .record_scim_log(
+                &conn,
+                ScimLogEntry {
+                    operation_type: "CreateGroup",
+                    status: "Error",
+                    status_message: &msg,
+                    http_method: "POST",
+                    request_path: path,
+                    http_status_code: 402,
+                    affected_user_email: None,
+                    affected_group_name: group_name,
+                    request_body: Some(&body),
+                    response_body: None,
+                },
+            )
+            .await;
         return Ok(scim_error_response(
             StatusCode::PAYMENT_REQUIRED,
             None,
-            "Upgrade your plan to create SCIM groups",
+            &msg,
         ));
     }
-    let g = state
-        .store
-        .create_project_group(&conn, &body)
-        .await
-        .map_err(ScimFailure::into_response)?;
-    Ok(scim_json_response(
-        StatusCode::CREATED,
-        group_to_scim_json(&g),
-    ))
+    match state.store.create_project_group(&conn, &body).await {
+        Ok((g, created)) => {
+            let status = if created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            };
+            let resp_json = group_to_scim_json(&g);
+            state
+                .store
+                .record_scim_log(
+                    &conn,
+                    ScimLogEntry {
+                        operation_type: "CreateGroup",
+                        status: "Success",
+                        status_message: if created {
+                            "Group created"
+                        } else {
+                            "Existing team adopted as SCIM group"
+                        },
+                        http_method: "POST",
+                        request_path: path,
+                        http_status_code: i32::from(status.as_u16()),
+                        affected_user_email: None,
+                        affected_group_name: Some(g.display_name.clone()),
+                        request_body: Some(&body),
+                        response_body: Some(&resp_json),
+                    },
+                )
+                .await;
+            Ok(scim_json_response(status, resp_json))
+        }
+        Err(failure) => {
+            let failure_body = failure.body();
+            state
+                .store
+                .record_scim_log(
+                    &conn,
+                    ScimLogEntry {
+                        operation_type: "CreateGroup",
+                        status: "Error",
+                        status_message: &failure.detail,
+                        http_method: "POST",
+                        request_path: path,
+                        http_status_code: i32::from(failure.status.as_u16()),
+                        affected_user_email: None,
+                        affected_group_name: group_name,
+                        request_body: Some(&body),
+                        response_body: Some(&failure_body),
+                    },
+                )
+                .await;
+            Err(failure.into_response())
+        }
+    }
 }
 
 async fn pg_project_get_group(
@@ -1810,16 +2519,17 @@ async fn pg_project_put_group(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath((scim_id, group_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
+    let body = parse_scim_json_body(&body)?;
     if evaluate_below_plan_scim(conn.config.below_plan, &Method::PUT, "Groups", Some(&body))
         == BelowPlanDecision::Reject402
     {
         return Ok(scim_error_response(
             StatusCode::PAYMENT_REQUIRED,
             None,
-            "Upgrade your plan to modify SCIM groups",
+            &conn.config.stopped_message(),
         ));
     }
     Ok(scim_answer(
@@ -1834,9 +2544,10 @@ async fn pg_project_patch_group(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath((scim_id, group_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(&state, &scim_id, &headers, false).await?;
+    let body = parse_scim_json_body(&body)?;
     Ok(scim_answer(
         state
             .store
@@ -1860,17 +2571,18 @@ async fn pg_run_bulk(
     state: &PgScimApiState,
     scim_id: &str,
     headers: &HeaderMap,
-    body: serde_json::Value,
+    raw_body: &[u8],
     is_status_page: bool,
 ) -> Result<Response, Response> {
     let conn = pg_gate_and_auth(state, scim_id, headers, is_status_page).await?;
+    let body = parse_scim_json_body(raw_body)?;
     if evaluate_below_plan_scim(conn.config.below_plan, &Method::POST, "Bulk", Some(&body))
         == BelowPlanDecision::Reject402
     {
         return Ok(scim_error_response(
             StatusCode::PAYMENT_REQUIRED,
             None,
-            "Upgrade your plan for non-DELETE SCIM bulk operations",
+            &conn.config.stopped_message(),
         ));
     }
     let operations = match read_bulk_request(&body) {
@@ -2001,9 +2713,10 @@ async fn pg_run_bulk_op(
             Ok(done("204", format!("{prefix}/{id}"), None))
         }
         ("Groups", BulkAction::Create, false) => {
-            let g = state.store.create_project_group(conn, op.data).await?;
+            let (g, created) = state.store.create_project_group(conn, op.data).await?;
+            let status = if created { "201" } else { "200" };
             Ok(done(
-                "201",
+                status,
                 format!("{groups}/{}", g.id),
                 Some(group_to_scim_json(&g)),
             ))
@@ -2033,18 +2746,18 @@ async fn pg_project_bulk(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
-    pg_run_bulk(&state, &scim_id, &headers, body, false).await
+    pg_run_bulk(&state, &scim_id, &headers, &body, false).await
 }
 
 async fn pg_status_page_bulk(
     State(state): State<Arc<PgScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Result<Response, Response> {
-    pg_run_bulk(&state, &scim_id, &headers, body, true).await
+    pg_run_bulk(&state, &scim_id, &headers, &body, true).await
 }
 
 async fn pg_load_owned_scim(
@@ -2082,7 +2795,7 @@ async fn pg_rotate_secret(
 ) -> Result<Response, Response> {
     let (session, conn) = pg_load_owned_scim(state, id, caller, is_status_page).await?;
     let now = Utc::now();
-    let new_secret = format!("scim_sec_{}", Uuid::new_v4());
+    let new_secret = generate_scim_client_secret();
     let columns = rotated_secret_columns(
         &ScimConnectionConfig::hash_secret(&new_secret),
         conn.config.live_current_secret(now).map(|(h, _)| h),
@@ -2095,15 +2808,11 @@ async fn pg_rotate_secret(
         .save_oauth_secrets(&updated, is_status_page)
         .await
         .map_err(scim_db_resp)?;
-    Ok((
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({
-            "clientSecret": new_secret,
-            "hasPreviousSecret": updated.oauth_previous_client_secret_hash.is_some()
-        })),
-    )
-        .into_response())
+    Ok(rotate_secret_response(
+        &updated,
+        &new_secret,
+        &state.public_url,
+    ))
 }
 
 async fn pg_revoke_previous_secret(
@@ -2125,7 +2834,7 @@ async fn pg_revoke_previous_secret(
         .save_oauth_secrets(&updated, is_status_page)
         .await
         .map_err(scim_db_resp)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    Ok(revoke_previous_secret_response(updated.id))
 }
 
 async fn pg_rotate_project_secret(

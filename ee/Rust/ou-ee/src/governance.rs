@@ -5,6 +5,7 @@
 
 use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::license::{EnterpriseFeature, LicenseProvider};
+use crate::session_length::parse_session_length_preview;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -12,6 +13,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
+use bytes::Bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::DistributedLock;
 use ou_http_kit::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
@@ -1178,19 +1180,14 @@ pub(crate) fn refused_value(value: &str) -> String {
     format!("{kept}…")
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionLengthPreviewBody {
-    session_length_in_minutes: u64,
-}
-
 /// `POST /session-length/preview` (`SessionLengthAPI`): for a signed-in master admin,
 /// how many people a session length would sign out, and whether the admin is one.
-/// Node asks that of the admin's own session; the sessions here are kept by person.
+/// Accepts all five optional/nullable `GlobalConfig` columns (or an empty body) and
+/// validates bounds with Node's `getSessionLengthSettingProblem` messages.
 async fn session_length_preview_handler(
     State(state): State<Arc<GovernanceApiState>>,
     Extension(caller): Extension<Caller>,
-    Json(body): Json<SessionLengthPreviewBody>,
+    raw_body: Bytes,
 ) -> Response {
     let caller_id = match caller.master_admin().await {
         Ok(user_id) => user_id,
@@ -1203,14 +1200,29 @@ async fn session_length_preview_handler(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let lengths = match parse_session_length_preview(&raw_body) {
+        Ok(lengths) => lengths,
+        Err(problem) => return thrown(StatusCode::BAD_REQUEST, problem),
+    };
+    let effective_limit = match (
+        lengths.standard.length_in_minutes,
+        lengths.standard.idle_timeout_in_minutes,
+    ) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
     let sessions = state.active_sessions.read();
     let mut people_signed_out = 0usize;
     let mut includes_you = false;
-    for (uid, &age_mins) in sessions.iter() {
-        if age_mins >= body.session_length_in_minutes {
-            people_signed_out += 1;
-            if uid.eq_ignore_ascii_case(&caller_id) {
-                includes_you = true;
+    if let Some(limit_mins) = effective_limit {
+        let limit_u64 = u64::try_from(limit_mins).unwrap_or(0);
+        for (uid, &age_mins) in sessions.iter() {
+            if age_mins >= limit_u64 {
+                people_signed_out += 1;
+                if uid.eq_ignore_ascii_case(&caller_id) {
+                    includes_you = true;
+                }
             }
         }
     }

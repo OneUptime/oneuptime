@@ -61,6 +61,68 @@ pub struct InvoiceCharge<'a> {
     pub amount_in_usd: f64,
 }
 
+/// Optional email delivery settings for a prepaid top-up invoice
+/// (Node's `generateInvoiceAndChargeCustomer` options).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InvoiceEmailOptions<'a> {
+    /// Whether to email the finalized invoice after payment succeeds.
+    pub send_invoice_by_email: bool,
+    /// Explicit finance/accounting recipient email addresses (falls back to Stripe customer email when empty).
+    pub recipient_emails: &'a [&'a str],
+    /// Project ID for dashboard billing links and logging.
+    pub project_id: Option<&'a str>,
+}
+
+/// Which prepaid balance a cloud marketplace recharge tops up (Node's `ProjectBalanceType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MarketplaceBalanceType {
+    /// AI credit balance (`"AI"`).
+    Ai,
+    /// SMS/Call/WhatsApp/Telegram notification balance (`"SMS/Call"`).
+    SmsOrCall,
+}
+
+impl MarketplaceBalanceType {
+    /// Node's stored wire string (`ProjectBalanceType`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ai => "AI",
+            Self::SmsOrCall => "SMS/Call",
+        }
+    }
+}
+
+/// A cloud marketplace balance top-up recorded against an active marketplace purchase
+/// (Node's `MarketplaceChargeService.recordBalanceRecharge`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarketplaceBalanceRecharge<'a> {
+    /// Project UUID string.
+    pub project_id: &'a str,
+    /// Which prepaid balance is being topped up.
+    pub balance_type: MarketplaceBalanceType,
+    /// Amount in US dollars (must be finite and > 0).
+    pub amount_in_usd: f64,
+    /// Whether triggered by Auto Recharge rather than manually.
+    pub is_automatic: bool,
+}
+
+/// State of a Stripe `PaymentIntent` returned by `get_payment_intent`
+/// (Node's `PaymentIntentState`, used by `POST /api/billing-invoices/pay`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentIntentState {
+    /// PaymentIntent ID (`pi_...`).
+    pub id: String,
+    /// Status (`requires_action`, `requires_confirmation`, `processing`, `succeeded`, `requires_payment_method`, etc.).
+    pub status: String,
+    /// Client secret for Stripe.js confirmation when status needs customer action.
+    pub client_secret: Option<String>,
+    /// Attached payment method ID, if any.
+    pub payment_method_id: Option<String>,
+    /// Last payment error message reported by Stripe, if any.
+    pub last_payment_error_message: Option<String>,
+}
+
 /// A payment method a customer holds (Node's `PaymentMethod`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaymentMethod {
@@ -313,5 +375,31 @@ mod tests {
         };
         assert_eq!(page.clone(), page);
         assert!(format!("{page:?}").contains("sub_1"));
+
+        assert_eq!(MarketplaceBalanceType::Ai.as_str(), "AI");
+        assert_eq!(MarketplaceBalanceType::SmsOrCall.as_str(), "SMS/Call");
+        let email_opts = InvoiceEmailOptions {
+            send_invoice_by_email: true,
+            recipient_emails: &["finance@example.com"],
+            project_id: Some("proj-1"),
+        };
+        assert!(email_opts.send_invoice_by_email);
+        let mp_recharge = MarketplaceBalanceRecharge {
+            project_id: "proj-1",
+            balance_type: MarketplaceBalanceType::Ai,
+            amount_in_usd: 25.0,
+            is_automatic: false,
+        };
+        assert_eq!(mp_recharge.balance_type, MarketplaceBalanceType::Ai);
+        let pi = PaymentIntentState {
+            id: "pi_1".into(),
+            status: "requires_action".into(),
+            client_secret: Some("pi_1_secret_x".into()),
+            payment_method_id: Some("pm_1".into()),
+            last_payment_error_message: None,
+        };
+        let pi_json = serde_json::to_value(&pi).unwrap_or_default();
+        assert_eq!(pi_json["clientSecret"], "pi_1_secret_x");
+        assert_eq!(pi_json["paymentMethodId"], "pm_1");
     }
 }

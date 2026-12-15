@@ -102,6 +102,14 @@ async fn it_is_nodes_enterprise_module_and_readies_every_area() -> TestResult {
         .session_lengths(&parts.context())
         .ok_or("no session lengths the second time")?;
     assert!(Arc::ptr_eq(&lengths, &again));
+    // One EnterpriseLicensing adapter shared by GET /api/global-config/license and seat checks.
+    let licensing = module
+        .licensing(&parts.context())
+        .ok_or("no enterprise licensing")?;
+    let licensing_again = module
+        .licensing(&parts.context())
+        .ok_or("no enterprise licensing the second time")?;
+    assert!(Arc::ptr_eq(&licensing, &licensing_again));
     // Nothing could be read: a session check that cannot know them refuses.
     assert!(lengths.user_session_lengths().await.is_err());
     // Closed PG: help_and_support returns Err, product_branding returns None.
@@ -141,14 +149,14 @@ async fn every_router_is_mounted_and_billings_only_with_billing() -> TestResult 
     let module = OneUptimeEnterprise::default();
     let community = Parts::new(&[]).await?;
     let routers = module.routers(&community.context());
-    assert_eq!(routers.len(), 11);
+    assert_eq!(routers.len(), 12);
     assert!(routers.iter().all(|router| router.router.is_ok()));
     assert!(!routers
         .iter()
         .any(|router| router.name.contains("license server")
-            || router.name.contains("billing")
             || router.name.contains("marketplaces")
             || router.name.contains("Vercel")));
+    assert!(routers.iter().any(|router| router.name.contains("billing")));
 
     // Exercise with explicit shared PgAuthResolver, signing private key, and Valkey cache.
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
@@ -196,7 +204,7 @@ async fn every_router_is_mounted_and_billings_only_with_billing() -> TestResult 
     // BILLING_ENABLED is exactly `true`, as Node reads it.
     let spelled = Parts::new(&[("BILLING_ENABLED", "True")]).await?;
     assert!(!is_billing_enabled(&spelled.env));
-    assert_eq!(module.routers(&spelled.context()).len(), 11);
+    assert_eq!(module.routers(&spelled.context()).len(), 12);
     Ok(())
 }
 

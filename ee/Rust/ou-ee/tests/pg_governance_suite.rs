@@ -4,6 +4,8 @@
 //! team compliance, session-length preview, audit log export, backups,
 //! custom notification channels, and live AdminHealth cluster/query console.
 
+#[path = "support/clickhouse.rs"]
+mod clickhouse;
 #[path = "support/identity.rs"]
 mod identity;
 
@@ -147,7 +149,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let Some((_ch_db, ch)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
         return Ok(());
     };
 
@@ -545,7 +547,7 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let Some((_ch_db, ch)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
         return Ok(());
     };
     let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));

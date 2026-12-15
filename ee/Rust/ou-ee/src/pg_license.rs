@@ -6,13 +6,17 @@
 
 use crate::caller::{thrown, with_callers, Caller, EeAuth};
 use crate::license::{
-    is_license_live, license_server_rate_refusal, no_store_json, parse_instance_id,
-    sign_license_token, ClientPeer, LicenseEnvironment, LicenseInputs, LicenseInputsLoader,
-    LicenseProvider, LicenseServerRateLimitBucket, LicenseServerRateLimiter, LicenseTokenClaims,
+    classify_license, evaluate_seat_limit, format_seat_limit_reached_message, is_license_live,
+    license_may_replace, license_server_rate_refusal, no_store_json, parse_instance_id,
+    sign_license_token, verify_license_token, ClientPeer, EnterpriseFeature, LicenseEnvironment,
+    LicenseError, LicenseInputs, LicenseInputsLoader, LicenseProvider,
+    LicenseServerRateLimitBucket, LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus,
+    LicenseTokenClaims, LicenseTokenSource, LicenseVerification, ReportedInstanceUsage,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER, MAX_INSTANCES_PER_LICENSE,
     MAX_SELF_SERVED_OFFLINE_INSTALLATIONS, OFFLINE_TOKEN_EXPIRED_ERROR,
     OFFLINE_TOKEN_UNAVAILABLE_ERROR, TOO_MANY_INSTANCES,
 };
+use crate::marketplace::{classify_marketplace_license, SelfHostedUsageState};
 use async_trait::async_trait;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use axum::extract::{Path as AxumPath, State};
@@ -23,7 +27,18 @@ use axum::{Extension, Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_app::keys::{encryption_secret, DEFAULT_ENCRYPTION_SECRET};
+use ou_app::licensing::{
+    build_license_response, CloudMarketplace, EnterpriseLicenseFeatures,
+    EnterpriseLicenseGraceReason, EnterpriseLicenseSnapshot, EnterpriseLicenseStatus,
+    EnterpriseLicenseTokenSource, EnterpriseLicenseVerification, EnterpriseLicensing,
+    EnterpriseMarketplaceBillingState, LicenseResponseAudience, LicenseResponseConfig,
+    LicenseResponseData, LicenseResponseSettings, SeatUsage,
+};
+use ou_auth::server_sending::SeatLimitChecker;
+use ou_auth::AuthError;
 use ou_config::EnvSource;
+use ou_db_pg::DbError;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -148,12 +163,41 @@ pub struct LicenseSyncUpdate {
     pub user_count_updated_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Default)]
+/// Default OneUptime Enterprise license server origin.
+pub const DEFAULT_ENTERPRISE_LICENSE_SERVER_URL: &str = "https://oneuptime.com";
+
 struct PgLicenseEnvConfig {
     token_file_path: Option<String>,
     env_token: Option<String>,
     accept_unverified_legacy: bool,
     is_billing_enabled: bool,
+    encryption_secret: String,
+    previous_encryption_secret: Option<String>,
+    configured_marketplace: Option<CloudMarketplace>,
+    license_server_url: Option<String>,
+    validation_url: Option<String>,
+    host: Option<String>,
+    app_version: Option<String>,
+    response_settings: LicenseResponseSettings,
+}
+
+impl Default for PgLicenseEnvConfig {
+    fn default() -> Self {
+        Self {
+            token_file_path: None,
+            env_token: None,
+            accept_unverified_legacy: false,
+            is_billing_enabled: false,
+            encryption_secret: DEFAULT_ENCRYPTION_SECRET.to_string(),
+            previous_encryption_secret: None,
+            configured_marketplace: None,
+            license_server_url: None,
+            validation_url: None,
+            host: None,
+            app_version: None,
+            response_settings: LicenseResponseSettings::from_env(&EnvSource::new()),
+        }
+    }
 }
 
 /// PostgreSQL store for both self-hosted License Client (`GlobalConfig`)
@@ -162,6 +206,7 @@ struct PgLicenseEnvConfig {
 pub struct PgLicenseStore {
     pool: PgPool,
     env_cfg: Arc<RwLock<PgLicenseEnvConfig>>,
+    marketplace_state: Arc<RwLock<Option<EnterpriseMarketplaceBillingState>>>,
 }
 
 impl fmt::Debug for PgLicenseStore {
@@ -183,6 +228,21 @@ type GlobalConfigLicenseRow = (
     Option<String>,
     Option<i32>,
     Option<bool>,
+    Option<DateTime<Utc>>,
+    Option<String>,
+    Option<serde_json::Value>,
+);
+
+type LicenseResponseConfigRow = (
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    Option<DateTime<Utc>>,
+    Option<serde_json::Value>,
+    Option<serde_json::Value>,
+    Option<Uuid>,
+    Option<String>,
+    Option<DateTime<Utc>>,
     Option<DateTime<Utc>>,
     Option<String>,
 );
@@ -214,6 +274,7 @@ impl PgLicenseStore {
         Self {
             pool,
             env_cfg: Arc::new(RwLock::new(PgLicenseEnvConfig::default())),
+            marketplace_state: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -236,6 +297,18 @@ impl PgLicenseStore {
             &mut Vec::new(),
         );
         cfg.is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
+        cfg.encryption_secret = encryption_secret(env);
+        cfg.previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        cfg.configured_marketplace = env
+            .get_non_empty("ENTERPRISE_MARKETPLACE")
+            .and_then(|v| parse_configured_marketplace(&v));
+        cfg.license_server_url = env
+            .get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
+            .map(|u| u.trim_end_matches('/').to_string());
+        cfg.validation_url = env.get_non_empty("ENTERPRISE_LICENSE_VALIDATION_URL");
+        cfg.host = env.get_non_empty("HOST");
+        cfg.app_version = env.get_non_empty("APP_VERSION");
+        cfg.response_settings = LicenseResponseSettings::from_env(env);
     }
 
     /// Returns whether billing/Cloud mode is currently configured on this store.
@@ -243,7 +316,65 @@ impl PgLicenseStore {
         self.env_cfg.read().is_billing_enabled
     }
 
-    /// Reads the singleton `"GlobalConfig"` license columns, stamping
+    /// Returns whether the installation's license is managed declaratively via env or file.
+    pub fn is_declarative_configured(&self) -> bool {
+        let cfg = self.env_cfg.read();
+        cfg.token_file_path.is_some() || cfg.env_token.is_some()
+    }
+
+    /// Returns the configured cloud marketplace matching the loaded `GlobalConfig`
+    /// marketplace billing state, if any.
+    pub fn active_marketplace(&self) -> Option<CloudMarketplace> {
+        let configured = self.env_cfg.read().configured_marketplace?;
+        let state = self.marketplace_state.read();
+        state
+            .as_ref()
+            .filter(|s| s.marketplace() == configured)
+            .map(EnterpriseMarketplaceBillingState::marketplace)
+    }
+
+    /// Returns the current license response settings derived from environment.
+    pub fn response_settings(&self) -> LicenseResponseSettings {
+        self.env_cfg.read().response_settings.clone()
+    }
+
+    /// Resolves the online license validation endpoint URL.
+    pub fn validation_url(&self) -> String {
+        let cfg = self.env_cfg.read();
+        if let Some(ref explicit) = cfg.validation_url {
+            return explicit.clone();
+        }
+        let base = cfg
+            .license_server_url
+            .as_deref()
+            .unwrap_or(DEFAULT_ENTERPRISE_LICENSE_SERVER_URL);
+        format!("{base}/api/enterprise-license/validate")
+    }
+
+    fn encrypt_column(&self, plaintext: &str) -> String {
+        let secret = self.env_cfg.read().encryption_secret.clone();
+        ou_crypto::encrypt(plaintext, &secret)
+    }
+
+    fn decrypt_column(&self, stored: &str) -> String {
+        let (secret, prev) = {
+            let cfg = self.env_cfg.read();
+            (
+                cfg.encryption_secret.clone(),
+                cfg.previous_encryption_secret.clone(),
+            )
+        };
+        ou_crypto::decrypt_strict(stored, &secret)
+            .or_else(|| {
+                prev.as_deref()
+                    .and_then(|prev_secret| ou_crypto::decrypt_strict(stored, prev_secret))
+            })
+            .unwrap_or_else(|| stored.to_string())
+    }
+
+    /// Reads the singleton `"GlobalConfig"` license columns (decrypting
+    /// `"enterpriseLicenseKey"` and `"enterpriseLicenseToken"` with `ou-crypto`
+    /// and loading `"enterpriseMarketplaceBilling"`), stamping
     /// `"enterpriseEditionFirstSeenAt"` once when missing.
     pub async fn load_license_inputs_at(
         &self,
@@ -253,7 +384,7 @@ impl PgLicenseStore {
             r#"SELECT "instanceId", "enterpriseLicenseToken", "enterpriseLicenseExpiresAt",
                       "enterpriseCompanyName", "enterpriseLicenseUserLimit",
                       "enterpriseLicenseIsEvaluation", "enterpriseEditionFirstSeenAt",
-                      "enterpriseLicenseKey"
+                      "enterpriseLicenseKey", "enterpriseMarketplaceBilling"
                FROM "GlobalConfig"
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                LIMIT 1"#,
@@ -273,6 +404,7 @@ impl PgLicenseStore {
             }
         };
 
+        let mut parsed_marketplace = None;
         if let Some((
             instance_id,
             db_token,
@@ -282,6 +414,7 @@ impl PgLicenseStore {
             is_eval,
             first_seen,
             _license_key,
+            marketplace_json,
         )) = row
         {
             let stamped_first_seen = match first_seen {
@@ -300,17 +433,22 @@ impl PgLicenseStore {
                 }
             };
             inputs.instance_id = instance_id.map(|u| u.to_string());
-            inputs.db_token = db_token;
+            inputs.db_token = db_token.map(|raw| self.decrypt_column(&raw));
             inputs.db_legacy_expires_at = legacy_exp;
             inputs.db_legacy_company_name = company_name;
             inputs.db_legacy_user_limit = user_limit.and_then(|n| u64::try_from(n).ok());
             inputs.db_legacy_is_evaluation = is_eval.unwrap_or(false);
             inputs.enterprise_edition_first_seen_at = stamped_first_seen;
+            parsed_marketplace = marketplace_json
+                .as_ref()
+                .and_then(EnterpriseMarketplaceBillingState::from_json);
         }
+        *self.marketplace_state.write() = parsed_marketplace;
         Ok(inputs)
     }
 
-    /// Reads `(instanceId, enterpriseLicenseKey, enterpriseLicenseToken)` from `"GlobalConfig"`.
+    /// Reads `(instanceId, enterpriseLicenseKey, enterpriseLicenseToken)` from `"GlobalConfig"`,
+    /// decrypting the key and token via `ou-crypto`.
     pub async fn read_client_license(
         &self,
     ) -> Result<(Option<Uuid>, Option<String>, Option<String>), sqlx::Error> {
@@ -323,7 +461,98 @@ impl PgLicenseStore {
         .bind(Uuid::nil())
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.unwrap_or((None, None, None)))
+        Ok(match row {
+            Some((id, key, tok)) => (
+                id,
+                key.map(|raw| self.decrypt_column(&raw)),
+                tok.map(|raw| self.decrypt_column(&raw)),
+            ),
+            None => (None, None, None),
+        })
+    }
+
+    /// Reads all 11 `LICENSE_RESPONSE_CONFIG_SELECT` columns from `"GlobalConfig"`,
+    /// decrypting `enterpriseLicenseKey` and `enterpriseLicenseToken`.
+    pub async fn read_license_response_config(
+        &self,
+    ) -> Result<Option<LicenseResponseConfig>, sqlx::Error> {
+        let row: Option<LicenseResponseConfigRow> = sqlx::query_as(
+            r#"SELECT "enterpriseLicenseKey", "enterpriseLicenseToken",
+                      "enterpriseLicenseCurrentUserCount", "enterpriseLicenseUserCountUpdatedAt",
+                      "enterpriseLicenseInstances", "enterpriseMarketplaceBilling",
+                      "instanceId", "latestReleaseVersion", "latestReleasePublishedAt",
+                      "latestReleaseCheckedAt", "latestReleaseChannel"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(
+            |(
+                key,
+                tok,
+                user_count,
+                user_count_at,
+                instances,
+                marketplace_billing,
+                instance_id,
+                rel_ver,
+                rel_pub,
+                rel_checked,
+                rel_channel,
+            )| LicenseResponseConfig {
+                license_key: key.map(|raw| self.decrypt_column(&raw)),
+                license_token: tok.map(|raw| self.decrypt_column(&raw)),
+                current_user_count: user_count.map(i64::from),
+                user_count_updated_at: user_count_at,
+                instances,
+                marketplace_billing,
+                instance_id: instance_id.map(|u| u.to_string()),
+                latest_release_version: rel_ver,
+                latest_release_published_at: rel_pub,
+                latest_release_checked_at: rel_checked,
+                latest_release_channel: rel_channel,
+            },
+        ))
+    }
+
+    /// Reads `(instanceId, aggregatedUserCount, reportedInstances)` from `"GlobalConfig"`.
+    pub async fn read_seat_inputs(
+        &self,
+    ) -> Result<(Option<String>, Option<u64>, Vec<ReportedInstanceUsage>), sqlx::Error> {
+        let row: Option<(Option<Uuid>, Option<i32>, Option<serde_json::Value>)> = sqlx::query_as(
+            r#"SELECT "instanceId", "enterpriseLicenseCurrentUserCount", "enterpriseLicenseInstances"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(match row {
+            Some((inst, agg, instances_val)) => {
+                let instances = instances_val
+                    .and_then(|v| serde_json::from_value::<Vec<ReportedInstanceUsage>>(v).ok())
+                    .unwrap_or_default();
+                (
+                    inst.map(|u| u.to_string()),
+                    agg.and_then(|n| u64::try_from(n).ok()),
+                    instances,
+                )
+            }
+            None => (None, None, Vec::new()),
+        })
+    }
+
+    /// Counts live non-deleted users on this installation for seat-limit enforcement.
+    pub async fn count_local_users(&self) -> Result<u64, sqlx::Error> {
+        let count: i64 =
+            sqlx::query_scalar(r#"SELECT COUNT(*) FROM "User" WHERE "deletedAt" IS NULL"#)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     /// Returns `"GlobalConfig"."instanceId"`, generating and storing one when absent.
@@ -345,8 +574,9 @@ impl PgLicenseStore {
         Ok(generated)
     }
 
-    /// Stores a self-hosted online license key on `"GlobalConfig"`, clearing any offline token.
+    /// Stores an encrypted self-hosted online license key on `"GlobalConfig"`, clearing any offline token.
     pub async fn set_client_license_key(&self, license_key: &str) -> Result<(), sqlx::Error> {
+        let encrypted = self.encrypt_column(license_key.trim());
         sqlx::query(
             r#"UPDATE "GlobalConfig"
                SET "enterpriseLicenseKey" = $2,
@@ -355,14 +585,15 @@ impl PgLicenseStore {
                WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
-        .bind(license_key.trim())
+        .bind(encrypted)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Stores a self-hosted offline license token on `"GlobalConfig"`, clearing any online key.
+    /// Stores an encrypted self-hosted offline license token on `"GlobalConfig"`, clearing any online key.
     pub async fn set_client_license_token(&self, license_token: &str) -> Result<(), sqlx::Error> {
+        let encrypted = self.encrypt_column(license_token.trim());
         sqlx::query(
             r#"UPDATE "GlobalConfig"
                SET "enterpriseLicenseToken" = $2,
@@ -371,14 +602,68 @@ impl PgLicenseStore {
                WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
-        .bind(license_token.trim())
+        .bind(encrypted)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Applies non-None synced license terms from a report-user-count response to `"GlobalConfig"`.
+    /// Writes full validated online or offline activation terms onto `"GlobalConfig"`
+    /// (encrypting `enterpriseLicenseKey` and `enterpriseLicenseToken`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_activated_license(
+        &self,
+        instance_id: Uuid,
+        license_key: Option<&str>,
+        license_token: Option<&str>,
+        company_name: Option<&str>,
+        expires_at: Option<DateTime<Utc>>,
+        user_limit: Option<i32>,
+        is_evaluation: bool,
+        current_user_count: Option<i32>,
+        user_count_updated_at: Option<DateTime<Utc>>,
+        instances: &serde_json::Value,
+    ) -> Result<(), sqlx::Error> {
+        let enc_key = license_key.map(|k| self.encrypt_column(k));
+        let enc_tok = license_token.map(|t| self.encrypt_column(t));
+        sqlx::query(
+            r#"UPDATE "GlobalConfig"
+               SET "instanceId" = COALESCE("instanceId", $2),
+                   "enterpriseLicenseKey" = $3,
+                   "enterpriseLicenseToken" = $4,
+                   "enterpriseCompanyName" = $5,
+                   "enterpriseLicenseExpiresAt" = $6,
+                   "enterpriseLicenseUserLimit" = $7,
+                   "enterpriseLicenseIsEvaluation" = $8,
+                   "enterpriseLicenseCurrentUserCount" = $9,
+                   "enterpriseLicenseUserCountUpdatedAt" = $10,
+                   "enterpriseLicenseInstances" = $11,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .bind(instance_id)
+        .bind(enc_key)
+        .bind(enc_tok)
+        .bind(company_name)
+        .bind(expires_at)
+        .bind(user_limit)
+        .bind(is_evaluation)
+        .bind(current_user_count)
+        .bind(user_count_updated_at)
+        .bind(instances)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Applies non-None synced license terms from a report-user-count or refresh response to `"GlobalConfig"`
+    /// (encrypting `enterpriseLicenseToken`).
     pub async fn apply_client_sync(&self, update: &LicenseSyncUpdate) -> Result<(), sqlx::Error> {
+        let enc_tok = update
+            .license_token
+            .as_deref()
+            .map(|t| self.encrypt_column(t));
         sqlx::query(
             r#"UPDATE "GlobalConfig"
                SET "enterpriseLicenseToken" = COALESCE($2, "enterpriseLicenseToken"),
@@ -392,7 +677,7 @@ impl PgLicenseStore {
                WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
-        .bind(&update.license_token)
+        .bind(enc_tok)
         .bind(update.expires_at)
         .bind(&update.company_name)
         .bind(update.user_limit)
@@ -818,6 +1103,191 @@ impl LicenseInputsLoader for PgLicenseStore {
             .await
             .map_err(|err| err.to_string())
     }
+
+    fn marketplace_snapshot(&self, now: DateTime<Utc>) -> Option<LicenseSnapshot> {
+        let configured = self.env_cfg.read().configured_marketplace?;
+        let state = self.marketplace_state.read();
+        let billing = state.as_ref().filter(|s| s.marketplace() == configured)?;
+        let usage = SelfHostedUsageState {
+            verified_at: billing.verified_at(),
+            refused_at: billing.refused_at(),
+            ..SelfHostedUsageState::default()
+        };
+        Some(classify_marketplace_license(&usage, now))
+    }
+}
+
+fn parse_configured_marketplace(raw: &str) -> Option<CloudMarketplace> {
+    CloudMarketplace::parse(raw.trim()).or_else(|| match raw.trim().to_ascii_lowercase().as_str() {
+        "aws" => Some(CloudMarketplace::Aws),
+        "azure" => Some(CloudMarketplace::Azure),
+        "google-cloud" | "gcp" | "googlecloud" => Some(CloudMarketplace::GoogleCloud),
+        _ => None,
+    })
+}
+
+/// Converts an internal `ou-ee` [`LicenseSnapshot`] into `ou-app`'s Community-typed
+/// [`EnterpriseLicenseSnapshot`] served by `GET /api/global-config/license`.
+pub fn to_app_license_snapshot(
+    snapshot: &LicenseSnapshot,
+    marketplace: Option<CloudMarketplace>,
+) -> EnterpriseLicenseSnapshot {
+    let (status, grace_reason) = match snapshot.status {
+        LicenseStatus::Valid => (EnterpriseLicenseStatus::Valid, None),
+        LicenseStatus::Grace => (
+            EnterpriseLicenseStatus::Grace,
+            Some(EnterpriseLicenseGraceReason::Expired),
+        ),
+        LicenseStatus::Trial => (
+            EnterpriseLicenseStatus::Grace,
+            Some(EnterpriseLicenseGraceReason::Unlicensed),
+        ),
+        LicenseStatus::Expired => (EnterpriseLicenseStatus::Expired, None),
+        LicenseStatus::Invalid => (EnterpriseLicenseStatus::Invalid, None),
+        LicenseStatus::Missing => (EnterpriseLicenseStatus::Missing, None),
+    };
+    let verification = match snapshot.verification {
+        LicenseVerification::Verified => EnterpriseLicenseVerification::Verified,
+        LicenseVerification::UnverifiedLegacy => EnterpriseLicenseVerification::Unverified,
+        LicenseVerification::None => EnterpriseLicenseVerification::None,
+    };
+    let token_source = match snapshot.source {
+        LicenseTokenSource::Database => Some(EnterpriseLicenseTokenSource::Database),
+        LicenseTokenSource::Env => Some(EnterpriseLicenseTokenSource::Env),
+        LicenseTokenSource::File => Some(EnterpriseLicenseTokenSource::File),
+        LicenseTokenSource::None => None,
+    };
+    let features = if snapshot.features.contains(&EnterpriseFeature::All) {
+        EnterpriseLicenseFeatures::All
+    } else {
+        EnterpriseLicenseFeatures::Listed(
+            snapshot
+                .features
+                .iter()
+                .map(|f| f.as_str().to_string())
+                .collect(),
+        )
+    };
+    let is_marketplace = matches!(
+        snapshot.reason.as_deref(),
+        Some("marketplace" | "marketplace-refused")
+    );
+    EnterpriseLicenseSnapshot {
+        status,
+        verification,
+        grace_reason,
+        company_name: snapshot.company_name.clone(),
+        expires_at: snapshot.expires_at,
+        grace_ends_at: snapshot.grace_ends_at,
+        user_limit: snapshot.user_limit,
+        is_evaluation: snapshot.is_evaluation,
+        features,
+        environment: None,
+        token_source,
+        message: snapshot.reason.clone(),
+        marketplace: is_marketplace.then_some(marketplace).flatten(),
+    }
+}
+
+/// Production [`EnterpriseLicensing`] and [`SeatLimitChecker`] adapter wired into
+/// [`crate::server::OneUptimeEnterprise::licensing`] (`#14242`, `#13938`).
+#[derive(Clone, Debug)]
+pub struct PgEnterpriseLicensing {
+    store: Arc<PgLicenseStore>,
+    provider: Arc<LicenseProvider>,
+}
+
+impl PgEnterpriseLicensing {
+    /// Wraps `store` and `provider` to expose `EnterpriseLicensing` and `SeatLimitChecker`.
+    pub fn new(store: Arc<PgLicenseStore>, provider: Arc<LicenseProvider>) -> Self {
+        Self { store, provider }
+    }
+}
+
+#[async_trait]
+impl EnterpriseLicensing for PgEnterpriseLicensing {
+    async fn snapshot(&self) -> Result<EnterpriseLicenseSnapshot, DbError> {
+        let snap = self.provider.get_snapshot(Utc::now()).await;
+        if snap.reason.as_deref() == Some("inputs-unavailable") {
+            return Err(DbError::Database(
+                "Enterprise license inputs are unavailable".to_string(),
+            ));
+        }
+        Ok(to_app_license_snapshot(
+            &snap,
+            self.store.active_marketplace(),
+        ))
+    }
+
+    fn cached_snapshot(&self) -> Option<EnterpriseLicenseSnapshot> {
+        self.provider
+            .cached_snapshot()
+            .map(|snap| to_app_license_snapshot(&snap, self.store.active_marketplace()))
+    }
+
+    async fn seat_usage(&self) -> Result<Option<SeatUsage>, DbError> {
+        if self.store.is_billing_enabled() {
+            return Ok(None);
+        }
+        let snap = self.provider.get_snapshot(Utc::now()).await;
+        if !snap.status.is_usable() {
+            return Ok(None);
+        }
+        let (instance_id, aggregated, instances) = self
+            .store
+            .read_seat_inputs()
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        let local_users = if snap.user_limit.is_some_and(|l| l > 0) {
+            self.store
+                .count_local_users()
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?
+        } else {
+            0
+        };
+        let check = evaluate_seat_limit(
+            false,
+            &snap,
+            instance_id.as_deref().unwrap_or(""),
+            local_users,
+            aggregated,
+            &instances,
+        );
+        Ok(Some(SeatUsage {
+            is_enforced: check.enforced,
+            user_limit: check.user_limit,
+            seats_in_use: check.seats_in_use,
+            seats_remaining: check
+                .user_limit
+                .map(|l| l.saturating_sub(check.seats_in_use)),
+            has_seat_for_new_user: check.has_seat_for_new_user,
+            seats_used_by_other_instances: check.other_instance_seats.unwrap_or(0),
+        }))
+    }
+
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError> {
+        if let Some(usage) = self.seat_usage().await? {
+            if usage.is_enforced && !usage.has_seat_for_new_user {
+                if let Some(limit) = usage.user_limit {
+                    return Err(DbError::BadData(format_seat_limit_reached_message(
+                        usage.seats_in_use,
+                        limit,
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SeatLimitChecker for PgEnterpriseLicensing {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
+        EnterpriseLicensing::assert_seat_available_for_new_user(self)
+            .await
+            .map_err(|err| AuthError::BadData(err.to_string()))
+    }
 }
 
 fn row_to_license(row: EnterpriseLicenseRow) -> PgEnterpriseLicense {
@@ -978,6 +1448,271 @@ struct SetLicenseBody {
     license_token: Option<String>,
 }
 
+const DECLARATIVE_LICENSE_REFUSAL: &str = "This installation's Enterprise license is managed declaratively via ENTERPRISE_LICENSE_TOKEN_FILE or ENTERPRISE_LICENSE_TOKEN. Update the mounted Secret or environment variable to change or renew it.";
+
+fn strip_whitespace(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+async fn build_client_license_write_response(state: &PgLicenseApiState) -> Response {
+    state.provider.invalidate();
+    let licensing =
+        PgEnterpriseLicensing::new(Arc::clone(&state.store), Arc::clone(&state.provider));
+    let snapshot = licensing.snapshot().await.ok();
+    let seat_usage = licensing.seat_usage().await.ok().flatten();
+    let config = state
+        .store
+        .read_license_response_config()
+        .await
+        .ok()
+        .flatten();
+    let settings = state.store.response_settings();
+    let body = build_license_response(&LicenseResponseData {
+        audience: LicenseResponseAudience::MasterAdmin,
+        is_enterprise: true,
+        snapshot: snapshot.as_ref(),
+        config: config.as_ref(),
+        seat_usage: seat_usage.as_ref(),
+        settings: &settings,
+    });
+    (StatusCode::OK, Json(serde_json::Value::Object(body))).into_response()
+}
+
+fn parse_optional_rfc3339(raw: Option<&str>) -> Result<Option<DateTime<Utc>>, Response> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    DateTime::parse_from_rfc3339(text)
+        .map(|dt| Some(dt.with_timezone(&Utc)))
+        .map_err(|_| {
+            thrown(
+                StatusCode::BAD_REQUEST,
+                "License expiration returned from server is invalid.",
+            )
+        })
+}
+
+async fn validate_online_license_key(
+    state: &PgLicenseApiState,
+    license_key: &str,
+    is_refresh: bool,
+) -> Result<(), Response> {
+    let now = Utc::now();
+    let inputs = state
+        .store
+        .load_license_inputs_at(now)
+        .await
+        .map_err(pg_error_response)?;
+    let instance_id = state
+        .store
+        .ensure_instance_id()
+        .await
+        .map_err(pg_error_response)?;
+    let url = state.store.validation_url();
+    let (host, version) = {
+        let cfg = state.store.env_cfg.read();
+        (cfg.host.clone(), cfg.app_version.clone())
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_default();
+    let resp = client
+        .post(&url)
+        .header(header::CONTENT_TYPE, "application/json")
+        .json(&serde_json::json!({
+            "licenseKey": license_key,
+            "instanceId": instance_id.to_string(),
+            "host": host,
+            "version": version,
+        }))
+        .send()
+        .await
+        .map_err(|e| {
+            thrown(
+                StatusCode::BAD_REQUEST,
+                &format!("Failed to validate license key: {e}"),
+            )
+        })?;
+    let status = resp.status();
+    let payload: serde_json::Value = resp.json().await.unwrap_or_default();
+    if !status.is_success() {
+        let msg = payload["error"]
+            .as_str()
+            .or_else(|| payload["message"].as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Failed to validate license key.");
+        return Err(thrown(StatusCode::BAD_REQUEST, msg));
+    }
+    let company_name = payload["companyName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let expires_at = parse_optional_rfc3339(payload["expiresAt"].as_str())?;
+    let token = payload["token"]
+        .as_str()
+        .or_else(|| payload["licenseToken"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let user_limit = payload["userLimit"]
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok());
+    let is_eval = payload["isEvaluationLicense"]
+        .as_bool()
+        .or_else(|| payload["isEvaluation"].as_bool())
+        .unwrap_or(false);
+    let current_user_count = payload["currentUserCount"]
+        .as_i64()
+        .or_else(|| payload["aggregatedUserCount"].as_i64())
+        .and_then(|n| i32::try_from(n).ok());
+    let user_count_updated_at = payload["userCountUpdatedAt"]
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc));
+    let instances = payload
+        .get("instances")
+        .filter(|v| v.is_array())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!([]));
+
+    let mut candidate_inputs = inputs.clone();
+    candidate_inputs.instance_id = Some(instance_id.to_string());
+    candidate_inputs.db_token = token.clone();
+    candidate_inputs.db_legacy_expires_at = expires_at;
+    candidate_inputs.db_legacy_company_name = company_name.clone();
+    candidate_inputs.db_legacy_user_limit = user_limit.and_then(|n| u64::try_from(n).ok());
+    candidate_inputs.db_legacy_is_evaluation = is_eval;
+
+    let current = classify_license(&inputs, state.provider.key_ring(), now);
+    let candidate = classify_license(&candidate_inputs, state.provider.key_ring(), now);
+    if !is_refresh && candidate.status == LicenseStatus::Invalid {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "OneUptime returned a license this installation cannot use: {}. Nothing was changed.",
+                candidate.reason.as_deref().unwrap_or("it is not valid")
+            ),
+        ));
+    }
+    if !license_may_replace(
+        &current,
+        &candidate,
+        inputs.db_token == candidate_inputs.db_token,
+    ) {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            "OneUptime returned a license that would downgrade the license this installation already holds. Nothing was changed and the installed license was kept.",
+        ));
+    }
+    let stored_key = if is_refresh {
+        license_key.to_string()
+    } else {
+        payload["licenseKey"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(license_key)
+            .to_string()
+    };
+    state
+        .store
+        .save_activated_license(
+            instance_id,
+            Some(&stored_key),
+            token.as_deref(),
+            company_name.as_deref(),
+            expires_at,
+            user_limit,
+            is_eval,
+            current_user_count,
+            user_count_updated_at,
+            &instances,
+        )
+        .await
+        .map_err(pg_error_response)?;
+    Ok(())
+}
+
+async fn activate_offline_license_token(
+    state: &PgLicenseApiState,
+    raw_token: &str,
+) -> Result<(), Response> {
+    let token = strip_whitespace(raw_token);
+    let now = Utc::now();
+    let instance_id = state
+        .store
+        .ensure_instance_id()
+        .await
+        .map_err(pg_error_response)?;
+    let inst_str = instance_id.to_string();
+    let claims = match verify_license_token(&token, state.provider.key_ring(), Some(&inst_str)) {
+        Ok((_kid, claims)) => claims,
+        Err(LicenseError::InstanceMismatch) => {
+            return Err(thrown(
+                StatusCode::BAD_REQUEST,
+                &format!(
+                    "This license token is bound to a different OneUptime instance. This installation's instance id is {inst_str}: ask OneUptime for a token issued for it."
+                ),
+            ));
+        }
+        Err(LicenseError::UnknownKeyId(_)) => {
+            return Err(thrown(
+                StatusCode::BAD_REQUEST,
+                "This build does not trust the key that signed this token, so it cannot be activated offline. Activate online with your license key instead, or upgrade OneUptime to a release that trusts the key.",
+            ));
+        }
+        Err(err) => {
+            return Err(thrown(
+                StatusCode::BAD_REQUEST,
+                &format!("This license token is not valid: {err}."),
+            ));
+        }
+    };
+    if claims.instance_id.is_none() {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "This license token is not bound to a OneUptime instance, so it cannot be activated offline: it is the token an installation that activates online receives. This installation's instance id is {inst_str}: ask OneUptime for an offline license token issued for it, or activate online with your license key."
+            ),
+        ));
+    }
+    let expires_at = DateTime::from_timestamp(claims.exp, 0);
+    let mut candidate_inputs = LicenseInputs {
+        instance_id: Some(inst_str),
+        db_token: Some(token.clone()),
+        ..LicenseInputs::default()
+    };
+    candidate_inputs.is_billing_enabled = false;
+    let candidate = classify_license(&candidate_inputs, state.provider.key_ring(), now);
+    if candidate.status == LicenseStatus::Expired {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            "This license token expired and its grace period is over. Ask OneUptime for a renewed token.",
+        ));
+    }
+    let user_limit = claims.user_limit.and_then(|l| i32::try_from(l).ok());
+    state
+        .store
+        .save_activated_license(
+            instance_id,
+            None,
+            Some(&token),
+            Some(&claims.company_name),
+            expires_at,
+            user_limit,
+            claims.is_evaluation,
+            None,
+            None,
+            &serde_json::json!([]),
+        )
+        .await
+        .map_err(pg_error_response)?;
+    Ok(())
+}
+
 async fn pg_set_global_config_license(
     State(state): State<Arc<PgLicenseApiState>>,
     Extension(caller): Extension<Caller>,
@@ -989,6 +1724,9 @@ async fn pg_set_global_config_license(
     if let Err(refused) = caller.master_admin().await {
         return refused;
     }
+    if state.store.is_declarative_configured() {
+        return thrown(StatusCode::BAD_REQUEST, DECLARATIVE_LICENSE_REFUSAL);
+    }
     let key = body
         .license_key
         .as_deref()
@@ -997,9 +1735,9 @@ async fn pg_set_global_config_license(
     let tok = body
         .license_token
         .as_deref()
-        .map(str::trim)
+        .map(strip_whitespace)
         .filter(|s| !s.is_empty());
-    let write_res = match (key, tok) {
+    match (key, tok.as_deref()) {
         (Some(_), Some(_)) => {
             return thrown(
                 StatusCode::BAD_REQUEST,
@@ -1012,15 +1750,18 @@ async fn pg_set_global_config_license(
                 "License key is required. To activate an installation that cannot reach oneuptime.com, paste a signed license token instead.",
             );
         }
-        (Some(k), None) => state.store.set_client_license_key(k).await,
-        (None, Some(t)) => state.store.set_client_license_token(t).await,
-    };
-    if let Err(err) = write_res {
-        return pg_error_response(err);
+        (Some(k), None) => {
+            if let Err(resp) = validate_online_license_key(&state, k, false).await {
+                return resp;
+            }
+        }
+        (None, Some(t)) => {
+            if let Err(resp) = activate_offline_license_token(&state, t).await {
+                return resp;
+            }
+        }
     }
-    state.provider.invalidate();
-    let snap = state.provider.get_snapshot(Utc::now()).await;
-    (StatusCode::OK, Json(serde_json::json!({ "license": snap }))).into_response()
+    build_client_license_write_response(&state).await
 }
 
 async fn pg_refresh_global_config_license(
@@ -1033,9 +1774,33 @@ async fn pg_refresh_global_config_license(
     if let Err(refused) = caller.master_admin().await {
         return refused;
     }
-    state.provider.invalidate();
-    let snap = state.provider.get_snapshot(Utc::now()).await;
-    (StatusCode::OK, Json(serde_json::json!({ "license": snap }))).into_response()
+    if state.store.is_declarative_configured() {
+        return thrown(StatusCode::BAD_REQUEST, DECLARATIVE_LICENSE_REFUSAL);
+    }
+    let (_, stored_key, stored_tok) = match state.store.read_client_license().await {
+        Ok(tuple) => tuple,
+        Err(err) => return pg_error_response(err),
+    };
+    let Some(license_key) = stored_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    else {
+        let is_offline = stored_tok
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|t| !t.is_empty());
+        let msg = if is_offline {
+            "This installation was activated offline with a license token, so there is no license key to refresh from OneUptime. Paste a new license token to replace it."
+        } else {
+            "This installation does not have an enterprise license key yet. Enter a license key to activate it first."
+        };
+        return thrown(StatusCode::BAD_REQUEST, msg);
+    };
+    if let Err(resp) = validate_online_license_key(&state, license_key, true).await {
+        return resp;
+    }
+    build_client_license_write_response(&state).await
 }
 
 async fn pg_get_license_active_usage(
@@ -1677,7 +2442,18 @@ pub async fn run_report_user_count(
         .map_err(lic_err_str)?;
     let local_user_count = email_hashes.len() as u64;
 
-    let Some(report_url) = env.get_non_empty("ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL") else {
+    let Some(report_url) = env
+        .get_non_empty("ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL")
+        .or_else(|| {
+            env.get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
+                .map(|base| {
+                    format!(
+                        "{}/api/enterprise-license/report-user-count",
+                        base.trim_end_matches('/')
+                    )
+                })
+        })
+    else {
         return Ok(ReportUserCountOutcome {
             reported: false,
             local_user_count,
@@ -1687,6 +2463,7 @@ pub async fn run_report_user_count(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(lic_err_str)?;
     let payload = serde_json::json!({
@@ -1709,9 +2486,14 @@ pub async fn run_report_user_count(
         return Err(format!("license server returned HTTP {}", resp.status()));
     }
     let body: serde_json::Value = resp.json().await.map_err(lic_err_str)?;
-    let aggregated = body["aggregatedUserCount"].as_u64();
+    let aggregated = body["currentUserCount"]
+        .as_u64()
+        .or_else(|| body["aggregatedUserCount"].as_u64());
     let update = LicenseSyncUpdate {
-        license_token: body["licenseToken"].as_str().map(ToString::to_string),
+        license_token: body["token"]
+            .as_str()
+            .or_else(|| body["licenseToken"].as_str())
+            .map(ToString::to_string),
         expires_at: body["expiresAt"]
             .as_str()
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
@@ -1720,7 +2502,9 @@ pub async fn run_report_user_count(
         user_limit: body["userLimit"]
             .as_i64()
             .and_then(|n| i32::try_from(n).ok()),
-        is_evaluation: body["isEvaluation"].as_bool(),
+        is_evaluation: body["isEvaluationLicense"]
+            .as_bool()
+            .or_else(|| body["isEvaluation"].as_bool()),
         current_user_count: aggregated.and_then(|n| i32::try_from(n).ok()),
         user_count_updated_at: Some(now),
     };

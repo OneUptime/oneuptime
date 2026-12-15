@@ -86,16 +86,21 @@ use crate::stripe_api::StripeApi;
 pub use crate::stripe_api::{
     PAYMENT_READ_MAX_RETRIES, PAYMENT_READ_MAX_RETRY_DELAY_MS, STRIPE_NETWORK_RETRY_DELAY_MS,
 };
-pub use crate::stripe_calls::PAYMENT_METHOD_TYPES;
+pub use crate::stripe_calls::{
+    StripeInvoiceEmailDetails, NO_PAYMENT_METHODS_MESSAGE, PAYMENT_METHOD_TYPES,
+};
 /// The billing provider's contract and its types are the Community
 /// Edition's (`ou-billing`, Node's `Common/Server/Types/Billing`), which core
 /// code calls; [`StripeBillingProvider`] is the Enterprise Edition's
 /// implementation of it.
 pub use ou_billing::{
-    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
-    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
-    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
-    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
+    BillingError, BillingProvider, BillingService, BillingSettings, BillingSubscription, Invoice,
+    InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult, LiveUsageAuthorization,
+    MarketplaceBalanceRecharge, MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice,
+    MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod,
+    PlanSubscription, ProductType, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
+    SubscriptionPlan, SubscriptionPlans, SubscriptionStatus, SubscriptionStatusEntry,
+    SubscriptionStatusPage,
 };
 
 // ============================================================================
@@ -243,6 +248,30 @@ impl StripeBillingProvider {
     pub fn with_retry_scale_ms(mut self, scale_ms: u64) -> Self {
         self.retry_scale_ms = scale_ms;
         self
+    }
+
+    /// Reads full Stripe invoice metadata for composing an `Invoice.hbs` email.
+    pub async fn get_invoice_email_details(
+        &self,
+        invoice_id: &str,
+    ) -> Result<StripeInvoiceEmailDetails, BillingError> {
+        self.api().get_invoice_email_details(invoice_id).await
+    }
+
+    /// Creates, finalizes, and pays a prepaid Stripe invoice, returning its Stripe invoice ID.
+    pub async fn create_and_pay_prepaid_invoice(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<String, BillingError> {
+        let invoice_id = self
+            .api()
+            .create_and_finalize_prepaid_invoice(charge)
+            .await?;
+        if let Err(err) = self.pay_invoice(&invoice_id).await {
+            let _ = self.api().void_invoice(&invoice_id).await;
+            return Err(err);
+        }
+        Ok(invoice_id)
     }
 
     /// Stripe, asked as Node's provider asks it ([`StripeApi`]).
@@ -662,15 +691,30 @@ impl BillingProvider for StripeBillingProvider {
         &self,
         charge: InvoiceCharge<'_>,
     ) -> Result<(), BillingError> {
-        let invoice_id = self
-            .api()
-            .create_and_finalize_prepaid_invoice(charge)
-            .await?;
-        if let Err(err) = self.pay_invoice(&invoice_id).await {
-            let _ = self.api().void_invoice(&invoice_id).await;
-            return Err(err);
-        }
+        self.create_and_pay_prepaid_invoice(charge).await?;
         Ok(())
+    }
+
+    async fn pay_invoice_with_options(
+        &self,
+        customer_id: &str,
+        invoice_id: &str,
+        can_surface_authentication_prompt: bool,
+    ) -> Result<InvoicePaymentResult, BillingError> {
+        self.api()
+            .pay_invoice_with_options(customer_id, invoice_id, can_surface_authentication_prompt)
+            .await
+    }
+
+    async fn get_payment_intent(
+        &self,
+        payment_intent_id: &str,
+    ) -> Result<PaymentIntentState, BillingError> {
+        self.api().get_payment_intent(payment_intent_id).await
+    }
+
+    async fn should_send_invoices_by_email(&self, customer_id: &str) -> Result<bool, BillingError> {
+        self.api().should_send_invoices_by_email(customer_id).await
     }
 }
 

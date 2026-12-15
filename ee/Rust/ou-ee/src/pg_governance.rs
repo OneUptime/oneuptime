@@ -13,6 +13,7 @@ use crate::governance::{
     BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
+use crate::session_length::parse_session_length_preview;
 use async_trait::async_trait;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -21,17 +22,22 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use bytes::Bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use ou_auth::session_length::SessionLengths;
+use ou_auth::session_length::{SessionEndReason, SessionLengthRule, SessionLengths};
 use ou_cache::CacheBackend;
 use ou_config::{DatastoreConfig, EnvSource, PostgresSettings};
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{AuditEmitter, AuditEvent};
+use ou_db_pg::{
+    find_table, AuditEmitter, AuditEvent, DbError, HookContext, HookRegistryError, ModelHooks,
+    OnDelete, OnUpdate, PgHookRegistry,
+};
 use ou_http_kit::{
     encode_cluster_key_header_value, send_pinned_request_direct, RetryConfig, SsrfPolicy,
     CLUSTER_KEY_HEADER,
 };
+use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{Column, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -66,6 +72,295 @@ pub const BACKUP_STORAGE_DIR_ENV: &str = "BACKUP_LOCAL_STORAGE_DIR";
 
 /// Confirmation word required by `POST /backup/restore`.
 pub const RESTORE_CONFIRMATION_WORD: &str = "restore";
+
+/// Project table name registered for audit settings cache invalidation.
+pub const PROJECT_TABLE: &str = "Project";
+
+/// Exact Node `SessionEndCause.Expired` revoked reason (`SESSION_END_CAUSE_REVOKED_REASONS`).
+pub const SESSION_EXPIRED_REVOKED_REASON: &str = "Refresh token expired";
+
+/// Redaction placeholder matching Node's `AUDIT_LOG_REDACTED_VALUE`.
+pub const AUDIT_LOG_REDACTED_VALUE: &str = "[REDACTED]";
+
+/// Columns never recorded in audit log `changes` (`AUDIT_LOG_UNRECORDED_COLUMNS` + bookkeeping).
+const AUDIT_SKIPPED_COLUMNS: &[&str] = &[
+    "_id",
+    "id",
+    "createdAt",
+    "updatedAt",
+    "deletedAt",
+    "version",
+    "slug",
+    "projectId",
+    "createdByUserId",
+    "deletedByUserId",
+];
+
+/// Candidate display-name columns checked after `TableDescriptor.display_name_column`
+/// (`AUDIT_LOG_NAME_COLUMNS`).
+const AUDIT_NAME_CANDIDATES: &[&str] = &["name", "title", "displayName"];
+
+/// Shared cell pointing to the active [`PgAuditLogRecorder`] so `Project` write hooks can
+/// invalidate cached audit settings immediately on update/delete.
+#[derive(Default)]
+pub struct PgAuditRecorderCell {
+    inner: RwLock<Option<Arc<PgAuditLogRecorder>>>,
+}
+
+impl fmt::Debug for PgAuditRecorderCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgAuditRecorderCell")
+            .field("configured", &self.inner.read().is_some())
+            .finish()
+    }
+}
+
+impl PgAuditRecorderCell {
+    /// Stores the process-wide [`PgAuditLogRecorder`].
+    pub fn set(&self, recorder: Arc<PgAuditLogRecorder>) {
+        *self.inner.write() = Some(recorder);
+    }
+
+    /// Returns the stored [`PgAuditLogRecorder`], if initialized.
+    pub fn get(&self) -> Option<Arc<PgAuditLogRecorder>> {
+        self.inner.read().clone()
+    }
+}
+
+/// `ModelHooks` on `"Project"` that immediately invalidates [`PgAuditLogRecorder`]'s
+/// per-project settings cache on update or delete so toggling `enableAuditLogs` takes
+/// effect on the very next write (without waiting for the 60s cache TTL).
+#[derive(Debug)]
+pub struct PgAuditProjectHook {
+    cell: Arc<PgAuditRecorderCell>,
+}
+
+impl PgAuditProjectHook {
+    /// Creates a hook bound to `cell`.
+    pub fn new(cell: Arc<PgAuditRecorderCell>) -> Self {
+        Self { cell }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for PgAuditProjectHook {
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(recorder) = self.cell.get() {
+            for &project_id in updated_ids {
+                recorder.invalidate_project_settings(project_id);
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(recorder) = self.cell.get() {
+            for &project_id in deleted_ids {
+                recorder.invalidate_project_settings(project_id);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Registers Enterprise governance model hooks (`Project` audit cache invalidation).
+pub fn register_governance_model_hooks(
+    registry: &mut PgHookRegistry,
+    audit_cell: Arc<PgAuditRecorderCell>,
+) -> Result<(), HookRegistryError> {
+    registry.register(PROJECT_TABLE, Arc::new(PgAuditProjectHook::new(audit_cell)))
+}
+
+fn looks_like_secret_key(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("token")
+        || lower.contains("privatekey")
+        || lower.contains("apikey")
+        || lower.contains("signingkey")
+        || lower.contains("authorization")
+}
+
+fn is_unreadable_column(col: &PgColumnDescriptor) -> bool {
+    col.has_declared_access_control() && col.read_permissions().is_empty()
+}
+
+fn is_redacted_column(col: &PgColumnDescriptor) -> bool {
+    col.secret || col.encrypted || col.hashed || looks_like_secret_key(col.name)
+}
+
+fn redact_json_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                let shaped = if looks_like_secret_key(k) {
+                    if v.is_null() {
+                        Value::Null
+                    } else {
+                        Value::String(AUDIT_LOG_REDACTED_VALUE.to_string())
+                    }
+                } else {
+                    redact_json_value(v)
+                };
+                out.insert(k.clone(), shaped);
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(redact_json_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn shape_audit_column_value(
+    col_name: &str,
+    col: Option<&PgColumnDescriptor>,
+    value: &Value,
+) -> Value {
+    if value.is_null() {
+        return Value::Null;
+    }
+    if looks_like_secret_key(col_name) || col.is_some_and(is_redacted_column) {
+        return Value::String(AUDIT_LOG_REDACTED_VALUE.to_string());
+    }
+    redact_json_value(value)
+}
+
+/// Resolves `(resource_type, resource_name, root_resource_type, root_resource_id)` from
+/// schema metadata and a PostgreSQL row snapshot.
+pub fn resolve_audit_resource_metadata(
+    table: Option<&PgTableDescriptor>,
+    table_name: &str,
+    record_id: &str,
+    row: Option<&Map<String, Value>>,
+) -> (String, Option<String>, String, String) {
+    let resource_type = table
+        .map(|t| t.singular_name.to_string())
+        .unwrap_or_else(|| table_name.to_string());
+
+    let resource_name = row.and_then(|map| {
+        let mut candidates: Vec<&str> = Vec::new();
+        if let Some(display_col) = table.and_then(|t| t.display_name_column) {
+            candidates.push(display_col);
+        }
+        candidates.extend_from_slice(AUDIT_NAME_CANDIDATES);
+        for field in candidates {
+            let col = table.and_then(|t| t.find_column(field));
+            if col.is_some_and(|c| is_unreadable_column(c) || is_redacted_column(c)) {
+                continue;
+            }
+            if let Some(text) = map
+                .get(field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(text.to_string());
+            }
+        }
+        None
+    });
+
+    let root = table.zip(row).and_then(|(t, map)| {
+        t.relations().iter().find_map(|rel| {
+            if rel.relation_type != "many-to-one" || matches!(rel.target_table, "Project" | "User")
+            {
+                return None;
+            }
+            let fk_col = rel.join_column?;
+            let fk_val = map
+                .get(fk_col)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())?;
+            let target_type = find_table(rel.target_table)
+                .map(|target| target.singular_name)
+                .unwrap_or(rel.target_table);
+            Some((target_type.to_string(), fk_val.to_string()))
+        })
+    });
+
+    let (root_type, root_id) =
+        root.unwrap_or_else(|| (resource_type.clone(), record_id.to_string()));
+    (resource_type, resource_name, root_type, root_id)
+}
+
+/// Builds redacted Node-format audit `changes` JSON entries for `Create`, `Update`, or `Delete`.
+pub fn build_redacted_audit_changes(
+    action: &str,
+    table: Option<&PgTableDescriptor>,
+    before: Option<&Map<String, Value>>,
+    after: Option<&Map<String, Value>>,
+) -> Vec<Value> {
+    let mut changes = Vec::new();
+    let include_col = |name: &str| -> (bool, Option<&PgColumnDescriptor>) {
+        if AUDIT_SKIPPED_COLUMNS.contains(&name) {
+            return (false, None);
+        }
+        let col = table.and_then(|t| t.find_column(name));
+        if col.is_some_and(|c| c.volatile || is_unreadable_column(c)) {
+            return (false, col);
+        }
+        (true, col)
+    };
+
+    if action == "Update" {
+        if let (Some(old_map), Some(new_map)) = (before, after) {
+            let mut keys: BTreeSet<&str> = old_map.keys().map(String::as_str).collect();
+            keys.extend(new_map.keys().map(String::as_str));
+            for key in keys {
+                let (keep, col) = include_col(key);
+                if !keep {
+                    continue;
+                }
+                let old_raw = old_map.get(key).unwrap_or(&Value::Null);
+                let new_raw = new_map.get(key).unwrap_or(&Value::Null);
+                if old_raw != new_raw {
+                    changes.push(serde_json::json!({
+                        "field": key,
+                        "oldValue": shape_audit_column_value(key, col, old_raw),
+                        "newValue": shape_audit_column_value(key, col, new_raw),
+                    }));
+                }
+            }
+            return changes;
+        }
+    }
+
+    let (snapshot, value_key) = if action == "Delete" {
+        (before.or(after), "oldValue")
+    } else {
+        (after.or(before), "newValue")
+    };
+    if let Some(map) = snapshot {
+        let keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
+        for key in keys {
+            let (keep, col) = include_col(key);
+            if !keep {
+                continue;
+            }
+            let raw = &map[key];
+            if raw.is_null() {
+                continue;
+            }
+            changes.push(serde_json::json!({
+                "field": key,
+                value_key: shape_audit_column_value(key, col, raw),
+            }));
+        }
+    }
+    changes
+}
 
 /// Resolves and creates the local backup storage directory safely, rejecting path traversal
 /// and symlinks that escape the configured backup root.
@@ -488,11 +783,41 @@ impl PgAuditLogRecorder {
         }
     }
 
-    /// Evaluates eligibility and inserts one ClickHouse `AuditLogV2` row for `event`.
-    /// Returns `Ok(true)` when a row was written, `Ok(false)` when ineligible.
+    async fn fetch_row_snapshot(
+        &self,
+        table: &PgTableDescriptor,
+        record_id: Uuid,
+    ) -> Option<Map<String, Value>> {
+        let sql = format!(
+            r#"SELECT row_to_json(t) FROM "{}" t WHERE _id = $1 LIMIT 1"#,
+            table.table_name
+        );
+        let row: Option<Value> = sqlx::query_scalar(&sql)
+            .bind(record_id)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten();
+        row.and_then(|v| v.as_object().cloned())
+    }
+
+    /// Evaluates eligibility and inserts one ClickHouse `AuditLogV2` row for `event`,
+    /// enriching `resourceType` (singular display name), `resourceName`, `rootResourceType`,
+    /// `rootResourceId`, and redacted `changes` from the schema descriptor and PG row.
     pub async fn record_event(
         &self,
         event: &AuditEvent,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        self.record_event_with_before(event, None, now).await
+    }
+
+    /// Evaluates eligibility and inserts one ClickHouse `AuditLogV2` row for `event` using
+    /// an optional `before` row snapshot to compute exact per-column `oldValue`/`newValue` diffs.
+    pub async fn record_event_with_before(
+        &self,
+        event: &AuditEvent,
+        before: Option<&Map<String, Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
         let Some(project_id) = event
@@ -521,16 +846,32 @@ impl PgAuditLogRecorder {
             Some(uid) => self.lookup_user(uid).await,
             None => (None, None),
         };
+        let table = find_table(&event.table_name);
+        let current_row = match (table, Uuid::parse_str(&event.record_id).ok()) {
+            (Some(t), Some(rid)) => self.fetch_row_snapshot(t, rid).await,
+            _ => None,
+        };
+        let action = normalize_audit_action(&event.operation);
+        let metadata_row = current_row.as_ref().or(before);
+        let (resource_type, resource_name, root_resource_type, root_resource_id) =
+            resolve_audit_resource_metadata(
+                table,
+                &event.table_name,
+                &event.record_id,
+                metadata_row,
+            );
+        let changes = build_redacted_audit_changes(action, table, before, current_row.as_ref());
+        let changes_json = Value::Array(changes).to_string();
         let retention = now + ChronoDuration::days(settings.retention_days);
         let row = serde_json::json!({
             "_id": Uuid::now_v7().to_string(),
             "projectId": project_id.to_string(),
-            "resourceType": event.table_name,
+            "resourceType": resource_type,
             "resourceId": event.record_id,
-            "resourceName": serde_json::Value::Null,
-            "rootResourceType": event.table_name,
-            "rootResourceId": event.record_id,
-            "action": normalize_audit_action(&event.operation),
+            "resourceName": resource_name,
+            "rootResourceType": root_resource_type,
+            "rootResourceId": root_resource_id,
+            "action": action,
             "userId": event.user_id,
             "userName": user_name,
             "userEmail": user_email,
@@ -541,7 +882,7 @@ impl PgAuditLogRecorder {
             "mcpClientName": event.mcp_client_name,
             "workflowId": (event.actor_type == "Workflow").then_some(event.actor_id.as_deref()).flatten(),
             "workflowName": event.workflow_name,
-            "changes": "[]",
+            "changes": changes_json,
             "createdAt": format_ch_datetime(now),
             "retentionDate": format_ch_datetime(retention),
         });
@@ -555,8 +896,9 @@ impl PgAuditLogRecorder {
     }
 
     /// Executes `AuditLog:EndSessionsThatRanOut`: revokes expired / over-length / idle
-    /// `"UserSession"` rows in PG and writes `SessionTimeout` rows to ClickHouse `AuditLogV2`
-    /// in every eligible project the user belongs to.
+    /// `"UserSession"` rows in PG (honoring standard vs SSO `isGlobalLogin` rules and writing
+    /// exact Node `revokedReason` strings) and writes `SessionTimeout` rows to ClickHouse
+    /// `AuditLogV2` in every eligible project the user belongs to.
     pub async fn end_sessions_that_ran_out(
         &self,
         lengths: Option<SessionLengths>,
@@ -578,10 +920,11 @@ impl PgAuditLogRecorder {
             DateTime<Utc>,
             Option<DateTime<Utc>>,
             Option<String>,
+            Option<Value>,
         );
         let rows: Vec<ActiveSessionRow> = sqlx::query_as(
             r#"SELECT _id, "userId", "createdAt", "refreshTokenExpiresAt",
-                          "lastActiveAt", "deviceName"
+                          "lastActiveAt", "deviceName", "additionalInfo"
                    FROM "UserSession"
                    WHERE "deletedAt" IS NULL AND "isRevoked" = false"#,
         )
@@ -589,18 +932,31 @@ impl PgAuditLogRecorder {
         .await
         .map_err(gov_err_str)?;
 
-        let max_len = lengths.and_then(|l| l.standard.length_in_minutes);
-        let max_idle = lengths.and_then(|l| l.standard.idle_timeout_in_minutes);
         let mut ended_sessions = Vec::new();
-        for (sid, uid, created_at, refresh_exp, last_active, device_name) in rows {
-            let refresh_expired = refresh_exp <= now;
-            let length_expired =
-                max_len.is_some_and(|m| created_at + ChronoDuration::minutes(m) <= now);
+        for (sid, uid, created_at, refresh_exp, last_active, device_name, additional_info) in rows {
+            let is_sso = additional_info
+                .as_ref()
+                .and_then(|v| v.get("isGlobalLogin"))
+                == Some(&Value::Bool(false));
+            let rule = lengths.map(|l| if is_sso { l.sso } else { l.standard });
             let idle_ref = last_active.unwrap_or(created_at);
-            let idle_expired =
-                max_idle.is_some_and(|m| idle_ref + ChronoDuration::minutes(m) <= now);
-            if refresh_expired || length_expired || idle_expired {
-                ended_sessions.push((sid, uid, device_name));
+            let reason = if refresh_exp <= now {
+                Some(SESSION_EXPIRED_REVOKED_REASON)
+            } else if rule
+                .and_then(|r| r.length_in_minutes)
+                .is_some_and(|m| created_at + ChronoDuration::minutes(m) <= now)
+            {
+                Some(SessionEndReason::LengthReached.revoked_reason())
+            } else if rule
+                .and_then(|r| r.idle_timeout_in_minutes)
+                .is_some_and(|m| idle_ref + ChronoDuration::minutes(m) <= now)
+            {
+                Some(SessionEndReason::Inactive.revoked_reason())
+            } else {
+                None
+            };
+            if let Some(revoked_reason) = reason {
+                ended_sessions.push((sid, uid, device_name, revoked_reason));
             }
         }
         if ended_sessions.is_empty() {
@@ -609,17 +965,18 @@ impl PgAuditLogRecorder {
 
         let mut ndjson_lines = Vec::new();
         let mut ended_count = 0u64;
-        for (session_id, user_id, device_name) in ended_sessions {
+        for (session_id, user_id, device_name, revoked_reason) in ended_sessions {
             let res = sqlx::query(
                 r#"UPDATE "UserSession"
                    SET "isRevoked" = true,
                        "revokedAt" = $2,
-                       "revokedReason" = 'session-timeout',
+                       "revokedReason" = $3,
                        "updatedAt" = NOW()
                    WHERE _id = $1 AND "isRevoked" = false"#,
             )
             .bind(session_id)
             .bind(now)
+            .bind(revoked_reason)
             .execute(&self.pool)
             .await
             .map_err(gov_err_str)?;
@@ -1130,31 +1487,83 @@ impl PgGovernanceStore {
         }))
     }
 
+    /// Previews how many distinct users would be signed out by `lengths` against live
+    /// `"UserSession"` rows using the PostgreSQL database clock (`NOW()`), evaluating
+    /// session lengths (`createdAt`), idle timeouts (`COALESCE("lastActiveAt", "createdAt")`),
+    /// and standard vs SSO (`additionalInfo->>'isGlobalLogin' = 'false'`) rules.
+    pub async fn preview_session_length_with_lengths(
+        &self,
+        lengths: &SessionLengths,
+        caller_session_id: Option<Uuid>,
+        caller_user_id: Option<Uuid>,
+    ) -> Result<(usize, bool), sqlx::Error> {
+        let Some(effective) = lengths.limits() else {
+            return Ok((0, false));
+        };
+        let row: (i64, bool) = sqlx::query_as(
+            r#"SELECT
+                   COUNT(DISTINCT "userId")::bigint,
+                   COALESCE(
+                       BOOL_OR(
+                           CASE
+                               WHEN $5::uuid IS NOT NULL THEN _id = $5::uuid
+                               WHEN $6::uuid IS NOT NULL THEN "userId" = $6::uuid
+                               ELSE false
+                           END
+                       ),
+                       false
+                   )
+               FROM "UserSession"
+               WHERE "deletedAt" IS NULL
+                 AND "isRevoked" = false
+                 AND "refreshTokenExpiresAt" > NOW()
+                 AND (
+                     (
+                         ("additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false'
+                         AND (
+                             ($1::int IS NOT NULL AND "createdAt" <= NOW() - make_interval(mins => $1::int))
+                             OR ($2::int IS NOT NULL AND COALESCE("lastActiveAt", "createdAt") <= NOW() - make_interval(mins => $2::int))
+                         )
+                     )
+                     OR (
+                         ("additionalInfo" ->> 'isGlobalLogin') = 'false'
+                         AND (
+                             ($3::int IS NOT NULL AND "createdAt" <= NOW() - make_interval(mins => $3::int))
+                             OR ($4::int IS NOT NULL AND COALESCE("lastActiveAt", "createdAt") <= NOW() - make_interval(mins => $4::int))
+                         )
+                     )
+                 )"#,
+        )
+        .bind(effective.standard.length_in_minutes.map(|v| v as i32))
+        .bind(effective.standard.idle_timeout_in_minutes.map(|v| v as i32))
+        .bind(effective.sso.length_in_minutes.map(|v| v as i32))
+        .bind(effective.sso.idle_timeout_in_minutes.map(|v| v as i32))
+        .bind(caller_session_id)
+        .bind(caller_user_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((usize::try_from(row.0.max(0)).unwrap_or(0), row.1))
+    }
+
     /// Previews how many distinct users would be signed out by `session_length_in_minutes`
     /// against live `"UserSession"` rows.
     pub async fn preview_session_length(
         &self,
         session_length_in_minutes: u64,
         caller_user_id: &str,
-        now: DateTime<Utc>,
+        _now: DateTime<Utc>,
     ) -> Result<(usize, bool), sqlx::Error> {
-        let cutoff = now
-            - ChronoDuration::minutes(i64::try_from(session_length_in_minutes).unwrap_or(i64::MAX));
-        let affected_users: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT "userId" FROM "UserSession"
-               WHERE "deletedAt" IS NULL
-                 AND "isRevoked" = false
-                 AND "refreshTokenExpiresAt" > $1
-                 AND "createdAt" <= $2"#,
-        )
-        .bind(now)
-        .bind(cutoff)
-        .fetch_all(&self.pool)
-        .await?;
-        let includes_you = affected_users
-            .iter()
-            .any(|uid| uid.to_string().eq_ignore_ascii_case(caller_user_id));
-        Ok((affected_users.len(), includes_you))
+        let rule = SessionLengthRule {
+            length_in_minutes: i64::try_from(session_length_in_minutes).ok(),
+            idle_timeout_in_minutes: None,
+        };
+        let lengths = SessionLengths {
+            standard: rule,
+            sso: rule,
+        };
+        let user_uuid = Uuid::parse_str(caller_user_id).ok();
+        self.preview_session_length_with_lengths(&lengths, None, user_uuid)
+            .await
     }
 
     /// Queries ClickHouse `AuditLogV2` for the oldest `retentionDate` (scoped to `project_id` when given).
@@ -2268,18 +2677,12 @@ async fn pg_team_compliance_status(
     Ok((StatusCode::OK, Json(status)).into_response())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionLengthPreviewBody {
-    session_length_in_minutes: u64,
-}
-
 async fn pg_session_length_preview(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
-    Json(body): Json<SessionLengthPreviewBody>,
+    raw_body: Bytes,
 ) -> Result<Response, Response> {
-    let caller_id = caller.master_admin().await?;
+    let (caller_id, caller_session_id) = caller.master_admin_with_session().await?;
     if !state
         .license
         .can_configure_feature(EnterpriseFeature::SessionLength, Utc::now())
@@ -2287,9 +2690,15 @@ async fn pg_session_length_preview(
     {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
+    let lengths = parse_session_length_preview(&raw_body)
+        .map_err(|problem| thrown(StatusCode::BAD_REQUEST, problem))?;
+    let session_uuid = caller_session_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let user_uuid = Uuid::parse_str(&caller_id).ok();
     let (people_signed_out, includes_you) = state
         .store
-        .preview_session_length(body.session_length_in_minutes, &caller_id, Utc::now())
+        .preview_session_length_with_lengths(&lengths, session_uuid, user_uuid)
         .await
         .map_err(gov_db_error)?;
     Ok((
