@@ -1552,9 +1552,9 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
     // await that overruns it, and reports it as the same `Timeout`. Give extra headroom
     // for TOTP rollover waits inside `oneuptime.getTotpCode` (bounded by TOTP_MINIMUM_VALIDITY_IN_MS * 3).
     let outer_timeout = if ctx.totp.has_secrets() {
-        options
-            .timeout
-            .saturating_add(Duration::from_millis(crate::monitors::totp::TOTP_MINIMUM_VALIDITY_IN_MS * 3))
+        options.timeout.saturating_add(Duration::from_millis(
+            crate::monitors::totp::TOTP_MINIMUM_VALIDITY_IN_MS * 3,
+        ))
     } else {
         options.timeout
     };
@@ -1562,7 +1562,8 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
         .await
         .unwrap_or(Err(SandboxError::Timeout));
     let waited_during_run_ms = ctx.totp.waited_in_ms().saturating_sub(waited_before_run_ms);
-    let elapsed_ms = (start.elapsed().as_secs_f64() * 1000.0 - waited_during_run_ms as f64).max(0.0);
+    let elapsed_ms =
+        (start.elapsed().as_secs_f64() * 1000.0 - waited_during_run_ms as f64).max(0.0);
 
     let (result, script_error) = match run_res {
         Ok(val) | Err(SandboxError::Return(val)) => (Some(val), None),

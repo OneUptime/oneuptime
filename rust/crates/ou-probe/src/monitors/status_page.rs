@@ -1275,7 +1275,10 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let addr = serve(
             Router::new()
-                .route("/html", get(|| async { "<html><body>All Systems OK</body></html>" }))
+                .route(
+                    "/html",
+                    get(|| async { "<html><body>All Systems OK</body></html>" }),
+                )
                 .route("/empty", get(|| async { "" })),
         )
         .await?;
@@ -1297,7 +1300,10 @@ mod tests {
         assert_eq!(html.overall_status, "reachable");
         assert!(html.failure_cause.is_empty());
         assert_eq!(html.provider, None);
-        assert_eq!(html.unmatched_component_names, Some(vec!["Web".to_string()]));
+        assert_eq!(
+            html.unmatched_component_names,
+            Some(vec!["Web".to_string()])
+        );
 
         cfg.url = format!("http://{addr}/empty");
         let empty = check_external_status_page(&cfg, 0, None)

@@ -299,7 +299,10 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
             Err(fail) => {
                 let redacted_cause = totp.redact_str(&fail.failure_cause);
                 let redacted_desc = totp.redact_str(&fail.error_description);
-                let redacted_raw = fail.raw_error_message.as_deref().map(|r| totp.redact_str(r));
+                let redacted_raw = fail
+                    .raw_error_message
+                    .as_deref()
+                    .map(|r| totp.redact_str(r));
                 attempts.push(ProbeAttempt {
                     attempt_number: attempt_idx,
                     attempted_at,
@@ -456,16 +459,14 @@ async fn run_single_http_attempt(
         let destination_authority = authority(raw_host, target_port);
 
         let tls_failure: Arc<Mutex<Option<TlsVerifyFailure>>> = Arc::new(Mutex::new(None));
-        let mut builder = match build_classifying_tls_config(
-            &config.trusted_cas,
-            Arc::clone(&tls_failure),
-        ) {
-            Ok(tls_cfg) => Client::builder().use_preconfigured_tls(tls_cfg),
-            Err(_) => config.trusted_cas.trusted_by(Client::builder()),
-        }
-        .redirect(redirect::Policy::none())
-        .timeout(timeout)
-        .no_proxy();
+        let mut builder =
+            match build_classifying_tls_config(&config.trusted_cas, Arc::clone(&tls_failure)) {
+                Ok(tls_cfg) => Client::builder().use_preconfigured_tls(tls_cfg),
+                Err(_) => config.trusted_cas.trusted_by(Client::builder()),
+            }
+            .redirect(redirect::Policy::none())
+            .timeout(timeout)
+            .no_proxy();
         let mut request_url = validated_url.clone();
         let mut request_headers = req_headers.clone();
         let mut pinned_tunnel = None;
@@ -489,9 +490,10 @@ async fn run_single_http_attempt(
                 let tunnel = started.map_err(|err| {
                     classify_io_error(&err, &bare_host, is_ipv6_dest, Some(target_port))
                 })?;
-                builder = builder.proxy(reqwest::Proxy::all(tunnel.url().as_str()).map_err(
-                    |e| classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None),
-                )?);
+                builder =
+                    builder.proxy(reqwest::Proxy::all(tunnel.url().as_str()).map_err(|e| {
+                        classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None)
+                    })?);
                 pinned_tunnel = Some(tunnel);
             } else {
                 // The proxy is asked for the address, and the server for the name in Host.
@@ -533,10 +535,7 @@ async fn run_single_http_attempt(
         }
 
         let resp = req.send().await.map_err(|e| {
-            if let Some(refusal) = pinned_tunnel
-                .as_ref()
-                .and_then(PinnedTunnel::refusal_error)
-            {
+            if let Some(refusal) = pinned_tunnel.as_ref().and_then(PinnedTunnel::refusal_error) {
                 return classify_tunnel_error(&refusal, &destination_authority);
             }
             let tls_err = tls_failure.lock().take();
@@ -562,10 +561,7 @@ async fn run_single_http_attempt(
                 .and_then(|v| v.to_str().ok())
             {
                 if redirects_followed >= config.max_redirects {
-                    let msg = format!(
-                        "exceeded maximum redirect limit ({})",
-                        config.max_redirects
-                    );
+                    let msg = format!("exceeded maximum redirect limit ({})", config.max_redirects);
                     return Err(AttemptFailure {
                         phase: RequestFailedPhase::ServerResponse,
                         error_code: Some("MAX_REDIRECTS".to_string()),
@@ -1168,7 +1164,8 @@ fn classify_io_error(
             Some(p) => format!("connect {code} {host}:{p}"),
             None => format!("connect {code} {host}"),
         };
-        let (cause, details) = classify_probe_network_failure(probe_kind, host, is_ipv6_dest, &detail);
+        let (cause, details) =
+            classify_probe_network_failure(probe_kind, host, is_ipv6_dest, &detail);
         return AttemptFailure {
             phase: details.failed_phase,
             error_code: details.error_code,
@@ -2397,8 +2394,7 @@ mod tests {
         let _ = joined(hangup_task).await;
         assert!(!hangup.is_online);
         assert!(
-            hangup.failure_cause == "socket hang up"
-                || hangup.failure_cause == "Connection Reset.",
+            hangup.failure_cause == "socket hang up" || hangup.failure_cause == "Connection Reset.",
             "unexpected hangup cause: {}",
             hangup.failure_cause
         );
@@ -2464,7 +2460,9 @@ mod tests {
         ss_task.abort();
         assert!(!self_signed.is_online);
         assert_eq!(self_signed.failure_cause, "Self Signed Certificate.");
-        let d = self_signed.request_failed_details.ok_or("missing details")?;
+        let d = self_signed
+            .request_failed_details
+            .ok_or("missing details")?;
         assert_eq!(d.failed_phase, RequestFailedPhase::CertificateError);
         assert_eq!(d.error_code.as_deref(), Some("SELF_SIGNED_CERT"));
         assert_eq!(d.error_description, DESC_SELF_SIGNED_CERT);
@@ -2551,7 +2549,10 @@ mod tests {
         );
         assert!(v6_na.starts_with("This probe could not open an IPv6 connection from its own side"));
         assert_eq!(v6_na_det.error_code.as_deref(), Some("EADDRNOTAVAIL"));
-        assert_eq!(v6_na_det.error_description, DESC_PROBE_COULD_NOT_CONNECT_IPV6);
+        assert_eq!(
+            v6_na_det.error_description,
+            DESC_PROBE_COULD_NOT_CONNECT_IPV6
+        );
 
         let (v6_af, v6_af_det) = classify_probe_network_failure(
             ProbeNetworkFailureKind::AddressFamilyNotSupported,

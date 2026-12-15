@@ -793,7 +793,10 @@ impl DnssecTimeBudget {
             self.ran_out_of_time = true;
             return None;
         }
-        Some(self.per_leg.min(self.deadline.saturating_duration_since(now)))
+        Some(
+            self.per_leg
+                .min(self.deadline.saturating_duration_since(now)),
+        )
     }
 }
 
@@ -939,8 +942,8 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
         check_nameserver_consistency(domain, primary, &mut budget, ns_resolver).await;
 
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let all_resolvers_failed = !resolver_checks.is_empty()
-        && resolver_checks.iter().all(|c| c.error.is_some());
+    let all_resolvers_failed =
+        !resolver_checks.is_empty() && resolver_checks.iter().all(|c| c.error.is_some());
     let mut resp = evaluate_dnssec(
         domain,
         dnskeys,
@@ -960,7 +963,9 @@ pub(crate) async fn check_dnssec_with_ns_resolver(
         resp.is_timeout = Some(true);
         resp.failure_cause = format!(
             "DNSSEC check timed out after {}ms.",
-            timeout.saturating_mul(DNSSEC_TOTAL_TIMEOUT_MULTIPLIER).as_millis()
+            timeout
+                .saturating_mul(DNSSEC_TOTAL_TIMEOUT_MULTIPLIER)
+                .as_millis()
         );
     }
     resp
@@ -1406,7 +1411,8 @@ pub(crate) async fn lookup_domain(
         let attempt_number = attempts.len() as u32 + 1;
         let attempted_at = Utc::now();
         let started = Instant::now();
-        let result = lookup_domain_once(domain_name, rdap_url, timeout, lookup_method, egress).await;
+        let result =
+            lookup_domain_once(domain_name, rdap_url, timeout, lookup_method, egress).await;
         let response_time_in_ms = started.elapsed().as_secs_f64() * 1000.0;
         let failure = match result {
             Ok(mut record) => {
@@ -3431,7 +3437,13 @@ mod tests {
         let started = Instant::now();
         let timed_out = check_dnssec(
             "slow.example.com",
-            &[silent_addr, silent_addr, silent_addr, silent_addr, silent_addr],
+            &[
+                silent_addr,
+                silent_addr,
+                silent_addr,
+                silent_addr,
+                silent_addr,
+            ],
             Duration::from_millis(50),
         )
         .await;

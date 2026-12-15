@@ -385,7 +385,9 @@ impl TotpCodeIssuer {
         F: FnMut(Duration) -> Fut,
         Fut: Future<Output = ()>,
     {
-        let mut results = self.fill_many_with_clock(&[input], now_ms, sleep_fn).await?;
+        let mut results = self
+            .fill_many_with_clock(&[input], now_ms, sleep_fn)
+            .await?;
         Ok(results.pop().unwrap_or_default())
     }
 

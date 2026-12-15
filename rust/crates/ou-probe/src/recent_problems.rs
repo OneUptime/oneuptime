@@ -1037,7 +1037,10 @@ mod tests {
         let sub = tracing_subscriber::registry().with(tracker.tracing_layer());
         tracing::subscriber::with_default(sub, || {
             tracing::info!("ignored info line");
-            tracing::warn!(target_host = "example.com", "probe warning with secret-token-xyz");
+            tracing::warn!(
+                target_host = "example.com",
+                "probe warning with secret-token-xyz"
+            );
             tracing::error!("probe error line");
         });
 
@@ -1099,8 +1102,8 @@ mod tests {
                 };
                 tokio::spawn(async move {
                     let mut buf = [0u8; 512];
-                    let _ = tokio::time::timeout(Duration::from_millis(200), sock.read(&mut buf))
-                        .await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_millis(200), sock.read(&mut buf)).await;
                     let _ = sock
                         .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                         .await;
@@ -1122,12 +1125,8 @@ mod tests {
         );
 
         let url = format!("http://{addr}/probe-ingest");
-        let self_test = run_connectivity_self_test(
-            &url,
-            &TrustedCas::default(),
-            &ProbeProxy::default(),
-        )
-        .await;
+        let self_test =
+            run_connectivity_self_test(&url, &TrustedCas::default(), &ProbeProxy::default()).await;
         tracker.record_self_test(&self_test);
         tracker.record_server_contact(now + ChronoDuration::seconds(5));
 

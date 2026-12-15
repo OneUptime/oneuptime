@@ -12,8 +12,8 @@ use crate::recent_problems::{
     STALL_RESPONSE_BODY, STALL_TCP_CONNECT, STALL_TLS_HANDSHAKE, STALL_UNKNOWN,
     STALL_WAITING_FOR_RESPONSE,
 };
-use crate::trusted_ca::TrustedCas;
 use crate::registration::js_trim;
+use crate::trusted_ca::TrustedCas;
 use crate::wire::{
     build_probe_key_headers, AuthenticatedPayload, ListData, NetworkFlowRecord, ProbeAuthBody,
     ProbeMonitorResponse, ProbeStatusReport, SnmpTrap, SyslogMessage, NO_MONITOR_DUE,

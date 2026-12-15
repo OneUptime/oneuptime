@@ -359,7 +359,9 @@ impl ConcurrencyLimiter {
             let wait_res = if remaining.is_zero() {
                 Err(())
             } else {
-                tokio::time::timeout(remaining, notified).await.map_err(|_| ())
+                tokio::time::timeout(remaining, notified)
+                    .await
+                    .map_err(|_| ())
             };
             {
                 let mut state = self.state.lock();
@@ -464,7 +466,10 @@ impl BrowserRunnerClient {
         if self.endpoint.is_none() {
             return (
                 false,
-                Some("Browser runner is not configured (PROBE_BROWSER_RUNNER_URL unset).".to_string()),
+                Some(
+                    "Browser runner is not configured (PROBE_BROWSER_RUNNER_URL unset)."
+                        .to_string(),
+                ),
             );
         }
         let (ready, err) = self.limiter.runner_health();
@@ -512,7 +517,10 @@ impl BrowserRunnerClient {
         }
     }
 
-    async fn fetch_healthz_concurrency_http(&self, base_url: &str) -> Result<Option<usize>, String> {
+    async fn fetch_healthz_concurrency_http(
+        &self,
+        base_url: &str,
+    ) -> Result<Option<usize>, String> {
         let url = format!("{base_url}/healthz");
         let resp = self
             .http
@@ -1696,7 +1704,10 @@ mod tests {
         assert_eq!(history[2].script_error, None);
         // Failed retried attempts did not consume Desktop's screenshot budget:
         // Mobile gets 1000 - 3 ("QUJD") = 997 bytes!
-        assert_eq!(results[1].result, Some(json!({ "ok": true, "budget": 997 })));
+        assert_eq!(
+            results[1].result,
+            Some(json!({ "ok": true, "budget": 997 }))
+        );
         // Clean single-attempt run omits retry_attempts.
         assert_eq!(results[1].total_attempts, Some(1));
         assert_eq!(results[1].retry_attempts, None);

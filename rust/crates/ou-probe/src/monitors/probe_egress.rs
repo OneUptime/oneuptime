@@ -668,11 +668,11 @@ mod tests {
             at(2),
         );
 
-        let report_err = probe
-            .report()
-            .and_then(|r| r.error)
-            .unwrap_or_default();
-        assert!(!report_err.contains("supersecret"), "report leaked password: {report_err}");
+        let report_err = probe.report().and_then(|r| r.error).unwrap_or_default();
+        assert!(
+            !report_err.contains("supersecret"),
+            "report leaked password: {report_err}"
+        );
         assert!(
             !report_err.contains("eyJhbGciOiJIUzI1NiJ9"),
             "report leaked bearer token: {report_err}"
@@ -682,7 +682,14 @@ mod tests {
             "expected redacted placeholder in report: {report_err}"
         );
         assert_eq!(logs.count("supersecret"), 0, "logs leaked password");
-        assert_eq!(logs.count("eyJhbGciOiJIUzI1NiJ9"), 0, "logs leaked bearer token");
-        assert!(logs.count("[REDACTED]") >= 1, "expected redacted placeholder in logs");
+        assert_eq!(
+            logs.count("eyJhbGciOiJIUzI1NiJ9"),
+            0,
+            "logs leaked bearer token"
+        );
+        assert!(
+            logs.count("[REDACTED]") >= 1,
+            "expected redacted placeholder in logs"
+        );
     }
 }

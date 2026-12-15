@@ -24,8 +24,8 @@ use crate::config::ProbeConfig;
 use crate::monitors::custom_code::{execute_custom_code, CustomCodeOptions};
 use crate::monitors::database::{execute_database_monitor, CounterHistory, DatabaseMonitorConfig};
 use crate::monitors::dns_domain::{
-    is_valid_domain, lookup_domain, normalize_domain, query_dnssec, system_dns_servers,
-    RdapEgress, DEFAULT_WHOIS_SERVER, DNS_PORT,
+    is_valid_domain, lookup_domain, normalize_domain, query_dnssec, system_dns_servers, RdapEgress,
+    DEFAULT_WHOIS_SERVER, DNS_PORT,
 };
 use crate::monitors::dns_monitor::{
     dnssec_server, query_dns, DnsCheck, DnsQuestion, DEFAULT_DNS_RETRIES, DNSSEC_FALLBACK_SERVER,
@@ -554,8 +554,7 @@ impl MonitorExecutor {
                 cfg.totp_secrets = totp_secrets;
                 cfg.healthy_error_status_codes =
                     parse_healthy_error_status_codes(step.get("healthyErrorStatusCodes"));
-                cfg.retry_slow_responses =
-                    step.get("retrySlowResponses").and_then(Value::as_bool);
+                cfg.retry_slow_responses = step.get("retrySlowResponses").and_then(Value::as_bool);
                 let out = execute_http_monitor(&cfg).await;
                 if !self.is_reportable(&out).await {
                     return None;
@@ -592,8 +591,7 @@ impl MonitorExecutor {
                 cfg.totp_secrets = totp_secrets;
                 cfg.healthy_error_status_codes =
                     parse_healthy_error_status_codes(step.get("healthyErrorStatusCodes"));
-                cfg.retry_slow_responses =
-                    step.get("retrySlowResponses").and_then(Value::as_bool);
+                cfg.retry_slow_responses = step.get("retrySlowResponses").and_then(Value::as_bool);
                 let out = execute_http_monitor(&cfg).await;
                 if !self.is_reportable(&out).await {
                     return None;
@@ -1128,7 +1126,8 @@ impl MonitorExecutor {
                     .and_then(Value::as_f64)
                     .filter(|n| n.is_finite() && *n >= 0.0)
                     .map_or(0u32, |n| {
-                        (n.floor() as u32).min(crate::monitors::synthetic::MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR)
+                        (n.floor() as u32)
+                            .min(crate::monitors::synthetic::MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR)
                     });
                 let syn_results = self
                     .browser_runner
@@ -3410,7 +3409,10 @@ mod tests {
             .ok_or("missing synthetic response")?;
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].total_attempts, Some(2));
-        let history = runs[0].retry_attempts.as_ref().ok_or("missing retry_attempts")?;
+        let history = runs[0]
+            .retry_attempts
+            .as_ref()
+            .ok_or("missing retry_attempts")?;
         assert_eq!(history.len(), 2);
         assert_eq!(
             history[0].script_error.as_deref(),

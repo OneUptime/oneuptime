@@ -480,10 +480,7 @@ impl ServerCertVerifier for StrictCapturingVerifier {
         );
         let mut guard = self.captured.lock();
         guard.leaf_der = Some(end_entity.as_ref().to_vec());
-        guard.intermediates_der = intermediates
-            .iter()
-            .map(|c| c.as_ref().to_vec())
-            .collect();
+        guard.intermediates_der = intermediates.iter().map(|c| c.as_ref().to_vec()).collect();
         guard.stapled_ocsp = ocsp_response.to_vec();
         match strict_res {
             Ok(verified) => Ok(verified),
@@ -550,10 +547,7 @@ impl ServerCertVerifier for LenientCapturingVerifier {
     ) -> Result<ServerCertVerified, RustlsError> {
         let mut guard = self.captured.lock();
         guard.leaf_der = Some(end_entity.as_ref().to_vec());
-        guard.intermediates_der = intermediates
-            .iter()
-            .map(|c| c.as_ref().to_vec())
-            .collect();
+        guard.intermediates_der = intermediates.iter().map(|c| c.as_ref().to_vec()).collect();
         guard.stapled_ocsp = ocsp_response.to_vec();
         Ok(ServerCertVerified::assertion())
     }
@@ -695,8 +689,14 @@ pub(crate) fn build_ocsp_request_der(
     let (_, issuer) = X509Certificate::from_der(issuer_der)
         .map_err(|e| format!("failed to parse issuer certificate: {e}"))?;
     let issuer_name_hash = Sha1::digest(issuer.tbs_certificate.subject.as_raw());
-    let issuer_key_hash =
-        Sha1::digest(issuer.tbs_certificate.subject_pki.subject_public_key.data.as_ref());
+    let issuer_key_hash = Sha1::digest(
+        issuer
+            .tbs_certificate
+            .subject_pki
+            .subject_public_key
+            .data
+            .as_ref(),
+    );
 
     // SHA-1 AlgorithmIdentifier: SEQUENCE { OID 1.3.14.3.2.26, NULL }
     let sha1_oid = der_encode_tlv(0x06, &[0x2b, 0x0e, 0x03, 0x02, 0x1a]);
@@ -750,8 +750,8 @@ fn parse_ocsp_response_status(
     if resp_bytes_ctx.tag != 0xa0 {
         return Err("expected [0] responseBytes in OCSPResponse".to_string());
     }
-    let resp_bytes_seq =
-        read_tlv(resp_bytes_ctx.value).map_err(|e| format!("invalid responseBytes SEQUENCE: {e}"))?;
+    let resp_bytes_seq = read_tlv(resp_bytes_ctx.value)
+        .map_err(|e| format!("invalid responseBytes SEQUENCE: {e}"))?;
     let resp_type =
         read_tlv(resp_bytes_seq.value).map_err(|e| format!("missing responseType OID: {e}"))?;
     let resp_octet =
@@ -780,7 +780,8 @@ fn parse_ocsp_response_status(
     // responderID (CHOICE [1] or [2])
     let responder_id = read_tlv(cur).map_err(|e| format!("missing responderID: {e}"))?;
     // producedAt GeneralizedTime
-    let produced_at = read_tlv(responder_id.rest).map_err(|e| format!("missing producedAt: {e}"))?;
+    let produced_at =
+        read_tlv(responder_id.rest).map_err(|e| format!("missing producedAt: {e}"))?;
     // responses SEQUENCE OF SingleResponse
     let responses = read_tlv(produced_at.rest).map_err(|e| format!("missing responses: {e}"))?;
     if responses.tag != 0x30 {
@@ -904,7 +905,10 @@ fn decode_crl_bytes(body: &[u8]) -> Option<Vec<u8>> {
     Some(body.to_vec())
 }
 
-fn check_crl_der_for_serial(crl_der: &[u8], expected_serial: &[u8]) -> Result<RevocationCheckOutcome, String> {
+fn check_crl_der_for_serial(
+    crl_der: &[u8],
+    expected_serial: &[u8],
+) -> Result<RevocationCheckOutcome, String> {
     let (_, crl) = CertificateRevocationList::from_der(crl_der)
         .map_err(|e| format!("failed to parse CRL: {e}"))?;
     let target = strip_leading_zero_bytes(expected_serial);
@@ -996,11 +1000,7 @@ pub(crate) async fn check_certificate_revocation(
     }
 
     let deadline = Instant::now() + timeout;
-    let client = match proxy
-        .for_checks(Client::builder())
-        .timeout(timeout)
-        .build()
-    {
+    let client = match proxy.for_checks(Client::builder()).timeout(timeout).build() {
         Ok(c) => c,
         Err(e) => {
             return RevocationCheckOutcome {
@@ -1013,20 +1013,17 @@ pub(crate) async fn check_certificate_revocation(
         }
     };
 
-    let issuer_der: Option<&[u8]> = intermediates_der
-        .first()
-        .map(Vec::as_slice)
-        .or_else(|| {
-            let (_, leaf) = X509Certificate::from_der(leaf_der).ok()?;
-            let issuer_raw = leaf.tbs_certificate.issuer.as_raw();
-            extra_roots
-                .iter()
-                .map(CertificateDer::as_ref)
-                .find(|root_der| {
-                    X509Certificate::from_der(root_der)
-                        .is_ok_and(|(_, c)| c.tbs_certificate.subject.as_raw() == issuer_raw)
-                })
-        });
+    let issuer_der: Option<&[u8]> = intermediates_der.first().map(Vec::as_slice).or_else(|| {
+        let (_, leaf) = X509Certificate::from_der(leaf_der).ok()?;
+        let issuer_raw = leaf.tbs_certificate.issuer.as_raw();
+        extra_roots
+            .iter()
+            .map(CertificateDer::as_ref)
+            .find(|root_der| {
+                X509Certificate::from_der(root_der)
+                    .is_ok_and(|(_, c)| c.tbs_certificate.subject.as_raw() == issuer_raw)
+            })
+    });
 
     let mut last_error: Option<String> = None;
 
@@ -1135,7 +1132,8 @@ pub(crate) async fn check_certificate_revocation(
         method: None,
         revoked_at: None,
         reason: None,
-        error: last_error.or_else(|| Some("Could not determine certificate revocation status.".to_string())),
+        error: last_error
+            .or_else(|| Some("Could not determine certificate revocation status.".to_string())),
     }
 }
 
@@ -1464,12 +1462,10 @@ async fn check_ssl_via_opts(
     let deadline = tokio::time::Instant::now() + timeout;
     let tcp = open_ssl_transport(route, host, port, timeout, deadline, extra_roots).await?;
     let strict_connector = TlsConnector::from(Arc::new(strict_tls_config));
-    let strict_handshake = tokio::time::timeout(
-        timeout,
-        strict_connector.connect(server_name.clone(), tcp),
-    )
-    .await
-    .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?;
+    let strict_handshake =
+        tokio::time::timeout(timeout, strict_connector.connect(server_name.clone(), tcp))
+            .await
+            .map_err(|_| SslCheckFailure::timed_out(ssl_timeout_message(timeout)))?;
 
     let (tls_protocol, tls_cipher, leaf_der, intermediates_der, stapled_ocsp, validation_error) =
         match strict_handshake {
@@ -2879,8 +2875,14 @@ mod tests {
         let sig = der_tlv(0x03, &[0x00, 0xaa]);
         let basic = der_tlv(0x30, &[tbs, sig_alg, sig].concat());
         // id-pkix-ocsp-basic: 1.3.6.1.5.5.7.48.1.1
-        let basic_oid = der_tlv(0x06, &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x01]);
-        let resp_bytes = der_tlv(0xa0, &der_tlv(0x30, &[basic_oid, der_tlv(0x04, &basic)].concat()));
+        let basic_oid = der_tlv(
+            0x06,
+            &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x01],
+        );
+        let resp_bytes = der_tlv(
+            0xa0,
+            &der_tlv(0x30, &[basic_oid, der_tlv(0x04, &basic)].concat()),
+        );
         let status_ok = der_tlv(0x0a, &[0]);
         der_tlv(0x30, &[status_ok, resp_bytes].concat())
     }
@@ -2890,12 +2892,18 @@ mod tests {
         let issuer = der_name(&[(CN_OID, "Test CA")]);
         let this_update = der_tlv(0x17, b"261201000000Z");
         let next_update = der_tlv(0x17, b"271201000000Z");
-        let mut tbs_parts = vec![der_tlv(0x02, &[1]), sig_alg.clone(), issuer, this_update, next_update];
+        let mut tbs_parts = vec![
+            der_tlv(0x02, &[1]),
+            sig_alg.clone(),
+            issuer,
+            this_update,
+            next_update,
+        ];
         if let Some(serial) = revoked_serial {
             let reason_ext = der_tlv(
                 0x30,
                 &[
-                    der_tlv(0x06, &[0x55, 0x1d, 0x15]), // id-ce-cRLReasons
+                    der_tlv(0x06, &[0x55, 0x1d, 0x15]),  // id-ce-cRLReasons
                     der_tlv(0x04, &der_tlv(0x0a, &[1])), // Key Compromise
                 ]
                 .concat(),
