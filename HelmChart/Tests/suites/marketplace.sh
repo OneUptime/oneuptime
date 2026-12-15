@@ -83,7 +83,11 @@ check_common() {
 
     local count
     count="$(wc -l <<<"$images" | tr -d ' ')"
-    assert_eq "${marketplace}: the eight images, each rendered" "8" "$count"
+    if [ -n "${MARKETPLACE_RELEASED_CHARTS:-}" ] && [ ! -f "${chart}/templates/_browser-runner.tpl" ]; then
+        assert_eq "${marketplace}: the seven images, each rendered" "7" "$count"
+    else
+        assert_eq "${marketplace}: the eight images, each rendered" "8" "$count"
+    fi
 
     local marketplace_env
     marketplace_env="$(grep -A1 'name: ENTERPRISE_MARKETPLACE$' "$rendered" | grep 'value:' | sort -u | tr -d ' ')"

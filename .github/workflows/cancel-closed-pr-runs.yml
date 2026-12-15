@@ -51,6 +51,7 @@ jobs:
           - App Test
           - Browser Recorder Test
           - Build
+          - CLI Test
           - CodeQL Advanced
           - Common Jobs
           - Common Test

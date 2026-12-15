@@ -44,6 +44,21 @@ const projectsRustSource: string = fs.readFileSync(
   "utf8",
 );
 
+const billingProjectsRustSource: string = fs.readFileSync(
+  nodePath.join(
+    REPO_ROOT,
+    "rust/crates/ou-domain-core/src/billing_projects.rs",
+  ),
+  "utf8",
+);
+
+const WHITESPACE: RegExp = /\s+/g;
+const TRAILING_COMMA: RegExp = /,(?=[)}\]])/g;
+
+function compact(code: string): string {
+  return code.replace(WHITESPACE, "").replace(TRAILING_COMMA, "");
+}
+
 const LOCALES_DIR: string = nodePath.join(ADMIN_DASHBOARD_SRC, "Locales");
 
 function localeFileNames(): Array<string> {
@@ -170,11 +185,16 @@ describe("Project > Subscription > balance adjustment", () => {
 
       expect(clientMatch).not.toBeNull();
       expect(Number(clientMatch![1]!.replace(/_/g, ""))).toBe(10_000);
-      expect(projectsRustSource).toContain(
-        '.route("/project/{id}/adjust-balance", put(adjust_balance))',
+      expect(compact(projectsRustSource)).toContain(
+        compact(
+          '.route("/project/{id}/adjust-balance", put(billing_projects::adjust_balance))',
+        ),
       );
-      expect(projectsRustSource).toContain("assert_master_admin(&props)?");
-      expect(projectsRustSource).toContain(
+      expect(billingProjectsRustSource).toContain("async fn adjust_balance(");
+      expect(billingProjectsRustSource).toContain(
+        "assert_master_admin(&props)?",
+      );
+      expect(billingProjectsRustSource).toContain(
         ".clamp(i64::from(i32::MIN), i64::from(i32::MAX))",
       );
     });

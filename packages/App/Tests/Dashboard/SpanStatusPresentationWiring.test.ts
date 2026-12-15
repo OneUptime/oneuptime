@@ -494,9 +494,14 @@ describe("the Rust server contract the Traces chart depends on (ou-analytics-api
   );
 
   test("trace histogram groups by statusCode and error summary counts statusCode = 2", () => {
-    expect(RUST_TELEMETRY_API).toContain(
-      'run_signal_histogram(st, h, b, SIG_TRACE, Some("statusCode"))',
-    );
+    const tracesHistogramBlock: string =
+      RUST_TELEMETRY_API.split("async fn traces_histogram(")[1]?.split(
+        "async fn traces_health(",
+      )[0] || "";
+
+    expect(tracesHistogramBlock).toContain("statusCode AS series");
+    expect(tracesHistogramBlock).toContain("GROUP BY bucket, series");
+    expect(tracesHistogramBlock).toContain("map_trace_status_series");
     expect(RUST_TELEMETRY_API).toContain(
       "countIf(statusCode = 2) AS errorSpans",
     );

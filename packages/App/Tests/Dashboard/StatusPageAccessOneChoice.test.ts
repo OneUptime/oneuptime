@@ -265,6 +265,17 @@ describe("one place for the choice", () => {
       ),
       "utf8",
     );
+    const rustPlatformState: string = fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust",
+        "crates",
+        "ou-domain-platform",
+        "src",
+        "state.rs",
+      ),
+      "utf8",
+    );
     const rustPgStore: string = fs.readFileSync(
       path.join(
         REPO_ROOT,
@@ -279,9 +290,12 @@ describe("one place for the choice", () => {
 
     expect(rustStatusPages).toContain("post(status_page_master_password)");
     expect(rustStatusPages).toContain("async fn status_page_master_password(");
-    expect(rustStatusPages).toContain(
-      "ou_crypto::verify_password_with_rotation(",
+    expect(rustStatusPages).toContain("verify_and_upgrade_master_password(");
+    expect(rustPlatformState).toContain(
+      "pub fn verify_and_upgrade_master_password(",
     );
+    expect(rustPlatformState).toContain("ou_crypto::verify_password(");
+    expect(rustPlatformState).toContain("ou_crypto::password_needs_upgrade(");
     expect(rustPgStore).toContain('sp."enableMasterPassword"');
   });
 });

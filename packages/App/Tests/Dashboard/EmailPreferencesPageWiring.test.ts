@@ -456,6 +456,18 @@ describe("Server-side rollup worker and page route", () => {
       ),
       "utf8",
     );
+    const subscribersExecutor: string = fs.readFileSync(
+      path.join(
+        repoRoot,
+        "rust",
+        "crates",
+        "ou-workers",
+        "src",
+        "executors",
+        "status_page_subscribers.rs",
+      ),
+      "utf8",
+    );
     const catalog: string = fs.readFileSync(
       path.join(
         repoRoot,
@@ -471,7 +483,7 @@ describe("Server-side rollup worker and page route", () => {
 
     expect(catalog).toContain('"EmailRollup:FlushDueRollups"');
     expect(executor).toContain('"EmailRollup:FlushDueRollups"');
-    expect(executor).toContain("UserNotificationEmailRollupBatch");
+    expect(subscribersExecutor).toContain("UserNotificationEmailRollupBatch");
     expect(routeMap).toContain(
       '[PageMap.USER_SETTINGS_EMAIL_PREFERENCES]: "email-preferences"',
     );

@@ -163,6 +163,13 @@ describe("Subscribers & Announcements (English): Email reports", () => {
       ),
       "utf8",
     );
+    const subscriberWorker: string = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../../../rust/crates/ou-workers/src/executors/status_page_subscribers.rs",
+      ),
+      "utf8",
+    );
     const template: string = fs.readFileSync(
       path.resolve(
         __dirname,
@@ -174,7 +181,10 @@ describe("Subscribers & Announcements (English): Email reports", () => {
     expect(reportTypes).toContain("notMonitoredText?: string | undefined;");
     expect(frozenResources).toContain("overview.notMonitoredYet");
     expect(frozenResources).toContain("overview.notMonitored");
-    expect(worker).toContain("async fn send_status_page_reports(");
+    expect(worker).toContain("send_status_page_reports(");
+    expect(subscriberWorker).toContain(
+      "pub async fn send_status_page_reports(",
+    );
     expect(template).toContain("{{this.notMonitoredText}}");
 
     expect(section).toContain(
