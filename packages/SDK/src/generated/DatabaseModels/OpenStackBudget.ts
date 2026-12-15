@@ -83,10 +83,10 @@ export type OpenStackBudgetRelation =
   | "openStackCloud"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateOpenStackCloud", "OpenStackAdmin", "OpenStackMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["OpenStackAdmin", "OpenStackMember", "OpenStackViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOpenStackCloud", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditOpenStackCloud", "OpenStackAdmin", "OpenStackMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteOpenStackCloud", "OpenStackAdmin", "OpenStackMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateOpenStackCloud", "OpenStackAdmin", "OpenStackMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadOpenStackCloud", "OpenStackAdmin", "OpenStackMember", "OpenStackViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditOpenStackCloud", "OpenStackAdmin", "OpenStackMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteOpenStackCloud", "OpenStackAdmin", "OpenStackMember"];
 
 /** How the `OpenStackBudget` table is stored, read and written. */
 export const OpenStackBudgetDescriptor: DatabaseModelDescriptor<

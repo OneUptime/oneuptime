@@ -79,10 +79,10 @@ export type DashboardOIDCRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDashboardOIDC", "DashboardAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DashboardAdmin", "DashboardMember", "DashboardViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDashboardOIDC", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DashboardAdmin", "EditDashboardOIDC", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DashboardAdmin", "DeleteDashboardOIDC", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDashboardOIDC", "DashboardAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDashboardOIDC", "DashboardAdmin", "DashboardMember", "DashboardViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDashboardOIDC", "DashboardAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDashboardOIDC", "DashboardAdmin"];
 
 /** How the `DashboardOIDC` table is stored, read and written. */
 export const DashboardOIDCDescriptor: DatabaseModelDescriptor<
@@ -113,28 +113,28 @@ export const DashboardOIDCDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    clientId: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"], update: TABLE_UPDATE } },
-    clientSecret: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, encrypted: true, access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"], update: TABLE_UPDATE } },
+    clientId: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"], update: TABLE_UPDATE } },
+    clientSecret: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"], update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"] } },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"] } },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"] } },
-    dashboardId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: ["CreateDashboardOIDC", "DashboardAdmin", "ProjectAdmin", "ProjectMember", "ProjectOwner"], read: TABLE_READ } },
+    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"] } },
+    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"] } },
+    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"] } },
+    dashboardId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CreateDashboardOIDC", "DashboardAdmin"], read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    discoveryURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"], update: TABLE_UPDATE } },
-    emailClaimName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"], update: TABLE_UPDATE } },
+    discoveryURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"], update: TABLE_UPDATE } },
+    emailClaimName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"], update: TABLE_UPDATE } },
     isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"] } },
-    issuerURL: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"], update: TABLE_UPDATE } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"] } },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"] } },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"] } },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"] } },
+    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"] } },
+    issuerURL: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"], update: TABLE_UPDATE } },
+    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"] } },
+    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"] } },
+    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"] } },
+    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    nameClaimName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"], update: TABLE_UPDATE } },
+    nameClaimName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"], update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    scopes: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["DashboardAdmin", "ProjectAdmin", "ProjectOwner", "ReadDashboardOIDC"], update: TABLE_UPDATE } },
+    scopes: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadDashboardOIDC", "DashboardAdmin"], update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

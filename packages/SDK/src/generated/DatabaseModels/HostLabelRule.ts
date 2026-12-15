@@ -72,10 +72,10 @@ export type HostLabelRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateHostLabelRule", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["HostAdmin", "HostMember", "HostViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadHostLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditHostLabelRule", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteHostLabelRule", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateHostLabelRule", "HostAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadHostLabelRule", "HostAdmin", "HostMember", "HostViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditHostLabelRule", "HostAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteHostLabelRule", "HostAdmin"];
 
 /** How the `HostLabelRule` table is stored, read and written. */
 export const HostLabelRuleDescriptor: DatabaseModelDescriptor<

@@ -64,10 +64,10 @@ export type TeamMemberCustomFieldRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateTeamMemberCustomField", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTeamMemberCustomField", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTeamMemberCustomField", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteTeamMemberCustomField", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateTeamMemberCustomField"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadTeamMemberCustomField"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditTeamMemberCustomField"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteTeamMemberCustomField"];
 
 /** How the `TeamMemberCustomField` table is stored, read and written. */
 export const TeamMemberCustomFieldDescriptor: DatabaseModelDescriptor<

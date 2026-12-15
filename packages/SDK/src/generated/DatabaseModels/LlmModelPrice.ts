@@ -62,10 +62,10 @@ export type LlmModelPriceRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectLlmModelPrice", "LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["LlmObservabilityAdmin", "LlmObservabilityViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectLlmModelPrice", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectLlmModelPrice", "LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectLlmModelPrice", "LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectLlmModelPrice", "LlmObservabilityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadProjectLlmModelPrice", "LlmObservabilityAdmin", "LlmObservabilityViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectLlmModelPrice", "LlmObservabilityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectLlmModelPrice", "LlmObservabilityAdmin"];
 
 /** How the `LlmModelPrice` table is stored, read and written. */
 export const LlmModelPriceDescriptor: DatabaseModelDescriptor<

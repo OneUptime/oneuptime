@@ -4,6 +4,7 @@
 
 use crate::accept::preferred_media_type;
 use crate::assets::{notify_indexnow_of_changed_posts, IndexNowSender};
+use crate::blog_markdown::{render_blog_markdown_to_html, render_blog_validation_markdown_to_html};
 use crate::catalog::{blog_posts_by_topic, BlogTopicPosts};
 use crate::js;
 use crate::templates::encode_uri_component;
@@ -11,7 +12,6 @@ use chrono::{DateTime, NaiveDate};
 use flate2::read::MultiGzDecoder;
 use md5::{Digest, Md5};
 use parking_lot::RwLock;
-use pulldown_cmark::{html as cmark_html, Options as CmarkOptions, Parser as CmarkParser};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -715,17 +715,9 @@ impl RelatedPostsIndex {
 // Markdown Renderer & Content Negotiation (`pulldown-cmark`, `BlogAPI.ts`)
 // ============================================================================
 
-/// Renders GFM Markdown into HTML using `pulldown-cmark`.
+/// Renders GFM Markdown into HTML using Node's `Blog` Tailwind renderer.
 pub fn render_markdown_to_html(markdown: &str) -> String {
-    let mut opts = CmarkOptions::empty();
-    opts.insert(CmarkOptions::ENABLE_TABLES);
-    opts.insert(CmarkOptions::ENABLE_STRIKETHROUGH);
-    opts.insert(CmarkOptions::ENABLE_TASKLISTS);
-    opts.insert(CmarkOptions::ENABLE_HEADING_ATTRIBUTES);
-    let parser = CmarkParser::new_ext(markdown, opts);
-    let mut html_out = String::with_capacity(markdown.len() * 2);
-    cmark_html::push_html(&mut html_out, parser);
-    html_out
+    render_blog_markdown_to_html(markdown)
 }
 
 /// Renders a blog post as standalone Markdown for AI agents (`/markdown` and `Accept: text/markdown`).
@@ -1178,7 +1170,7 @@ impl BlogStore {
             .join(file_name)
             .join("validation-summary.md");
         let md = std::fs::read_to_string(path).ok()?;
-        Some(render_markdown_to_html(&md))
+        Some(render_blog_validation_markdown_to_html(&md))
     }
 
     /// Resolves a safe static asset file path under `posts/<post_name>/<file_name>`.
@@ -1680,7 +1672,9 @@ mod tests {
             listed.contributors[1].profile_image_url,
             "https://avatars.githubusercontent.com/bobdev?s=64"
         );
-        assert!(post.html_body.contains("<strong>bold</strong>"));
+        assert!(post
+            .html_body
+            .contains(r#"<strong class="font-semibold text-gray-800">bold</strong>"#));
         let md_out = render_blog_post_markdown(&post);
         assert!(md_out.contains("# Typha Tuning"));
         assert!(md_out.contains("- Updated: 2026-10-10"));

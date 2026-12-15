@@ -64,10 +64,10 @@ export type ProxmoxClusterOwnerTeamRelation =
   | "proxmoxCluster"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateProxmoxClusterOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ProxmoxAdmin", "ProxmoxMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ProxmoxAdmin", "ProxmoxMember", "ProxmoxViewer", "ReadProxmoxClusterOwnerTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProxmoxClusterOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ProxmoxAdmin", "ProxmoxMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteProxmoxClusterOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ProxmoxAdmin", "ProxmoxMember", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProxmoxClusterOwnerTeam", "ProxmoxAdmin", "ProxmoxMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProxmoxClusterOwnerTeam", "ProxmoxAdmin", "ProxmoxMember", "ProxmoxViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditProxmoxClusterOwnerTeam", "ProxmoxAdmin", "ProxmoxMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteProxmoxClusterOwnerTeam", "ProxmoxAdmin", "ProxmoxMember"];
 
 /** How the `ProxmoxClusterOwnerTeam` table is stored, read and written. */
 export const ProxmoxClusterOwnerTeamDescriptor: DatabaseModelDescriptor<

@@ -77,10 +77,10 @@ export type HostOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateHostOwnerRule", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["HostAdmin", "HostMember", "HostViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadHostOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditHostOwnerRule", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteHostOwnerRule", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateHostOwnerRule", "HostAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadHostOwnerRule", "HostAdmin", "HostMember", "HostViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditHostOwnerRule", "HostAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteHostOwnerRule", "HostAdmin"];
 
 /** How the `HostOwnerRule` table is stored, read and written. */
 export const HostOwnerRuleDescriptor: DatabaseModelDescriptor<

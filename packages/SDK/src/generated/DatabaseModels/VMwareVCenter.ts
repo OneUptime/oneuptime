@@ -151,10 +151,10 @@ export type VMwareVCenterRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateVMwareVCenter", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadVMwareVCenter", "SettingsAdmin", "SettingsMember", "SettingsViewer", "VMwareAdmin", "VMwareMember", "VMwareViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditVMwareVCenter", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
-const TABLE_DELETE: PermissionList = ["DeleteVMwareVCenter", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateVMwareVCenter", "VMwareAdmin", "VMwareMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVMwareVCenter", "VMwareAdmin", "VMwareMember", "VMwareViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditVMwareVCenter", "VMwareAdmin", "VMwareMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteVMwareVCenter", "VMwareAdmin", "VMwareMember"];
 
 /** How the `VMwareVCenter` table is stored, read and written. */
 export const VMwareVCenterDescriptor: DatabaseModelDescriptor<
@@ -185,7 +185,7 @@ export const VMwareVCenterDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
+    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
     aiAccessConfiguredAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastError: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastVerifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
@@ -194,7 +194,7 @@ export const VMwareVCenterDescriptor: DatabaseModelDescriptor<
     aiRemediationMode: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     archivedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    clusterCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
+    clusterCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
     collectionError: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
     collectionErrorCode: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     collectionIntervalInMinutes: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -207,13 +207,13 @@ export const VMwareVCenterDescriptor: DatabaseModelDescriptor<
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    datacenterCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
-    datastoreCapacityBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
-    datastoreCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
-    datastoreUsedBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
+    datacenterCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
+    datastoreCapacityBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
+    datastoreCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
+    datastoreUsedBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    hostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
+    hostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
     isAiInvestigationEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isVCenterPasswordSet: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: TABLE_READ } },
@@ -222,15 +222,15 @@ export const VMwareVCenterDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
+    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
     lastSuccessfulCollectionAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     nextCollectionAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
-    poweredOnVmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
+    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
+    poweredOnVmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
     presentedCertificate: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    resourcePoolCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
+    resourcePoolCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
     retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     telemetryRetentionConfig: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -241,7 +241,7 @@ export const VMwareVCenterDescriptor: DatabaseModelDescriptor<
     vcenterUrl: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     vcenterUsername: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    vmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditVMwareVCenter", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"] } },
+    vmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenter", "VMwareAdmin"] } },
   },
   relations: {
     archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true },

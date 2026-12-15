@@ -77,10 +77,10 @@ export type OnCallDutyPolicyScheduleLayerRelation =
   | "onCallDutyPolicySchedule"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateOnCallDutyPolicyScheduleLayer", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOnCallDutyPolicyScheduleLayer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditOnCallDutyPolicyScheduleLayer", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteOnCallDutyPolicyScheduleLayer", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "CreateOnCallDutyPolicyScheduleLayer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadOnCallDutyPolicyScheduleLayer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "EditOnCallDutyPolicyScheduleLayer"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "DeleteOnCallDutyPolicyScheduleLayer"];
 
 /** How the `OnCallDutyPolicyScheduleLayer` table is stored, read and written. */
 export const OnCallDutyPolicyScheduleLayerDescriptor: DatabaseModelDescriptor<
@@ -116,14 +116,14 @@ export const OnCallDutyPolicyScheduleLayerDescriptor: DatabaseModelDescriptor<
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditOnCallDutyPolicyScheduleLayer", "ProjectAdmin", "ProjectOwner"] } },
+    description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditOnCallDutyPolicyScheduleLayer"] } },
     handOffTime: { type: "Date", sqlType: "timestamptz", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     holidayCalendarId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditOnCallDutyPolicyScheduleLayer", "ProjectAdmin", "ProjectOwner"] } },
+    name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditOnCallDutyPolicyScheduleLayer"] } },
     onCallDutyPolicyScheduleId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     order: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },

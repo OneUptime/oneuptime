@@ -63,10 +63,10 @@ export type CloudResourceOwnerUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "CloudAdmin", "CloudMember", "CreateCloudResourceOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer", "CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResourceOwnerUser", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "CloudAdmin", "CloudMember", "EditCloudResourceOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "CloudAdmin", "CloudMember", "DeleteCloudResourceOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateCloudResourceOwnerUser", "CloudAdmin", "CloudMember", "AppPlatformAdmin", "AppPlatformMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCloudResourceOwnerUser", "CloudAdmin", "CloudMember", "CloudViewer", "AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditCloudResourceOwnerUser", "CloudAdmin", "CloudMember", "AppPlatformAdmin", "AppPlatformMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteCloudResourceOwnerUser", "CloudAdmin", "CloudMember", "AppPlatformAdmin", "AppPlatformMember"];
 
 /** How the `CloudResourceOwnerUser` table is stored, read and written. */
 export const CloudResourceOwnerUserDescriptor: DatabaseModelDescriptor<

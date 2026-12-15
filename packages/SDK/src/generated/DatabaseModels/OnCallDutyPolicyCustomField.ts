@@ -64,10 +64,10 @@ export type OnCallDutyPolicyCustomFieldRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateOnCallDutyPolicyCustomField", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOnCallDutyPolicyCustomField", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditOnCallDutyPolicyCustomField", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteOnCallDutyPolicyCustomField", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateOnCallDutyPolicyCustomField"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadOnCallDutyPolicyCustomField"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditOnCallDutyPolicyCustomField"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteOnCallDutyPolicyCustomField"];
 
 /** How the `OnCallDutyPolicyCustomField` table is stored, read and written. */
 export const OnCallDutyPolicyCustomFieldDescriptor: DatabaseModelDescriptor<

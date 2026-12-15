@@ -79,10 +79,10 @@ export type IncidentReminderRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentReminderRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentReminderRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentReminderRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentReminderRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentReminderRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentReminderRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentReminderRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentReminderRule"];
 
 /** How the `IncidentReminderRule` table is stored, read and written. */
 export const IncidentReminderRuleDescriptor: DatabaseModelDescriptor<

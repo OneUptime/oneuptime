@@ -63,10 +63,10 @@ export type DashboardOwnerUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateDashboardOwnerUser", "DashboardAdmin", "DashboardMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DashboardAdmin", "DashboardMember", "DashboardViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDashboardOwnerUser", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DashboardAdmin", "DashboardMember", "EditDashboardOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DashboardAdmin", "DashboardMember", "DeleteDashboardOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CreateDashboardOwnerUser", "DashboardAdmin", "DashboardMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDashboardOwnerUser", "DashboardAdmin", "DashboardMember", "DashboardViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "EditDashboardOwnerUser", "DashboardAdmin", "DashboardMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "DeleteDashboardOwnerUser", "DashboardAdmin", "DashboardMember"];
 
 /** How the `DashboardOwnerUser` table is stored, read and written. */
 export const DashboardOwnerUserDescriptor: DatabaseModelDescriptor<

@@ -76,10 +76,10 @@ export type MonitorTemplateRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateMonitorTemplate", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["MonitorAdmin", "MonitorMember", "MonitorViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadMonitorTemplate", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditMonitorTemplate", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteMonitorTemplate", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "CreateMonitorTemplate"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadMonitorTemplate"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditMonitorTemplate"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "DeleteMonitorTemplate"];
 
 /** How the `MonitorTemplate` table is stored, read and written. */
 export const MonitorTemplateDescriptor: DatabaseModelDescriptor<

@@ -80,8 +80,8 @@ export type IncidentFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentFeed", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentFeed", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "CreateIncidentFeed"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentFeed"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

@@ -77,10 +77,10 @@ export type DockerHostOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerHostOwnerRule", "DockerAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DockerAdmin", "DockerMember", "DockerViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerHostOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DockerAdmin", "EditDockerHostOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteDockerHostOwnerRule", "DockerAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDockerHostOwnerRule", "DockerAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDockerHostOwnerRule", "DockerAdmin", "DockerMember", "DockerViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDockerHostOwnerRule", "DockerAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDockerHostOwnerRule", "DockerAdmin"];
 
 /** How the `DockerHostOwnerRule` table is stored, read and written. */
 export const DockerHostOwnerRuleDescriptor: DatabaseModelDescriptor<

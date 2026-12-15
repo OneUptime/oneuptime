@@ -94,10 +94,10 @@ export type RumSessionChunkColumn =
   | "url"
   | "version";
 
-const TABLE_CREATE: PermissionList = ["CreateRumSessionReplay", "ProjectAdmin", "ProjectOwner", "RumAdmin", "TelemetryAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionReplay", "RumAdmin", "TelemetryAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateRumSessionReplay", "RumAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "ReadRumSessionReplay", "RumAdmin"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteRumSessionReplay", "ProjectAdmin", "ProjectOwner", "RumAdmin", "TelemetryAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "DeleteRumSessionReplay", "RumAdmin"];
 
 /** How the `RumSessionChunkV1` table is read. */
 export const RumSessionChunkDescriptor: AnalyticsModelDescriptor<

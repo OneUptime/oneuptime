@@ -119,6 +119,13 @@ async fn a_counter_is_an_integer_that_expires_from_its_first_count() -> TestResu
     let ttl: i64 = valkey.ttl(&key).await?;
     assert!(ttl <= 20, "{ttl}");
 
+    // Even if decremented all the way back to 0 and incremented to 1 again, the
+    // existing fixed window's expiry must NOT slide forward.
+    assert_eq!(store.decrement_by(&key, 4, 60).await?, 0);
+    assert_eq!(store.increment_by(&key, 1, 60).await?, 1);
+    let ttl: i64 = valkey.ttl(&key).await?;
+    assert!(ttl <= 20, "{ttl}");
+
     // A first count of many expires from it too.
     let many = format!("{prefix}many");
     assert_eq!(store.increment_by(&many, 300, 120).await?, 300);

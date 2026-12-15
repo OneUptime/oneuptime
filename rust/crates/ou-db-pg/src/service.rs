@@ -16,11 +16,12 @@ use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
-    compile_m2m_batch_read, compile_paged_find, compile_update, extract_uuid, glob_to_like_pattern,
-    quote_ident, sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar,
-    validate_uuid, CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate,
-    ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam,
-    COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
+    compile_m2m_batch_read, compile_paged_find, compile_update, decode_bytea_value,
+    decode_pg_bytea_hex, encode_bytea_wire, extract_uuid, glob_to_like_pattern, quote_ident,
+    sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid,
+    CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate, ScopedQueryBranch,
+    SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS,
+    EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
 use crate::record_privacy::{
@@ -1124,9 +1125,13 @@ impl WorkflowTriggerEmitter for RecordingWorkflowEmitter {
     }
 }
 
-/// Fail-closed privacy guard: returns `true` ONLY when it is safe to trigger workflows for `row`.
-/// If `table` declares an `isPrivate` column and `row.isPrivate` is NOT explicitly `false`,
-/// this guard fails closed and returns `false`!
+/// Fail-closed privacy helper for callers that only hold an in-memory row snapshot: returns
+/// `true` ONLY when `table` has no `isPrivate` column or `row.isPrivate` is explicitly `false`.
+///
+/// `PgService::emit_workflow` reports every workflow-enabled create, update, and soft-delete event
+/// directly to its configured [`WorkflowTriggerEmitter`] (such as `PgWorkflowTriggerEmitter`),
+/// which decides privacy fail-closed from PostgreSQL so updates and soft deletes of public
+/// incidents, alerts, and episodes start their workflows as on Node (#14145).
 pub fn can_emit_workflow_for_record(table: &PgTableDescriptor, row: &PgRow) -> bool {
     if find_column(table, "isPrivate").is_none() {
         return true;
@@ -1503,6 +1508,7 @@ fn bind_sqlx_params<'q>(
             SqlParam::I64(n) => q.bind(*n),
             SqlParam::F64(n) => q.bind(*n),
             SqlParam::Json(v) => q.bind(sqlx::types::Json(v)),
+            SqlParam::Bytes(bytes) => q.bind(bytes),
             SqlParam::Timestamp(ts) => q.bind(*ts),
             SqlParam::TextArray(arr) => q.bind(arr),
             SqlParam::UuidArray(arr) => q.bind(arr),
@@ -1510,6 +1516,61 @@ fn bind_sqlx_params<'q>(
         };
     }
     q
+}
+
+/// Converts PostgreSQL `row_to_json` hex-encoded `bytea` values (`"\\x..."`) back into Node's
+/// `JSONFunctions` `Buffer` wire form (`{"_type": "Buffer", "value": {"type": "Buffer", "data": [...]}}`)
+/// (#14303).
+fn decode_bytea_row(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(raw) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(bytes) = decode_pg_bytea_hex(raw) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
+}
+
+/// Converts valid non-empty base64 string values on `bytea` columns into Node's `JSONFunctions`
+/// `Buffer` wire form before hooks run so scanning hooks (`FileHooks`) scan the exact decoded
+/// bytes that `PgService` will store (#14303). Empty strings and malformed values are left as-is
+/// for hooks and `bind_column_value` to handle.
+fn normalize_bytea_base64_for_hooks(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(encoded) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if encoded.is_empty() {
+            continue;
+        }
+        if let Ok(bytes) = decode_bytea_value(col.name, &Value::String(encoded.to_string())) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
+}
+
+/// Normalizes any remaining valid string values on `bytea` columns (such as `""` or base64 written
+/// by a hook) into Node's `JSONFunctions` `Buffer` wire form right before storage so the returned
+/// record matches what Postgres reads back (#14303).
+fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(encoded) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Ok(bytes) = decode_bytea_value(col.name, &Value::String(encoded.to_string())) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
 }
 
 #[async_trait]
@@ -1527,8 +1588,9 @@ impl PgExecutor for SqlxPgExecutor {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let val: Value = row.try_get("_row").map_err(database_error)?;
-            if let Some(obj) = val.as_object() {
-                out.push(obj.clone());
+            if let Some(mut obj) = val.as_object().cloned() {
+                decode_bytea_row(req.table, &mut obj);
+                out.push(obj);
             }
         }
         Ok(out)
@@ -3566,6 +3628,7 @@ impl PgService {
             props,
             fields_left_out: rbac_res.fields_left_out,
         };
+        normalize_bytea_base64_for_hooks(table, &mut create_by.data);
         let checked = hooks.map(|_| create_by.data.clone());
         // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
         // private record only through its owners.
@@ -3656,6 +3719,7 @@ impl PgService {
         let mut stored_row = on_create.create_by.data.clone();
         let m2m_writes = extract_m2m_writes(table, &mut stored_row)?;
         self.protect_write_columns(table, &mut stored_row)?;
+        normalize_bytea_for_wire(table, &mut stored_row);
 
         let compiled = compile_insert(table, &stored_row)?;
         self.config
@@ -4554,25 +4618,37 @@ impl PgService {
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
-        let checked = self.config.rbac.check_update_permission(
-            table,
-            &update_by.query,
-            &update_by.data,
-            &update_by.props,
-        )?;
-        // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
-        // through its owners.
-        self.check_moved_private_parent(table, &update_by, checked.branches.clone())
-            .await?;
-        // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
-        self.check_owned_update(table, &update_by.data, &update_by.props)
-            .await?;
         let (on_update, checked) = if hooks.is_some() || checks_references {
+            // Node's `DatabaseService._updateBy` (#14197): check query/table/billing/edition
+            // permissions and refuse system-only columns (`ColumnsOnlyOneUptimeWrites`) before
+            // hooks see the write, then run `on_before_update`, then run column-level update
+            // permissions (`check_update_permission`) on what the hooks leave.
+            let pre_query = self.config.rbac.check_query_permissions(
+                table,
+                &update_by.query,
+                None,
+                None,
+                &update_by.props,
+                DatabaseRequestType::Update,
+                Some(&update_by.data),
+            )?;
+            self.config.rbac.check_update_system_columns(
+                table,
+                &update_by.data,
+                &update_by.props,
+            )?;
+            // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
+            // through its owners.
+            self.check_moved_private_parent(table, &update_by, pre_query.branches.clone())
+                .await?;
+            // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
+            self.check_owned_update(table, &update_by.data, &update_by.props)
+                .await?;
             // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
             // write, and for none when there are none.
             if !writes_any_row(&update_by.props) {
                 let page = (update_by.skip, update_by.limit);
-                let branches = narrowed(checked.branches, &update_by.narrowed_by);
+                let branches = narrowed(pre_query.branches, &update_by.narrowed_by);
                 let ids = self
                     .read_ids(table, &branches, &update_by.props, page)
                     .await?;
@@ -4584,13 +4660,15 @@ impl PgService {
                     update_by.limit = page_size(ids.len());
                 }
             }
+            normalize_bytea_base64_for_hooks(table, &mut update_by.data);
             // The records the update names are the project's, before the table's own hook.
             project_references::check_update(ctx, hooks, &mut update_by).await?;
             let on_update = match hooks {
                 Some(hooks) => handed_back.insert(hooks.on_before_update(ctx, update_by).await?),
                 None => handed_back.insert(OnUpdate::new(update_by)),
             };
-            // Node's checkUpdateQueryPermissions: the update as the hooks leave it.
+            // Node's checkUpdateQueryPermissions: the update as the hooks leave it, including
+            // column-level update permissions and `@OwnerOnlyColumn`.
             let update_by = &on_update.update_by;
             let checked = self.config.rbac.check_update_permission(
                 table,
@@ -4602,6 +4680,19 @@ impl PgService {
                 .await?;
             (on_update, checked)
         } else {
+            let checked = self.config.rbac.check_update_permission(
+                table,
+                &update_by.query,
+                &update_by.data,
+                &update_by.props,
+            )?;
+            // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
+            // through its owners.
+            self.check_moved_private_parent(table, &update_by, checked.branches.clone())
+                .await?;
+            // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
+            self.check_owned_update(table, &update_by.data, &update_by.props)
+                .await?;
             (handed_back.insert(OnUpdate::new(update_by)), checked)
         };
         on_update.update_by.data = checked.data;
@@ -4671,6 +4762,7 @@ impl PgService {
         self.stamp_attribution(table, &mut patch, props, false);
         let mut stored_patch = patch.clone();
         self.protect_write_columns(table, &mut stored_patch)?;
+        normalize_bytea_for_wire(table, &mut stored_patch);
 
         let rows: Vec<(Uuid, Vec<ScopedQueryBranch>)> = match single_pk_lookup_id(branches) {
             Some(id) => vec![(id, branches.to_vec())],
@@ -4920,10 +5012,6 @@ impl PgService {
             for id in &ids {
                 let mut snapshot = Map::new();
                 snapshot.insert("_id".to_string(), Value::String(id.to_string()));
-                if find_column(table, "isPrivate").is_some() {
-                    // Fail-closed: unless explicitly fetched as non-private, never trigger delete workflow on private-capable model
-                    snapshot.insert("isPrivate".to_string(), Value::Bool(true));
-                }
                 self.emit_post_write_events(
                     table,
                     (DatabaseRequestType::Delete, table.workflow_delete),
@@ -5583,7 +5671,7 @@ impl PgService {
         tenant_id: Option<String>,
         row: &PgRow,
     ) {
-        if starts_workflows && can_emit_workflow_for_record(table, row) {
+        if starts_workflows {
             if let Some(ref wf) = self.config.workflow_emitter {
                 wf.emit_workflow(WorkflowTriggerEvent {
                     table_name: table.table_name.to_string(),
@@ -6639,7 +6727,8 @@ mod tests {
         let rt_msg = tokio::time::timeout(Duration::from_secs(1), rt_rx.recv()).await?;
         assert!(rt_msg.is_some_and(|m| m.contains(&inc_id.to_string())));
 
-        // 3. Private-record fail-closed guard: Incident with isPrivate=true OR omitted does NOT fire workflow!
+        // 3. Private-capable models report workflow events to the emitter so the emitter decides
+        //    privacy fail-closed from Postgres (#14145); `can_emit_workflow_for_record` still fails closed.
         let priv_inc = service
             .create(
                 incident,
@@ -6651,10 +6740,11 @@ mod tests {
                 vec![],
             )
             .await?;
+        assert!(!can_emit_workflow_for_record(incident, &priv_inc.record));
         assert_eq!(
             wf.events().len(),
-            1,
-            "private incident MUST NOT trigger workflow"
+            2,
+            "PgService hands create event to workflow emitter so emitter enforces privacy from DB"
         );
         let unmarked = service
             .create(
@@ -6667,10 +6757,11 @@ mod tests {
                 vec![],
             )
             .await?;
+        assert!(!can_emit_workflow_for_record(incident, &unmarked.record));
         assert_eq!(
             wf.events().len(),
-            1,
-            "missing isPrivate MUST fail closed and not trigger workflow"
+            3,
+            "PgService hands unmarked create event to workflow emitter"
         );
         let priv_id = validate_uuid(priv_inc.record["_id"].as_str().ok_or("id")?)?;
         let unmarked_id = validate_uuid(unmarked.record["_id"].as_str().ok_or("id")?)?;
@@ -7583,13 +7674,14 @@ mod tests {
             SqlParam::I64(7),
             SqlParam::F64(3.5),
             SqlParam::Json(json!({"a": 1})),
+            SqlParam::Bytes(vec![0x89, 0x50]),
             SqlParam::Timestamp(Utc::now()),
             SqlParam::TextArray(vec!["a".into()]),
             SqlParam::UuidArray(vec![id1]),
             SqlParam::Null,
         ];
         let _bound = bind_sqlx_params(
-            sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10"),
+            sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11"),
             &all_params,
         );
         let translated =

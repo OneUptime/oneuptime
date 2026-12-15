@@ -3,21 +3,24 @@
 //! those services, run by `PgService` over a real PostgreSQL holding the Node release's schema
 //! (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`).
 
+use async_trait::async_trait;
 use ou_db_pg::record_privacy::{private_parent_write_reason, PRIVATE_WRITE_REASON};
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, InteractionProps, ListChange, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor, UpdateBy, UserPermission,
-    UserTenantAccessPermission,
+    CreateBy, DbError, HookContext, InteractionProps, ListChange, ModelHooks, OnCreate,
+    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, RbacEngine, SqlxPgExecutor,
+    UpdateBy, UserPermission, UserTenantAccessPermission,
 };
 use ou_model_hooks::service_references::{
-    PACKET_CAPTURE_GLOBAL_PROBE_MESSAGE, PACKET_CAPTURE_PROBE_NOT_FOUND_MESSAGE,
-    PROBE_NOT_ATTACHABLE_MESSAGE, PROBE_OF_ANOTHER_PROJECT_MESSAGE,
+    check_create_for_table, has_takeover, PACKET_CAPTURE_GLOBAL_PROBE_MESSAGE,
+    PACKET_CAPTURE_PROBE_NOT_FOUND_MESSAGE, PROBE_NOT_ATTACHABLE_MESSAGE,
+    PROBE_OF_ANOTHER_PROJECT_MESSAGE,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1001,5 +1004,202 @@ async fn a_private_episode_or_alert_is_added_to_or_linked_only_through_its_owner
         let said = create_check(&service, table_name, data.clone(), &owning).await?;
         assert_eq!(said, Ok(()), "{table_name} {data} through its owners");
     }
+    Ok(())
+}
+
+/// Mimics `ou-domain-incidents`' `IncidentService.onBeforeCreate` (#14245): takes over the base
+/// `ServiceReferenceHooks::on_before_create` step, copies template fields into `create_by.data`,
+/// calls `check_create_for_table` on the merged payload, and only then takes a counter number.
+struct IncidentTemplateTakeoverHook {
+    template_fields: PgRow,
+    counter: Arc<AtomicU64>,
+}
+
+#[async_trait]
+impl ModelHooks for IncidentTemplateTakeoverHook {
+    fn takes_over_base_on_before_create(&self) -> bool {
+        true
+    }
+
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        for (key, val) in &self.template_fields {
+            create_by
+                .data
+                .entry(key.clone())
+                .or_insert_with(|| val.clone());
+        }
+        check_create_for_table(ctx, &create_by).await?;
+        let next = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
+        create_by
+            .data
+            .insert("incidentNumber".to_string(), json!(next));
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+#[tokio::test]
+async fn incident_template_references_are_checked_after_template_merge_and_before_taking_number(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool, &projects_and_people()).await?;
+    seed(&pool, &project_records()).await?;
+
+    assert!(has_takeover("Incident"));
+    assert!(has_takeover("Alert"));
+    assert!(!has_takeover("Label"));
+
+    // Baseline service (without Incident own hook) to capture Node's direct refusal wording.
+    let baseline = service(&pool, false)?;
+    let incident = table("Incident")?;
+    let owner = project_owner();
+
+    let direct_label_err = baseline
+        .create(
+            incident,
+            row(json!({
+                "title": "Direct bad label",
+                "currentIncidentStateId": INCIDENT_STATE,
+                "incidentSeverityId": INCIDENT_SEVERITY,
+                "labels": [THEIR_LABEL],
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected direct cross-project label refusal")?;
+
+    let direct_sev_err = baseline
+        .create(
+            incident,
+            row(json!({
+                "title": "Direct missing severity",
+                "currentIncidentStateId": INCIDENT_STATE,
+                "incidentSeverityId": MISSING,
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected direct missing severity refusal")?;
+
+    // Helper that wires `register_model_hooks` + `IncidentTemplateTakeoverHook` on `Incident`.
+    let make_service = |template_fields: Value,
+                        counter: Arc<AtomicU64>|
+     -> Result<PgService, Box<dyn std::error::Error>> {
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(&mut hooks, &ModelHookDeps::default())?;
+        hooks.register(
+            "Incident",
+            Arc::new(IncidentTemplateTakeoverHook {
+                template_fields: row(template_fields),
+                counter,
+            }),
+        )?;
+        Ok(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                rbac: RbacEngine::new(),
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ))
+    };
+
+    // 1. Cross-project label copied from template -> refused in exact same words as direct,
+    //    and counter takes NO number!
+    let counter = Arc::new(AtomicU64::new(0));
+    let svc_bad_label = make_service(
+        json!({
+            "incidentSeverityId": INCIDENT_SEVERITY,
+            "labels": [THEIR_LABEL],
+        }),
+        counter.clone(),
+    )?;
+    let template_label_err = svc_bad_label
+        .create(
+            incident,
+            row(json!({
+                "title": "From template with bad label",
+                "currentIncidentStateId": INCIDENT_STATE,
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected template cross-project label refusal")?;
+    assert_eq!(template_label_err, direct_label_err);
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+
+    // 2. Missing severity copied from template -> refused in exact same words as direct,
+    //    and counter takes NO number!
+    let svc_bad_sev = make_service(
+        json!({
+            "incidentSeverityId": MISSING,
+            "labels": [LABEL],
+        }),
+        counter.clone(),
+    )?;
+    let template_sev_err = svc_bad_sev
+        .create(
+            incident,
+            row(json!({
+                "title": "From template with bad severity",
+                "currentIncidentStateId": INCIDENT_STATE,
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected template missing severity refusal")?;
+    assert_eq!(template_sev_err, direct_sev_err);
+    assert_eq!(counter.load(Ordering::SeqCst), 0);
+
+    // 3. Valid template references -> passes check_create_for_table and takes number 1!
+    let svc_ok = make_service(
+        json!({
+            "incidentSeverityId": INCIDENT_SEVERITY,
+            "labels": [LABEL],
+        }),
+        counter.clone(),
+    )?;
+    let created = svc_ok
+        .create(
+            incident,
+            row(json!({
+                "title": "From valid template",
+                "currentIncidentStateId": INCIDENT_STATE,
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    assert_eq!(created.record.get("incidentNumber"), Some(&json!(1)));
+
+    // 4. Every other table in TAKEOVERS (e.g. Alert) keeps its base ServiceReferenceHooks check!
+    let alert_err = svc_ok
+        .create(
+            table("Alert")?,
+            row(json!({
+                "title": "Bad alert label",
+                "currentAlertStateId": ALERT_STATE,
+                "alertSeverityId": ALERT_SEVERITY,
+                "labels": [THEIR_LABEL],
+            })),
+            &owner,
+            Vec::new(),
+        )
+        .await
+        .err()
+        .ok_or("expected Alert base reference refusal")?;
+    assert!(matches!(alert_err, DbError::BadData(_)), "{alert_err:?}");
     Ok(())
 }

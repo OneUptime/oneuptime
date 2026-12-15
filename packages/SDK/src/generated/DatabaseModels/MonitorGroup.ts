@@ -61,10 +61,10 @@ export type MonitorGroupRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateMonitorGroup", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["MonitorAdmin", "MonitorMember", "MonitorViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadMonitorGroup", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditMonitorGroup", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteMonitorGroup", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "CreateMonitorGroup"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadMonitorGroup"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditMonitorGroup"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "DeleteMonitorGroup"];
 
 /** How the `MonitorGroup` table is stored, read and written. */
 export const MonitorGroupDescriptor: DatabaseModelDescriptor<

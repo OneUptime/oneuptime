@@ -3,6 +3,7 @@
 
 mod account_links;
 mod attempt_limits;
+mod attribution_and_mobile_social;
 mod client_bodies;
 mod common;
 mod first_account;
@@ -25,5 +26,7 @@ mod sign_up;
 mod sign_up_resend;
 mod sso_confirmation;
 mod sso_discovery;
+mod sso_links_and_sign_up_invitation;
 mod sso_routes;
+mod transport_and_session_metadata;
 mod verification_resend;

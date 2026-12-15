@@ -73,10 +73,10 @@ export type SecurityCaseTaskRelation =
   | "project"
   | "securityCase";
 
-const TABLE_CREATE: PermissionList = ["CreateSecurityCaseTask", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityCaseTask", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditSecurityCaseTask", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_DELETE: PermissionList = ["DeleteSecurityCaseTask", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateSecurityCaseTask"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityCaseTask"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditSecurityCaseTask"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "DeleteSecurityCaseTask"];
 
 /** How the `SecurityCaseTask` table is stored, read and written. */
 export const SecurityCaseTaskDescriptor: DatabaseModelDescriptor<

@@ -77,10 +77,10 @@ export type XcpNgPoolOwnerRuleRelation =
   | "project"
   | "xcpNgPoolLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateXcpNgPoolOwnerRule", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadXcpNgPoolOwnerRule", "Viewer", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
-const TABLE_UPDATE: PermissionList = ["EditXcpNgPoolOwnerRule", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteXcpNgPoolOwnerRule", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateXcpNgPoolOwnerRule", "XcpNgAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadXcpNgPoolOwnerRule", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditXcpNgPoolOwnerRule", "XcpNgAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteXcpNgPoolOwnerRule", "XcpNgAdmin"];
 
 /** How the `XcpNgPoolOwnerRule` table is stored, read and written. */
 export const XcpNgPoolOwnerRuleDescriptor: DatabaseModelDescriptor<

@@ -85,10 +85,10 @@ export type VMwareVCenterConnectionTestRelation =
   | "project"
   | "vmwareVCenter";
 
-const TABLE_CREATE: PermissionList = ["CreateVMwareVCenter", "EditVMwareVCenter", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
-const TABLE_READ: PermissionList = ["CreateVMwareVCenter", "EditVMwareVCenter", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateVMwareVCenter", "EditVMwareVCenter", "VMwareAdmin", "VMwareMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateVMwareVCenter", "EditVMwareVCenter", "VMwareAdmin", "VMwareMember"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["CreateVMwareVCenter", "EditVMwareVCenter", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateVMwareVCenter", "EditVMwareVCenter", "VMwareAdmin", "VMwareMember"];
 
 /** How the `VMwareVCenterConnectionTest` table is stored, read and written. */
 export const VMwareVCenterConnectionTestDescriptor: DatabaseModelDescriptor<

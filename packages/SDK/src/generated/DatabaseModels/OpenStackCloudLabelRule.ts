@@ -76,10 +76,10 @@ export type OpenStackCloudLabelRuleRelation =
   | "openStackCloudLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateOpenStackCloudLabelRule", "OpenStackAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OpenStackAdmin", "OpenStackMember", "OpenStackViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOpenStackCloudLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditOpenStackCloudLabelRule", "OpenStackAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteOpenStackCloudLabelRule", "OpenStackAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateOpenStackCloudLabelRule", "OpenStackAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadOpenStackCloudLabelRule", "OpenStackAdmin", "OpenStackMember", "OpenStackViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditOpenStackCloudLabelRule", "OpenStackAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteOpenStackCloudLabelRule", "OpenStackAdmin"];
 
 /** How the `OpenStackCloudLabelRule` table is stored, read and written. */
 export const OpenStackCloudLabelRuleDescriptor: DatabaseModelDescriptor<

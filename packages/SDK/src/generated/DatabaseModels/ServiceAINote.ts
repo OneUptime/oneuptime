@@ -59,10 +59,10 @@ export type ServiceAINoteRelation =
   | "project"
   | "service";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceAINote", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ServiceAdmin", "ServiceMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceAINote", "ServiceAdmin", "ServiceMember", "ServiceViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceAINote", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ServiceAdmin", "ServiceMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceAINote", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ServiceAdmin", "ServiceMember", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateServiceAINote", "ServiceAdmin", "ServiceMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadServiceAINote", "ServiceAdmin", "ServiceMember", "ServiceViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditServiceAINote", "ServiceAdmin", "ServiceMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteServiceAINote", "ServiceAdmin", "ServiceMember"];
 
 /** How the `ServiceAINote` table is stored, read and written. */
 export const ServiceAINoteDescriptor: DatabaseModelDescriptor<

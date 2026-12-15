@@ -101,10 +101,10 @@ export type ScheduledMaintenanceMeasurementRelation =
   | "project"
   | "startScheduledMaintenanceState";
 
-const TABLE_CREATE: PermissionList = ["CreateScheduledMaintenanceMeasurement", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadScheduledMaintenanceMeasurement", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditScheduledMaintenanceMeasurement", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteScheduledMaintenanceMeasurement", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateScheduledMaintenanceMeasurement"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadScheduledMaintenanceMeasurement"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditScheduledMaintenanceMeasurement"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteScheduledMaintenanceMeasurement"];
 
 /** How the `ScheduledMaintenanceMeasurement` table is stored, read and written. */
 export const ScheduledMaintenanceMeasurementDescriptor: DatabaseModelDescriptor<

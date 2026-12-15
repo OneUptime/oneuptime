@@ -79,10 +79,10 @@ export type MessageQueueOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateMessageQueueOwnerRule", "ProjectAdmin", "ProjectOwner", "QueueAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "QueueAdmin", "QueueMember", "QueueViewer", "ReadMessageQueueOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditMessageQueueOwnerRule", "ProjectAdmin", "ProjectOwner", "QueueAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteMessageQueueOwnerRule", "ProjectAdmin", "ProjectOwner", "QueueAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateMessageQueueOwnerRule", "QueueAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadMessageQueueOwnerRule", "QueueAdmin", "QueueMember", "QueueViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditMessageQueueOwnerRule", "QueueAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteMessageQueueOwnerRule", "QueueAdmin"];
 
 /** How the `MessageQueueOwnerRule` table is stored, read and written. */
 export const MessageQueueOwnerRuleDescriptor: DatabaseModelDescriptor<

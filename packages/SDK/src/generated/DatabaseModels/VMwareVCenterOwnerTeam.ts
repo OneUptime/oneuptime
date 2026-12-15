@@ -64,10 +64,10 @@ export type VMwareVCenterOwnerTeamRelation =
   | "team"
   | "vmwareVCenter";
 
-const TABLE_CREATE: PermissionList = ["CreateVMwareVCenterOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadVMwareVCenterOwnerTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "VMwareAdmin", "VMwareMember", "VMwareViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditVMwareVCenterOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
-const TABLE_DELETE: PermissionList = ["DeleteVMwareVCenterOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateVMwareVCenterOwnerTeam", "VMwareAdmin", "VMwareMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVMwareVCenterOwnerTeam", "VMwareAdmin", "VMwareMember", "VMwareViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditVMwareVCenterOwnerTeam", "VMwareAdmin", "VMwareMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteVMwareVCenterOwnerTeam", "VMwareAdmin", "VMwareMember"];
 
 /** How the `VMwareVCenterOwnerTeam` table is stored, read and written. */
 export const VMwareVCenterOwnerTeamDescriptor: DatabaseModelDescriptor<

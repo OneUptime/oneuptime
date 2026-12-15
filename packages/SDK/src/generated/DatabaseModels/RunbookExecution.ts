@@ -97,10 +97,10 @@ export type RunbookExecutionRelation =
   | "scheduledMaintenance"
   | "triggeredByUser";
 
-const TABLE_CREATE: PermissionList = ["CreateRunbookExecution", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RunbookAdmin", "RunbookMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunbookExecution", "RunbookAdmin", "RunbookMember", "RunbookViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRunbookExecution", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteRunbookExecution", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateRunbookExecution", "ProjectMember", "RunbookAdmin", "RunbookMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunbookExecution"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditRunbookExecution", "RunbookAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteRunbookExecution", "RunbookAdmin"];
 
 /** How the `RunbookExecution` table is stored, read and written. */
 export const RunbookExecutionDescriptor: DatabaseModelDescriptor<

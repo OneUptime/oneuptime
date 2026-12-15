@@ -59,10 +59,10 @@ export type DashboardPlaylistRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDashboardPlaylist", "DashboardAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DashboardAdmin", "DashboardMember", "DashboardViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDashboardPlaylist", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DashboardAdmin", "EditDashboardPlaylist", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DashboardAdmin", "DeleteDashboardPlaylist", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDashboardPlaylist", "DashboardAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDashboardPlaylist", "DashboardAdmin", "DashboardMember", "DashboardViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDashboardPlaylist", "DashboardAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDashboardPlaylist", "DashboardAdmin"];
 
 /** How the `DashboardPlaylist` table is stored, read and written. */
 export const DashboardPlaylistDescriptor: DatabaseModelDescriptor<

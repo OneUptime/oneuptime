@@ -70,10 +70,10 @@ export type OnCallDutyPolicyTimeLogRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOnCallDutyPolicyTimeLog", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadOnCallDutyPolicyTimeLog"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember"];
 
 /** How the `OnCallDutyPolicyTimeLog` table is stored, read and written. */
 export const OnCallDutyPolicyTimeLogDescriptor: DatabaseModelDescriptor<

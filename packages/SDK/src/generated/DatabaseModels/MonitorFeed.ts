@@ -71,8 +71,8 @@ export type MonitorFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateMonitorFeed", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["MonitorAdmin", "MonitorMember", "MonitorViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadMonitorFeed", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "CreateMonitorFeed"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadMonitorFeed"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

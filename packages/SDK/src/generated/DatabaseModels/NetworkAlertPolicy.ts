@@ -74,10 +74,10 @@ export type NetworkAlertPolicyRelation =
   | "monitorTemplate"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateNetworkAlertPolicy", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkAlertPolicy", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditNetworkAlertPolicy", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteNetworkAlertPolicy", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateNetworkAlertPolicy", "NetworkAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadNetworkAlertPolicy", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditNetworkAlertPolicy", "NetworkAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteNetworkAlertPolicy", "NetworkAdmin"];
 
 /** How the `NetworkAlertPolicy` table is stored, read and written. */
 export const NetworkAlertPolicyDescriptor: DatabaseModelDescriptor<

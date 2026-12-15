@@ -64,10 +64,10 @@ export type MonitorOwnerTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateMonitorOwnerTeam", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["MonitorAdmin", "MonitorMember", "MonitorViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadMonitorOwnerTeam", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditMonitorOwnerTeam", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteMonitorOwnerTeam", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "CreateMonitorOwnerTeam"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadMonitorOwnerTeam"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditMonitorOwnerTeam"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "DeleteMonitorOwnerTeam"];
 
 /** How the `MonitorOwnerTeam` table is stored, read and written. */
 export const MonitorOwnerTeamDescriptor: DatabaseModelDescriptor<

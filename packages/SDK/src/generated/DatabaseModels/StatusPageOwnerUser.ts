@@ -63,10 +63,10 @@ export type StatusPageOwnerUserRelation =
   | "statusPage"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateStatusPageOwner", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageOwnerUser", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStatusPageOwnerUser", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteStatusPageOwnerUser", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageOwner"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadStatusPageOwnerUser"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditStatusPageOwnerUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteStatusPageOwnerUser"];
 
 /** How the `StatusPageOwnerUser` table is stored, read and written. */
 export const StatusPageOwnerUserDescriptor: DatabaseModelDescriptor<

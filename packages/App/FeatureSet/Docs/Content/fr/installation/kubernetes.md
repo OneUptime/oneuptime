@@ -138,7 +138,7 @@ Ce planning sauvegarde PostgreSQL chaque jour à 03:00. CloudNativePG ne supprim
 OneUptime ne voit vos instantanés que s'ils le lui disent. Faites exécuter cette commande par votre outil de sauvegarde à la fin de chaque sauvegarde, avec `failed` à la place de `succeeded` pour une sauvegarde qui a échoué :
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 La commande s'exécute dans le pod app de OneUptime, qui détient la clé du cluster, et indique à OneUptime qu'une sauvegarde vient de se terminer. Exécutez-la partout où `kubectl` atteint votre cluster.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Avec tout autre outil, terminez le script qui exécute vos sauvegardes par la co
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Si vos sauvegardes ne peuvent pas exécuter la commande, cliquez plutôt sur **Ce serveur est sauvegardé** dans l'élément Sauvegardes, et OneUptime vous croit sur parole.

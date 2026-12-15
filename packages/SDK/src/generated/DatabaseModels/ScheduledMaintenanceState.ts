@@ -78,10 +78,10 @@ export type ScheduledMaintenanceStateRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateScheduledMaintenanceState", "ProjectAdmin", "ProjectOwner", "ScheduledMaintenanceAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadScheduledMaintenanceState", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditScheduledMaintenanceState", "ProjectAdmin", "ProjectOwner", "ScheduledMaintenanceAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteScheduledMaintenanceState", "ProjectAdmin", "ProjectOwner", "ScheduledMaintenanceAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ScheduledMaintenanceAdmin", "CreateScheduledMaintenanceState"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadScheduledMaintenanceState"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ScheduledMaintenanceAdmin", "EditScheduledMaintenanceState"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ScheduledMaintenanceAdmin", "DeleteScheduledMaintenanceState"];
 
 /** How the `ScheduledMaintenanceState` table is stored, read and written. */
 export const ScheduledMaintenanceStateDescriptor: DatabaseModelDescriptor<

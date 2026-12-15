@@ -74,10 +74,10 @@ export type ScheduledMaintenanceReminderRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateScheduledMaintenanceReminderRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadScheduledMaintenanceReminderRule", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditScheduledMaintenanceReminderRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteScheduledMaintenanceReminderRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateScheduledMaintenanceReminderRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadScheduledMaintenanceReminderRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditScheduledMaintenanceReminderRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteScheduledMaintenanceReminderRule"];
 
 /** How the `ScheduledMaintenanceReminderRule` table is stored, read and written. */
 export const ScheduledMaintenanceReminderRuleDescriptor: DatabaseModelDescriptor<

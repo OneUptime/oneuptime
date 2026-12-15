@@ -999,24 +999,43 @@ const writtenServiceLines = (name, service, template) => {
       return keys.indexOf(key) === -1;
     });
 
-    if (
-      others.length ||
-      !Array.isArray(check.test) ||
-      check.test.length !== 2 ||
-      check.test[0] !== "CMD-SHELL"
-    ) {
+    const isCmdShell =
+      Array.isArray(check.test) &&
+      check.test.length === 2 &&
+      check.test[0] === "CMD-SHELL" &&
+      typeof check.test[1] === "string";
+    const isCmd =
+      Array.isArray(check.test) &&
+      check.test.length >= 2 &&
+      check.test[0] === "CMD" &&
+      check.test.every((part) => {
+        return typeof part === "string";
+      });
+
+    if (others.length || (!isCmdShell && !isCmd)) {
       throw new Error(
-        `docker-compose.yml's ${name} has a healthcheck GenerateQuickstart.js does not write: a CMD-SHELL test, with its interval, timeout, retries and start_period.`,
+        `docker-compose.yml's ${name} has a healthcheck GenerateQuickstart.js does not write: a CMD-SHELL or CMD test, with its interval, timeout, retries and start_period.`,
       );
     }
 
-    const test = secrets.length
-      ? `${secretReads(secrets)} ${check.test[1]}`
-      : check.test[1];
+    if (isCmd && secrets.length) {
+      throw new Error(
+        `docker-compose.yml's ${name} reads ${secrets.join(", ")} in a CMD healthcheck, which cannot source /run/oneuptime-secrets.`,
+      );
+    }
+
+    const testParts = isCmdShell
+      ? [
+          "CMD-SHELL",
+          secrets.length
+            ? `${secretReads(secrets)} ${check.test[1]}`
+            : check.test[1],
+        ]
+      : check.test;
 
     lines.push("    healthcheck:");
     lines.push(
-      `      test: [${["CMD-SHELL", test]
+      `      test: [${testParts
         .map((part) => {
           return JSON.stringify(part);
         })

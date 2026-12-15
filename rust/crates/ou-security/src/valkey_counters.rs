@@ -1,11 +1,11 @@
 //! Rate-limit counters, distinct-value sets and one-time claims on Valkey, kept as Node
 //! keeps them, so Node's replicas and these count under one key together:
 //!
-//! - a counter is an integer string: `INCR` (`INCRBY` for more than one), and `EXPIRE`
-//!   from the request that created it, so a window never slides forward
+//! - a counter is an integer string: incremented atomically (`INCRBY` + `EXPIRE`
+//!   when no expiry is set yet, in a single Lua script) so a disconnect can never
+//!   leave a no-TTL key and subsequent increments never slide a window forward
 //!   (`ClientRateLimitCounter.increment`, `FormFileAllowance.reserve`); read with `GET`;
-//!   given back with `DECR` / `DECRBY`, a counter that went below zero (lost meanwhile)
-//!   given an expiry too (`uncountFixed`);
+//!   given back atomically with `DECRBY` + `EXPIRE` when no expiry is set (`uncountFixed`);
 //! - the different values a client presented are a set, checked and added in one step by
 //!   `DIFFERENT_VALUES_SCRIPT` (`countDifferent`);
 //! - a claim is `SET key value EX ttl NX` (`GlobalCache.setStringIfNotExists`).
@@ -17,6 +17,30 @@ use crate::rate_limit::{DistinctRefusal, RateLimitStoreError};
 use fred::clients::Client;
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::{Expiration, SetOptions, Value};
+
+/// Atomically adds `ARGV[1]` to `KEYS[1]` (`INCRBY`) and sets its expiry in
+/// seconds (`EXPIRE`) only when the key has no expiry yet (`TTL < 0`), so a
+/// disconnect can never leave a counter without an expiry and subsequent
+/// increments never extend the fixed window.
+pub const INCREMENT_COUNTER_SCRIPT: &str = concat!(
+    "local count = redis.call('INCRBY', KEYS[1], ARGV[1])\n",
+    "if redis.call('TTL', KEYS[1]) < 0 then\n",
+    "  redis.call('EXPIRE', KEYS[1], ARGV[2])\n",
+    "end\n",
+    "return count",
+);
+
+/// Atomically subtracts `ARGV[1]` from `KEYS[1]` (`DECRBY`) and sets its expiry
+/// in seconds (`EXPIRE`) only when the key has no expiry yet (`TTL < 0`, e.g.
+/// when Valkey lost the key before rollback), so it is never left behind
+/// without an expiry.
+pub const DECREMENT_COUNTER_SCRIPT: &str = concat!(
+    "local count = redis.call('DECRBY', KEYS[1], ARGV[1])\n",
+    "if redis.call('TTL', KEYS[1]) < 0 then\n",
+    "  redis.call('EXPIRE', KEYS[1], ARGV[2])\n",
+    "end\n",
+    "return count",
+);
 
 /// `ClientRateLimitCounter`'s `DIFFERENT_VALUES_SCRIPT`, line for line.
 ///
@@ -140,8 +164,10 @@ fn node_number(text: &str) -> Option<f64> {
     })
 }
 
-/// Counts `delta` on `key` (`INCR`, or `INCRBY` for more than one), giving it its expiry
-/// when this request created it.
+/// Atomically counts `delta` on `key` (`INCRBY`) and sets its expiry in seconds
+/// (`EXPIRE`) only when the key has no expiry yet, in one Lua script, so a
+/// disconnect can never leave a counter without an expiry and subsequent
+/// increments never extend the fixed window.
 pub async fn increment_by(
     valkey: &Client,
     key: &str,
@@ -149,20 +175,19 @@ pub async fn increment_by(
     ttl_seconds: u64,
 ) -> Result<u64, RateLimitStoreError> {
     let valkey = connected(valkey)?;
-    let count: i64 = if delta == 1 {
-        valkey.incr(key).await?
-    } else {
-        valkey.incr_by(key, integer(delta)).await?
-    };
-    if count == integer(delta) {
-        let _: i64 = valkey.expire(key, integer(ttl_seconds), None).await?;
-    }
+    let count: i64 = valkey
+        .eval(
+            INCREMENT_COUNTER_SCRIPT,
+            vec![key],
+            vec![integer(delta), integer(ttl_seconds)],
+        )
+        .await?;
     Ok(count_of(count))
 }
 
-/// Takes `delta` back off `key` (`DECR`, or `DECRBY` for more than one); a counter that
-/// went below zero, lost since it was counted, is given an expiry so it is not left
-/// behind without one.
+/// Atomically takes `delta` back off `key` (`DECRBY`) and gives a counter with
+/// no expiry (such as one lost since it was counted) its expiry in one Lua
+/// script so it is never left behind without one.
 pub async fn decrement_by(
     valkey: &Client,
     key: &str,
@@ -170,14 +195,13 @@ pub async fn decrement_by(
     ttl_seconds: u64,
 ) -> Result<u64, RateLimitStoreError> {
     let valkey = connected(valkey)?;
-    let count: i64 = if delta == 1 {
-        valkey.decr(key).await?
-    } else {
-        valkey.decr_by(key, integer(delta)).await?
-    };
-    if count < 0 {
-        let _: i64 = valkey.expire(key, integer(ttl_seconds), None).await?;
-    }
+    let count: i64 = valkey
+        .eval(
+            DECREMENT_COUNTER_SCRIPT,
+            vec![key],
+            vec![integer(delta), integer(ttl_seconds)],
+        )
+        .await?;
     Ok(count_of(count))
 }
 
@@ -264,7 +288,10 @@ pub async fn claim_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use parking_lot::Mutex;
     use sha2::{Digest as _, Sha256};
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     /// The script is Node's to the byte: its SHA-256 as Node computes it from
     /// `ClientRateLimitCounter.ts`'s `DIFFERENT_VALUES_SCRIPT` (479 bytes).
@@ -382,5 +409,116 @@ mod tests {
                 "{held:?}: {read:?}"
             );
         }
+    }
+
+    /// Both `increment_by` and `decrement_by` execute in a single atomic `EVAL`
+    /// round-trip (setting `EXPIRE` only when `TTL < 0`) so a disconnect can
+    /// never leave a counter without an expiry and later counts never extend it.
+    #[tokio::test]
+    async fn increment_and_decrement_run_as_single_atomic_eval(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let recorded: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = Arc::clone(&recorded);
+
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let recorded = Arc::clone(&recorded_clone);
+                tokio::spawn(async move {
+                    let (read_half, mut write_half) = tokio::io::split(stream);
+                    let mut reader = BufReader::new(read_half);
+                    let mut value: i64 = 0;
+                    loop {
+                        let mut line = String::new();
+                        let Ok(n) = reader.read_line(&mut line).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        let Some(count_str) = line.trim_end_matches(['\r', '\n']).strip_prefix('*')
+                        else {
+                            break;
+                        };
+                        let Ok(count) = count_str.parse::<usize>() else {
+                            break;
+                        };
+                        let mut cmd = Vec::with_capacity(count);
+                        for _ in 0..count {
+                            let mut hdr = String::new();
+                            if reader.read_line(&mut hdr).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let Ok(len) = hdr
+                                .trim_end_matches(['\r', '\n'])
+                                .trim_start_matches('$')
+                                .parse::<usize>()
+                            else {
+                                return;
+                            };
+                            let mut buf = vec![0_u8; len + 2];
+                            if reader.read_exact(&mut buf).await.is_err() {
+                                return;
+                            }
+                            buf.truncate(len);
+                            cmd.push(String::from_utf8_lossy(&buf).into_owned());
+                        }
+                        let verb = cmd
+                            .first()
+                            .map(|s| s.to_ascii_uppercase())
+                            .unwrap_or_default();
+                        let reply = match verb.as_str() {
+                            "CLIENT" | "QUIT" => "+OK\r\n".to_string(),
+                            "PING" => "+PONG\r\n".to_string(),
+                            "INFO" => {
+                                let body = "# Server\r\nredis_version:7.2.4\r\n";
+                                format!("${}\r\n{body}\r\n", body.len())
+                            }
+                            "EVAL" => {
+                                recorded.lock().push(cmd.clone());
+                                let delta =
+                                    cmd.get(4).and_then(|d| d.parse::<i64>().ok()).unwrap_or(1);
+                                if cmd.get(1).map(String::as_str) == Some(DECREMENT_COUNTER_SCRIPT)
+                                {
+                                    value -= delta;
+                                } else {
+                                    value += delta;
+                                }
+                                format!(":{value}\r\n")
+                            }
+                            _ => "-ERR unexpected command\r\n".to_string(),
+                        };
+                        if write_half.write_all(reply.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let config = fred::prelude::Config::from_url(&format!("redis://127.0.0.1:{port}"))?;
+        let client = fred::prelude::Builder::from_config(config).build()?;
+        client.init().await?;
+
+        assert_eq!(increment_by(&client, "rl:k", 1, 120).await?, 1);
+        assert_eq!(increment_by(&client, "rl:k", 3, 120).await?, 4);
+        assert_eq!(decrement_by(&client, "rl:k", 5, 120).await?, 0);
+
+        let calls = recorded.lock();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(
+            calls[0],
+            vec!["EVAL", INCREMENT_COUNTER_SCRIPT, "1", "rl:k", "1", "120"]
+        );
+        assert_eq!(
+            calls[1],
+            vec!["EVAL", INCREMENT_COUNTER_SCRIPT, "1", "rl:k", "3", "120"]
+        );
+        assert_eq!(
+            calls[2],
+            vec!["EVAL", DECREMENT_COUNTER_SCRIPT, "1", "rl:k", "5", "120"]
+        );
+        Ok(())
     }
 }

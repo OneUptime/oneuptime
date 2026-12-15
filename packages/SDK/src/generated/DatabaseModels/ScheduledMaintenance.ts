@@ -166,10 +166,10 @@ export type ScheduledMaintenanceRelation =
   | "vmwareVCenters"
   | "xcpNgPools";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectScheduledMaintenance", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectScheduledMaintenance", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectScheduledMaintenance", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectScheduledMaintenance", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "CreateProjectScheduledMaintenance"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadProjectScheduledMaintenance"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "EditProjectScheduledMaintenance"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "DeleteProjectScheduledMaintenance"];
 
 /** How the `ScheduledMaintenance` table is stored, read and written. */
 export const ScheduledMaintenanceDescriptor: DatabaseModelDescriptor<

@@ -326,6 +326,10 @@ pub struct StatusPageRssFeedData {
     pub is_search_engine_indexing_enabled: bool,
     /// Whether anyone may read the page (controls public cache headers and ETag/304).
     pub is_open_to_everyone: bool,
+    /// Explicit read-access verdict from `hasReadAccess` (when `None`, falls back to
+    /// `is_open_to_everyone`). Distinguishes authorized private/allowlisted callers
+    /// (`is_open_to_everyone: false, has_read_access: Some(true)`) from unauthorized ones.
+    pub has_read_access: Option<bool>,
     /// How incidents and episodes are combined in the feed.
     pub incident_display_mode: IncidentDisplayMode,
     /// Shown incidents.
@@ -348,6 +352,7 @@ impl Default for StatusPageRssFeedData {
             description: String::new(),
             is_search_engine_indexing_enabled: true,
             is_open_to_everyone: true,
+            has_read_access: None,
             incident_display_mode: IncidentDisplayMode::Separate,
             incidents: Vec::new(),
             episodes: Vec::new(),
@@ -359,6 +364,11 @@ impl Default for StatusPageRssFeedData {
 }
 
 impl StatusPageRssFeedData {
+    /// Whether the caller has read access to this status page's feed items.
+    pub fn can_read(&self) -> bool {
+        self.has_read_access.unwrap_or(self.is_open_to_everyone)
+    }
+
     /// Computes a deterministic `lastBuildDate` from `last_build_date` and all items' timestamps,
     /// ensuring identical data yields identical XML and ETags across requests.
     pub fn deterministic_build_date(&self) -> DateTime<Utc> {
@@ -914,8 +924,12 @@ pub struct StatusPageMaintenanceFeedData {
     pub status_page_id: String,
     /// Status page display title (`pageTitle` or `name`).
     pub page_title: String,
-    /// Whether anyone may read the page (`false` produces an empty calendar on full feed or 401 on `?event=`).
+    /// Whether anyone may read the page (controls public caching and ETag/304).
     pub is_open_to_everyone: bool,
+    /// Explicit read-access verdict from `hasReadAccess` (when `None`, falls back to
+    /// `is_open_to_everyone`). Distinguishes authorized private/allowlisted callers from
+    /// unauthorized ones (who receive an empty calendar on full feed or 401 on `?event=`).
+    pub has_read_access: Option<bool>,
     /// Whether scheduled maintenance is enabled on this status page (`showScheduledMaintenanceEventsOnStatusPage`).
     pub shows_maintenance: bool,
     /// Shown scheduled maintenance events.
@@ -934,6 +948,7 @@ impl Default for StatusPageMaintenanceFeedData {
             status_page_id: String::new(),
             page_title: String::new(),
             is_open_to_everyone: true,
+            has_read_access: None,
             shows_maintenance: true,
             events: Vec::new(),
             empty_reason: None,
@@ -944,6 +959,11 @@ impl Default for StatusPageMaintenanceFeedData {
 }
 
 impl StatusPageMaintenanceFeedData {
+    /// Whether the caller has read access to this status page's calendar events.
+    pub fn can_read(&self) -> bool {
+        self.has_read_access.unwrap_or(self.is_open_to_everyone)
+    }
+
     /// Computes a deterministic `Last-Modified` instant from `last_modified` and all events.
     pub fn deterministic_last_modified(&self) -> DateTime<Utc> {
         let mut latest = self.last_modified;
@@ -1356,7 +1376,7 @@ pub fn render_status_page_maintenance_ics(
 
     let effective_empty_reason: Option<&str> = if let Some(reason) = data.empty_reason.as_deref() {
         Some(reason)
-    } else if !data.is_open_to_everyone {
+    } else if !data.can_read() {
         Some(STATUS_PAGE_CALENDAR_PRIVATE_REASON)
     } else if !data.shows_maintenance {
         Some(STATUS_PAGE_CALENDAR_NO_MAINTENANCE_REASON)

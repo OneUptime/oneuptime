@@ -125,7 +125,7 @@ export type OnCallDutyPolicyExecutionLogTimelineRelation =
   | "userBelongsToTeam";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectOnCallDutyPolicyExecutionLogTimeline", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadProjectOnCallDutyPolicyExecutionLogTimeline"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

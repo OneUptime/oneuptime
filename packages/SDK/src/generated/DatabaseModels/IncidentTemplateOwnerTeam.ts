@@ -62,10 +62,10 @@ export type IncidentTemplateOwnerTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentTemplateOwnerTeam", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentTemplateOwnerTeam", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentTemplateOwnerTeam", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentTemplateOwnerTeam", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "CreateIncidentTemplateOwnerTeam"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentTemplateOwnerTeam"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "EditIncidentTemplateOwnerTeam"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "DeleteIncidentTemplateOwnerTeam"];
 
 /** How the `IncidentTemplateOwnerTeam` table is stored, read and written. */
 export const IncidentTemplateOwnerTeamDescriptor: DatabaseModelDescriptor<

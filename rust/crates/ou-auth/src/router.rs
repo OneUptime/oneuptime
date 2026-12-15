@@ -21,10 +21,14 @@ use crate::account_links::{
     VERIFICATION_LINK_INVALID_MESSAGE, VERIFY_EMAIL_LINK_EXPIRY_DAYS,
 };
 use crate::account_mail::{
-    AccountMail, AccountMailKind, AccountMailer, UndeliveredAccountMailer, PRODUCT_NAME,
+    AccountMail, AccountMailKind, AccountMailer, ExtendedAccountMail, ExtendedAccountMailKind,
+    SsoSignInProjectLink, StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
+use crate::attribution::{
+    SignUpAttribution, SIGN_IN_ATTRIBUTION_COOKIE_NAME, SIGN_IN_ATTRIBUTION_COOKIE_PATH,
+};
 use crate::confirmation_page;
 use crate::crypto_tokens::{
     build_all_cookies_removal, build_dashboard_private_user_cookies,
@@ -41,6 +45,7 @@ use crate::crypto_tokens::{
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
 use crate::first_admin;
+use crate::invitation_email_window::InvitationEmailWindow;
 use crate::invitation_sso_sign_in;
 use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
 use crate::message_page;
@@ -51,8 +56,9 @@ use crate::oidc::{
     MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoHandOffRequest, MobileSsoSignIn,
     OidcAuthParameters, OidcEmailVerificationGate, OidcHttpFetcher, OidcScope,
     OidcStateCookiePayload, ProviderSignInAccountCheck, ProviderSignInDecision,
-    MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE, OIDC_RESPONSE_REFUSAL,
-    OIDC_STATE_COOKIE_TTL_SECONDS, SSO_REQUIRED_SIGN_IN_MESSAGE, SSO_REQUIRED_SIGN_UP_MESSAGE,
+    MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
+    MOBILE_SSO_HAND_OFF_FAILED_ERROR, OIDC_RESPONSE_REFUSAL, OIDC_STATE_COOKIE_TTL_SECONDS,
+    SSO_REQUIRED_SIGN_IN_MESSAGE, SSO_REQUIRED_SIGN_UP_MESSAGE,
 };
 use crate::passkeys::{
     assert_passkey_origin, build_passkey_login_cookie, challenge_keys,
@@ -63,14 +69,22 @@ use crate::passkeys::{
     RegistrationResponsePayload, RelyingPartyConfig, StoredWebAuthnCredential,
     UserVerificationPolicy,
 };
-use crate::password_rule::supplied_password_error;
+use crate::password_rule::{password_validation_error, supplied_password_error};
 use crate::project_sso_confirmation::{
     confirm_account_page, confirm_new_account_page, expired_link_page, invalid_link_page,
     is_confirmation_signature_valid, is_project_sso_kind, outcome_page, project_name,
     read_new_account_token, request_confirmation, request_confirmation_for_new_account,
     PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
 };
+use crate::reauthentication::is_reauthentication_confirmed;
 use crate::request_fields::{self, present_password, typed_text, TextType};
+use crate::request_origin::{
+    create_saml_sign_in_again_request_id, extract_device_info, judge_sign_in_again, read_auth_time,
+    read_saml_sign_in_again_request_id, read_state_requested_at, RequestDeviceInfo, RequestOrigin,
+    SecondFactor, SessionSignIn, SessionSignInAgain, SignInMethod, TrustedGeoHeaderNames,
+    UserAgentDevice, REAUTHENTICATION_WINDOW_IN_MINUTES,
+};
+use crate::request_transport::request_cookie_protocol;
 use crate::saml::{
     create_saml_request_url, encode_uri_component, filter_project_teams,
     is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment, GlobalSsoProvisioning,
@@ -83,6 +97,10 @@ use crate::saml::{
     SAML_SIGN_OUT_NOT_SET_UP_TITLE, SAML_SIGN_OUT_REQUEST_REFUSED_MESSAGE,
     SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
     SAML_STATUS_SUCCESS,
+};
+use crate::server_sending::{
+    NoSeatLimit, SeatLimitChecker, REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE,
+    SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE,
 };
 use crate::session_length::{
     access_token_lifetime_in_seconds, decide_renewal, sso_sign_in_lifetime_in_seconds,
@@ -97,7 +115,7 @@ use crate::verification_resend::{
     VERIFICATION_EMAIL_RESEND_HISTORY_LIMIT, VERIFICATION_EMAIL_RESEND_MAX_LINK_AGE_DAYS,
     VERIFICATION_EMAIL_RESEND_TOKEN_EXPIRY_SECONDS, VERIFICATION_EMAIL_RESEND_WINDOW_SECONDS,
 };
-use crate::{AuthConfig, AuthError};
+use crate::{AuthConfig, AuthError, HttpProtocol};
 use axum::extract::rejection::FormRejection;
 use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, RawQuery, Request, State};
 use axum::http::request::Parts;
@@ -109,7 +127,7 @@ use axum::{Form, Json, Router};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use ou_config::js;
+use ou_config::{js, EnvSource};
 use ou_db_pg::{PermissionRefreshRelay, PermissionRefresher};
 use ou_security::{IdentityRateLimitBucket, SameOriginRequest};
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
@@ -164,6 +182,12 @@ pub struct IdentityAppState {
     /// (`AccessTokenService.refreshUserAllPermissions`): nothing is built
     /// until [`IdentityAppState::with_permission_refresher`] fills it.
     pub permissions: PermissionRefreshRelay,
+    /// Operator-configured CDN geolocation header names
+    /// (`TRUSTED_GEO_*_HEADER`): none are read unless configured.
+    pub trusted_geo_headers: TrustedGeoHeaderNames,
+    /// Enterprise seat-limit check run before creating a new user (`#13938`):
+    /// a no-op until set with [`IdentityAppState::with_seat_limit_checker`].
+    pub seat_limit_checker: Arc<dyn SeatLimitChecker>,
 }
 
 impl IdentityAppState {
@@ -175,6 +199,7 @@ impl IdentityAppState {
         oidc_fetcher: Arc<dyn OidcHttpFetcher>,
     ) -> Result<Self, AuthError> {
         let rp = RelyingPartyConfig::from_host(config.protocol, &config.host)?;
+        let env = EnvSource::new();
         Ok(Self {
             config,
             rp,
@@ -187,7 +212,21 @@ impl IdentityAppState {
             session_length_source: Arc::new(NoSessionLengths),
             message_limits: Arc::new(MessageLimits::default()),
             permissions: PermissionRefreshRelay::new(),
+            trusted_geo_headers: TrustedGeoHeaderNames::from_env(&env),
+            seat_limit_checker: Arc::new(NoSeatLimit),
         })
+    }
+
+    /// The same state, enforcing Enterprise license seat limits with `checker`.
+    pub fn with_seat_limit_checker(mut self, checker: Arc<dyn SeatLimitChecker>) -> Self {
+        self.seat_limit_checker = checker;
+        self
+    }
+
+    /// The same state, reading CDN location headers from `headers`.
+    pub fn with_trusted_geo_headers(mut self, headers: TrustedGeoHeaderNames) -> Self {
+        self.trusted_geo_headers = headers;
+        self
     }
 
     /// The same state, building the permissions of whoever signs in with
@@ -259,6 +298,46 @@ pub fn build_identity_router(state: Arc<IdentityAppState>) -> Router {
 }
 
 type IdentityRoute = MethodRouter<Arc<IdentityAppState>>;
+
+/// Per-request transport, client IP, and origin metadata derived from the
+/// HTTP request's headers, URI, and peer address (#14044, #14043).
+#[derive(Debug, Clone)]
+struct RequestMeta {
+    /// Whether cookies on this response carry `; Secure` (`RequestTransport.isHttps`).
+    cookie_protocol: HttpProtocol,
+    /// Client IP resolved through `TRUSTED_PROXY_HOPS`.
+    client_ip: Option<String>,
+    /// Origin metadata (`ip_address`, CDN `location`, `UserAgentDevice` description).
+    origin: RequestOrigin,
+}
+
+impl FromRequestParts<Arc<IdentityAppState>> for RequestMeta {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<IdentityAppState>,
+    ) -> Result<Self, Self::Rejection> {
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(address)| address.ip());
+        let hops = state.attempt_limits.trusted_proxy_hops();
+        let cookie_protocol =
+            request_cookie_protocol(&state.config, &parts.headers, Some(&parts.uri), hops);
+        let client_ip = state.attempt_limits.resolve_client_ip(&parts.headers, peer);
+        let origin = RequestOrigin::from_headers(
+            &parts.headers,
+            client_ip.clone(),
+            &state.trusted_geo_headers,
+        );
+        Ok(Self {
+            cookie_protocol,
+            client_ip,
+            origin,
+        })
+    }
+}
 
 /// Who a request's emails are counted for ([`MessageLimits::client_of`]):
 /// its address, as the trusted proxies tell it.
@@ -859,6 +938,9 @@ async fn issue_user_session(
     user: &UserRecord,
     is_global_login: bool,
     headers: &HeaderMap,
+    meta: &RequestMeta,
+    device: RequestDeviceInfo,
+    sign_in: Option<SessionSignIn>,
 ) -> Result<(UserSessionRecord, String, Vec<BuiltCookie>), AuthError> {
     let ua = headers
         .get(http::header::USER_AGENT)
@@ -866,7 +948,15 @@ async fn issue_user_session(
         .map(ToString::to_string);
     let session = state
         .store
-        .create_session(&user.id, is_global_login, ua, None)
+        .create_session_with_options(CreateSessionInput {
+            user_id: user.id.clone(),
+            is_global_login,
+            user_agent: ua,
+            ip_address: meta.client_ip.clone(),
+            device,
+            sign_in,
+            origin: Some(meta.origin.clone()),
+        })
         .await?;
 
     let access_token = JsonWebToken::sign_user_login_token(
@@ -911,7 +1001,7 @@ async fn issue_user_session(
         refresh_token: &session.refresh_token,
         refresh_token_ttl_seconds: refresh_ttl,
         sign_out_token: &sign_out_token,
-        protocol: state.config.protocol,
+        protocol: meta.cookie_protocol,
     });
 
     Ok((session, access_token, cookies))
@@ -1228,11 +1318,14 @@ async fn finish_login_response(
     state: &IdentityAppState,
     user: &UserRecord,
     headers: &HeaderMap,
+    meta: &RequestMeta,
+    device: RequestDeviceInfo,
+    sign_in: SessionSignIn,
 ) -> Result<Response, AuthError> {
     if requires_two_factor(state, user).await? {
         return second_step_answer(state, user).await;
     }
-    sign_in_answer(state, user, headers, None).await
+    sign_in_answer(state, user, headers, meta, device, sign_in, None).await
 }
 
 /// A value of one of Node's types, as its JSON carries it.
@@ -1309,14 +1402,19 @@ async fn second_step_answer(
 /// session's cookies, and the account with the tokens a mobile app keeps
 /// in `_miscData`. A sign-in that has just enrolled a second step shows
 /// the backup codes it minted, once, or says the account has some already.
+#[allow(clippy::too_many_arguments)]
 async fn sign_in_answer(
     state: &IdentityAppState,
     user: &UserRecord,
     headers: &HeaderMap,
+    meta: &RequestMeta,
+    device: RequestDeviceInfo,
+    sign_in: SessionSignIn,
     enrolment_codes: Option<Vec<String>>,
 ) -> Result<Response, AuthError> {
     refresh_all_permissions(state, user).await?;
-    let (session, access_token, cookies) = issue_user_session(state, user, true, headers).await?;
+    let (session, access_token, cookies) =
+        issue_user_session(state, user, true, headers, meta, device, Some(sign_in)).await?;
     let mut misc = session_tokens(&session, &access_token);
     match enrolment_codes {
         Some(codes) if codes.is_empty() => misc["hasBackupCodes"] = json!(true),
@@ -1358,13 +1456,24 @@ async fn sign_up_answer(
     state: &IdentityAppState,
     user: &UserRecord,
     headers: &HeaderMap,
+    meta: &RequestMeta,
+    device: RequestDeviceInfo,
 ) -> Result<Response, AuthError> {
     if requires_two_factor(state, user).await? {
         let misc = json!({ "twoFactorAuthRequired": true });
         return Ok((StatusCode::OK, Json(user_answer(user, Some(misc)))).into_response());
     }
     refresh_all_permissions(state, user).await?;
-    let (_, _, cookies) = issue_user_session(state, user, true, headers).await?;
+    let (_, _, cookies) = issue_user_session(
+        state,
+        user,
+        true,
+        headers,
+        meta,
+        device,
+        Some(SessionSignIn::simple(SignInMethod::Password)),
+    )
+    .await?;
     Ok(json_with_cookies(
         StatusCode::OK,
         user_answer(user, None),
@@ -1379,16 +1488,27 @@ async fn sign_up_answer(
 async fn handle_login(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let user = verify_password_credentials(&state, payload_data(&body), &client).await?;
-    finish_login_response(&state, &user, &headers).await
+    let device = extract_device_info(&headers, Some(&body));
+    finish_login_response(
+        &state,
+        &user,
+        &headers,
+        &meta,
+        device,
+        SessionSignIn::simple(SignInMethod::Password),
+    )
+    .await
 }
 
 async fn handle_login_with_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let token = read_magic_link_token(payload_data(&body)).unwrap_or_default();
@@ -1397,7 +1517,16 @@ async fn handle_login_with_magic_link(
     if !requires_two_factor(&state, &user).await? {
         spend_sign_in_link(&state, &mut user, &token).await?;
     }
-    finish_login_response(&state, &user, &headers).await
+    let device = extract_device_info(&headers, Some(&body));
+    finish_login_response(
+        &state,
+        &user,
+        &headers,
+        &meta,
+        device,
+        SessionSignIn::simple(SignInMethod::SignInLink),
+    )
+    .await
 }
 
 /// Node's `/signup`. On OneUptime's cloud, where an address is proved by
@@ -1423,6 +1552,7 @@ async fn handle_login_with_magic_link(
 async fn handle_signup(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -1435,6 +1565,15 @@ async fn handle_signup(
         return Ok(refusal.into_thrown_response());
     }
     let setup_token = first_admin::read_setup_token(&body["miscDataProps"]);
+    let registration_token = field_str(&body["miscDataProps"], "registrationToken")
+        .map(str::trim)
+        .filter(|tok| is_hyphenated_uuid(tok));
+    let invitation_project_id = field_str(
+        &body["miscDataProps"],
+        invitation_sso_sign_in::SIGN_UP_INVITATION_PROJECT_KEY,
+    )
+    .map(str::trim)
+    .filter(|id| is_hyphenated_uuid(id));
     let is_first =
         !state.config.is_billing_enabled && state.store.is_awaiting_first_account().await?;
     let expected_token = settings.first_account_setup_token.as_deref();
@@ -1442,7 +1581,7 @@ async fn handle_signup(
         && setup_token
             .zip(expected_token)
             .is_some_and(|(given, expected)| first_admin::setup_token_matches(expected, given));
-    if settings.disable_signup && !is_creating_first_admin {
+    if settings.disable_signup && !is_creating_first_admin && registration_token.is_none() {
         return Err(AuthError::BadData(SIGN_UP_TURNED_OFF_MESSAGE.to_string()));
     }
     let data = payload_data(&body);
@@ -1458,15 +1597,91 @@ async fn handle_signup(
     if !is_valid_email(email) {
         return Err(AuthError::BadData("Invalid email address.".to_string()));
     }
+    let attribution = SignUpAttribution::from_signup_data(data);
     let account = NewAccount {
         email: email.to_ascii_lowercase(),
         name: name.to_string(),
         password: password.to_string(),
         is_first,
+        attribution,
     };
 
+    // An invitation's registration token proves ownership of the invited mailbox
+    // and claims an unclaimed account directly (`Authentication.ts:1052`, #13904),
+    // even while public sign-up is turned off.
+    if let Some(reg_token) = registration_token {
+        let existing = state.store.find_user_by_email(&account.email).await?;
+        let consumed = invitation_sso_sign_in::consume_registration_token(
+            state.store.as_ref(),
+            reg_token,
+            &account.email,
+        )
+        .await?;
+        if let Some(mut unclaimed) = existing.filter(|u| consumed && u.password_hash.is_empty()) {
+            if unclaimed.is_blocked {
+                return Err(AuthError::BadData(
+                    "This user is blocked. Please contact support.".to_string(),
+                ));
+            }
+            if invitation_sso_sign_in::is_managed_by_projects_for_user(
+                state.store.as_ref(),
+                &unclaimed,
+            )
+            .await?
+            {
+                return Err(AuthError::BadData(
+                    "Your organization manages sign-in with single sign-on (SSO), so this account cannot use a password. Sign in with SSO instead."
+                        .to_string(),
+                ));
+            }
+            let salt = PasswordHash::generate_salt();
+            unclaimed.password_hash =
+                PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
+            unclaimed.password_salt = Some(salt);
+            unclaimed.is_password_generated = false;
+            unclaimed.name = account.name;
+            unclaimed.is_email_verified = true;
+            unclaimed.reset_password_token = None;
+            unclaimed.reset_password_expires_at = None;
+            unclaimed.magic_link_token = None;
+            unclaimed.magic_link_expires_at = None;
+            let saved = state.store.upsert_user(unclaimed).await?;
+            if let Some(project_id) = invitation_project_id {
+                let _ = state
+                    .store
+                    .accept_project_invitations_for_user(project_id, &saved.id)
+                    .await;
+            }
+            let device = extract_device_info(&headers, Some(&body));
+            return sign_up_answer(&state, &saved, &headers, &meta, device).await;
+        }
+    }
+    // A registration token that claimed nothing, while sign-up is turned off.
+    if settings.disable_signup && !is_creating_first_admin {
+        return Err(AuthError::BadData(SIGN_UP_TURNED_OFF_MESSAGE.to_string()));
+    }
+
     let limits = &state.message_limits;
-    if state.config.is_billing_enabled {
+    // `EmailProvedSignUp.isProvedByEmail`: Cloud always proves addresses by
+    // email; a self-hosted server does so once email can send publicly, except
+    // for its very first account (which becomes its admin).
+    let is_proved_by_email = if state.config.is_billing_enabled {
+        true
+    } else if is_first {
+        false
+    } else {
+        state.store.can_send_email_publicly().await.unwrap_or(false)
+    };
+    if is_proved_by_email {
+        // Enterprise seat limit: a fact about the server, checked before the
+        // answer alike for every address (`Authentication.ts:1096`).
+        if let Err(refusal) = state
+            .seat_limit_checker
+            .assert_seat_available_for_new_user()
+            .await
+        {
+            return Ok(refusal.into_thrown_response());
+        }
         assert_fits_an_account(data, ColumnRefusal::BeforeAnswer)?;
         // Every sign-up here emails its address once, whichever email it is,
         // so it is counted before the answer, alike for every address.
@@ -1507,10 +1722,34 @@ async fn handle_signup(
         return Ok((StatusCode::OK, Json(answer)).into_response());
     }
 
-    if state.store.find_user_by_email(email).await?.is_some() {
-        return Err(AuthError::BadData(
-            "User with this email already exists.".to_string(),
-        ));
+    if let Some(existing) = state.store.find_user_by_email(email).await? {
+        if !existing.password_hash.is_empty() {
+            return Err(AuthError::BadData(
+                "User with this email already exists.".to_string(),
+            ));
+        }
+        // Unclaimed invited account without an invitation link on a server
+        // that does not prove addresses by email (`signUpWithoutProvingTheAddress`).
+        if state
+            .store
+            .is_email_known_not_set_up()
+            .await
+            .unwrap_or(false)
+        {
+            return Err(AuthError::BadData(
+                REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE.to_string(),
+            ));
+        }
+        let _permit = limits
+            .assert_may_send(&client, MessageKind::SignUpEmail, email)
+            .await?;
+        let mail = complete_registration_mail(&state, &existing).await?;
+        state.mailer.send(mail).await;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "_miscData": { "registrationEmailSent": true } })),
+        )
+            .into_response());
     }
     // A new account's sign-up is counted first, so nothing is made for one
     // that is refused; one that makes nothing gives the address its count
@@ -1523,10 +1762,15 @@ async fn handle_signup(
             first_admin::assert_setup_token(expected, setup_token)?;
         }
         assert_fits_an_account(data, ColumnRefusal::AtCreate)?;
+        state
+            .seat_limit_checker
+            .assert_seat_available_for_new_user()
+            .await?;
         create_account(&state, &account, true).await
     };
     let user = given_back_unless_made(&state, permit, made.await).await?;
-    sign_up_answer(&state, &user, &headers).await
+    let device = extract_device_info(&headers, Some(&body));
+    sign_up_answer(&state, &user, &headers, &meta, device).await
 }
 
 /// What a sign-up made, when it made it; when it made nothing, nothing goes
@@ -1607,16 +1851,19 @@ fn assert_fits_an_account(data: &Value, refusal: ColumnRefusal) -> Result<(), Au
     Ok(())
 }
 
-/// What a sign-up asks for: the account's address, name and password, and
-/// whether it is the server's first account, which becomes its master admin.
+/// What a sign-up asks for: the account's address, name and password,
+/// optional marketing attribution, and whether it is the server's first
+/// account, which becomes its master admin.
 struct NewAccount {
     email: String,
     name: String,
     password: String,
     is_first: bool,
+    attribution: Option<SignUpAttribution>,
 }
 
-/// Saves `account` as a new account, its address verified or not.
+/// Saves `account` as a new account, its address verified or not, along with
+/// any sanitized visitor attribution (#14045).
 async fn create_account(
     state: &IdentityAppState,
     account: &NewAccount,
@@ -1626,25 +1873,28 @@ async fn create_account(
     let hash = PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
     state
         .store
-        .upsert_user(UserRecord {
-            id: Uuid::new_v4().to_string(),
-            email: account.email.clone(),
-            name: account.name.clone(),
-            timezone: None,
-            clock_format: None,
-            profile_pic_id: None,
-            password_hash: hash,
-            password_salt: Some(salt),
-            is_password_generated: false,
-            is_email_verified,
-            is_blocked: false,
-            is_master_admin: account.is_first,
-            enable_two_factor_auth: false,
-            reset_password_token: None,
-            reset_password_expires_at: None,
-            magic_link_token: None,
-            magic_link_expires_at: None,
-        })
+        .create_user_with_attribution(
+            UserRecord {
+                id: Uuid::new_v4().to_string(),
+                email: account.email.clone(),
+                name: account.name.clone(),
+                timezone: None,
+                clock_format: None,
+                profile_pic_id: None,
+                password_hash: hash,
+                password_salt: Some(salt),
+                is_password_generated: false,
+                is_email_verified,
+                is_blocked: false,
+                is_master_admin: account.is_first,
+                enable_two_factor_auth: false,
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+            },
+            account.attribution.as_ref(),
+        )
         .await
 }
 
@@ -1799,97 +2049,119 @@ async fn handle_first_account(State(state): State<Arc<IdentityAppState>>) -> Res
     ([(http::header::CACHE_CONTROL, "no-store")], answer).into_response()
 }
 
+/// `POST /sign-up-invitation` (`SignUpInvitationUtil.read`, #13904): read-only
+/// lookup of what an invitation's sign-up page may display (`{ "invitation": ... | null }`),
+/// gated by a live registration token for the invited address. Never spends the
+/// token, never creates an account, and never sets a password.
 async fn handle_sign_up_invitation(
     State(state): State<Arc<IdentityAppState>>,
-    headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Response {
     let data = payload_data(&body);
-    let inv_token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "invitationToken")),
-        "Invitation Token",
-        None,
-    )?;
-    let inv = state
-        .store
-        .find_invitation(inv_token)
-        .await?
-        .filter(|i| !i.accepted)
-        .ok_or_else(|| AuthError::BadData("Invalid or already used invitation.".to_string()))?;
-
-    let password = request_fields::password(data, "password")?;
-    let name = typed_text(data, "name", TextType::Name).unwrap_or("Invited User");
-
-    // The token proves the invited mailbox, not the right to an account
-    // that is there already: that one signs in as it always does, and its
-    // password is never replaced here (Node's invitation routes set none).
-    if state.store.find_user_by_email(&inv.email).await?.is_some() {
-        return Err(AuthError::BadData(
-            "An account with this email already exists. Sign in to accept the invitation."
-                .to_string(),
-        ));
-    }
-    let salt = PasswordHash::generate_salt();
-    let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-    let user = state
-        .store
-        .upsert_user(UserRecord {
-            id: Uuid::new_v4().to_string(),
-            email: inv.email.to_ascii_lowercase(),
-            name: name.to_string(),
-            timezone: None,
-            clock_format: None,
-            profile_pic_id: None,
-            password_hash: hash,
-            password_salt: Some(salt),
-            is_password_generated: false,
-            is_email_verified: true,
-            is_blocked: false,
-            is_master_admin: false,
-            enable_two_factor_auth: false,
-            reset_password_token: None,
-            reset_password_expires_at: None,
-            magic_link_token: None,
-            magic_link_expires_at: None,
-        })
-        .await?;
-    state.store.accept_invitation(inv_token, &user.id).await?;
-    finish_login_response(&state, &user, &headers).await
+    let email = typed_text(data, "email", TextType::Email)
+        .or_else(|| field_str(&body, "email"))
+        .unwrap_or_default()
+        .trim();
+    let token = field_str(data, "token")
+        .or_else(|| field_str(&body, "token"))
+        .unwrap_or_default()
+        .trim();
+    let invitation = read_sign_up_invitation(&state, email, token)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(%err, "Could not read sign-up invitation details.");
+            None
+        });
+    let answer = Json(json!({ "invitation": invitation })).into_response();
+    never_cached(answer)
 }
 
+async fn read_sign_up_invitation(
+    state: &IdentityAppState,
+    email: &str,
+    token: &str,
+) -> Result<Option<Value>, AuthError> {
+    let Some(live) =
+        invitation_sso_sign_in::find_live_registration_token(state.store.as_ref(), token, email)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let Some(user) = state.store.find_user_by_email(email).await? else {
+        return Ok(None);
+    };
+    if user.id != live.user_id || !user.password_hash.is_empty() || user.is_blocked {
+        return Ok(None);
+    }
+    let Some(details) = state
+        .store
+        .find_sign_up_invitation_details(&user.id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let display_name = details.invitee_name.or_else(|| {
+        let trimmed = user.name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    });
+    let sso_sign_in = if user.is_master_admin {
+        None
+    } else {
+        let pending = state.store.find_pending_invitations(&user.email).await?;
+        if invitation_sso_sign_in::is_managed_by_projects_once_in(
+            state.store.as_ref(),
+            &user,
+            &pending,
+            &details.project_id,
+        )
+        .await
+        .unwrap_or(false)
+        {
+            let rule = state
+                .store
+                .find_project_sign_in_rule(&details.project_id)
+                .await
+                .ok()
+                .flatten();
+            let providers =
+                collect_project_sso_providers(state, &details.project_id, rule.as_ref())
+                    .await
+                    .unwrap_or_default();
+            Some(json!({ "providers": providers }))
+        } else {
+            None
+        }
+    };
+    Ok(Some(json!({
+        "projectId": details.project_id,
+        "projectName": details.project_name,
+        "inviterName": details.inviter_name,
+        "name": display_name,
+        "isAccepted": details.is_accepted,
+        "ssoSignIn": sso_sign_in,
+    })))
+}
+
+/// `POST /sign-up-invitation/sso` (`SignUpInvitationUtil.confirmSsoSignIn`, #13904):
+/// on OneUptime Cloud, takes the sign-up page's registration token as mailbox
+/// confirmation for `projectId`'s SSO when the invitee chooses a project SSO
+/// provider. Always answers `200 OK {}` with `Cache-Control: no-store`.
 async fn handle_sign_up_invitation_sso(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Response {
     let data = payload_data(&body);
-    let inv_token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "invitationToken")),
-        "Invitation Token",
-        None,
-    )?;
-    let inv = state
-        .store
-        .find_invitation(inv_token)
-        .await?
-        .ok_or_else(|| AuthError::BadData("Invalid invitation token.".to_string()))?;
-    let saml = state
-        .store
-        .list_scoped_saml_providers(&inv.project_id)
-        .await?;
-    let oidc = state
-        .store
-        .list_scoped_oidc_providers(&inv.project_id)
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "projectId": inv.project_id,
-            "email": inv.email,
-            "samlProviders": saml.iter().map(|p| json!({"_id": p.id, "name": p.name})).collect::<Vec<_>>(),
-            "oidcProviders": oidc.iter().map(|p| json!({"_id": p.id, "name": p.name})).collect::<Vec<_>>(),
-        })),
-    )
-        .into_response())
+    let email = typed_text(data, "email", TextType::Email)
+        .or_else(|| field_str(&body, "email"))
+        .unwrap_or_default();
+    let token = field_str(data, "token")
+        .or_else(|| field_str(&body, "token"))
+        .unwrap_or_default();
+    let project_id = field_str(data, "projectId")
+        .or_else(|| field_str(&body, "projectId"))
+        .unwrap_or_default();
+    invitation_sso_sign_in::confirm_sign_up_invitation_sso(&state, email, token, project_id).await;
+    never_cached(empty_success())
 }
 
 /// `POST /invitation-sso-sign-in` (`Authentication.ts`): the project's SSO
@@ -1996,12 +2268,17 @@ async fn handle_reset_password(
     if !is_link_live(user.reset_password_expires_at) {
         return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
     }
+    if let Some(refusal) = password_validation_error(password) {
+        return Err(AuthError::BadData(refusal.to_string()));
+    }
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.is_password_generated = false;
     user.reset_password_token = None;
     user.reset_password_expires_at = None;
+    user.magic_link_token = None;
+    user.magic_link_expires_at = None;
     user.is_email_verified = true;
     let uid = user.id.clone();
     let _ = state.store.upsert_user(user).await?;
@@ -2373,12 +2650,13 @@ async fn send_behind_resend_fence(
 async fn handle_refresh_token(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
     let body = body.map(|Json(body)| body).unwrap_or(Value::Null);
     let cookie_header = headers.get(http::header::COOKIE);
     let cookie_header = cookie_header.and_then(|v| v.to_str().ok());
-    let removed = build_all_cookies_removal(cookie_header, state.config.protocol);
+    let removed = build_all_cookies_removal(cookie_header, meta.cookie_protocol);
     let refuse = |error: AuthError| Ok(attach_cookies(error.into_response(), &removed));
     let cookies = request_cookies(&headers);
     let cookie_token = cookies.get(cookie_names::USER_REFRESH_TOKEN);
@@ -2434,6 +2712,7 @@ async fn handle_refresh_token(
         }
         Renewal::Renewed { last_active_at } => last_active_at,
     };
+    let device = extract_device_info(&headers, Some(&body));
     let renewal = SessionRenewal {
         last_active_at,
         reports_activity_while_in_use: body[REPORTS_ACTIVITY_WHILE_IN_USE_FIELD] == true,
@@ -2442,6 +2721,11 @@ async fn handle_refresh_token(
             .and_then(|v| v.to_str().ok())
             .filter(|v| !v.is_empty())
             .map(ToString::to_string),
+        ip_address: meta.client_ip.clone(),
+        device_name: device.device_name,
+        device_type: device.device_type,
+        device_os: device.device_os,
+        device_browser: device.device_browser,
     };
     let Some(session) = store.renew_session(&session.id, &renewal).await? else {
         return refuse(ended_session_refusal(&state, refresh_token).await?);
@@ -2489,7 +2773,7 @@ async fn handle_refresh_token(
         refresh_token: &session.refresh_token,
         refresh_token_ttl_seconds: refresh_ttl,
         sign_out_token: &sign_out_token,
-        protocol: state.config.protocol,
+        protocol: meta.cookie_protocol,
     });
     Ok(json_with_cookies(
         StatusCode::OK,
@@ -2520,6 +2804,7 @@ const SESSION_EXPIRED_MESSAGE: &str = "Session expired. Please sign in again.";
 async fn handle_logout(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
 ) -> Result<Response, AuthError> {
     let cookies = request_cookies(&headers);
 
@@ -2561,7 +2846,7 @@ async fn handle_logout(
         }
     }
 
-    let clear = build_user_logout_cookies(state.config.protocol);
+    let clear = build_user_logout_cookies(meta.cookie_protocol);
     Ok(json_with_cookies(
         StatusCode::OK,
         json!({ "loggedOut": true }),
@@ -2569,9 +2854,18 @@ async fn handle_logout(
     ))
 }
 
+fn primary_method_of(data: &Value) -> SignInMethod {
+    if read_magic_link_token(data).is_some() {
+        SignInMethod::SignInLink
+    } else {
+        SignInMethod::Password
+    }
+}
+
 async fn handle_verify_totp_auth(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -2594,12 +2888,16 @@ async fn handle_verify_totp_auth(
         ));
     }
     spend_link_carried(&state, &mut user, data).await?;
-    sign_in_answer(&state, &user, &headers, None).await
+    let device = extract_device_info(&headers, Some(&body));
+    let sign_in =
+        SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::AuthenticatorApp);
+    sign_in_answer(&state, &user, &headers, &meta, device, sign_in, None).await
 }
 
 async fn handle_verify_totp_enrolment(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -2634,12 +2932,25 @@ async fn handle_verify_totp_enrolment(
     user = state.store.upsert_user(user).await?;
 
     spend_link_carried(&state, &mut user, data).await?;
-    sign_in_answer(&state, &user, &headers, Some(display_codes)).await
+    let device = extract_device_info(&headers, Some(&body));
+    let sign_in =
+        SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::AuthenticatorApp);
+    sign_in_answer(
+        &state,
+        &user,
+        &headers,
+        &meta,
+        device,
+        sign_in,
+        Some(display_codes),
+    )
+    .await
 }
 
 async fn handle_verify_backup_code(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -2669,7 +2980,10 @@ async fn handle_verify_backup_code(
         ));
     }
     spend_link_carried(&state, &mut user, data).await?;
-    sign_in_answer(&state, &user, &headers, None).await
+    let device = extract_device_info(&headers, Some(&body));
+    let sign_in =
+        SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::BackupCode);
+    sign_in_answer(&state, &user, &headers, &meta, device, sign_in, None).await
 }
 
 async fn handle_security_key_sign_in_options(
@@ -2697,6 +3011,7 @@ async fn handle_security_key_sign_in_options(
 async fn handle_verify_webauthn_auth(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -2727,7 +3042,10 @@ async fn handle_verify_webauthn_auth(
     state.store.save_webauthn_credential(cred).await?;
 
     spend_link_carried(&state, &mut user, data).await?;
-    sign_in_answer(&state, &user, &headers, None).await
+    let device = extract_device_info(&headers, Some(&body));
+    let sign_in =
+        SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::SecurityKey);
+    sign_in_answer(&state, &user, &headers, &meta, device, sign_in, None).await
 }
 
 async fn handle_security_key_enrolment_options(
@@ -2801,6 +3119,7 @@ async fn handle_mobile_passkey_enrolment_options(
 async fn handle_verify_security_key_enrolment(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     MessageClient(client): MessageClient,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -2833,12 +3152,25 @@ async fn handle_verify_security_key_enrolment(
     user = state.store.upsert_user(user).await?;
 
     spend_link_carried(&state, &mut user, data).await?;
-    sign_in_answer(&state, &user, &headers, Some(display)).await
+    let device = extract_device_info(&headers, Some(&body));
+    let sign_in =
+        SessionSignIn::with_second_factor(primary_method_of(data), SecondFactor::SecurityKey);
+    sign_in_answer(
+        &state,
+        &user,
+        &headers,
+        &meta,
+        device,
+        sign_in,
+        Some(display),
+    )
+    .await
 }
 
 async fn handle_passkey_login_options(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
     assert_passkey_origin(
@@ -2863,7 +3195,7 @@ async fn handle_passkey_login_options(
         MobilePasskeyLogin::store_challenge_context(state.challenges.as_ref(), &challenge_id, &ctx)
             .await?;
     }
-    let cookie = build_passkey_login_cookie(&challenge_id, state.config.protocol);
+    let cookie = build_passkey_login_cookie(&challenge_id, meta.cookie_protocol);
     Ok(json_with_cookies(
         StatusCode::OK,
         json!({ "options": options }),
@@ -2874,6 +3206,7 @@ async fn handle_passkey_login_options(
 async fn handle_passkey_login(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     assert_passkey_origin(
@@ -2941,8 +3274,17 @@ async fn handle_passkey_login(
         return Ok((StatusCode::OK, Json(answer)).into_response());
     }
     refresh_all_permissions(&state, &user).await?;
-    let (session, access_token, cookies) =
-        issue_user_session(&state, &user, true, &headers).await?;
+    let device = extract_device_info(&headers, Some(&body));
+    let (session, access_token, cookies) = issue_user_session(
+        &state,
+        &user,
+        true,
+        &headers,
+        &meta,
+        device,
+        Some(SessionSignIn::simple(SignInMethod::Passkey)),
+    )
+    .await?;
     let answer = passkey_answer(&user, &session, &access_token);
     Ok(json_with_cookies(StatusCode::OK, answer, &cookies))
 }
@@ -2964,8 +3306,12 @@ async fn assert_non_sso_sign_in_allowed(
 async fn handle_mobile_passkey_exchange(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
-    Json(req): Json<MobilePasskeyExchangeRequest>,
+    meta: RequestMeta,
+    Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
+    let req: MobilePasskeyExchangeRequest = serde_json::from_value(body.clone()).map_err(|_| {
+        AuthError::BadData(crate::passkeys::MOBILE_PASSKEY_HANDOFF_ERROR.to_string())
+    })?;
     let user_id =
         MobilePasskeyLogin::exchange_authorization_code(state.challenges.as_ref(), &req, &state.rp)
             .await?;
@@ -2979,7 +3325,17 @@ async fn handle_mobile_passkey_exchange(
     assert_non_sso_sign_in_allowed(&state, &user).await?;
     refresh_all_permissions(&state, &user).await?;
     // The app keeps the tokens: no cookies are set (`setCookie: false`).
-    let (session, access_token, _) = issue_user_session(&state, &user, true, &headers).await?;
+    let device = extract_device_info(&headers, Some(&body));
+    let (session, access_token, _) = issue_user_session(
+        &state,
+        &user,
+        true,
+        &headers,
+        &meta,
+        device,
+        Some(SessionSignIn::simple(SignInMethod::Passkey)),
+    )
+    .await?;
     let answer = passkey_answer(&user, &session, &access_token);
     Ok((StatusCode::OK, Json(answer)).into_response())
 }
@@ -3121,6 +3477,15 @@ async fn project_sign_in_methods(
         );
         return Ok(AuthError::BadData(gone).into_thrown_response());
     };
+    let providers = collect_project_sso_providers(state, project_id, Some(&rule)).await?;
+    Ok(Json(json!({ "ssoProviders": providers })).into_response())
+}
+
+async fn collect_project_sso_providers(
+    state: &IdentityAppState,
+    project_id: &str,
+    rule: Option<&ProjectSignInRule>,
+) -> Result<Vec<SignInProvider>, AuthError> {
     let own_saml = state.store.list_scoped_saml_providers(project_id).await?;
     let own_oidc = state.store.list_scoped_oidc_providers(project_id).await?;
     let global_saml = state.store.list_global_saml_providers().await?;
@@ -3138,8 +3503,9 @@ async fn project_sign_in_methods(
                 .iter()
                 .any(|a| a.is_enabled && a.project_id.eq_ignore_ascii_case(project_id))
     };
+    let required_provider = rule.and_then(|r| r.required_provider_id.as_deref());
     let keep = |mut providers: Vec<SignInProvider>| {
-        if let Some(required) = &rule.required_provider_id {
+        if let Some(required) = required_provider {
             providers.retain(|provider| provider.id.eq_ignore_ascii_case(required));
         }
         providers.sort_by(by_name);
@@ -3160,7 +3526,7 @@ async fn project_sign_in_methods(
     global.extend(sign_in_providers("GlobalOIDC", reaching_oidc.map(oidc_row)));
     let mut providers = keep(own);
     providers.extend(keep(global));
-    Ok(Json(json!({ "ssoProviders": providers })).into_response())
+    Ok(providers)
 }
 
 /// Whether `text` is a UUID as `ObjectID.isValidUUID` reads one: 8, 4, 4,
@@ -3174,25 +3540,97 @@ fn is_uuid(text: &str) -> bool {
             .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// `POST /send-sso-sign-in-links` (`SsoSignInLinks.ts`, #13904): emails an
+/// account the SSO sign-in links of the organizations it has joined (accepted
+/// memberships only) whose own SAML or OIDC providers are enabled. Lookups and
+/// delivery run in the background after the answer so every address receives
+/// the same `200 OK {}` response.
 async fn handle_send_sso_sign_in_links(
     State(state): State<Arc<IdentityAppState>>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let email = request_fields::email(payload_data(&body), "email")?;
+    if state
+        .store
+        .is_email_known_not_set_up()
+        .await
+        .unwrap_or(false)
+    {
+        return Err(AuthError::BadData(
+            SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE.to_string(),
+        ));
+    }
     // Counted before anything is looked up, whether or not the address has
     // an account, so a refusal says nothing about one.
-    let limits = &state.message_limits;
-    limits
+    state
+        .message_limits
         .assert_may_send(&client, MessageKind::SsoSignInLinks, email)
         .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "message": "If this email belongs to an organization with SSO, we have emailed your sign-in links."
-        })),
-    )
-        .into_response())
+    let email_owned = email.to_string();
+    let origin = meta.origin;
+    let state_bg = state.clone();
+    state.after_answer.run(async move {
+        send_sso_sign_in_links_in_background(&state_bg, &email_owned, &origin).await;
+    });
+    Ok(empty_success())
+}
+
+async fn send_sso_sign_in_links_in_background(
+    state: &IdentityAppState,
+    email: &str,
+    origin: &RequestOrigin,
+) {
+    let user = match state.store.find_user_by_email(email).await {
+        Ok(Some(user)) if !user.is_blocked && !user.is_master_admin => user,
+        Ok(_) => return,
+        Err(error) => {
+            tracing::error!(%error, "The SSO sign-in links were not emailed: the account could not be read.");
+            return;
+        }
+    };
+    let max_projects = invitation_sso_sign_in::MAX_EMAILED_SSO_PROJECTS;
+    let mut projects = match state
+        .store
+        .find_user_sso_projects(&user.id, max_projects + 1)
+        .await
+    {
+        Ok(projects) => projects,
+        Err(error) => {
+            tracing::error!(user_id = %user.id, %error, "The SSO sign-in links were not emailed: projects could not be read.");
+            return;
+        }
+    };
+    if projects.is_empty() {
+        return;
+    }
+    let has_more = projects.len() > max_projects;
+    projects.truncate(max_projects);
+    let server = state.config.server_address();
+    let sso_projects: Vec<SsoSignInProjectLink> = projects
+        .into_iter()
+        .map(|p| SsoSignInProjectLink {
+            project_name: p.project_name.trim().to_string(),
+            sign_in_url: format!("{server}/accounts/sso/{}", p.project_id),
+        })
+        .collect();
+    state
+        .mailer
+        .send_extended(ExtendedAccountMail {
+            kind: ExtendedAccountMailKind::SsoSignInLinks,
+            to: user.email,
+            subject: format!("Your {PRODUCT_NAME} SSO sign-in links"),
+            link: None,
+            home_url: None,
+            resource_name: None,
+            project_id: None,
+            origin: Some(origin.to_email_vars(Utc::now())),
+            status_page_delivery: None,
+            sso_projects,
+            has_more_sso_projects: has_more,
+        })
+        .await;
 }
 
 /// Node's `Reseller.ts`: a reseller partner signs in with the username and
@@ -3243,26 +3681,79 @@ async fn handle_mobile_sso_exchange(
 // 2. Active Session Management (`/sessions`, `/sessions/revoke-others`, `/sessions/{id}/revoke`)
 // ============================================================================
 
+fn to_public_session_json(session: &UserSessionRecord, current_session_id: &str) -> Value {
+    let parsed = session
+        .user_agent
+        .as_deref()
+        .map(|ua| UserAgentDevice::read(Some(ua), None))
+        .unwrap_or_default();
+    let parsed_browser = parsed
+        .browser
+        .map(|browser| match parsed.browser_version.as_deref() {
+            Some(version) => format!("{browser} {version}"),
+            None => browser.to_string(),
+        })
+        .or_else(|| parsed.program.map(ToString::to_string));
+
+    let device_type = session
+        .device_type
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| parsed.device_kind.map(|k| k.as_lower_str().to_string()));
+    let device_os = session
+        .device_os
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| parsed.operating_system.map(|os| os.as_str().to_string()));
+    let device_browser = session
+        .device_browser
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(parsed_browser);
+
+    let is_current_session = session.id.eq_ignore_ascii_case(current_session_id);
+
+    json!({
+        "id": session.id,
+        "deviceName": session.device_name.as_deref().filter(|s| !s.is_empty()),
+        "deviceType": device_type,
+        "deviceOS": device_os,
+        "deviceBrowser": device_browser,
+        "ipAddress": session.ip_address.as_deref().filter(|s| !s.is_empty()),
+        "lastActiveAt": session.last_active_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        "createdAt": session.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        "isCurrentSession": is_current_session,
+    })
+}
+
 async fn handle_list_sessions(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
     let (user, current) = authenticate_session(&state, &headers).await?;
-    let sessions = state.store.list_user_sessions(&user.id).await?;
+    let mut sessions = state.store.list_user_sessions(&user.id).await?;
+    sessions.sort_by(|first, second| {
+        let first_current = first.id.eq_ignore_ascii_case(&current.id);
+        let second_current = second.id.eq_ignore_ascii_case(&current.id);
+        if first_current != second_current {
+            return if first_current {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+        second.last_active_at.cmp(&first.last_active_at)
+    });
     let list: Vec<Value> = sessions
-        .into_iter()
-        .map(|s| {
-            json!({
-                "id": s.id,
-                "isCurrent": s.id == current.id,
-                "isGlobalLogin": s.is_global_login,
-                "createdAt": s.created_at.to_rfc3339(),
-                "lastActiveAt": s.last_active_at.to_rfc3339(),
-                "userAgent": s.user_agent,
-            })
-        })
+        .iter()
+        .map(|s| to_public_session_json(s, &current.id))
         .collect();
-    Ok((StatusCode::OK, Json(json!({ "sessions": list }))).into_response())
+    Ok(never_cached(
+        (StatusCode::OK, Json(json!({ "sessions": list }))).into_response(),
+    ))
 }
 
 async fn handle_revoke_other_sessions(
@@ -3274,7 +3765,9 @@ async fn handle_revoke_other_sessions(
         .store
         .revoke_other_sessions(&user.id, &current.id)
         .await?;
-    Ok((StatusCode::OK, Json(json!({ "revokedCount": revoked }))).into_response())
+    Ok(never_cached(
+        (StatusCode::OK, Json(json!({ "revokedCount": revoked }))).into_response(),
+    ))
 }
 
 async fn handle_revoke_session(
@@ -3282,7 +3775,7 @@ async fn handle_revoke_session(
     headers: HeaderMap,
     Path(session_id): Path<String>,
 ) -> Result<Response, AuthError> {
-    let (user, _current) = authenticate_session(&state, &headers).await?;
+    let (user, current) = authenticate_session(&state, &headers).await?;
     let revoked = state
         .store
         .revoke_session(&session_id, Some(&user.id))
@@ -3290,7 +3783,14 @@ async fn handle_revoke_session(
     if !revoked {
         return Err(AuthError::NotFound("Session not found.".to_string()));
     }
-    Ok((StatusCode::OK, Json(json!({ "revoked": true }))).into_response())
+    let is_current_session = session_id.eq_ignore_ascii_case(&current.id);
+    Ok(never_cached(
+        (
+            StatusCode::OK,
+            Json(json!({ "revoked": true, "isCurrentSession": is_current_session })),
+        )
+            .into_response(),
+    ))
 }
 
 // ============================================================================
@@ -3299,24 +3799,39 @@ async fn handle_revoke_session(
 
 async fn handle_google_sign_in(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
     let Some(cfg) = state.config.google_sign_in.as_ref() else {
-        return Ok(provider_not_offered(&GOOGLE));
+        return Ok(provider_not_offered(&GOOGLE, is_mobile));
     };
-    if let Some(refusal) = provider_sso_refusal(&state, &GOOGLE).await {
+    if let Some(refusal) = provider_sso_refusal(&state, &GOOGLE, is_mobile).await {
         return Ok(refusal);
     }
+    let mobile_flow_id = match start_provider_mobile_flow(&state, &query, is_mobile).await {
+        Ok(flow_id) => flow_id,
+        Err(redirect) => return Ok(redirect),
+    };
     let params = OidcAuthParameters::generate();
-    let is_again = is_sign_in_again_requested(&query);
+    let is_again = is_sign_in_again_requested(&query) && !is_mobile;
     let auth_url = GoogleSignIn::build_authorization_url(cfg, &params, is_again)?;
-    let state_cookie = build_provider_state_cookie(&state, &GOOGLE, &params)?;
+    let state_cookie = build_provider_state_cookie(
+        &state,
+        &GOOGLE,
+        &params,
+        meta.cookie_protocol,
+        is_mobile,
+        mobile_flow_id,
+        is_again.then(|| Utc::now().timestamp_millis()),
+    )?;
     redirect_with_cookies(&auth_url, &[state_cookie])
 }
 
 async fn handle_google_callback(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let client = state
@@ -3328,29 +3843,80 @@ async fn handle_google_callback(
             client_secret: &cfg.client_secret,
             redirect_uri: &cfg.redirect_uri,
         });
-    provider_callback(&state, &headers, &query, &GOOGLE, client).await
+    provider_callback(&state, &headers, &meta, &query, &GOOGLE, client).await
 }
 
 async fn handle_microsoft_sign_in(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
     let Some(cfg) = state.config.microsoft_sign_in.as_ref() else {
-        return Ok(provider_not_offered(&MICROSOFT));
+        return Ok(provider_not_offered(&MICROSOFT, is_mobile));
     };
-    if let Some(refusal) = provider_sso_refusal(&state, &MICROSOFT).await {
+    if let Some(refusal) = provider_sso_refusal(&state, &MICROSOFT, is_mobile).await {
         return Ok(refusal);
     }
+    let mobile_flow_id = match start_provider_mobile_flow(&state, &query, is_mobile).await {
+        Ok(flow_id) => flow_id,
+        Err(redirect) => return Ok(redirect),
+    };
     let params = OidcAuthParameters::generate();
-    let is_again = is_sign_in_again_requested(&query);
+    let is_again = is_sign_in_again_requested(&query) && !is_mobile;
     let auth_url = MicrosoftSignIn::build_authorization_url(cfg, &params, is_again)?;
-    let state_cookie = build_provider_state_cookie(&state, &MICROSOFT, &params)?;
+    let state_cookie = build_provider_state_cookie(
+        &state,
+        &MICROSOFT,
+        &params,
+        meta.cookie_protocol,
+        is_mobile,
+        mobile_flow_id,
+        is_again.then(|| Utc::now().timestamp_millis()),
+    )?;
     redirect_with_cookies(&auth_url, &[state_cookie])
+}
+
+/// Starts a mobile PKCE hand-off flow for Google or Microsoft sign-in when
+/// `is_mobile` is true (`ProviderSignIn.ts` lines 420-439). Returns
+/// `Err(deep_link_redirect)` if the PKCE parameters are invalid or the
+/// challenge store cannot accept the flow.
+async fn start_provider_mobile_flow(
+    state: &IdentityAppState,
+    query: &HashMap<String, String>,
+    is_mobile: bool,
+) -> Result<Option<String>, Response> {
+    if !is_mobile {
+        return Ok(None);
+    }
+    let started = async {
+        let Some(hand_off) = MobileSsoHandOff::read_request(query)? else {
+            return Ok(None);
+        };
+        let flow_id = MobileSsoHandOff::start_flow(state.challenges.as_ref(), &hand_off).await?;
+        Ok::<Option<String>, AuthError>(Some(flow_id))
+    }
+    .await;
+    match started {
+        Ok(flow_id) => Ok(flow_id),
+        Err(error) => {
+            let desc = error.to_string();
+            let desc = if desc.is_empty() {
+                MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE
+            } else {
+                desc.as_str()
+            };
+            let url =
+                MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(desc));
+            Err(found(&url).unwrap_or_else(IntoResponse::into_response))
+        }
+    }
 }
 
 async fn handle_microsoft_callback(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let client = state
@@ -3362,7 +3928,7 @@ async fn handle_microsoft_callback(
             client_secret: &cfg.client_secret,
             redirect_uri: &cfg.redirect_uri,
         });
-    provider_callback(&state, &headers, &query, &MICROSOFT, client).await
+    provider_callback(&state, &headers, &meta, &query, &MICROSOFT, client).await
 }
 
 /// How this server signs in with a provider: its client, as configured.
@@ -3372,63 +3938,103 @@ struct ProviderClient<'a> {
     redirect_uri: &'a str,
 }
 
-/// The cookie the sign-in page writes a sign-up's attribution into as a
-/// provider's button is pressed, under the path every provider's sign-in
-/// sits under; the callback spends it (`SignInAttributionCookieName`).
-const SIGN_IN_ATTRIBUTION_COOKIE: &str = "oneuptime-sign-in-attribution";
-const SIGN_IN_ATTRIBUTION_COOKIE_PATH: &str = "/identity";
+/// Renders an error/status message as Node's `ProviderSignIn.ts` `renderMessage`:
+/// redirects back to `oneuptime://sso-callback?error=...&errorDescription=...`
+/// for mobile sign-ins, or renders the HTML message page for browser sign-ins.
+fn provider_message(title: &str, message: &str, is_mobile: bool) -> Response {
+    if is_mobile {
+        let url = MobileSsoHandOff::build_error_url(title, Some(message));
+        return found(&url).unwrap_or_else(IntoResponse::into_response);
+    }
+    message_page::response(title, message)
+}
 
-/// Node's `renderNotOffered`: the page for a provider this server has no
-/// app for.
-fn provider_not_offered(provider: &SocialProvider) -> Response {
+/// Node's `renderNotOffered`: the page (or mobile deep link) for a provider
+/// this server has no app for.
+fn provider_not_offered(provider: &SocialProvider, is_mobile: bool) -> Response {
     let name = provider.name;
-    message_page::response(
+    provider_message(
         &format!("Sign in with {name} is not available."),
         &format!("This OneUptime server does not offer Sign in with {name}. Please sign in with your email and password."),
+        is_mobile,
     )
 }
 
 /// Node's `refuseWhileSsoIsRequired`: a provider's sign-in is not single
 /// sign-on, so while the server requires SSO it signs nobody in, nor when
-/// that cannot be read. The page to answer, or none to go on.
+/// that cannot be read. The page (or mobile deep link) to answer, or none to go on.
 async fn provider_sso_refusal(
     state: &IdentityAppState,
     provider: &SocialProvider,
+    is_mobile: bool,
 ) -> Option<Response> {
     let name = provider.name;
     match state.store.get_global_settings().await {
         Ok(settings) if !settings.is_sso_required => None,
-        Ok(_) => Some(message_page::response(
+        Ok(_) => Some(provider_message(
             "Sign in with SSO instead.",
             SSO_REQUIRED_SIGN_IN_MESSAGE,
+            is_mobile,
         )),
         Err(error) => {
             tracing::error!(%error, provider = name, "Whether SSO is required could not be read.");
-            Some(message_page::response(
+            Some(provider_message(
                 &format!("We could not sign you in with {name}."),
                 "Something went wrong. Please try again in a moment.",
+                is_mobile,
             ))
         }
     }
 }
 
+/// Decodes the signed provider state cookie without checking `query["state"]`
+/// yet, so `isMobile` and `mobileFlowId` are recovered before any refusal runs
+/// (`ProviderSignIn.ts` lines 480-496).
+fn decode_provider_state_cookie(
+    state: &IdentityAppState,
+    headers: &HeaderMap,
+    provider: &SocialProvider,
+) -> Option<OidcStateCookiePayload> {
+    let cookies = request_cookies(headers);
+    let raw = cookies.get(&provider.state_cookie_name())?;
+    verify_oidc_state_cookie(&state.config.token_signing_key, raw, None).ok()
+}
+
 /// Where Google or Microsoft sends a sign-in back (`ProviderSignIn`'s
-/// callback). Whatever stops it is shown on Node's message page, in Node's
-/// words, rather than answered as data: the visitor's browser is what lands
-/// here. Once the server offers the provider, every answer takes the
-/// sign-in's state cookie and the sign-up's attribution cookie away.
+/// callback). Whatever stops it is shown on Node's message page (or routed
+/// back to the mobile app via `oneuptime://sso-callback` when `isMobile`).
+/// Once the server offers the provider, every answer takes the sign-in's state
+/// cookie and the sign-up's attribution cookie away.
 async fn provider_callback(
     state: &IdentityAppState,
     headers: &HeaderMap,
+    meta: &RequestMeta,
     query: &HashMap<String, String>,
     provider: &SocialProvider,
     client: Option<ProviderClient<'_>>,
 ) -> Response {
+    let decoded_state = decode_provider_state_cookie(state, headers, provider);
+    let is_mobile = decoded_state.as_ref().is_some_and(|s| s.is_mobile);
     let Some(client) = client else {
-        return provider_not_offered(provider);
+        return provider_not_offered(provider, is_mobile);
     };
-    let answer = provider_callback_answer(state, headers, query, provider, &client);
-    let protocol = state.config.protocol;
+    let cookies = request_cookies(headers);
+    let attribution = SignUpAttribution::from_sign_in_cookie(
+        cookies
+            .get(SIGN_IN_ATTRIBUTION_COOKIE_NAME)
+            .map(String::as_str),
+    );
+    let answer = provider_callback_answer(
+        state,
+        headers,
+        meta,
+        query,
+        provider,
+        &client,
+        decoded_state,
+        attribution,
+    );
+    let protocol = meta.cookie_protocol;
     let spent = [
         BuiltCookie::removal(
             provider.state_cookie_name(),
@@ -3437,7 +4043,7 @@ async fn provider_callback(
             false,
         ),
         BuiltCookie::removal(
-            SIGN_IN_ATTRIBUTION_COOKIE,
+            SIGN_IN_ATTRIBUTION_COOKIE_NAME,
             SIGN_IN_ATTRIBUTION_COOKIE_PATH,
             protocol,
             false,
@@ -3451,38 +4057,56 @@ async fn provider_callback(
 /// this browser's, the provider's answer, then the account. What went
 /// wrong with the provider is logged; the visitor is told the provider's
 /// own words for what they can act on, and "please try again" otherwise.
+#[allow(clippy::too_many_arguments)]
 async fn provider_callback_answer(
     state: &IdentityAppState,
     headers: &HeaderMap,
+    meta: &RequestMeta,
     query: &HashMap<String, String>,
     provider: &SocialProvider,
     client: &ProviderClient<'_>,
+    decoded_state: Option<OidcStateCookiePayload>,
+    attribution: Option<SignUpAttribution>,
 ) -> Response {
     let name = provider.name;
+    let is_mobile = decoded_state.as_ref().is_some_and(|s| s.is_mobile);
+    let mobile_flow_id = decoded_state
+        .as_ref()
+        .and_then(|s| s.mobile_flow_id.clone())
+        .filter(|id| !id.is_empty());
+
     // Turned on while this sign-in was at the provider: it finishes nowhere.
-    if let Some(refusal) = provider_sso_refusal(state, provider).await {
+    if let Some(refusal) = provider_sso_refusal(state, provider, is_mobile).await {
         return refusal;
     }
     if query.contains_key("error") {
-        return message_page::response(
+        return provider_message(
             "Sign in was cancelled.",
             &format!("{name} did not sign you in. Please try again, or sign in with your email and password."),
+            is_mobile,
         );
     }
-    let stored = read_provider_state(state, headers, provider, query);
+    let stored = decoded_state.filter(|s| {
+        query
+            .get("state")
+            .is_some_and(|sent| bool::from(s.state.as_bytes().ct_eq(sent.as_bytes())))
+    });
     let Some((stored, code)) = stored.zip(query.get("code")) else {
-        return message_page::response(
+        return provider_message(
             "Your sign-in expired.",
             &format!("Please start signing in with {name} again."),
+            is_mobile,
         );
     };
     let identity = async {
         let claims =
             exchange_provider_code_for_claims(state, provider, client, code, &stored).await?;
-        (provider.read_identity)(&claims, &stored.nonce)
+        let auth_time = read_auth_time(&claims);
+        let (email, person) = (provider.read_identity)(&claims, &stored.nonce)?;
+        Ok::<(String, Option<String>, Option<DateTime<Utc>>), AuthError>((email, person, auth_time))
     }
     .await;
-    let (email, person) = match identity {
+    let (email, person, auth_time) = match identity {
         Ok(identity) => identity,
         Err(error) => {
             tracing::error!(%error, provider = name, "A provider sign-in failed.");
@@ -3493,21 +4117,37 @@ async fn provider_callback_answer(
             } else {
                 format!("We could not sign you in with {name}. Please try again, or sign in with your email and password.")
             };
-            return message_page::response(
+            return provider_message(
                 &format!("We could not sign you in with {name}."),
                 &message,
+                is_mobile,
             );
         }
     };
-    finish_social_provider_sign_in(state, provider, &email, person.as_deref(), headers)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, provider = name, "A provider sign-in failed.");
-            message_page::response(
-                &format!("We could not sign you in with {name}."),
-                "Something went wrong. Please try again, or sign in with your email and password.",
-            )
-        })
+    let now = Utc::now();
+    let sign_in_again = read_state_requested_at(stored.sign_in_again_requested_at, now)
+        .map(|requested_at| judge_sign_in_again(requested_at, auth_time, now));
+    finish_social_provider_sign_in(
+        state,
+        provider,
+        &email,
+        person.as_deref(),
+        headers,
+        meta,
+        attribution.as_ref(),
+        is_mobile,
+        mobile_flow_id.as_deref(),
+        sign_in_again,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(%error, provider = name, "A provider sign-in failed.");
+        provider_message(
+            &format!("We could not sign you in with {name}."),
+            "Something went wrong. Please try again, or sign in with your email and password.",
+            is_mobile,
+        )
+    })
 }
 
 /// What Google and Microsoft sign-ins tell a visitor about their own
@@ -3525,40 +4165,28 @@ fn build_provider_state_cookie(
     state: &IdentityAppState,
     provider: &SocialProvider,
     params: &OidcAuthParameters,
+    protocol: HttpProtocol,
+    is_mobile: bool,
+    mobile_flow_id: Option<String>,
+    sign_in_again_requested_at: Option<i64>,
 ) -> Result<BuiltCookie, AuthError> {
     let payload = OidcStateCookiePayload {
         state: params.state.clone(),
         nonce: params.nonce.clone(),
         code_verifier: params.code_verifier.clone(),
-        is_mobile: false,
-        mobile_flow_id: None,
-        sign_in_again_requested_at: None,
+        is_mobile,
+        mobile_flow_id,
+        sign_in_again_requested_at,
     };
     let key = &state.config.token_signing_key;
     let claims = crate::crypto_tokens::to_claim_map(&payload)?;
     let signed = JsonWebToken::sign_json_payload(key, claims, OIDC_STATE_COOKIE_TTL_SECONDS, None)?;
     Ok(
-        BuiltCookie::new(provider.state_cookie_name(), signed, state.config.protocol)
+        BuiltCookie::new(provider.state_cookie_name(), signed, protocol)
             .http_only(true)
             .path(provider.state_cookie_path())
             .max_age(OIDC_STATE_COOKIE_TTL_SECONDS),
     )
-}
-
-/// The state of the sign-in this browser started with `provider`, when its
-/// cookie is this server's and live, and names the state the provider sent
-/// back.
-fn read_provider_state(
-    state: &IdentityAppState,
-    headers: &HeaderMap,
-    provider: &SocialProvider,
-    query: &HashMap<String, String>,
-) -> Option<OidcStateCookiePayload> {
-    let cookies = request_cookies(headers);
-    let raw = cookies.get(&provider.state_cookie_name())?;
-    let stored = verify_oidc_state_cookie(&state.config.token_signing_key, raw, None).ok()?;
-    let sent = query.get("state")?;
-    bool::from(stored.state.as_bytes().ct_eq(sent.as_bytes())).then_some(stored)
 }
 
 /// Where Continue with Google or Sign in with Microsoft trades its code,
@@ -3686,12 +4314,18 @@ async fn exchange_provider_code_for_claims(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_social_provider_sign_in(
     state: &IdentityAppState,
     provider: &SocialProvider,
     email: &str,
     name: Option<&str>,
     headers: &HeaderMap,
+    meta: &RequestMeta,
+    attribution: Option<&SignUpAttribution>,
+    is_mobile: bool,
+    mobile_flow_id: Option<&str>,
+    sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let provider_name = provider.name;
     let settings = state.store.get_global_settings().await?;
@@ -3724,7 +4358,7 @@ async fn finish_social_provider_sign_in(
         if let Some(unverified) = existing.filter(is_unverified) {
             send_verification_email(state, &unverified).await?;
         }
-        return Ok(message_page::response(&title, &message));
+        return Ok(provider_message(&title, &message, is_mobile));
     }
     // Past the gate, an address with an account signs in as it
     // (SignInExisting) and one with none gets one (CreateAndSignIn).
@@ -3740,31 +4374,71 @@ async fn finish_social_provider_sign_in(
             )?;
             state
                 .store
-                .upsert_user(UserRecord {
-                    id: Uuid::new_v4().to_string(),
-                    email: email.to_ascii_lowercase(),
-                    name: name.unwrap_or("User").to_string(),
-                    timezone: None,
-                    clock_format: None,
-                    profile_pic_id: None,
-                    password_hash: hash,
-                    password_salt: Some(salt),
-                    is_password_generated: true,
-                    is_email_verified: true,
-                    is_blocked: false,
-                    is_master_admin: false,
-                    enable_two_factor_auth: false,
-                    reset_password_token: None,
-                    reset_password_expires_at: None,
-                    magic_link_token: None,
-                    magic_link_expires_at: None,
-                })
+                .create_user_with_attribution(
+                    UserRecord {
+                        id: Uuid::new_v4().to_string(),
+                        email: email.to_ascii_lowercase(),
+                        name: name.unwrap_or("User").to_string(),
+                        timezone: None,
+                        clock_format: None,
+                        profile_pic_id: None,
+                        password_hash: hash,
+                        password_salt: Some(salt),
+                        is_password_generated: true,
+                        is_email_verified: true,
+                        is_blocked: false,
+                        is_master_admin: false,
+                        enable_two_factor_auth: false,
+                        reset_password_token: None,
+                        reset_password_expires_at: None,
+                        magic_link_token: None,
+                        magic_link_expires_at: None,
+                    },
+                    attribution,
+                )
                 .await?
         }
     };
 
-    let (_session, _access_token, cookies) =
-        issue_user_session(state, &user, true, headers).await?;
+    let sign_in_method = if provider.path == "google" {
+        SignInMethod::Google
+    } else {
+        SignInMethod::Microsoft
+    };
+    let sign_in = SessionSignIn {
+        method: sign_in_method,
+        second_factor: None,
+        sso_provider_name: None,
+        sso_provider_id: None,
+        sso_project_id: None,
+        sign_in_again,
+    };
+    let device = extract_device_info(headers, None);
+    let (session, access_token, cookies) =
+        issue_user_session(state, &user, true, headers, meta, device, Some(sign_in)).await?;
+
+    if is_mobile {
+        return respond_to_mobile_sso_success(
+            state,
+            mobile_flow_id,
+            MobileSsoSignIn {
+                access_token,
+                refresh_token: session.refresh_token,
+                refresh_token_expires_at: session
+                    .refresh_token_expires_at
+                    .to_rfc3339_opts(SecondsFormat::Millis, true),
+                user_id: user.id,
+                email: user.email,
+                name: user.name,
+                is_master_admin: user.is_master_admin,
+                global_sso_token: None,
+                sso_token: None,
+                project_id: None,
+            },
+        )
+        .await;
+    }
+
     // A sign-up, which the Dashboard reports (`SignedUpWithQueryParam`).
     let to = if is_new_account {
         format!("/dashboard?signed_up_with={}", provider.path)
@@ -3772,6 +4446,57 @@ async fn finish_social_provider_sign_in(
         "/dashboard".to_string()
     };
     redirect_with_cookies(&to, &cookies)
+}
+
+/// Finishes a mobile sign-in by redirecting to the app's custom-scheme deep link
+/// (`respondToMobileSsoSuccess` in `MobileSso.ts`):
+/// - With a `flow_id`: consumes the flow and issues a one-time PKCE code redirect
+///   (or an error deep link if the flow expired or the challenge store failed).
+/// - Without a `flow_id` (legacy `?mobile=true`): redirects with session tokens.
+async fn respond_to_mobile_sso_success(
+    state: &IdentityAppState,
+    flow_id: Option<&str>,
+    sign_in: MobileSsoSignIn,
+) -> Result<Response, AuthError> {
+    let Some(fid) = flow_id.filter(|id| !id.is_empty()) else {
+        return found(&MobileSsoHandOff::build_legacy_success_url(&sign_in));
+    };
+    let callback_url = match MobileSsoHandOff::take_flow(state.challenges.as_ref(), fid).await {
+        Ok(Some(req)) => {
+            match MobileSsoHandOff::create_authorization_code(
+                state.challenges.as_ref(),
+                &req,
+                &sign_in,
+            )
+            .await
+            {
+                Ok((_code, url)) => url,
+                Err(error) => {
+                    let desc = error.to_string();
+                    let desc = if desc.is_empty() {
+                        MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE
+                    } else {
+                        desc.as_str()
+                    };
+                    MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(desc))
+                }
+            }
+        }
+        Ok(None) => MobileSsoHandOff::build_error_url(
+            MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
+            Some(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE),
+        ),
+        Err(error) => {
+            let desc = error.to_string();
+            let desc = if desc.is_empty() {
+                MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE
+            } else {
+                desc.as_str()
+            };
+            MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(desc))
+        }
+    };
+    found(&callback_url)
 }
 
 // ============================================================================
@@ -3934,6 +4659,7 @@ async fn start_saml_redirect(
     provider: &SamlProviderConfig,
     sp: &SamlServiceProvider,
     query: &HashMap<String, String>,
+    cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
     let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
     let force_authn = is_sign_in_again_requested(query) && !is_mobile;
@@ -3963,7 +4689,7 @@ async fn start_saml_redirect(
         cookies.push(MobileSsoHandOff::build_intent_cookie(
             &provider.id,
             flow_id.as_deref(),
-            state.config.protocol,
+            cookie_protocol,
         ));
         relay_state = Some(match flow_id {
             Some(id) => format!("mobile:{id}"),
@@ -3971,12 +4697,14 @@ async fn start_saml_redirect(
         });
     }
 
+    let request_id = force_authn
+        .then(|| create_saml_sign_in_again_request_id(&state.config.token_signing_key, Utc::now()));
     let url = create_saml_request_url(
         &provider.sign_on_url,
         &sp.reply_url,
         &sp.entity_id,
         force_authn,
-        None,
+        request_id.as_deref(),
         relay_state.as_deref(),
         None,
     )?;
@@ -4154,6 +4882,7 @@ fn js_number(value: f64) -> Value {
 
 async fn handle_project_saml_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((project_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -4172,7 +4901,7 @@ async fn handle_project_saml_start(
         &project_id,
         &provider_id,
     );
-    start_saml_redirect(&state, &provider, &sp, &query).await
+    start_saml_redirect(&state, &provider, &sp, &query, meta.cookie_protocol).await
 }
 
 /// `GET` or `POST /idp-login/{projectId}/{projectSsoId}`: where a project's
@@ -4182,6 +4911,7 @@ async fn handle_project_saml_acs(
     State(state): State<Arc<IdentityAppState>>,
     Path((project_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
+    meta: RequestMeta,
     body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
     let fields = posted_fields(&headers, &body)?;
@@ -4218,10 +4948,16 @@ async fn handle_project_saml_acs(
         name_id: verified.name_id.value.clone(),
         session_index: verified.session_index.clone(),
     };
+    let sign_in_again = verified
+        .in_response_to
+        .as_deref()
+        .and_then(|id| read_saml_sign_in_again_request_id(&state.config.token_signing_key, id))
+        .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_project_sso_login(
         &state,
         &project_id,
         &provider_id,
+        &provider.name,
         "saml",
         "ProjectSSO",
         &provider.default_team_ids,
@@ -4229,9 +4965,11 @@ async fn handle_project_saml_acs(
         verified.name.as_deref(),
         verified.object_id.as_deref(),
         &headers,
+        &meta,
         fields.get("RelayState").and_then(Value::as_str),
         None,
         Some(saml_sign_in),
+        sign_in_again,
     )
     .await
 }
@@ -4267,6 +5005,7 @@ fn global_provider_list<'a>(
 
 async fn handle_global_saml_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(provider_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -4284,7 +5023,7 @@ async fn handle_global_saml_start(
         &state.config.host,
         &provider_id,
     );
-    start_saml_redirect(&state, &provider, &sp, &query).await
+    start_saml_redirect(&state, &provider, &sp, &query, meta.cookie_protocol).await
 }
 
 /// `GET` or `POST /global-idp-login/{globalSsoId}`: where a server-wide
@@ -4296,6 +5035,7 @@ async fn handle_global_saml_acs(
     Path(provider_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
+    meta: RequestMeta,
     body: bytes::Bytes,
 ) -> Result<Response, AuthError> {
     let fields = posted_fields(&headers, &body)?;
@@ -4365,18 +5105,26 @@ async fn handle_global_saml_acs(
         name_id: verified.name_id.value.clone(),
         session_index: verified.session_index.clone(),
     };
+    let sign_in_again = verified
+        .in_response_to
+        .as_deref()
+        .and_then(|id| read_saml_sign_in_again_request_id(&state.config.token_signing_key, id))
+        .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_global_sso_login(
         &state,
         &provider_id,
+        &provider.name,
         "GlobalSSO",
         provider.disable_sign_up_with_sso,
         &provider.global_attachments,
         &verified.email,
         verified.name.as_deref(),
         &headers,
+        &meta,
         fields.get("RelayState").and_then(Value::as_str),
         None,
         Some(saml_sign_in),
+        sign_in_again,
     )
     .await
 }
@@ -4829,6 +5577,7 @@ fn found(location: &str) -> Result<Response, AuthError> {
 
 async fn handle_status_page_saml_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((status_page_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -4845,7 +5594,7 @@ async fn handle_status_page_saml_start(
         &status_page_id,
         &provider_id,
     );
-    start_saml_redirect(&state, &provider, &sp, &query).await
+    start_saml_redirect(&state, &provider, &sp, &query, meta.cookie_protocol).await
 }
 
 /// `POST /status-page-idp-login/{statusPageId}/{statusPageSsoId}`: where a
@@ -4887,6 +5636,7 @@ async fn handle_status_page_saml_acs(
 
 async fn handle_dashboard_saml_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((dashboard_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -4902,7 +5652,7 @@ async fn handle_dashboard_saml_start(
         &dashboard_id,
         &provider_id,
     );
-    start_saml_redirect(&state, &provider, &sp, &query).await
+    start_saml_redirect(&state, &provider, &sp, &query, meta.cookie_protocol).await
 }
 
 async fn handle_dashboard_saml_acs(
@@ -4930,6 +5680,7 @@ async fn handle_dashboard_saml_acs(
 
 async fn handle_form_saml_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((form_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -4945,7 +5696,7 @@ async fn handle_form_saml_start(
         &form_id,
         &provider_id,
     );
-    start_saml_redirect(&state, &provider, &sp, &query).await
+    start_saml_redirect(&state, &provider, &sp, &query, meta.cookie_protocol).await
 }
 
 async fn handle_form_saml_acs(
@@ -5079,6 +5830,7 @@ async fn start_oidc_redirect(
     provider: &OidcProviderConfig,
     redirect_uri: &str,
     query: &HashMap<String, String>,
+    cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
     // Node keeps no authorization endpoint: it reads the provider's
     // discovery document for it each time (`Issuer.discover`).
@@ -5125,8 +5877,9 @@ async fn start_oidc_redirect(
         mobile_flow_id,
         sign_in_again_requested_at: is_again.then(|| Utc::now().timestamp_millis()),
     };
-    let (key, protocol) = (&state.config.token_signing_key, state.config.protocol);
-    let state_cookie = build_oidc_state_cookie(key, scope, &provider.id, &payload, protocol, None)?;
+    let key = &state.config.token_signing_key;
+    let state_cookie =
+        build_oidc_state_cookie(key, scope, &provider.id, &payload, cookie_protocol, None)?;
 
     let auth_url = build_oidc_authorization_url(
         &endpoint,
@@ -5163,12 +5916,12 @@ fn forgetting(answer: Result<Response, AuthError>, cookies: &[BuiltCookie]) -> R
 
 /// The cookie that takes the login session of `scope`'s `provider_id` away.
 fn login_session_removal(
-    state: &IdentityAppState,
     scope: OidcScope,
     provider_id: &str,
+    cookie_protocol: HttpProtocol,
 ) -> BuiltCookie {
     let name = scope.state_cookie_name(provider_id);
-    BuiltCookie::removal(name, "/", state.config.protocol, false)
+    BuiltCookie::removal(name, "/", cookie_protocol, false)
 }
 
 /// Whether an OIDC provider has what an exchange needs: its Discovery URL,
@@ -5283,6 +6036,7 @@ async fn handle_project_oidc_sp_login(
 
 async fn handle_project_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((project_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -5299,7 +6053,15 @@ async fn handle_project_oidc_start(
         "{}/oidc-callback/{project_id}/{provider_id}",
         state.config.identity_address()
     );
-    start_oidc_redirect(&state, OidcScope::Project, &provider, &cb, &query).await
+    start_oidc_redirect(
+        &state,
+        OidcScope::Project,
+        &provider,
+        &cb,
+        &query,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 /// `GET /oidc-callback/{projectId}/{projectOidcId}` (`OIDC.ts`).
@@ -5307,16 +6069,28 @@ async fn handle_project_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
     Path((project_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let scope = OidcScope::Project;
     let stored = read_oidc_login_session(&state, scope, &provider_id, &headers)?;
-    let signed_in =
-        sign_in_with_project_oidc(&state, &project_id, &provider_id, &headers, &query, &stored)
-            .await;
+    let signed_in = sign_in_with_project_oidc(
+        &state,
+        &project_id,
+        &provider_id,
+        &headers,
+        &meta,
+        &query,
+        &stored,
+    )
+    .await;
     Ok(forgetting(
         signed_in,
-        &[login_session_removal(&state, scope, &provider_id)],
+        &[login_session_removal(
+            scope,
+            &provider_id,
+            meta.cookie_protocol,
+        )],
     ))
 }
 
@@ -5326,6 +6100,7 @@ async fn sign_in_with_project_oidc(
     project_id: &str,
     provider_id: &str,
     headers: &HeaderMap,
+    meta: &RequestMeta,
     query: &HashMap<String, String>,
     stored: &OidcStateCookiePayload,
 ) -> Result<Response, AuthError> {
@@ -5344,10 +6119,15 @@ async fn sign_in_with_project_oidc(
     if let Some(refused) = refuse_unverified_address(&outcome, stored.is_mobile) {
         return refused;
     }
+    let sign_in_again = stored
+        .sign_in_again_requested_at
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .map(|requested_at| judge_sign_in_again(requested_at, outcome.auth_time, Utc::now()));
     complete_project_sso_login(
         state,
         project_id,
         provider_id,
+        &provider.name,
         "oidc",
         "ProjectOIDC",
         &provider.default_team_ids,
@@ -5355,9 +6135,11 @@ async fn sign_in_with_project_oidc(
         outcome.name.as_deref(),
         None,
         headers,
+        meta,
         None,
         stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
         None,
+        sign_in_again,
     )
     .await
 }
@@ -5377,6 +6159,7 @@ async fn handle_global_oidc_sp_login(
 
 async fn handle_global_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(provider_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -5393,7 +6176,15 @@ async fn handle_global_oidc_start(
         "{}/global-oidc-callback/{provider_id}",
         state.config.identity_address()
     );
-    start_oidc_redirect(&state, OidcScope::Global, &provider, &cb, &query).await
+    start_oidc_redirect(
+        &state,
+        OidcScope::Global,
+        &provider,
+        &cb,
+        &query,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 /// `GET /global-oidc-callback/{globalOidcId}` (`GlobalOIDC.ts`). A sign-in
@@ -5403,6 +6194,7 @@ async fn handle_global_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
     Path(provider_id): Path<String>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let scope = OidcScope::Global;
@@ -5421,17 +6213,25 @@ async fn handle_global_oidc_callback(
         }
     };
     let is_mobile = is_mobile || stored.is_mobile;
-    let signed_in =
-        sign_in_with_global_oidc(&state, &provider_id, &headers, &query, &stored, is_mobile).await;
+    let signed_in = sign_in_with_global_oidc(
+        &state,
+        &provider_id,
+        &headers,
+        &meta,
+        &query,
+        &stored,
+        is_mobile,
+    )
+    .await;
     // The intent has been read: a later sign-in through the provider in
     // this browser on the web is not sent to the app.
     let intent_removal = BuiltCookie::removal(
         MobileSsoHandOff::intent_cookie_name(&provider_id),
         "/",
-        state.config.protocol,
+        meta.cookie_protocol,
         false,
     );
-    let session_removal = login_session_removal(&state, scope, &provider_id);
+    let session_removal = login_session_removal(scope, &provider_id, meta.cookie_protocol);
     Ok(forgetting(signed_in, &[session_removal, intent_removal]))
 }
 
@@ -5456,6 +6256,7 @@ async fn sign_in_with_global_oidc(
     state: &IdentityAppState,
     provider_id: &str,
     headers: &HeaderMap,
+    meta: &RequestMeta,
     query: &HashMap<String, String>,
     stored: &OidcStateCookiePayload,
     is_mobile: bool,
@@ -5502,24 +6303,32 @@ async fn sign_in_with_global_oidc(
     if let Some(refused) = refuse_unverified_address(&outcome, is_mobile) {
         return refused;
     }
+    let sign_in_again = stored
+        .sign_in_again_requested_at
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .map(|requested_at| judge_sign_in_again(requested_at, outcome.auth_time, Utc::now()));
     complete_global_sso_login(
         state,
         provider_id,
+        &provider.name,
         "GlobalOIDC",
         provider.disable_sign_up_with_sso,
         &provider.global_attachments,
         &outcome.email,
         outcome.name.as_deref(),
         headers,
+        meta,
         None,
         is_mobile.then_some(stored.mobile_flow_id.as_deref()),
         None,
+        sign_in_again,
     )
     .await
 }
 
 async fn handle_status_page_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((status_page_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -5534,7 +6343,15 @@ async fn handle_status_page_oidc_start(
         "{}/status-page-oidc-callback/{status_page_id}/{provider_id}",
         state.config.identity_address()
     );
-    start_oidc_redirect(&state, OidcScope::StatusPage, &provider, &cb, &query).await
+    start_oidc_redirect(
+        &state,
+        OidcScope::StatusPage,
+        &provider,
+        &cb,
+        &query,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 /// `GET /status-page-oidc-callback/{statusPageId}/{statusPageOidcId}`
@@ -5543,6 +6360,7 @@ async fn handle_status_page_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
     Path((status_page_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let (scope, kind) = (OidcScope::StatusPage, PrivateResourceKind::StatusPage);
@@ -5555,7 +6373,11 @@ async fn handle_status_page_oidc_callback(
     let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
     Ok(forgetting(
         signed_in,
-        &[login_session_removal(&state, scope, &provider_id)],
+        &[login_session_removal(
+            scope,
+            &provider_id,
+            meta.cookie_protocol,
+        )],
     ))
 }
 
@@ -5583,6 +6405,7 @@ async fn sign_in_with_private_oidc(
 
 async fn handle_dashboard_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((dashboard_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -5596,7 +6419,15 @@ async fn handle_dashboard_oidc_start(
         "{}/dashboard-oidc-callback/{dashboard_id}/{provider_id}",
         state.config.identity_address()
     );
-    start_oidc_redirect(&state, OidcScope::Dashboard, &provider, &cb, &query).await
+    start_oidc_redirect(
+        &state,
+        OidcScope::Dashboard,
+        &provider,
+        &cb,
+        &query,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 /// `GET /dashboard-oidc-callback/{dashboardId}/{dashboardOidcId}`
@@ -5605,6 +6436,7 @@ async fn handle_dashboard_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
     Path((dashboard_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let (scope, kind) = (OidcScope::Dashboard, PrivateResourceKind::Dashboard);
@@ -5617,12 +6449,17 @@ async fn handle_dashboard_oidc_callback(
     let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
     Ok(forgetting(
         signed_in,
-        &[login_session_removal(&state, scope, &provider_id)],
+        &[login_session_removal(
+            scope,
+            &provider_id,
+            meta.cookie_protocol,
+        )],
     ))
 }
 
 async fn handle_form_oidc_start(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path((form_id, provider_id)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
@@ -5636,7 +6473,15 @@ async fn handle_form_oidc_start(
         "{}/form-oidc-callback/{form_id}/{provider_id}",
         state.config.identity_address()
     );
-    start_oidc_redirect(&state, OidcScope::Form, &provider, &cb, &query).await
+    start_oidc_redirect(
+        &state,
+        OidcScope::Form,
+        &provider,
+        &cb,
+        &query,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 /// `GET /form-oidc-callback/{formId}/{formOidcId}` (`FormOIDC.ts`).
@@ -5644,6 +6489,7 @@ async fn handle_form_oidc_callback(
     State(state): State<Arc<IdentityAppState>>,
     Path((form_id, provider_id)): Path<(String, String)>,
     headers: HeaderMap,
+    meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
     let (scope, kind) = (OidcScope::Form, PrivateResourceKind::Form);
@@ -5656,7 +6502,11 @@ async fn handle_form_oidc_callback(
     let signed_in = sign_in_with_private_oidc(&state, scope, kind, ids, &cb, &query, &stored).await;
     Ok(forgetting(
         signed_in,
-        &[login_session_removal(&state, scope, &provider_id)],
+        &[login_session_removal(
+            scope,
+            &provider_id,
+            meta.cookie_protocol,
+        )],
     ))
 }
 
@@ -5669,6 +6519,7 @@ async fn complete_project_sso_login(
     state: &IdentityAppState,
     project_id: &str,
     provider_id: &str,
+    provider_name: &str,
     kind: &str,
     provider_type: &str,
     default_team_ids: &[String],
@@ -5676,9 +6527,11 @@ async fn complete_project_sso_login(
     name: Option<&str>,
     object_id: Option<&str>,
     headers: &HeaderMap,
+    meta: &RequestMeta,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
     saml_sign_in: Option<SamlSessionSignIn>,
+    sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let existing = state.store.find_user_by_email(email).await?;
     if let Some(ref u) = existing {
@@ -5820,8 +6673,21 @@ async fn complete_project_sso_login(
 
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);
     refresh_all_permissions(state, &user).await?;
+    let sign_in = SessionSignIn {
+        method: if kind == "saml" {
+            SignInMethod::Saml
+        } else {
+            SignInMethod::OpenIdConnect
+        },
+        second_factor: None,
+        sso_provider_name: (!provider_name.is_empty()).then(|| provider_name.to_string()),
+        sso_provider_id: Some(provider_id.to_string()),
+        sso_project_id: Some(project_id.to_string()),
+        sign_in_again,
+    };
+    let device = extract_device_info(headers, None);
     let (session, access_token, mut cookies) =
-        issue_user_session(state, &user, false, headers).await?;
+        issue_user_session(state, &user, false, headers, meta, device, Some(sign_in)).await?;
     // As long as the server's lengths let an SSO sign-in last.
     let sso_lifetime = sso_sign_in_lifetime_in_seconds(state.session_lengths().await?.as_ref());
     let sso_token = JsonWebToken::sign_sso_token(
@@ -5844,6 +6710,7 @@ async fn complete_project_sso_login(
         state,
         provider_id,
         headers,
+        meta.cookie_protocol,
         relay_state,
         oidc_mobile_flow,
         MobileSsoSignIn {
@@ -5875,7 +6742,7 @@ async fn complete_project_sso_login(
         project_id,
         &sso_token,
         sso_lifetime,
-        state.config.protocol,
+        meta.cookie_protocol,
     ));
     // The project's dashboard, at the server's address.
     let dashboard = format!("{}/dashboard/{project_id}", state.config.server_address());
@@ -5903,15 +6770,18 @@ fn team_membership_result(outcome: SsoTeamMembershipOutcome) -> Result<(), AuthE
 async fn complete_global_sso_login(
     state: &IdentityAppState,
     provider_id: &str,
+    provider_name: &str,
     provider_type: &str,
     disable_sign_up_with_sso: bool,
     attachments: &[crate::saml::GlobalSsoAttachment],
     email: &str,
     name: Option<&str>,
     headers: &HeaderMap,
+    meta: &RequestMeta,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
     saml_sign_in: Option<SamlSessionSignIn>,
+    sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let user = match state.store.find_user_by_email(email).await? {
         Some(u) => {
@@ -5975,8 +6845,21 @@ async fn complete_global_sso_login(
         ));
     }
 
+    let sign_in = SessionSignIn {
+        method: if provider_type == "GlobalSSO" {
+            SignInMethod::Saml
+        } else {
+            SignInMethod::OpenIdConnect
+        },
+        second_factor: None,
+        sso_provider_name: (!provider_name.is_empty()).then(|| provider_name.to_string()),
+        sso_provider_id: Some(provider_id.to_string()),
+        sso_project_id: None,
+        sign_in_again,
+    };
+    let device = extract_device_info(headers, None);
     let (session, access_token, mut cookies) =
-        issue_user_session(state, &user, true, headers).await?;
+        issue_user_session(state, &user, true, headers, meta, device, Some(sign_in)).await?;
     // As long as the server's lengths let an SSO sign-in last.
     let sso_lifetime = sso_sign_in_lifetime_in_seconds(state.session_lengths().await?.as_ref());
     let global_sso_token = JsonWebToken::sign_sso_token(
@@ -5999,6 +6882,7 @@ async fn complete_global_sso_login(
         state,
         provider_id,
         headers,
+        meta.cookie_protocol,
         relay_state,
         oidc_mobile_flow,
         MobileSsoSignIn {
@@ -6029,7 +6913,7 @@ async fn complete_global_sso_login(
     cookies.push(build_global_sso_cookie(
         &global_sso_token,
         sso_lifetime,
-        state.config.protocol,
+        meta.cookie_protocol,
     ));
     // A global sign-in spans projects: the dashboard, at the server's address.
     let dashboard = format!("{}/dashboard", state.config.server_address());
@@ -6040,6 +6924,7 @@ async fn maybe_complete_mobile_sso(
     state: &IdentityAppState,
     provider_id: &str,
     headers: &HeaderMap,
+    cookie_protocol: HttpProtocol,
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
     sign_in: MobileSsoSignIn,
@@ -6059,7 +6944,7 @@ async fn maybe_complete_mobile_sso(
         oidc_mobile_flow.flatten(),
         relay_state,
         intent_val,
-        state.config.protocol,
+        cookie_protocol,
     );
     let Some(fid) = flow_id else {
         return Ok(None);
@@ -6163,28 +7048,79 @@ fn status_page_id(data: &Value) -> Result<&str, AuthError> {
     )
 }
 
-/// `kind`'s `resource_id`, when its visitors sign in with a password.
+/// Status-page email branding and custom SMTP delivery context (#13939).
+fn status_page_delivery(details: &PrivateResourceDetails) -> Option<StatusPageEmailDelivery> {
+    (details.config.kind == PrivateResourceKind::StatusPage).then(|| StatusPageEmailDelivery {
+        status_page_id: details.config.resource_id.clone(),
+        logo_url: details.logo_url.clone(),
+        smtp_config_id: details.smtp_config_id.clone(),
+    })
+}
+
+/// Per-resource refusal when a private resource is missing, archived, or turned off (#13939).
+fn private_resource_not_found(kind: PrivateResourceKind) -> AuthError {
+    match kind {
+        PrivateResourceKind::StatusPage => AuthError::BadData("Status Page not found".to_string()),
+        PrivateResourceKind::Dashboard => AuthError::NotFound("Dashboard not found".to_string()),
+        PrivateResourceKind::Form => AuthError::NotFound(
+            "This form is not available. It may have been turned off, or the link may be out of date."
+                .to_string(),
+        ),
+    }
+}
+
+/// `kind`'s `resource_id`, when it exists, is active, and asks its visitors to
+/// sign in as private users (not public and not master-password protected) (#13939).
+async fn sign_in_resource(
+    state: &IdentityAppState,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+) -> Result<PrivateResourceDetails, AuthError> {
+    let details = state
+        .store
+        .find_private_resource_details(kind, resource_id)
+        .await?
+        .filter(|d| !d.is_archived)
+        .ok_or_else(|| private_resource_not_found(kind))?;
+    if !details.config.require_sign_in || details.has_master_password {
+        let message = match kind {
+            PrivateResourceKind::StatusPage => {
+                "Status Page does not allow private user password authentication."
+            }
+            PrivateResourceKind::Dashboard => {
+                "This dashboard does not ask its visitors to sign in. Open its link to view it."
+            }
+            PrivateResourceKind::Form => {
+                "This form does not ask its visitors to sign in. Open its link to fill it in."
+            }
+        };
+        return Err(AuthError::BadData(message.to_string()));
+    }
+    Ok(details)
+}
+
+/// `kind`'s `resource_id`, when its visitors sign in with a password (#13939).
 async fn password_resource(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
-) -> Result<PrivateResourceConfig, AuthError> {
-    let res = state
-        .store
-        .find_private_resource(kind, resource_id)
-        .await?
-        .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))?;
-    if !res.require_sign_in {
-        return Err(AuthError::BadData(
-            "This resource does not require sign-in.".to_string(),
-        ));
+) -> Result<PrivateResourceDetails, AuthError> {
+    let details = sign_in_resource(state, kind, resource_id).await?;
+    if !details.config.allow_password_sign_in {
+        let message = match kind {
+            PrivateResourceKind::StatusPage => {
+                "Status Page supports authentication by SSO. You cannot use email and password for authentication."
+            }
+            PrivateResourceKind::Dashboard => {
+                "This dashboard signs its visitors in with single sign-on only. Use Sign in with SSO."
+            }
+            PrivateResourceKind::Form => {
+                "This form signs its visitors in with single sign-on only. Use Sign in with SSO."
+            }
+        };
+        return Err(AuthError::BadData(message.to_string()));
     }
-    if !res.allow_password_sign_in {
-        return Err(AuthError::BadData(
-            "This resource signs its visitors in with single sign-on only.".to_string(),
-        ));
-    }
-    Ok(res)
+    Ok(details)
 }
 
 async fn private_login_common(
@@ -6192,6 +7128,7 @@ async fn private_login_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
+    cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
     password_resource(state, kind, resource_id).await?;
     let email = CredentialGuard::assert_present(
@@ -6250,7 +7187,7 @@ async fn private_login_common(
         })
         .await;
     }
-    issue_private_session_response(state, kind, resource_id, &user, true).await
+    issue_private_session_response(state, kind, resource_id, &user, true, cookie_protocol).await
 }
 
 /// Signs `user` in to `kind`'s `resource_id`: a new session, its cookies,
@@ -6262,14 +7199,26 @@ async fn issue_private_session_response(
     resource_id: &str,
     user: &PrivateUserRecord,
     answers_token: bool,
+    cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
     let session = state
         .store
         .create_private_session(kind, resource_id, &user.id)
         .await?;
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);
-    let (access_token, cookies) =
-        build_private_tokens_and_cookies(state, kind, resource_id, user, &session, refresh_ttl)?;
+    let (access_token, cookies) = build_private_tokens_and_cookies(
+        state,
+        kind,
+        resource_id,
+        user,
+        &session,
+        refresh_ttl,
+        cookie_protocol,
+    )?;
+    if kind == PrivateResourceKind::StatusPage {
+        InvitationEmailWindow::end_for_status_page(&*state.challenges, resource_id, &user.email)
+            .await;
+    }
     let token = answers_token.then_some(access_token.as_str());
     let answer = private_user_answer(kind, user, token);
     Ok(json_with_cookies(StatusCode::OK, answer, &cookies))
@@ -6311,9 +7260,10 @@ fn build_private_tokens_and_cookies(
     user: &PrivateUserRecord,
     session: &PrivateSessionRecord,
     refresh_ttl: i64,
+    cookie_protocol: HttpProtocol,
 ) -> Result<(String, Vec<BuiltCookie>), AuthError> {
     let key = &state.config.token_signing_key;
-    let p = state.config.protocol;
+    let p = cookie_protocol;
     match kind {
         PrivateResourceKind::StatusPage => {
             let acc = JsonWebToken::sign_status_page_session_token(
@@ -6424,11 +7374,13 @@ async fn private_refresh_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     headers: &HeaderMap,
+    cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
     let cookies = request_cookies(headers);
     let words = PrivateRefreshWords::of(kind);
     let refuse = |message: &str| {
-        let refusal = private_refresh_refusal(state, kind, resource_id, &cookies, message);
+        let refusal =
+            private_refresh_refusal(state, kind, resource_id, &cookies, message, cookie_protocol);
         Ok(refusal)
     };
     let cookie_name = match kind {
@@ -6476,8 +7428,15 @@ async fn private_refresh_common(
         return refuse(words.expired);
     };
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);
-    let (acc, out_cookies) =
-        build_private_tokens_and_cookies(state, kind, resource_id, &user, &session, refresh_ttl)?;
+    let (acc, out_cookies) = build_private_tokens_and_cookies(
+        state,
+        kind,
+        resource_id,
+        &user,
+        &session,
+        refresh_ttl,
+        cookie_protocol,
+    )?;
     let answer = private_user_answer(kind, &user, Some(&acc));
     Ok(json_with_cookies(StatusCode::OK, answer, &out_cookies))
 }
@@ -6537,21 +7496,29 @@ fn private_refresh_refusal(
     resource_id: &str,
     cookies: &BTreeMap<String, String>,
     message: &str,
+    cookie_protocol: HttpProtocol,
 ) -> Response {
-    let protocol = state.config.protocol;
-    let removed = match kind {
-        PrivateResourceKind::StatusPage => build_status_page_session_removal(resource_id, protocol),
-        PrivateResourceKind::Dashboard => {
-            build_dashboard_private_user_removal(resource_id, protocol)
-        }
-        PrivateResourceKind::Form => build_form_private_user_removal(resource_id, protocol),
-    };
+    let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
     let is_status_page = kind == PrivateResourceKind::StatusPage;
     if is_status_page && has_master_password_access(state, resource_id, cookies) {
         return json_with_cookies(StatusCode::OK, json!({}), &removed);
     }
     let refusal = AuthError::NotAuthenticated(message.to_string());
     attach_cookies(refusal.into_response(), &removed)
+}
+
+fn private_session_removal_cookies(
+    kind: PrivateResourceKind,
+    resource_id: &str,
+    protocol: HttpProtocol,
+) -> Vec<BuiltCookie> {
+    match kind {
+        PrivateResourceKind::StatusPage => build_status_page_session_removal(resource_id, protocol),
+        PrivateResourceKind::Dashboard => {
+            build_dashboard_private_user_removal(resource_id, protocol)
+        }
+        PrivateResourceKind::Form => build_form_private_user_removal(resource_id, protocol),
+    }
 }
 
 /// Whether a visitor has entered status page `status_page_id`'s master
@@ -6584,6 +7551,7 @@ async fn private_logout_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     headers: &HeaderMap,
+    cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
     let cookies = request_cookies(headers);
     let key = &state.config.token_signing_key;
@@ -6632,7 +7600,12 @@ async fn private_logout_common(
     if let Some(sid) = session_id {
         let _ = state.store.revoke_private_session(&sid).await;
     }
-    Ok((StatusCode::OK, Json(json!({ "loggedOut": true }))).into_response())
+    let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
+    Ok(json_with_cookies(
+        StatusCode::OK,
+        json!({ "loggedOut": true }),
+        &removed,
+    ))
 }
 
 /// A reset link for the private user of `kind`'s `resource_id` at the
@@ -6645,13 +7618,15 @@ async fn private_forgot_password_common(
     resource_id: &str,
     data: &Value,
     client: &str,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let email = CredentialGuard::assert_present(
         private_field(kind, data, "email", TextType::Email),
         "Email",
         None,
     )?;
-    let resource = password_resource(state, kind, resource_id).await?;
+    let details = password_resource(state, kind, resource_id).await?;
+    let resource = &details.config;
     // Counted before the token is replaced, so the link in the latest email
     // still works, and before the address is looked up, so a refusal says
     // nothing about who is a private user.
@@ -6676,13 +7651,15 @@ async fn private_forgot_password_common(
         user.reset_password_expires_at = Some(Utc::now() + lifetime);
         let user = state.store.upsert_private_user(user).await?;
         let base = resource.public_url.trim_end_matches('/');
-        let (mail_kind, link) = match kind {
+        let (mail_kind, ext_kind, link) = match kind {
             PrivateResourceKind::StatusPage => (
                 AccountMailKind::StatusPageForgotPassword,
+                ExtendedAccountMailKind::StatusPageForgotPassword,
                 format!("{base}/reset-password/{token}"),
             ),
             PrivateResourceKind::Dashboard => (
                 AccountMailKind::PrivateUserForgotPassword,
+                ExtendedAccountMailKind::PrivateUserForgotPassword,
                 format!("{base}/reset-password/{token}"),
             ),
             PrivateResourceKind::Form => {
@@ -6694,16 +7671,37 @@ async fn private_forgot_password_common(
                 let url = &resource.public_url;
                 let token = encode_uri_component(&token);
                 let link = format!("{url}{separator}resetPasswordToken={token}");
-                (AccountMailKind::PrivateUserForgotPassword, link)
+                (
+                    AccountMailKind::PrivateUserForgotPassword,
+                    ExtendedAccountMailKind::PrivateUserForgotPassword,
+                    link,
+                )
             }
         };
+        let subject = format!("Password Reset Request for {}", resource.name);
         state
             .mailer
             .send(AccountMail {
                 kind: mail_kind,
+                to: user.email.clone(),
+                subject: subject.clone(),
+                link: Some(link.clone()),
+            })
+            .await;
+        state
+            .mailer
+            .send_extended(ExtendedAccountMail {
+                kind: ext_kind,
                 to: user.email,
-                subject: format!("Password Reset Request for {}", resource.name),
+                subject,
                 link: Some(link),
+                home_url: Some(resource.public_url.clone()),
+                resource_name: Some(resource.name.clone()),
+                project_id: Some(resource.project_id.clone()),
+                origin: Some(meta.origin.to_email_vars(Utc::now())),
+                status_page_delivery: status_page_delivery(&details),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
             })
             .await;
     }
@@ -6711,12 +7709,15 @@ async fn private_forgot_password_common(
 }
 
 /// A new password from a reset link of `kind`'s `resource_id`, while the
-/// link works: it works once (`findByResetPasswordToken`).
+/// link works: enforces `NewPasswordRule`, clears both reset and magic-link
+/// tokens, revokes all active private sessions, ends any status-page
+/// invitation email window, and emails `"Password Changed."` (#13939).
 async fn private_reset_password_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let token = CredentialGuard::assert_present(
         field_str(data, "resetPasswordToken"),
@@ -6729,7 +7730,8 @@ async fn private_reset_password_common(
         "password",
         TextType::HashedString,
     ))?;
-    password_resource(state, kind, resource_id).await?;
+    let details = password_resource(state, kind, resource_id).await?;
+    let resource = &details.config;
     let token_hash = hash_link_token(token, &state.config.encryption_secret);
     let mut user = state
         .store
@@ -6740,12 +7742,47 @@ async fn private_reset_password_common(
     if expires_at.is_none_or(|at| has_expired(at, Utc::now())) {
         return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
     }
+    if let Some(error) = password_validation_error(password) {
+        return Err(AuthError::BadData(error.to_string()));
+    }
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.reset_password_token = None;
     user.reset_password_expires_at = None;
-    let _ = state.store.upsert_private_user(user).await?;
+    user.magic_link_token = None;
+    user.magic_link_expires_at = None;
+    let user = state.store.upsert_private_user(user).await?;
+    let _ = state
+        .store
+        .revoke_all_private_sessions(kind, &user.id, "Password changed")
+        .await?;
+    if kind == PrivateResourceKind::StatusPage {
+        InvitationEmailWindow::end_for_status_page(&*state.challenges, resource_id, &user.email)
+            .await;
+    }
+    let ext_kind = match kind {
+        PrivateResourceKind::StatusPage => ExtendedAccountMailKind::StatusPagePasswordChanged,
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form => {
+            ExtendedAccountMailKind::PrivateUserPasswordChanged
+        }
+    };
+    state
+        .mailer
+        .send_extended(ExtendedAccountMail {
+            kind: ext_kind,
+            to: user.email,
+            subject: "Password Changed.".to_string(),
+            link: None,
+            home_url: Some(resource.public_url.clone()),
+            resource_name: Some(resource.name.clone()),
+            project_id: Some(resource.project_id.clone()),
+            origin: Some(meta.origin.to_email_vars(Utc::now())),
+            status_page_delivery: status_page_delivery(&details),
+            sso_projects: Vec::new(),
+            has_more_sso_projects: false,
+        })
+        .await;
     Ok(empty_success())
 }
 
@@ -6754,6 +7791,7 @@ async fn private_exchange_code_common(
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
+    cookie_protocol: HttpProtocol,
 ) -> Result<Response, AuthError> {
     let code = CredentialGuard::assert_present(
         field_str(data, "loginCode").or_else(|| field_str(data, "code")),
@@ -6772,7 +7810,7 @@ async fn private_exchange_code_common(
         .find_private_user_by_id(kind, &user_id)
         .await?
         .ok_or_else(|| AuthError::NotFound("Private user not found.".to_string()))?;
-    issue_private_session_response(state, kind, resource_id, &user, false).await
+    issue_private_session_response(state, kind, resource_id, &user, false, cookie_protocol).await
 }
 
 async fn private_sign_in_methods_common(
@@ -6780,11 +7818,8 @@ async fn private_sign_in_methods_common(
     kind: PrivateResourceKind,
     resource_id: &str,
 ) -> Result<Response, AuthError> {
-    let res = state
-        .store
-        .find_private_resource(kind, resource_id)
-        .await?
-        .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))?;
+    let details = sign_in_resource(state, kind, resource_id).await?;
+    let res = details.config;
     let saml = state.store.list_scoped_saml_providers(resource_id).await?;
     let oidc = state.store.list_scoped_oidc_providers(resource_id).await?;
     Ok((
@@ -6801,71 +7836,98 @@ async fn private_sign_in_methods_common(
 // StatusPage routes
 async fn handle_sp_login(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
-    private_login_common(&state, PrivateResourceKind::StatusPage, sp_id, data).await
+    private_login_common(
+        &state,
+        PrivateResourceKind::StatusPage,
+        sp_id,
+        data,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 async fn handle_sp_logout(
     State(state): State<Arc<IdentityAppState>>,
     Path(sp_id): Path<String>,
     headers: HeaderMap,
+    meta: RequestMeta,
 ) -> Result<Response, AuthError> {
-    private_logout_common(&state, PrivateResourceKind::StatusPage, &sp_id, &headers).await
+    private_logout_common(
+        &state,
+        PrivateResourceKind::StatusPage,
+        &sp_id,
+        &headers,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 async fn handle_sp_refresh(
     State(state): State<Arc<IdentityAppState>>,
     Path(sp_id): Path<String>,
     headers: HeaderMap,
+    meta: RequestMeta,
 ) -> Result<Response, AuthError> {
-    private_refresh_common(&state, PrivateResourceKind::StatusPage, &sp_id, &headers).await
+    private_refresh_common(
+        &state,
+        PrivateResourceKind::StatusPage,
+        &sp_id,
+        &headers,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 async fn handle_sp_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
     let kind = PrivateResourceKind::StatusPage;
-    private_forgot_password_common(&state, kind, sp_id, data, &client).await
+    private_forgot_password_common(&state, kind, sp_id, data, &client, &meta).await
 }
 
 async fn handle_sp_reset_password(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
-    private_reset_password_common(&state, PrivateResourceKind::StatusPage, sp_id, data).await
+    private_reset_password_common(&state, PrivateResourceKind::StatusPage, sp_id, data, &meta).await
 }
 
 /// The status page `sp_id`, when it offers sign-in links
-/// (`getMagicLinkRefusalFor`).
+/// (`getMagicLinkRefusalFor`, #13939).
 async fn magic_link_status_page(
     state: &IdentityAppState,
     sp_id: &str,
-) -> Result<PrivateResourceConfig, AuthError> {
+) -> Result<PrivateResourceDetails, AuthError> {
     let refused = |message: &str| AuthError::BadData(message.to_string());
-    let page = state
+    let details = state
         .store
-        .find_private_resource(PrivateResourceKind::StatusPage, sp_id)
+        .find_private_resource_details(PrivateResourceKind::StatusPage, sp_id)
         .await?
+        .filter(|d| !d.is_archived)
         .ok_or_else(|| refused("Status Page not found"))?;
-    if !page.require_sign_in {
+    if !details.config.require_sign_in || details.has_master_password {
         return Err(refused(STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE));
     }
-    if !page.allow_password_sign_in {
+    if !details.config.allow_password_sign_in {
         return Err(refused(STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE));
     }
-    if !page.allow_magic_link_sign_in {
+    if !details.config.allow_magic_link_sign_in {
         return Err(refused(STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE));
     }
-    Ok(page)
+    Ok(details)
 }
 
 /// A sign-in link for the status page's private user at the address `data`
@@ -6874,12 +7936,14 @@ async fn magic_link_status_page(
 async fn handle_sp_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
     let email = request_fields::email(data, "email")?;
-    let page = magic_link_status_page(&state, sp_id).await?;
+    let details = magic_link_status_page(&state, sp_id).await?;
+    let page = &details.config;
     let limits = &state.message_limits;
     let kind = MessageKind::StatusPageMagicLink;
     limits.assert_may_send(&client, kind, email).await?;
@@ -6894,13 +7958,31 @@ async fn handle_sp_send_magic_link(
         user.magic_link_expires_at = Some(Utc::now() + lifetime);
         let user = state.store.upsert_private_user(user).await?;
         let base = page.public_url.trim_end_matches('/');
+        let link = format!("{base}/magic-link-login/{token}");
+        let subject = format!("Sign in to {}", page.name);
         state
             .mailer
             .send(AccountMail {
                 kind: AccountMailKind::StatusPageMagicLink,
+                to: user.email.clone(),
+                subject: subject.clone(),
+                link: Some(link.clone()),
+            })
+            .await;
+        state
+            .mailer
+            .send_extended(ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::StatusPageMagicLink,
                 to: user.email,
-                subject: format!("Sign in to {}", page.name),
-                link: Some(format!("{base}/magic-link-login/{token}")),
+                subject,
+                link: Some(link),
+                home_url: Some(page.public_url.clone()),
+                resource_name: Some(page.name.clone()),
+                project_id: Some(page.project_id.clone()),
+                origin: Some(meta.origin.to_email_vars(Utc::now())),
+                status_page_delivery: status_page_delivery(&details),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
             })
             .await;
     }
@@ -6911,6 +7993,7 @@ async fn handle_sp_send_magic_link(
 /// is, spending it (`consumeMagicLinkToken`).
 async fn handle_sp_login_magic_link(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(sp_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -6931,11 +8014,12 @@ async fn handle_sp_login_magic_link(
         .consume_private_user_magic_link(kind, &sp_id, &token_hash, Utc::now())
         .await?
         .ok_or_else(invalid)?;
-    issue_private_session_response(&state, kind, &sp_id, &user, false).await
+    issue_private_session_response(&state, kind, &sp_id, &user, false, meta.cookie_protocol).await
 }
 
 async fn handle_sp_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(sp_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -6944,6 +8028,7 @@ async fn handle_sp_exchange_code(
         PrivateResourceKind::StatusPage,
         &sp_id,
         payload_data(&body),
+        meta.cookie_protocol,
     )
     .await
 }
@@ -6951,6 +8036,7 @@ async fn handle_sp_exchange_code(
 // Dashboard Private User routes
 async fn handle_dash_login(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(dash_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -6959,6 +8045,7 @@ async fn handle_dash_login(
         PrivateResourceKind::Dashboard,
         &dash_id,
         payload_data(&body),
+        meta.cookie_protocol,
     )
     .await
 }
@@ -6967,40 +8054,66 @@ async fn handle_dash_logout(
     State(state): State<Arc<IdentityAppState>>,
     Path(dash_id): Path<String>,
     headers: HeaderMap,
+    meta: RequestMeta,
 ) -> Result<Response, AuthError> {
-    private_logout_common(&state, PrivateResourceKind::Dashboard, &dash_id, &headers).await
+    private_logout_common(
+        &state,
+        PrivateResourceKind::Dashboard,
+        &dash_id,
+        &headers,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 async fn handle_dash_refresh(
     State(state): State<Arc<IdentityAppState>>,
     Path(dash_id): Path<String>,
     headers: HeaderMap,
+    meta: RequestMeta,
 ) -> Result<Response, AuthError> {
-    private_refresh_common(&state, PrivateResourceKind::Dashboard, &dash_id, &headers).await
+    private_refresh_common(
+        &state,
+        PrivateResourceKind::Dashboard,
+        &dash_id,
+        &headers,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 async fn handle_dash_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(dash_id): Path<String>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let kind = PrivateResourceKind::Dashboard;
     let data = payload_data(&body);
-    private_forgot_password_common(&state, kind, &dash_id, data, &client).await
+    private_forgot_password_common(&state, kind, &dash_id, data, &client, &meta).await
 }
 
 async fn handle_dash_reset_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(dash_id): Path<String>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    private_reset_password_common(&state, PrivateResourceKind::Dashboard, &dash_id, data).await
+    private_reset_password_common(
+        &state,
+        PrivateResourceKind::Dashboard,
+        &dash_id,
+        data,
+        &meta,
+    )
+    .await
 }
 
 async fn handle_dash_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(dash_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -7009,6 +8122,7 @@ async fn handle_dash_exchange_code(
         PrivateResourceKind::Dashboard,
         &dash_id,
         payload_data(&body),
+        meta.cookie_protocol,
     )
     .await
 }
@@ -7023,6 +8137,7 @@ async fn handle_dash_sign_in_methods(
 // Form Private User routes
 async fn handle_form_login(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(form_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -7031,6 +8146,7 @@ async fn handle_form_login(
         PrivateResourceKind::Form,
         &form_id,
         payload_data(&body),
+        meta.cookie_protocol,
     )
     .await
 }
@@ -7039,40 +8155,59 @@ async fn handle_form_logout(
     State(state): State<Arc<IdentityAppState>>,
     Path(form_id): Path<String>,
     headers: HeaderMap,
+    meta: RequestMeta,
 ) -> Result<Response, AuthError> {
-    private_logout_common(&state, PrivateResourceKind::Form, &form_id, &headers).await
+    private_logout_common(
+        &state,
+        PrivateResourceKind::Form,
+        &form_id,
+        &headers,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 async fn handle_form_refresh(
     State(state): State<Arc<IdentityAppState>>,
     Path(form_id): Path<String>,
     headers: HeaderMap,
+    meta: RequestMeta,
 ) -> Result<Response, AuthError> {
-    private_refresh_common(&state, PrivateResourceKind::Form, &form_id, &headers).await
+    private_refresh_common(
+        &state,
+        PrivateResourceKind::Form,
+        &form_id,
+        &headers,
+        meta.cookie_protocol,
+    )
+    .await
 }
 
 async fn handle_form_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(form_id): Path<String>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let kind = PrivateResourceKind::Form;
     let data = payload_data(&body);
-    private_forgot_password_common(&state, kind, &form_id, data, &client).await
+    private_forgot_password_common(&state, kind, &form_id, data, &client, &meta).await
 }
 
 async fn handle_form_reset_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(form_id): Path<String>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    private_reset_password_common(&state, PrivateResourceKind::Form, &form_id, data).await
+    private_reset_password_common(&state, PrivateResourceKind::Form, &form_id, data, &meta).await
 }
 
 async fn handle_form_exchange_code(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Path(form_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -7081,6 +8216,7 @@ async fn handle_form_exchange_code(
         PrivateResourceKind::Form,
         &form_id,
         payload_data(&body),
+        meta.cookie_protocol,
     )
     .await
 }
@@ -7096,17 +8232,48 @@ async fn handle_form_sign_in_methods(
 // 7. Authenticated User WebAuthn Registration (`/api/user-webauthn/*`)
 // ============================================================================
 
+/// Verifies that `session` has confirmed identity within
+/// `REAUTHENTICATION_WINDOW_IN_MINUTES` either via a recent `SignInAgain`
+/// recorded on the session (`session.reauthenticated_at`) OR via the shared
+/// Valkey/cache confirmation key (`reauthentication:confirmed:<sessionId>`, #13891).
+/// Fails closed with `503 ServiceUnavailable` when the confirmation store cannot
+/// be reached.
+async fn assert_session_reauthenticated(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    session: &UserSessionRecord,
+) -> Result<(), AuthError> {
+    let now = Utc::now();
+    if let Some(reauth_at) = session.reauthenticated_at {
+        if now - reauth_at <= ChronoDuration::minutes(REAUTHENTICATION_WINDOW_IN_MINUTES) {
+            return Ok(());
+        }
+    }
+    match is_reauthentication_confirmed(
+        state.challenges.as_ref(),
+        &session.id,
+        &user.id,
+        now.timestamp_millis(),
+    )
+    .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(AuthError::Forbidden(
+            "Confirm your identity before adding a security key or passkey.".to_string(),
+        )),
+        Err(_) => Err(AuthError::ServiceUnavailable(
+            "We could not confirm it's you right now. Try again in a minute.".to_string(),
+        )),
+    }
+}
+
 async fn handle_webauthn_gen_reg_options(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
     let (user, session) = authenticate_session(&state, &headers).await?;
-    if session.reauthenticated_at.is_none() {
-        return Err(AuthError::Forbidden(
-            "Confirm your identity before adding a security key or passkey.".to_string(),
-        ));
-    }
+    assert_session_reauthenticated(&state, &user, &session).await?;
     let is_passkey = body
         .as_ref()
         .and_then(|Json(v)| v.get("isPasskey").and_then(Value::as_bool))
@@ -7135,11 +8302,7 @@ async fn handle_webauthn_verify_reg(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let (user, session) = authenticate_session(&state, &headers).await?;
-    if session.reauthenticated_at.is_none() {
-        return Err(AuthError::Forbidden(
-            "Confirm your identity before adding a security key or passkey.".to_string(),
-        ));
-    }
+    assert_session_reauthenticated(&state, &user, &session).await?;
     let data = payload_data(&body);
     let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
         .ok_or_else(|| AuthError::BadData("Invalid registration payload.".to_string()))?;

@@ -72,10 +72,10 @@ export type RunbookVariableRelation =
   | "runbook"
   | "runners";
 
-const TABLE_CREATE: PermissionList = ["CreateRunbookSecret", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRunbookSecret", "RunbookAdmin"];
-const TABLE_UPDATE: PermissionList = ["EditRunbookSecret", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteRunbookSecret", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateRunbookSecret"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadRunbookSecret", "RunbookAdmin"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditRunbookSecret"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteRunbookSecret"];
 
 /** How the `RunbookVariable` table is stored, read and written. */
 export const RunbookVariableDescriptor: DatabaseModelDescriptor<

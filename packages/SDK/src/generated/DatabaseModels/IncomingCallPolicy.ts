@@ -90,10 +90,10 @@ export type IncomingCallPolicyRelation =
   | "project"
   | "projectCallSMSConfig";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectIncomingCallPolicy", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectIncomingCallPolicy", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectIncomingCallPolicy", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectIncomingCallPolicy", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProjectIncomingCallPolicy"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectIncomingCallPolicy"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditProjectIncomingCallPolicy"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteProjectIncomingCallPolicy"];
 
 /** How the `IncomingCallPolicy` table is stored, read and written. */
 export const IncomingCallPolicyDescriptor: DatabaseModelDescriptor<

@@ -63,10 +63,10 @@ export type ScheduledMaintenanceOwnerUserRelation =
   | "scheduledMaintenance"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateScheduledMaintenanceOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadScheduledMaintenanceOwnerUser", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditScheduledMaintenanceOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
-const TABLE_DELETE: PermissionList = ["DeleteScheduledMaintenanceOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "CreateScheduledMaintenanceOwnerUser"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadScheduledMaintenanceOwnerUser"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "EditScheduledMaintenanceOwnerUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "DeleteScheduledMaintenanceOwnerUser"];
 
 /** How the `ScheduledMaintenanceOwnerUser` table is stored, read and written. */
 export const ScheduledMaintenanceOwnerUserDescriptor: DatabaseModelDescriptor<

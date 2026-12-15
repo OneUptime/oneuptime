@@ -91,10 +91,10 @@ export type StatusPageGroupRelation =
   | "project"
   | "statusPage";
 
-const TABLE_CREATE: PermissionList = ["CreateStatusPageGroup", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageGroup", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStatusPageGroup", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_DELETE: PermissionList = ["DeleteStatusPageGroup", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageGroup"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadStatusPageGroup"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "EditStatusPageGroup"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "DeleteStatusPageGroup"];
 
 /** How the `StatusPageGroup` table is stored, read and written. */
 export const StatusPageGroupDescriptor: DatabaseModelDescriptor<

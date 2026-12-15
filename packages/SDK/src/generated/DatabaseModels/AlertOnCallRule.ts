@@ -100,10 +100,10 @@ export type AlertOnCallRuleRelation =
   | "project"
   | "workingHoursHolidayCalendar";
 
-const TABLE_CREATE: PermissionList = ["CreateAlertOnCallRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertOnCallRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAlertOnCallRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAlertOnCallRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAlertOnCallRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertOnCallRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAlertOnCallRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAlertOnCallRule"];
 
 /** How the `AlertOnCallRule` table is stored, read and written. */
 export const AlertOnCallRuleDescriptor: DatabaseModelDescriptor<

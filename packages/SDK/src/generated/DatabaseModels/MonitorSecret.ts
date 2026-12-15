@@ -68,10 +68,10 @@ export type MonitorSecretRelation =
   | "monitors"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateMonitorSecret", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadMonitorSecret"];
-const TABLE_UPDATE: PermissionList = ["EditMonitorSecret", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteMonitorSecret", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateMonitorSecret"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadMonitorSecret"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditMonitorSecret"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteMonitorSecret"];
 
 /** How the `MonitorSecret` table is stored, read and written. */
 export const MonitorSecretDescriptor: DatabaseModelDescriptor<

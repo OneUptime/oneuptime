@@ -88,10 +88,10 @@ export type AIPostmortemRuleRelation =
   | "postmortemTemplates"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
 
 /** How the `AIPostmortemRule` table is stored, read and written. */
 export const AIPostmortemRuleDescriptor: DatabaseModelDescriptor<

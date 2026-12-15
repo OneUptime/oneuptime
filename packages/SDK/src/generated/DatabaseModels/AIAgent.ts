@@ -78,10 +78,10 @@ export type AIAgentRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectAIAgent", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectAIAgent", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectAIAgent", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectAIAgent", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProjectAIAgent"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectAIAgent"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditProjectAIAgent"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteProjectAIAgent"];
 
 /** How the `AIAgent` table is stored, read and written. */
 export const AIAgentDescriptor: DatabaseModelDescriptor<
@@ -123,7 +123,7 @@ export const AIAgentDescriptor: DatabaseModelDescriptor<
     iconFileId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isDefault: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isGlobalAIAgent: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation" },
-    key: { type: "Text", sqlType: "varchar", tsType: "string", unique: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner"], update: TABLE_UPDATE } },
+    key: { type: "Text", sqlType: "varchar", tsType: "string", unique: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin"], update: TABLE_UPDATE } },
     lastAlive: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner"] } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner"] } },

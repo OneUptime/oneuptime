@@ -71,8 +71,8 @@ export type StorageArrayFeedRelation =
   | "storageArray"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateStorageArrayFeed", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStorageArrayFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "StorageArrayAdmin", "StorageArrayMember", "StorageArrayViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateStorageArrayFeed", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadStorageArrayFeed", "StorageArrayAdmin", "StorageArrayMember", "StorageArrayViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

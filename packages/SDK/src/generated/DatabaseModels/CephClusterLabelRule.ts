@@ -72,10 +72,10 @@ export type CephClusterLabelRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CephAdmin", "CreateCephClusterLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["CephAdmin", "CephMember", "CephViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCephClusterLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["CephAdmin", "EditCephClusterLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["CephAdmin", "DeleteCephClusterLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateCephClusterLabelRule", "CephAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadCephClusterLabelRule", "CephAdmin", "CephMember", "CephViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditCephClusterLabelRule", "CephAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteCephClusterLabelRule", "CephAdmin"];
 
 /** How the `CephClusterLabelRule` table is stored, read and written. */
 export const CephClusterLabelRuleDescriptor: DatabaseModelDescriptor<

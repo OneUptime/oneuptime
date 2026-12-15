@@ -75,10 +75,10 @@ export type DataSecurityCustomDataTypeRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDataSecurityCustomDataType", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadDataSecurityCustomDataType", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditDataSecurityCustomDataType", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_DELETE: PermissionList = ["DeleteDataSecurityCustomDataType", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateDataSecurityCustomDataType"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadDataSecurityCustomDataType"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditDataSecurityCustomDataType"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "DeleteDataSecurityCustomDataType"];
 
 /** How the `DataSecurityCustomDataType` table is stored, read and written. */
 export const DataSecurityCustomDataTypeDescriptor: DatabaseModelDescriptor<

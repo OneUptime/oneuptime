@@ -650,3 +650,126 @@ fn a_base_class_is_registered_once_on_a_table_a_model_has() -> TestResult {
     let _ = Map::<String, Value>::new();
     Ok(())
 }
+
+/// Own hook that takes over `base.on_before_create` (#14245) while letting `base` keep its
+/// `on_before_update`, `relations_checked_by_service`, and `lists_checked_by_service`.
+struct CreateTakeoverLayer {
+    inner: Layer,
+}
+
+#[async_trait]
+impl ModelHooks for CreateTakeoverLayer {
+    fn takes_over_base_on_before_create(&self) -> bool {
+        true
+    }
+
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        self.inner.on_before_create(ctx, create_by).await
+    }
+
+    async fn on_create_permitted(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        self.inner.on_create_permitted(ctx, on_create).await
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        self.inner.on_create_success(ctx, on_create, created).await
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        self.inner.on_before_update(ctx, update_by).await
+    }
+}
+
+#[tokio::test]
+async fn own_hook_can_take_over_base_on_before_create_without_dropping_other_base_hooks(
+) -> TestResult {
+    let groups = table(GROUPS)?;
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let base = Arc::new(Layer::new("base", &log, &["statusPage"]));
+    let own = Arc::new(CreateTakeoverLayer {
+        inner: Layer::new("own", &log, &[]),
+    });
+    let mut registry = PgHookRegistry::new();
+    registry.register_base(GROUPS, base)?;
+    registry.register(GROUPS, own)?;
+
+    // Base `relations_checked_by_service` and `lists_checked_by_service` remain intact.
+    let composed = registry.get(GROUPS).ok_or("no composed hooks")?;
+    let props = owner();
+    let write = ProjectReferenceWrite {
+        kind: ReferenceWriteKind::Create,
+        props: &props,
+    };
+    assert_eq!(
+        composed.relations_checked_by_service(write),
+        vec!["statusPage"]
+    );
+    assert_eq!(composed.lists_checked_by_service(write), vec!["statusPage"]);
+
+    let executor = Arc::new(InMemoryPgExecutor::new());
+    executor.seed_row(
+        "StatusPage",
+        row(json!({ "_id": STATUS_PAGE, "projectId": PROJECT, "name": "Status" })),
+    );
+    let service = PgService::new(
+        executor,
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+    let created = service
+        .create(
+            groups,
+            row(json!({ "name": "Alpha", "statusPageId": STATUS_PAGE })),
+            &props,
+            Vec::new(),
+        )
+        .await?;
+    let events = std::mem::take(&mut *log.lock());
+    // `base:before_create` was skipped; `own:before_create` ran and kept its carry-forward!
+    assert!(!events.iter().any(|e| e.starts_with("base:before_create")));
+    assert!(events.contains(&"own:before_create:-".to_string()));
+    assert!(events.contains(&"own:create_permitted:own".to_string()));
+    assert!(events.contains(&"own:create_success:own".to_string()));
+
+    // `base:before_update` STILL runs before `own:before_update`!
+    let id = Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("_id")?,
+    )?;
+    service
+        .update_one_by_id(groups, id, row(json!({ "name": "Beta" })), None, &props)
+        .await?;
+    let update_events = std::mem::take(&mut *log.lock());
+    let base_idx = update_events
+        .iter()
+        .position(|e| e == "base:before_update:-")
+        .ok_or("base:before_update missing")?;
+    let own_idx = update_events
+        .iter()
+        .position(|e| e == "own:before_update:-")
+        .ok_or("own:before_update missing")?;
+    assert!(base_idx < own_idx);
+    Ok(())
+}

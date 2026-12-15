@@ -78,10 +78,10 @@ export type CloudCostLineItemRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CloudAdmin", "CloudMember", "CreateCloudResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResource", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["CloudAdmin", "CloudMember", "EditCloudResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["CloudAdmin", "CloudMember", "DeleteCloudResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateCloudResource", "CloudAdmin", "CloudMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCloudResource", "CloudAdmin", "CloudMember", "CloudViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditCloudResource", "CloudAdmin", "CloudMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteCloudResource", "CloudAdmin", "CloudMember"];
 
 /** How the `CloudCostLineItem` table is stored, read and written. */
 export const CloudCostLineItemDescriptor: DatabaseModelDescriptor<

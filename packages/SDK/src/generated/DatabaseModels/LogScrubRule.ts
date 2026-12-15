@@ -78,10 +78,10 @@ export type LogScrubRuleRelation =
   | "project"
   | "service";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectLogScrubRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectLogScrubRule", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectLogScrubRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectLogScrubRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectLogScrubRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadProjectLogScrubRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectLogScrubRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectLogScrubRule"];
 
 /** How the `LogScrubRule` table is stored, read and written. */
 export const LogScrubRuleDescriptor: DatabaseModelDescriptor<

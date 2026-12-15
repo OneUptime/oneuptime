@@ -77,10 +77,10 @@ export type AlertEpisodeMemberRelation =
   | "matchedRule"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AlertAdmin", "AlertMember", "CreateAlertEpisodeMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertEpisodeMember", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AlertAdmin", "AlertMember", "EditAlertEpisodeMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AlertAdmin", "AlertMember", "DeleteAlertEpisodeMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "CreateAlertEpisodeMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertEpisodeMember"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "EditAlertEpisodeMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "DeleteAlertEpisodeMember"];
 
 /** How the `AlertEpisodeMember` table is stored, read and written. */
 export const AlertEpisodeMemberDescriptor: DatabaseModelDescriptor<

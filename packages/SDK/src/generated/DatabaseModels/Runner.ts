@@ -86,10 +86,10 @@ export type RunnerRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateRunner", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RunbookAdmin"];
-const TABLE_READ: PermissionList = ["CodeAdmin", "CodeMember", "CodeViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunner", "RunbookAdmin", "RunbookMember", "RunbookViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRunner", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteRunner", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "CreateRunner"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunner", "CodeAdmin", "CodeMember", "CodeViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "RunbookAdmin", "EditRunner"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "RunbookAdmin", "DeleteRunner"];
 
 /** How the `Runner` table is stored, read and written. */
 export const RunnerDescriptor: DatabaseModelDescriptor<
@@ -134,7 +134,7 @@ export const RunnerDescriptor: DatabaseModelDescriptor<
     hostInfo: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     isGlobalRunner: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     isProjectDefault: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    key: { type: "Text", sqlType: "varchar", tsType: "string", unique: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "RunbookAdmin"], update: ["ProjectAdmin", "ProjectOwner", "RunbookAdmin"] } },
+    key: { type: "Text", sqlType: "varchar", tsType: "string", unique: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "RunbookAdmin"], update: ["ProjectOwner", "ProjectAdmin", "RunbookAdmin"] } },
     lastAlive: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },

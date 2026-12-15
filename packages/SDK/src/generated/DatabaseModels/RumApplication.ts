@@ -150,10 +150,10 @@ export type RumApplicationRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateRumApplication", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RumAdmin", "RumMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRumApplication", "RumAdmin", "RumMember", "RumViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRumApplication", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RumAdmin", "RumMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteRumApplication", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RumAdmin", "RumMember", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateRumApplication", "RumAdmin", "RumMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadRumApplication", "RumAdmin", "RumMember", "RumViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditRumApplication", "RumAdmin", "RumMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteRumApplication", "RumAdmin", "RumMember"];
 
 /** How the `RumApplication` table is stored, read and written. */
 export const RumApplicationDescriptor: DatabaseModelDescriptor<
@@ -208,16 +208,16 @@ export const RumApplicationDescriptor: DatabaseModelDescriptor<
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     productAnalyticsRetentionInMonths: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    productAnalyticsUserPropertyKeys: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", access: { create: ["CreateRumApplication", "ProjectAdmin", "ProjectOwner", "RumAdmin", "SettingsAdmin"], read: TABLE_READ, update: ["EditRumApplication", "ProjectAdmin", "ProjectOwner", "RumAdmin", "SettingsAdmin"] } },
+    productAnalyticsUserPropertyKeys: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", access: { create: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "CreateRumApplication", "RumAdmin"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "EditRumApplication", "RumAdmin"] } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sdkLanguage: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     sessionReplayAllowedOrigins: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sessionReplayBlockSelectors: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sessionReplayBudgetExceededAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    sessionReplayCaptureGeo: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: ["CreateRumApplication", "ProjectAdmin", "ProjectOwner", "RumAdmin", "SettingsAdmin"], read: TABLE_READ, update: ["EditRumApplication", "ProjectAdmin", "ProjectOwner", "RumAdmin", "SettingsAdmin"] } },
+    sessionReplayCaptureGeo: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "CreateRumApplication", "RumAdmin"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "EditRumApplication", "RumAdmin"] } },
     sessionReplayCaptureTrigger: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    sessionReplayCaptureUserIdentity: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: ["CreateRumApplication", "ProjectAdmin", "ProjectOwner", "RumAdmin", "SettingsAdmin"], read: TABLE_READ, update: ["EditRumApplication", "ProjectAdmin", "ProjectOwner", "RumAdmin", "SettingsAdmin"] } },
+    sessionReplayCaptureUserIdentity: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "CreateRumApplication", "RumAdmin"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "EditRumApplication", "RumAdmin"] } },
     sessionReplayConsentMode: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sessionReplayFrustrationSignals: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sessionReplayIgnoreErrorPatterns: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -232,7 +232,7 @@ export const RumApplicationDescriptor: DatabaseModelDescriptor<
     sessionReplayRecordCanvas: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sessionReplayRecordOnlyPages: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sessionReplayRetentionInDays: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    sessionReplaySameOriginTracePropagation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: ["CreateRumApplication", "ProjectAdmin", "ProjectOwner", "RumAdmin", "SettingsAdmin"], read: TABLE_READ, update: ["EditRumApplication", "ProjectAdmin", "ProjectOwner", "RumAdmin", "SettingsAdmin"] } },
+    sessionReplaySameOriginTracePropagation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "CreateRumApplication", "RumAdmin"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "EditRumApplication", "RumAdmin"] } },
     sessionReplaySamplePercentage: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sessionReplaySlowRequestBudgetMs: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sessionReplayTracePropagationOrigins: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

@@ -106,10 +106,10 @@ export type DockerHostRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerHost", "DockerAdmin", "DockerMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["DockerAdmin", "DockerMember", "DockerViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerHost", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DockerAdmin", "DockerMember", "EditDockerHost", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteDockerHost", "DockerAdmin", "DockerMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateDockerHost", "DockerAdmin", "DockerMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDockerHost", "DockerAdmin", "DockerMember", "DockerViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditDockerHost", "DockerAdmin", "DockerMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteDockerHost", "DockerAdmin", "DockerMember"];
 
 /** How the `DockerHost` table is stored, read and written. */
 export const DockerHostDescriptor: DatabaseModelDescriptor<
@@ -140,7 +140,7 @@ export const DockerHostDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerAdmin", "EditDockerHost", "ProjectAdmin", "ProjectOwner"] } },
+    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerHost", "DockerAdmin"] } },
     aiAccessConfiguredAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastError: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastVerifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
@@ -149,9 +149,9 @@ export const DockerHostDescriptor: DatabaseModelDescriptor<
     aiRemediationMode: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     archivedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    containersPaused: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerAdmin", "EditDockerHost", "ProjectAdmin", "ProjectOwner"] } },
-    containersRunning: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerAdmin", "EditDockerHost", "ProjectAdmin", "ProjectOwner"] } },
-    containersStopped: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerAdmin", "EditDockerHost", "ProjectAdmin", "ProjectOwner"] } },
+    containersPaused: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerHost", "DockerAdmin"] } },
+    containersRunning: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerHost", "DockerAdmin"] } },
+    containersStopped: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerHost", "DockerAdmin"] } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -165,11 +165,11 @@ export const DockerHostDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["DockerAdmin", "EditDockerHost", "ProjectAdmin", "ProjectOwner"] } },
+    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerHost", "DockerAdmin"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    osType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerAdmin", "EditDockerHost", "ProjectAdmin", "ProjectOwner"] } },
-    osVersion: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerAdmin", "EditDockerHost", "ProjectAdmin", "ProjectOwner"] } },
-    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerAdmin", "EditDockerHost", "ProjectAdmin", "ProjectOwner"] } },
+    osType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerHost", "DockerAdmin"] } },
+    osVersion: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerHost", "DockerAdmin"] } },
+    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerHost", "DockerAdmin"] } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },

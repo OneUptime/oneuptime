@@ -71,8 +71,8 @@ export type CephClusterFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CephAdmin", "CephMember", "CreateCephClusterFeed", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["CephAdmin", "CephMember", "CephViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCephClusterFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateCephClusterFeed", "CephAdmin", "CephMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCephClusterFeed", "CephAdmin", "CephMember", "CephViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

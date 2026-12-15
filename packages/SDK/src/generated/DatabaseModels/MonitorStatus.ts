@@ -74,10 +74,10 @@ export type MonitorStatusRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectMonitorStatus", "MonitorAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["MonitorAdmin", "MonitorMember", "MonitorViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectMonitorStatus", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectMonitorStatus", "MonitorAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectMonitorStatus", "MonitorAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "MonitorAdmin", "CreateProjectMonitorStatus"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitorStatus"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "MonitorAdmin", "EditProjectMonitorStatus"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "MonitorAdmin", "DeleteProjectMonitorStatus"];
 
 /** How the `MonitorStatus` table is stored, read and written. */
 export const MonitorStatusDescriptor: DatabaseModelDescriptor<

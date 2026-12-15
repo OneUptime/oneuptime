@@ -58,10 +58,10 @@ export type AlertNoteTemplateRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AlertAdmin", "AlertMember", "CreateAlertNoteTemplate", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertNoteTemplate", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AlertAdmin", "AlertMember", "EditAlertNoteTemplate", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AlertAdmin", "AlertMember", "DeleteAlertNoteTemplate", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "CreateAlertNoteTemplate"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertNoteTemplate"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "EditAlertNoteTemplate"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "DeleteAlertNoteTemplate"];
 
 /** How the `AlertNoteTemplate` table is stored, read and written. */
 export const AlertNoteTemplateDescriptor: DatabaseModelDescriptor<

@@ -73,10 +73,10 @@ export type DeviceManagementConnectionRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["InventoryAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["InventoryAdmin", "InventoryViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryService", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["InventoryAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["InventoryAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "InventoryAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryService", "InventoryAdmin", "InventoryViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "InventoryAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "InventoryAdmin"];
 
 /** How the `DeviceManagementConnection` table is stored, read and written. */
 export const DeviceManagementConnectionDescriptor: DatabaseModelDescriptor<

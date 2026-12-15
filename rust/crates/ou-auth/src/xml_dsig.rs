@@ -606,6 +606,8 @@ pub enum CertPublicKey {
     EcdsaP384 { point: Vec<u8> },
     /// ECDSA P-521 uncompressed SEC1 point.
     EcdsaP521 { point: Vec<u8> },
+    /// Ed25519 32-byte public key.
+    Ed25519 { public_key: Vec<u8> },
 }
 
 const OID_RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
@@ -613,12 +615,19 @@ const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const OID_PRIME256V1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 const OID_SECP384R1: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 const OID_SECP521R1: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x23];
+const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
 
 /// Extracts the public key from an X.509 certificate in PEM format (or raw base64 DER).
 pub fn extract_public_key_from_pem_cert(pem_or_b64: &str) -> Result<CertPublicKey, AuthError> {
     let der = decode_pem_certificate_der(pem_or_b64)?;
+    extract_public_key_from_der_cert(&der)
+}
+
+/// Extracts the public key from a DER-encoded X.509 certificate (used for SAML
+/// IdP certs and WebAuthn `x5c` attestation certificates, #13891).
+pub fn extract_public_key_from_der_cert(der: &[u8]) -> Result<CertPublicKey, AuthError> {
     let mut pos = 0;
-    let (cert_tag, cert_body) = read_der_tlv(&der, &mut pos)?;
+    let (cert_tag, cert_body) = read_der_tlv(der, &mut pos)?;
     if cert_tag != 0x30 {
         return Err(AuthError::BadData(
             "Invalid X.509 certificate: outer tag is not SEQUENCE.".to_string(),
@@ -699,6 +708,11 @@ pub fn extract_public_key_from_pem_cert(pem_or_b64: &str) -> Result<CertPublicKe
                 point: key_bytes.to_vec(),
             });
         }
+    }
+    if alg_oid == OID_ED25519 {
+        return Ok(CertPublicKey::Ed25519 {
+            public_key: key_bytes.to_vec(),
+        });
     }
 
     Err(AuthError::BadData(

@@ -791,12 +791,20 @@ function runScript(scriptPath, options) {
         `    pg_restore) if [ -n "\${STUB_SCRATCH_RESTORE_SECONDS:-}" ]; then ${startClock}; read -r now < ${JSON.stringify(clock)}; printf '%s\\n' "$((now + STUB_SCRATCH_RESTORE_SECONDS))" > ${JSON.stringify(clock)}; fi ;;`,
         "  esac",
         "fi",
+        'if [ "$1" = "inspect" ]; then',
+        '  if [ -z "${STUB_APP_VERSION:-}" ]; then exit 1; fi',
+        '  case "$*" in',
+        '    *"Config.Env"*) printf "APP_VERSION=%s\\n" "$STUB_APP_VERSION" ;;',
+        '    *"Config.Labels"*) printf "%s\\n" "$STUB_APP_VERSION" ;;',
+        "  esac",
+        "  exit 0",
+        "fi",
         'if [ "$1" = "compose" ]; then',
         '  case "$*" in',
-        '    *"printenv APP_VERSION"*) if [ -z "${STUB_APP_VERSION:-}" ]; then exit 1; fi; printf "%s\\n" "$STUB_APP_VERSION" ;;',
+        '    "compose ps --all --quiet app") if [ -z "${STUB_APP_VERSION:-}" ]; then exit 0; fi; printf "abcdef012345\\n" ;;',
         '    "compose ps "*) printf "%s\\n" ${STUB_RUNNING-app ingress postgres valkey clickhouse} ;;',
         '    "compose stop "*) exit "${STUB_STOP_EXIT:-0}" ;;',
-        '    "compose run "*"npm run migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;',
+        '    "compose run "*" app migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;',
         `    "compose exec "*" valkey sh -s") cat > ${JSON.stringify(valkeyInput)}; if [ "\${STUB_VALKEY:-ok}" = "fail" ]; then exit 1; fi; printf "3\\n" ;;`,
         '    "compose exec -T clickhouse test -f "*) if [ "${STUB_CH_FILE_BACKUP:-there}" = "missing" ]; then exit 1; fi ;;',
         "  esac",
@@ -2149,7 +2157,7 @@ describe("restore.sh --with-clickhouse restores beside ClickHouse's database, th
       );
     });
     const migrated = run.calls.findIndex((call) => {
-      return call.endsWith("npm run migrate");
+      return call.endsWith(" app migrate");
     });
     expect(switched).toBeGreaterThan(-1);
     expect(switched).toBeLessThan(migrated);
@@ -2744,7 +2752,7 @@ describe("ClickHouse's native backup is made, followed and restored (#12902)", (
     expect(switched).toBeGreaterThan(-1);
     expect(switched).toBeLessThan(
       run.calls.findIndex((call) => {
-        return call.endsWith("npm run migrate");
+        return call.endsWith(" app migrate");
       }),
     );
     expect(run.stdout).toMatch(
@@ -4817,7 +4825,7 @@ describe("restore.sh restores into a new database and switches to it (#12896)", 
     const time = restoreTimeOf(run);
     const restored = indexOf(run, RESTORE_INTO);
     const migrated = run.calls.indexOf(
-      `docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_${time} app npm run migrate`,
+      `docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_${time} app migrate`,
     );
     const switched = indexOf(run, / RENAME TO /);
     const switchStatements = run.databaseArguments.slice(
@@ -5164,7 +5172,7 @@ describe("restore.sh restores into a new database and switches to it (#12896)", 
       "docker compose exec -T -e RESTORE_VALKEY_DB=0 valkey sh -s",
     );
     expect(
-      indexOf(run, /npm run migrate|^npm |^docker compose (start|up) /),
+      indexOf(run, / app migrate$|^npm |^docker compose (start|up) /),
     ).toBe(-1);
     expect(run.backups).toContainEqual(
       expect.stringMatching(/^before-restore-.*-v18\.3\.0\.backup$/),

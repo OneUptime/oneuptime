@@ -12,6 +12,7 @@
 //! Blob storage defaults to a local directory (`./data/blobs`) and supports
 //! S3, GCS, Azure Blob, and in-memory backends.
 
+use std::error::Error as StdError;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -153,11 +154,45 @@ impl PubSubBackend for AppCache {
     }
 }
 
+/// Connection metadata used to explain a PostgreSQL TLS certificate
+/// verification failure (`#14274`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostgresTlsInfo {
+    /// Host name or IP address OneUptime connects to (`DATABASE_HOST`).
+    pub host: String,
+    /// Whether `DATABASE_SSL_CA` supplies a custom CA bundle.
+    pub has_ca: bool,
+    /// Whether certificate verification is enabled (`DATABASE_SSL_REJECT_UNAUTHORIZED=true`).
+    pub verify: bool,
+}
+
+impl PostgresTlsInfo {
+    /// Builds [`PostgresTlsInfo`] from parsed [`PostgresSettings`].
+    pub fn from_settings(settings: &PostgresSettings) -> Self {
+        let (has_ca, verify) = match &settings.tls {
+            Some(tls) => (
+                tls.ca_pem
+                    .as_deref()
+                    .is_some_and(|ca| !ca.trim().is_empty()),
+                tls.verify,
+            ),
+            None => (false, false),
+        };
+        Self {
+            host: settings.host.clone(),
+            has_ca,
+            verify,
+        }
+    }
+}
+
 /// The datastores a server role's stores are built on.
 #[derive(Debug, Clone)]
 pub struct Datastores {
     /// Node's PostgreSQL database: the pool connects as it is first used.
     pub postgres: PgPool,
+    /// PostgreSQL TLS settings for explaining certificate verification errors.
+    pub postgres_tls: PostgresTlsInfo,
     /// Node's ClickHouse database.
     pub clickhouse: ClickHouseClient,
     /// Valkey, when the environment names one (`VALKEY_HOST` or `REDIS_HOST`);
@@ -179,6 +214,7 @@ impl Datastores {
         for warning in &settings.warnings {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
+        let postgres_tls = PostgresTlsInfo::from_settings(&settings.postgres);
         let postgres = PgPoolOptions::new()
             .max_connections(POSTGRES_POOL_SIZE)
             .acquire_timeout(Duration::from_millis(
@@ -204,6 +240,7 @@ impl Datastores {
         let blob = blob_store(env)?;
         Ok(Self {
             postgres,
+            postgres_tls,
             clickhouse,
             cache,
             blob,
@@ -343,6 +380,155 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
         options = options.ssl_client_key_from_pem(key.as_bytes());
     }
     options
+}
+
+/// Rustls `CertificateError` tokens mapped to human-readable descriptions and
+/// canonical error codes.
+const RUSTLS_CERT_ERRORS: &[(&str, &str, &str)] = &[
+    (
+        "UnknownIssuer",
+        "certificate signed by unknown issuer",
+        "UnknownIssuer",
+    ),
+    (
+        "NotValidForName",
+        "certificate is not valid for this host name or IP address",
+        "NotValidForName",
+    ),
+    ("Expired", "certificate has expired", "Expired"),
+    ("NotValidYet", "certificate is not yet valid", "NotValidYet"),
+    (
+        "BadSignature",
+        "certificate signature is invalid",
+        "BadSignature",
+    ),
+    (
+        "BadEncoding",
+        "certificate encoding is invalid",
+        "BadEncoding",
+    ),
+    ("Revoked", "certificate has been revoked", "Revoked"),
+    (
+        "InvalidPurpose",
+        "certificate is not valid for server authentication",
+        "InvalidPurpose",
+    ),
+    (
+        "UnhandledCriticalExtension",
+        "certificate has an unhandled critical extension",
+        "UnhandledCriticalExtension",
+    ),
+    (
+        "UnknownRevocationStatus",
+        "certificate revocation status could not be determined",
+        "UnknownRevocationStatus",
+    ),
+    (
+        "ExpiredRevocationList",
+        "certificate revocation list has expired",
+        "ExpiredRevocationList",
+    ),
+    (
+        "ApplicationVerificationFailure",
+        "certificate rejected by verification policy",
+        "ApplicationVerificationFailure",
+    ),
+];
+
+/// Extracts `(human_message, code)` from a rustls certificate verification error
+/// string, or `None` for any non-certificate error.
+pub fn find_postgres_certificate_error_text(text: &str) -> Option<(String, &'static str)> {
+    // Rustls 0.23 Display messages for rich certificate errors (e.g.
+    // `invalid peer certificate: certificate not valid for name "127.0.0.1"; ...`).
+    if let Some((_, detail)) = text.split_once("invalid peer certificate:") {
+        let trimmed = detail.trim();
+        if trimmed.contains("certificate not valid for name") {
+            return Some((trimmed.to_string(), "NotValidForName"));
+        }
+        if trimmed.contains("certificate expired") {
+            return Some((trimmed.to_string(), "Expired"));
+        }
+        if trimmed.contains("certificate not valid yet") {
+            return Some((trimmed.to_string(), "NotValidYet"));
+        }
+    }
+    for &(token, description, code) in RUSTLS_CERT_ERRORS {
+        if text.contains(token) {
+            return Some((description.to_string(), code));
+        }
+    }
+    if let Some((_, detail)) = text.split_once("invalid peer certificate:") {
+        let trimmed = detail.trim();
+        let message = if trimmed.is_empty() {
+            "peer certificate failed verification".to_string()
+        } else {
+            trimmed.to_string()
+        };
+        return Some((message, "InvalidCertificate"));
+    }
+    None
+}
+
+/// Explains a PostgreSQL TLS certificate verification failure in the operator-
+/// facing format documented in `HelmChart/Public/oneuptime/docs/databases.md`
+/// and `oneuptime-health.md` (`grep "TLS verification of PostgreSQL"`), or
+/// returns `None` if `error` is not a certificate verification failure or
+/// verification is disabled.
+pub fn describe_postgres_tls_error_text(text: &str, info: &PostgresTlsInfo) -> Option<String> {
+    if !info.verify {
+        return None;
+    }
+    let (message, code) = find_postgres_certificate_error_text(text)?;
+    let signer = if info.has_ca {
+        "the CA in DATABASE_SSL_CA"
+    } else {
+        "a public CA this server trusts, as DATABASE_SSL_CA is empty"
+    };
+    let host = if info.host.trim().is_empty() {
+        "the PostgreSQL host"
+    } else {
+        info.host.trim()
+    };
+    Some(format!(
+        "TLS verification of PostgreSQL's certificate failed: {message} ({code}). \
+         OneUptime checks the certificate (DATABASE_SSL_REJECT_UNAUTHORIZED=true): {signer} must have signed it, for {host}. \
+         Give the CA that signed it in DATABASE_SSL_CA (externalPostgres.ssl.ca, or its existingSecret, in the Helm chart), \
+         connect by a host name or address the certificate holds, or renew a certificate that expired."
+    ))
+}
+
+/// Inspects `error` and its `source()` chain for a PostgreSQL TLS certificate
+/// verification failure and returns the explanatory message, or `None`.
+pub fn describe_postgres_tls_error_with_info(
+    error: &sqlx::Error,
+    info: &PostgresTlsInfo,
+) -> Option<String> {
+    if !info.verify {
+        return None;
+    }
+    if let Some(explained) = describe_postgres_tls_error_text(&error.to_string(), info) {
+        return Some(explained);
+    }
+    let mut source = error.source();
+    for _ in 0..8 {
+        let Some(cause) = source else {
+            break;
+        };
+        if let Some(explained) = describe_postgres_tls_error_text(&cause.to_string(), info) {
+            return Some(explained);
+        }
+        source = cause.source();
+    }
+    None
+}
+
+/// Convenience wrapper around [`describe_postgres_tls_error_with_info`] taking [`PostgresSettings`].
+pub fn describe_postgres_tls_error(
+    error: &sqlx::Error,
+    settings: &PostgresSettings,
+) -> Option<String> {
+    let info = PostgresTlsInfo::from_settings(settings);
+    describe_postgres_tls_error_with_info(error, &info)
 }
 
 /// A client of the ClickHouse in `settings`.

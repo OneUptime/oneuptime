@@ -64,10 +64,10 @@ export type DockerHostOwnerTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerHostOwnerTeam", "DockerAdmin", "DockerMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["DockerAdmin", "DockerMember", "DockerViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerHostOwnerTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DockerAdmin", "DockerMember", "EditDockerHostOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteDockerHostOwnerTeam", "DockerAdmin", "DockerMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateDockerHostOwnerTeam", "DockerAdmin", "DockerMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDockerHostOwnerTeam", "DockerAdmin", "DockerMember", "DockerViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditDockerHostOwnerTeam", "DockerAdmin", "DockerMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteDockerHostOwnerTeam", "DockerAdmin", "DockerMember"];
 
 /** How the `DockerHostOwnerTeam` table is stored, read and written. */
 export const DockerHostOwnerTeamDescriptor: DatabaseModelDescriptor<

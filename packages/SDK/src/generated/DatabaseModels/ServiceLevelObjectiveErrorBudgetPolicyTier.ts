@@ -130,10 +130,10 @@ export type ServiceLevelObjectiveErrorBudgetPolicyTierRelation =
   | "project"
   | "serviceLevelObjective";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceLevelObjectiveErrorBudgetPolicyTier", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLevelObjectiveErrorBudgetPolicyTier", "SloAdmin", "SloMember", "SloViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceLevelObjectiveErrorBudgetPolicyTier", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceLevelObjectiveErrorBudgetPolicyTier", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServiceLevelObjectiveErrorBudgetPolicyTier", "SloAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLevelObjectiveErrorBudgetPolicyTier", "SloAdmin", "SloMember", "SloViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServiceLevelObjectiveErrorBudgetPolicyTier", "SloAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServiceLevelObjectiveErrorBudgetPolicyTier", "SloAdmin"];
 
 /** How the `ServiceLevelObjectiveErrorBudgetPolicyTier` table is stored, read and written. */
 export const ServiceLevelObjectiveErrorBudgetPolicyTierDescriptor: DatabaseModelDescriptor<

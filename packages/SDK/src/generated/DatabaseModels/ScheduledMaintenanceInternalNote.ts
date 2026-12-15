@@ -71,10 +71,10 @@ export type ScheduledMaintenanceInternalNoteRelation =
   | "project"
   | "scheduledMaintenance";
 
-const TABLE_CREATE: PermissionList = ["CreateScheduledMaintenanceInternalNote", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadScheduledMaintenanceInternalNote", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditScheduledMaintenanceInternalNote", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
-const TABLE_DELETE: PermissionList = ["DeleteScheduledMaintenanceInternalNote", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "CreateScheduledMaintenanceInternalNote"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadScheduledMaintenanceInternalNote"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "EditScheduledMaintenanceInternalNote"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "DeleteScheduledMaintenanceInternalNote"];
 
 /** How the `ScheduledMaintenanceInternalNote` table is stored, read and written. */
 export const ScheduledMaintenanceInternalNoteDescriptor: DatabaseModelDescriptor<

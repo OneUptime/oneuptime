@@ -81,10 +81,10 @@ export type CloudResourceOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AppPlatformAdmin", "CloudAdmin", "CreateCloudResourceOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer", "CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResourceOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AppPlatformAdmin", "CloudAdmin", "EditCloudResourceOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AppPlatformAdmin", "CloudAdmin", "DeleteCloudResourceOwnerRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateCloudResourceOwnerRule", "CloudAdmin", "AppPlatformAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadCloudResourceOwnerRule", "CloudAdmin", "CloudMember", "CloudViewer", "AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditCloudResourceOwnerRule", "CloudAdmin", "AppPlatformAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteCloudResourceOwnerRule", "CloudAdmin", "AppPlatformAdmin"];
 
 /** How the `CloudResourceOwnerRule` table is stored, read and written. */
 export const CloudResourceOwnerRuleDescriptor: DatabaseModelDescriptor<

@@ -91,10 +91,10 @@ export type XcpNgConnectionTestRelation =
   | "project"
   | "xcpNgConnection";
 
-const TABLE_CREATE: PermissionList = ["CreateXcpNgPool", "EditXcpNgPool", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
-const TABLE_READ: PermissionList = ["CreateXcpNgPool", "EditXcpNgPool", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateXcpNgPool", "EditXcpNgPool", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateXcpNgPool", "EditXcpNgPool", "XcpNgAdmin", "XcpNgMember"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["CreateXcpNgPool", "EditXcpNgPool", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateXcpNgPool", "EditXcpNgPool", "XcpNgAdmin", "XcpNgMember"];
 
 /** How the `XcpNgConnectionTest` table is stored, read and written. */
 export const XcpNgConnectionTestDescriptor: DatabaseModelDescriptor<

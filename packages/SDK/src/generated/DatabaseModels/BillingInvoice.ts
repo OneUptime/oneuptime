@@ -71,7 +71,7 @@ export type BillingInvoiceRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["BillingAdmin", "BillingMember", "BillingViewer", "ManageProjectBilling", "ProjectAdmin", "ProjectOwner", "ReadInvoices"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadInvoices", "ManageProjectBilling", "BillingAdmin", "BillingMember", "BillingViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 
@@ -111,7 +111,7 @@ export const BillingInvoiceDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     currencyCode: { type: "Text", sqlType: "varchar", tsType: "string", length: 100, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    downloadableLink: { type: "URL", sqlType: "text", tsType: "string", access: { read: ["BillingAdmin", "BillingMember", "ManageProjectBilling", "ProjectAdmin", "ProjectOwner", "ReadInvoices"] } },
+    downloadableLink: { type: "URL", sqlType: "text", tsType: "string", access: { read: ["ProjectOwner", "ProjectAdmin", "ReadInvoices", "ManageProjectBilling", "BillingAdmin", "BillingMember"] } },
     invoiceDate: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     invoiceNumber: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },

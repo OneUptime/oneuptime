@@ -134,7 +134,27 @@ pub async fn poll_network_device(
     if device.network_device_id.trim().is_empty() {
         return None;
     }
-    let snmp_cfg = device.snmp_monitor.as_ref().map(SnmpPollConfig::from_json);
+    let snmp_cfg = device.snmp_monitor.as_ref().map(|v| {
+        let mut cfg = SnmpPollConfig::from_json(v);
+        cfg.get_chunk_size = executor.snmp_get_chunk_size();
+        cfg.collect_transceivers = device.collect_transceivers || cfg.collect_transceivers;
+        cfg.collect_endpoints = device.collect_endpoints || cfg.collect_endpoints;
+        let ctx = cfg
+            .v3_auth
+            .as_ref()
+            .map(|a| a.context_name.as_str())
+            .unwrap_or("");
+        let target_host = if cfg.hostname.trim().is_empty() {
+            device.hostname.as_deref().unwrap_or("").trim()
+        } else {
+            cfg.hostname.trim()
+        };
+        cfg.inventory_cache_key = Some(format!(
+            "{}:{}:{}:{}",
+            device.network_device_id, target_host, cfg.port, ctx
+        ));
+        cfg
+    });
     let host = device
         .hostname
         .as_deref()
@@ -693,7 +713,7 @@ mod tests {
     use crate::test_support::{probe_client, serve};
     use axum::{extract::State, routing::post, Json, Router};
     use ou_config::EnvSource;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicU32, AtomicUsize};
     use tokio::net::UdpSocket;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -874,6 +894,284 @@ mod tests {
         batcher.flush().await;
         assert!(batcher.is_batch_fallback_active());
         assert_eq!(st.single_hits.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn polls_transceivers_fibre_channel_and_reuses_inventory_cache() -> TestResult {
+        let mib: Vec<(&'static str, SnmpValue)> = vec![
+            (
+                "1.3.6.1.2.1.1.1.0",
+                SnmpValue::OctetString(b"Cisco NX-OS 9.3".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.1.2.0",
+                SnmpValue::ObjectIdentifier("1.3.6.1.4.1.9.12.3.1.3.1812".to_string()),
+            ),
+            (
+                "1.3.6.1.2.1.1.5.0",
+                SnmpValue::OctetString(b"san-core-01".to_vec()),
+            ),
+            // ifTable: 101 = Ethernet1/1, 201 = FC port 3/15 (ifType 56 = Fibre Channel)
+            ("1.3.6.1.2.1.2.2.1.1.101", SnmpValue::Integer(101)),
+            ("1.3.6.1.2.1.2.2.1.1.201", SnmpValue::Integer(201)),
+            (
+                "1.3.6.1.2.1.2.2.1.2.101",
+                SnmpValue::OctetString(b"Ethernet1/1".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.2.2.1.2.201",
+                SnmpValue::OctetString(b"FC port 3/15".to_vec()),
+            ),
+            ("1.3.6.1.2.1.2.2.1.3.101", SnmpValue::Integer(6)),
+            ("1.3.6.1.2.1.2.2.1.3.201", SnmpValue::Integer(56)),
+            ("1.3.6.1.2.1.2.2.1.7.101", SnmpValue::Integer(1)),
+            ("1.3.6.1.2.1.2.2.1.7.201", SnmpValue::Integer(1)),
+            ("1.3.6.1.2.1.2.2.1.8.101", SnmpValue::Integer(1)),
+            ("1.3.6.1.2.1.2.2.1.8.201", SnmpValue::Integer(2)),
+            // ENTITY-MIB entPhysicalTable (chassis + transceiver module + sensor)
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.2.1",
+                SnmpValue::OctetString(b"Chassis".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.2.1001",
+                SnmpValue::OctetString(b"Ethernet1/1 Receive Power Sensor".to_vec()),
+            ),
+            ("1.3.6.1.2.1.47.1.1.1.1.4.1001", SnmpValue::Integer(1000)),
+            ("1.3.6.1.2.1.47.1.1.1.1.5.1", SnmpValue::Integer(3)),
+            ("1.3.6.1.2.1.47.1.1.1.1.5.1000", SnmpValue::Integer(9)),
+            ("1.3.6.1.2.1.47.1.1.1.1.5.1001", SnmpValue::Integer(8)),
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.7.1000",
+                SnmpValue::OctetString(b"Ethernet1/1".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.11.1",
+                SnmpValue::OctetString(b"CHASSIS-SN-1".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.11.1000",
+                SnmpValue::OctetString(b"OPTIC-SN-1".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.12.1",
+                SnmpValue::OctetString(b"Cisco".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.12.1000",
+                SnmpValue::OctetString(b"Finisar".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.13.1",
+                SnmpValue::OctetString(b"N9K-C93180YC".to_vec()),
+            ),
+            (
+                "1.3.6.1.2.1.47.1.1.1.1.13.1000",
+                SnmpValue::OctetString(b"FTLX1475D3BCL".to_vec()),
+            ),
+            // entAliasMappingIdentifier
+            (
+                "1.3.6.1.2.1.47.1.3.2.1.2.1000.0",
+                SnmpValue::ObjectIdentifier("1.3.6.1.2.1.2.2.1.1.101".to_string()),
+            ),
+            // CISCO-ENTITY-SENSOR-MIB
+            ("1.3.6.1.4.1.9.9.91.1.1.1.1.1.1001", SnmpValue::Integer(14)),
+            ("1.3.6.1.4.1.9.9.91.1.1.1.1.2.1001", SnmpValue::Integer(9)),
+            ("1.3.6.1.4.1.9.9.91.1.1.1.1.3.1001", SnmpValue::Integer(1)),
+            ("1.3.6.1.4.1.9.9.91.1.1.1.1.4.1001", SnmpValue::Integer(-52)),
+            ("1.3.6.1.4.1.9.9.91.1.1.1.1.5.1001", SnmpValue::Integer(1)),
+            // Brocade SW-MIB + FCMGMT-MIB
+            ("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3.16", SnmpValue::Integer(4)),
+            ("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.16", SnmpValue::Integer(2)),
+            (
+                "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.37.16",
+                SnmpValue::OctetString(b"3/15".to_vec()),
+            ),
+            (
+                "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39.16",
+                SnmpValue::Integer(5),
+            ),
+            (
+                "1.3.6.1.3.94.4.5.1.40.1.16",
+                SnmpValue::OctetString(vec![0, 0, 0, 0, 0, 0, 0, 42]),
+            ),
+        ];
+
+        fn cmp_oid(a: &str, b: &str) -> std::cmp::Ordering {
+            let pa: Vec<u64> = a.split('.').filter_map(|s| s.parse().ok()).collect();
+            let pb: Vec<u64> = b.split('.').filter_map(|s| s.parse().ok()).collect();
+            pa.cmp(&pb)
+        }
+
+        let mut sorted_mib = mib;
+        sorted_mib.sort_by(|a, b| cmp_oid(a.0, b.0));
+
+        let entity_walks = Arc::new(AtomicUsize::new(0));
+        let entity_walks_c = Arc::clone(&entity_walks);
+        let uptime_ticks = Arc::new(AtomicU32::new(100_000));
+        let uptime_ticks_c = Arc::clone(&uptime_ticks);
+
+        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let snmp_addr = sock.local_addr()?;
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let agent = tokio::spawn(async move {
+            let mut buf = [0u8; 8192];
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    recv = sock.recv_from(&mut buf) => {
+                        let Ok((len, peer)) = recv else { break };
+                        let Ok(req) = decode_snmp_message(&buf[..len]) else { continue };
+                        let mut vbs = Vec::new();
+                        if req.pdu_tag == crate::monitors::snmp::PDU_GET_REQUEST {
+                            for vb in &req.varbinds {
+                                if vb.oid == "1.3.6.1.2.1.1.3.0" {
+                                    vbs.push(SnmpVarbind {
+                                        oid: vb.oid.clone(),
+                                        value: SnmpValue::TimeTicks(
+                                            uptime_ticks_c.load(Ordering::SeqCst),
+                                        ),
+                                    });
+                                } else if let Some((_, val)) =
+                                    sorted_mib.iter().find(|(oid, _)| *oid == vb.oid)
+                                {
+                                    vbs.push(SnmpVarbind {
+                                        oid: vb.oid.clone(),
+                                        value: val.clone(),
+                                    });
+                                } else {
+                                    vbs.push(SnmpVarbind {
+                                        oid: vb.oid.clone(),
+                                        value: SnmpValue::NoSuchObject,
+                                    });
+                                }
+                            }
+                        } else {
+                            let asked = req.varbinds.first().map(|v| v.oid.as_str()).unwrap_or("");
+                            if asked.starts_with("1.3.6.1.2.1.47.1.1.1.1") {
+                                entity_walks_c.fetch_add(1, Ordering::SeqCst);
+                            }
+                            if let Some((next_oid, val)) = sorted_mib
+                                .iter()
+                                .find(|(oid, _)| cmp_oid(oid, asked) == std::cmp::Ordering::Greater)
+                            {
+                                vbs.push(SnmpVarbind {
+                                    oid: (*next_oid).to_string(),
+                                    value: val.clone(),
+                                });
+                            } else {
+                                vbs.push(SnmpVarbind {
+                                    oid: asked.to_string(),
+                                    value: SnmpValue::EndOfMibView,
+                                });
+                            }
+                        }
+                        if let Ok(pkt) = encode_snmp_v1_v2c_message(
+                            req.version,
+                            req.community.as_deref().unwrap_or("public"),
+                            PDU_GET_RESPONSE,
+                            req.request_id,
+                            0,
+                            0,
+                            &vbs,
+                        ) {
+                            let _ = sock.send_to(&pkt, peer).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-nd-xcvr"),
+            ("PROBE_KEY", "a-strong-random-key-for-xcvr"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+
+        let device: DevicePollConfig = serde_json::from_value(json!({
+            "networkDeviceId": "dev-xcvr-cache-test",
+            "hostname": "127.0.0.1",
+            "pollMode": "snmp",
+            "collectTransceivers": true,
+            "snmpMonitor": {
+                "snmpVersion": "2c",
+                "hostname": "127.0.0.1",
+                "port": snmp_addr.port(),
+                "communityString": "public",
+                "timeout": 2000,
+                "monitorInterfaces": true
+            }
+        }))?;
+
+        // Poll 1: walks entPhysicalTable, populates entity_info, transceivers, and FC port.
+        let r1 = poll_network_device(&exec, &device)
+            .await
+            .ok_or("expected first poll report")?;
+        let snmp1 = r1.snmp_response.as_ref().ok_or("expected snmp_response")?;
+        assert!(snmp1.is_online);
+        assert_eq!(
+            snmp1
+                .entity_info
+                .as_ref()
+                .and_then(|v| v.get("manufacturer"))
+                .and_then(Value::as_str),
+            Some("Cisco")
+        );
+        let xcvrs1 = snmp1.transceivers.as_ref().ok_or("expected transceivers")?;
+        assert_eq!(xcvrs1.len(), 1);
+        assert_eq!(xcvrs1[0].interface_index, 101);
+        assert_eq!(xcvrs1[0].measurements["rxPower"].readings[0].value, -5.2);
+        let fc_iface1 = snmp1
+            .interfaces
+            .as_ref()
+            .and_then(|list| list.iter().find(|i| i.interface_index == 201))
+            .ok_or("expected FC interface 201")?;
+        let fc1 = fc_iface1
+            .fibre_channel
+            .as_ref()
+            .ok_or("expected fibre_channel metadata on interface 201")?;
+        assert_eq!(fc1.down_reason.as_deref(), Some("No light"));
+        assert_eq!(
+            fc1.counters.as_ref().and_then(|c| c.get("crcErrors")),
+            Some(&42)
+        );
+        let walks_after_poll1 = entity_walks.load(Ordering::SeqCst);
+        assert!(
+            walks_after_poll1 > 0,
+            "first poll must walk entPhysicalTable"
+        );
+
+        // Poll 2: higher sysUpTime -> hits inventory cache, skips entPhysicalTable walk!
+        uptime_ticks.store(106_000, Ordering::SeqCst);
+        let r2 = poll_network_device(&exec, &device)
+            .await
+            .ok_or("expected second poll report")?;
+        let snmp2 = r2.snmp_response.as_ref().ok_or("expected snmp_response")?;
+        assert!(snmp2.is_online);
+        assert_eq!(
+            snmp2
+                .entity_info
+                .as_ref()
+                .and_then(|v| v.get("serialNumber"))
+                .and_then(Value::as_str),
+            Some("CHASSIS-SN-1")
+        );
+        assert_eq!(
+            snmp2.transceivers.as_ref().map(Vec::len),
+            Some(1),
+            "cached entity rows should still drive DOM transceiver collection"
+        );
+        assert_eq!(
+            entity_walks.load(Ordering::SeqCst),
+            walks_after_poll1,
+            "second poll must reuse cached entPhysicalTable without re-walking"
+        );
+
+        let _ = stop_tx.send(());
+        let _ = agent.await;
         Ok(())
     }
 }

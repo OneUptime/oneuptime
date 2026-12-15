@@ -85,10 +85,10 @@ export type DataBiConnectionRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDataAsset", "DataObservabilityAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
-const TABLE_READ: PermissionList = ["DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDataAsset", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DataObservabilityAdmin", "EditDataAsset", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
-const TABLE_DELETE: PermissionList = ["DataObservabilityAdmin", "DeleteDataAsset", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateDataAsset", "DataObservabilityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadDataAsset", "DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "EditDataAsset", "DataObservabilityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "DeleteDataAsset", "DataObservabilityAdmin"];
 
 /** How the `DataBiConnection` table is stored, read and written. */
 export const DataBiConnectionDescriptor: DatabaseModelDescriptor<

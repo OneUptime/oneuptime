@@ -106,10 +106,10 @@ export type PodmanHostRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreatePodmanHost", "PodmanAdmin", "PodmanMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["PodmanAdmin", "PodmanMember", "PodmanViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadPodmanHost", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditPodmanHost", "PodmanAdmin", "PodmanMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeletePodmanHost", "PodmanAdmin", "PodmanMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreatePodmanHost", "PodmanAdmin", "PodmanMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadPodmanHost", "PodmanAdmin", "PodmanMember", "PodmanViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditPodmanHost", "PodmanAdmin", "PodmanMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeletePodmanHost", "PodmanAdmin", "PodmanMember"];
 
 /** How the `PodmanHost` table is stored, read and written. */
 export const PodmanHostDescriptor: DatabaseModelDescriptor<
@@ -140,7 +140,7 @@ export const PodmanHostDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditPodmanHost", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditPodmanHost", "PodmanAdmin"] } },
     aiAccessConfiguredAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastError: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastVerifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
@@ -149,9 +149,9 @@ export const PodmanHostDescriptor: DatabaseModelDescriptor<
     aiRemediationMode: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     archivedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    containersPaused: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditPodmanHost", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    containersRunning: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditPodmanHost", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    containersStopped: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditPodmanHost", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    containersPaused: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditPodmanHost", "PodmanAdmin"] } },
+    containersRunning: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditPodmanHost", "PodmanAdmin"] } },
+    containersStopped: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditPodmanHost", "PodmanAdmin"] } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -165,11 +165,11 @@ export const PodmanHostDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["EditPodmanHost", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditPodmanHost", "PodmanAdmin"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    osType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditPodmanHost", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    osVersion: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, serverOwned: "always", access: { read: TABLE_READ, update: ["EditPodmanHost", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditPodmanHost", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    osType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditPodmanHost", "PodmanAdmin"] } },
+    osVersion: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditPodmanHost", "PodmanAdmin"] } },
+    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditPodmanHost", "PodmanAdmin"] } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },

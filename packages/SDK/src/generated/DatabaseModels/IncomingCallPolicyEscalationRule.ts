@@ -74,10 +74,10 @@ export type IncomingCallPolicyEscalationRuleRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectIncomingCallPolicyEscalationRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectIncomingCallPolicyEscalationRule", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectIncomingCallPolicyEscalationRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectIncomingCallPolicyEscalationRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProjectIncomingCallPolicyEscalationRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectIncomingCallPolicyEscalationRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditProjectIncomingCallPolicyEscalationRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteProjectIncomingCallPolicyEscalationRule"];
 
 /** How the `IncomingCallPolicyEscalationRule` table is stored, read and written. */
 export const IncomingCallPolicyEscalationRuleDescriptor: DatabaseModelDescriptor<

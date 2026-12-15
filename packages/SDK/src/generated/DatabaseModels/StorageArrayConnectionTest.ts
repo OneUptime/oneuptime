@@ -87,10 +87,10 @@ export type StorageArrayConnectionTestRelation =
   | "project"
   | "storageArrayConnection";
 
-const TABLE_CREATE: PermissionList = ["CreateStorageArray", "EditStorageArray", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
-const TABLE_READ: PermissionList = ["CreateStorageArray", "EditStorageArray", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateStorageArray", "EditStorageArray", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateStorageArray", "EditStorageArray", "StorageArrayAdmin", "StorageArrayMember"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["CreateStorageArray", "EditStorageArray", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateStorageArray", "EditStorageArray", "StorageArrayAdmin", "StorageArrayMember"];
 
 /** How the `StorageArrayConnectionTest` table is stored, read and written. */
 export const StorageArrayConnectionTestDescriptor: DatabaseModelDescriptor<

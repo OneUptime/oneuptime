@@ -72,10 +72,10 @@ export type NetworkDeviceLabelRuleRelation =
   | "networkDeviceLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateNetworkDeviceLabelRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditNetworkDeviceLabelRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteNetworkDeviceLabelRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateNetworkDeviceLabelRule", "NetworkAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadNetworkDeviceLabelRule", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditNetworkDeviceLabelRule", "NetworkAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteNetworkDeviceLabelRule", "NetworkAdmin"];
 
 /** How the `NetworkDeviceLabelRule` table is stored, read and written. */
 export const NetworkDeviceLabelRuleDescriptor: DatabaseModelDescriptor<

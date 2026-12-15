@@ -64,10 +64,10 @@ export type PodmanHostOwnerTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreatePodmanHostOwnerTeam", "PodmanAdmin", "PodmanMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["PodmanAdmin", "PodmanMember", "PodmanViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadPodmanHostOwnerTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditPodmanHostOwnerTeam", "PodmanAdmin", "PodmanMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeletePodmanHostOwnerTeam", "PodmanAdmin", "PodmanMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreatePodmanHostOwnerTeam", "PodmanAdmin", "PodmanMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadPodmanHostOwnerTeam", "PodmanAdmin", "PodmanMember", "PodmanViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditPodmanHostOwnerTeam", "PodmanAdmin", "PodmanMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeletePodmanHostOwnerTeam", "PodmanAdmin", "PodmanMember"];
 
 /** How the `PodmanHostOwnerTeam` table is stored, read and written. */
 export const PodmanHostOwnerTeamDescriptor: DatabaseModelDescriptor<

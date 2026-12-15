@@ -101,7 +101,7 @@ export type DockerSwarmResourceRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerSwarmCluster", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDockerSwarmCluster", "DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

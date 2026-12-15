@@ -117,10 +117,10 @@ export type KubernetesClusterRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateKubernetesCluster", "KubernetesAdmin", "KubernetesMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["KubernetesAdmin", "KubernetesMember", "KubernetesViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadKubernetesCluster", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditKubernetesCluster", "KubernetesAdmin", "KubernetesMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteKubernetesCluster", "KubernetesAdmin", "KubernetesMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateKubernetesCluster", "KubernetesAdmin", "KubernetesMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadKubernetesCluster", "KubernetesAdmin", "KubernetesMember", "KubernetesViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditKubernetesCluster", "KubernetesAdmin", "KubernetesMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteKubernetesCluster", "KubernetesAdmin", "KubernetesMember"];
 
 /** How the `KubernetesCluster` table is stored, read and written. */
 export const KubernetesClusterDescriptor: DatabaseModelDescriptor<
@@ -151,7 +151,7 @@ export const KubernetesClusterDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditKubernetesCluster", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditKubernetesCluster", "KubernetesAdmin"] } },
     aiAccessConfiguredAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastError: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastVerifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
@@ -178,12 +178,12 @@ export const KubernetesClusterDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["EditKubernetesCluster", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditKubernetesCluster", "KubernetesAdmin"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    namespaceCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditKubernetesCluster", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    nodeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditKubernetesCluster", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditKubernetesCluster", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    podCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditKubernetesCluster", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    namespaceCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditKubernetesCluster", "KubernetesAdmin"] } },
+    nodeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditKubernetesCluster", "KubernetesAdmin"] } },
+    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditKubernetesCluster", "KubernetesAdmin"] } },
+    podCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditKubernetesCluster", "KubernetesAdmin"] } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     provider: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

@@ -71,8 +71,8 @@ export type DockerHostFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerHostFeed", "DockerAdmin", "DockerMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["DockerAdmin", "DockerMember", "DockerViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerHostFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateDockerHostFeed", "DockerAdmin", "DockerMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDockerHostFeed", "DockerAdmin", "DockerMember", "DockerViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

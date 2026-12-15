@@ -71,8 +71,8 @@ export type XcpNgPoolFeedRelation =
   | "user"
   | "xcpNgPool";
 
-const TABLE_CREATE: PermissionList = ["CreateXcpNgPoolFeed", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadXcpNgPoolFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateXcpNgPoolFeed", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadXcpNgPoolFeed", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

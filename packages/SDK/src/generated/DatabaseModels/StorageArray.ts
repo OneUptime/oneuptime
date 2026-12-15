@@ -122,10 +122,10 @@ export type StorageArrayRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateStorageArray", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStorageArray", "SettingsAdmin", "SettingsMember", "SettingsViewer", "StorageArrayAdmin", "StorageArrayMember", "StorageArrayViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStorageArray", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
-const TABLE_DELETE: PermissionList = ["DeleteStorageArray", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateStorageArray", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadStorageArray", "StorageArrayAdmin", "StorageArrayMember", "StorageArrayViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditStorageArray", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteStorageArray", "StorageArrayAdmin", "StorageArrayMember"];
 
 /** How the `StorageArray` table is stored, read and written. */
 export const StorageArrayDescriptor: DatabaseModelDescriptor<
@@ -156,50 +156,50 @@ export const StorageArrayDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     archivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     archivedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    bucketCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    capacityBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    capacityUsedPercent: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    countsByKind: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    bucketCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    capacityBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    capacityUsedPercent: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    countsByKind: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    criticalAlertCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    dataReductionRatio: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    criticalAlertCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    dataReductionRatio: { type: "Number", sqlType: "decimal", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    fileSystemCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    hardwareComponentCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    healthStatus: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    hostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    fileSystemCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    hardwareComponentCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    healthStatus: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    hostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    openAlertCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    osName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    osVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    podCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    openAlertCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    osName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    osVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    podCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    reportedName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    reportedName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
-    storageSystem: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    systemId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    storageSystem: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    systemId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     telemetryRetentionConfig: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    unhealthyHardwareCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    unhealthyHardwareCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    usedBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    usedBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    volumeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
-    warningAlertCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditStorageArray", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"] } },
+    volumeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
+    warningAlertCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditStorageArray", "StorageArrayAdmin"] } },
   },
   relations: {
     archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true },

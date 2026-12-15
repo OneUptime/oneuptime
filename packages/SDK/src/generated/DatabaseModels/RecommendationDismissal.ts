@@ -62,10 +62,10 @@ export type RecommendationDismissalRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateRecommendationDismissal", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRecommendationDismissal", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRecommendationDismissal", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteRecommendationDismissal", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CreateRecommendationDismissal"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadRecommendationDismissal"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "EditRecommendationDismissal"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "DeleteRecommendationDismissal"];
 
 /** How the `RecommendationDismissal` table is stored, read and written. */
 export const RecommendationDismissalDescriptor: DatabaseModelDescriptor<

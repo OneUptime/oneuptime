@@ -59,10 +59,10 @@ export type ProjectUserProfileRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CurrentUser", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTeamMemberCustomField", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["CurrentUser", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CurrentUser"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadTeamMemberCustomField"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CurrentUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
 
 /** How the `ProjectUserProfile` table is stored, read and written. */
 export const ProjectUserProfileDescriptor: DatabaseModelDescriptor<

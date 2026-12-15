@@ -79,10 +79,10 @@ export type StatusPageOIDCRelation =
   | "project"
   | "statusPage";
 
-const TABLE_CREATE: PermissionList = ["CreateStatusPageOIDC", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageOIDC", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStatusPageOIDC", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteStatusPageOIDC", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateStatusPageOIDC"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadStatusPageOIDC"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditStatusPageOIDC"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteStatusPageOIDC"];
 
 /** How the `StatusPageOIDC` table is stored, read and written. */
 export const StatusPageOIDCDescriptor: DatabaseModelDescriptor<
@@ -113,28 +113,28 @@ export const StatusPageOIDCDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    clientId: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
-    clientSecret: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
+    clientId: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
+    clientSecret: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"] } },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"] } },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"] } },
+    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
+    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
+    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    discoveryURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
-    emailClaimName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
+    discoveryURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
+    emailClaimName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
     isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"] } },
-    issuerURL: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"] } },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"] } },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"] } },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"] } },
+    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
+    issuerURL: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
+    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
+    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
+    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
+    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    nameClaimName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
+    nameClaimName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    scopes: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
-    statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: ["CreateStatusPageOIDC", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"], read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageOIDC", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"] } },
+    scopes: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageOIDC"], update: TABLE_UPDATE } },
+    statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageOIDC"], read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadStatusPageOIDC"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

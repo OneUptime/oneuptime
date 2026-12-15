@@ -72,10 +72,10 @@ export type VMwareVCenterLabelRuleRelation =
   | "project"
   | "vmwareVCenterLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateVMwareVCenterLabelRule", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadVMwareVCenterLabelRule", "VMwareAdmin", "VMwareMember", "VMwareViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditVMwareVCenterLabelRule", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteVMwareVCenterLabelRule", "ProjectAdmin", "ProjectOwner", "VMwareAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateVMwareVCenterLabelRule", "VMwareAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadVMwareVCenterLabelRule", "VMwareAdmin", "VMwareMember", "VMwareViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditVMwareVCenterLabelRule", "VMwareAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteVMwareVCenterLabelRule", "VMwareAdmin"];
 
 /** How the `VMwareVCenterLabelRule` table is stored, read and written. */
 export const VMwareVCenterLabelRuleDescriptor: DatabaseModelDescriptor<

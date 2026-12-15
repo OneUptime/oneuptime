@@ -103,7 +103,7 @@ describe("diagnose.sh's exit code", () => {
       {
         severity: "SKIP",
         component: "app",
-        message: `Could not run node in the app pod ${app}, whose app container is not running (error: unable to upgrade connection: container not found ("oneuptime-app")), so OneUptime could not say how its databases, migrations, queues and setup are`,
+        message: `Could not run oneuptime in the app pod ${app}, whose app container is not running (error: unable to upgrade connection: container not found ("oneuptime-app")), so OneUptime could not say how its databases, migrations, queues and setup are`,
         action: `Read why the app container is not running or not ready: kubectl -n oneuptime describe pod ${app}, and its log, kubectl -n oneuptime logs ${app} -c oneuptime-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run this again.`,
       },
     ]);
@@ -112,7 +112,7 @@ describe("diagnose.sh's exit code", () => {
     expect(result.report).toContain("  skipped  : 1\n");
     // The address check runs node there too, and says so once.
     expect(result.report).toContain(
-      `SKIP  Could not run node in ${app}, so the address was not checked either.`,
+      `SKIP  Could not run oneuptime in ${app}, so the address was not checked either.`,
     );
     expect(result.report).toContain(
       "5. The checks under COULD NOT CHECK did not run",
@@ -153,7 +153,7 @@ describe("diagnose.sh's exit code", () => {
         {
           severity: "SKIP",
           component: "app",
-          message: `Could not run node in the app pod ${app}: the API server could not reach the Kubernetes node it runs on, node-1 (Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused), so OneUptime could not say how its databases, migrations, queues and setup are`,
+          message: `Could not run oneuptime in the app pod ${app}: the API server could not reach the Kubernetes node it runs on, node-1 (Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused), so OneUptime could not say how its databases, migrations, queues and setup are`,
           action:
             "Check that node: kubectl get node node-1, then kubectl describe node node-1. The API server reaches a pod's containers through its node's kubelet (port 10250), for kubectl exec and logs alike: a node that is down or NotReady, or a firewall in between, stops both. Then run this again.",
         },
@@ -169,7 +169,7 @@ describe("diagnose.sh's exit code", () => {
         {
           severity: "SKIP",
           component: "app",
-          message: `Could not run node in the app pod ${app} (node printed nothing: command terminated with exit code 137), so OneUptime could not say how its databases, migrations, queues and setup are`,
+          message: `Could not run oneuptime in the app pod ${app} (oneuptime printed nothing: command terminated with exit code 137), so OneUptime could not say how its databases, migrations, queues and setup are`,
           action:
             "Run this again. If it fails the same way, kubectl's error says what stopped it.",
         },

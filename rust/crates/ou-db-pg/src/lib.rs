@@ -82,6 +82,7 @@ pub use props::{
 pub use query::{
     compile_branches_where, compile_capped_count, compile_count_by_group, compile_delete,
     compile_insert, compile_m2m_batch_read, compile_paged_find, compile_sort, compile_update,
+    decode_buffer_object, decode_bytea_value, decode_pg_bytea_hex, encode_bytea_wire,
     escape_like_literal, extract_uuid, glob_to_like_pattern, holds_for_empty_column, quote_ident,
     sanitize_retired_query, sanitize_retired_select, sanitize_retired_sort, sanitize_select,
     single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid, CompiledSql, FindStrategy,
@@ -92,8 +93,9 @@ pub use query::{
     MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
-    plan_required_message, ColumnWithholdingPlan, HeldPermissions, RbacCreateResult, RbacEngine,
-    RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH,
+    effective_column_permissions, effective_relation_permissions, plan_required_message,
+    ColumnWithholdingPlan, HeldPermissions, RbacCreateResult, RbacEngine, RbacQueryResult,
+    RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
 pub use rehash_on_use::RehashOnUse;

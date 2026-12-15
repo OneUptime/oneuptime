@@ -64,10 +64,10 @@ export type HostOwnerTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateHostOwnerTeam", "HostAdmin", "HostMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["HostAdmin", "HostMember", "HostViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadHostOwnerTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditHostOwnerTeam", "HostAdmin", "HostMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteHostOwnerTeam", "HostAdmin", "HostMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateHostOwnerTeam", "HostAdmin", "HostMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadHostOwnerTeam", "HostAdmin", "HostMember", "HostViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditHostOwnerTeam", "HostAdmin", "HostMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteHostOwnerTeam", "HostAdmin", "HostMember"];
 
 /** How the `HostOwnerTeam` table is stored, read and written. */
 export const HostOwnerTeamDescriptor: DatabaseModelDescriptor<

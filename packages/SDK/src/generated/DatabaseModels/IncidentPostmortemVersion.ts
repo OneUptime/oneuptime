@@ -66,10 +66,10 @@ export type IncidentPostmortemVersionRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentPostmortemVersion", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentPostmortemVersion", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "CreateIncidentPostmortemVersion"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentPostmortemVersion"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
 
 /** How the `IncidentPostmortemVersion` table is stored, read and written. */
 export const IncidentPostmortemVersionDescriptor: DatabaseModelDescriptor<

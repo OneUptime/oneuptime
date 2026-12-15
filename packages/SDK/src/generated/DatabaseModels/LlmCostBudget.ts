@@ -75,10 +75,10 @@ export type LlmCostBudgetRelation =
   | "project"
   | "service";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectLlmCostBudget", "LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["LlmObservabilityAdmin", "LlmObservabilityViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectLlmCostBudget", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectLlmCostBudget", "LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectLlmCostBudget", "LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectLlmCostBudget", "LlmObservabilityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadProjectLlmCostBudget", "LlmObservabilityAdmin", "LlmObservabilityViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectLlmCostBudget", "LlmObservabilityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectLlmCostBudget", "LlmObservabilityAdmin"];
 
 /** How the `LlmCostBudget` table is stored, read and written. */
 export const LlmCostBudgetDescriptor: DatabaseModelDescriptor<

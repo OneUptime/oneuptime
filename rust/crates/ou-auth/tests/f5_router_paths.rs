@@ -86,8 +86,6 @@ async fn every_token_route_refuses_a_missing_token_and_reads_its_other_name() ->
     let bad = StatusCode::BAD_REQUEST;
     let routes = [
         ("/api/identity/login-with-magic-link", "magicLinkToken"),
-        ("/api/identity/sign-up-invitation", "invitationToken"),
-        ("/api/identity/sign-up-invitation/sso", "invitationToken"),
         ("/api/identity/verify-email", "verificationToken"),
         ("/api/identity/reset-password", "resetPasswordToken"),
     ];
@@ -328,15 +326,16 @@ async fn sign_in_methods_list_the_providers_of_their_scope() -> TestResult {
             accepted: false,
         });
     }
-    let (_, _, sso) = app
+    let (st, _, sso) = app
         .post(
             "/api/identity/sign-up-invitation/sso",
-            json!({ "data": { "token": WITH_ACCOUNT } }),
+            json!({ "email": "invited@example.com", "token": WITH_ACCOUNT, "projectId": PROJECT }),
             &[],
         )
         .await?;
-    assert_eq!(names(&sso, "samlProviders"), [PROJECT_SAML]);
-    assert_eq!(names(&sso, "oidcProviders"), [PROJECT_OIDC]);
+    // Node answers every /sign-up-invitation/sso request alike (`200 OK {}`, #13904).
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sso, json!({}));
     for token in [WITH_ACCOUNT, WITHOUT] {
         let body = json!({ "data": { "token": token } });
         let confirmed = status(&app, "/api/identity/invitation-sso-sign-in", body, &[]).await;

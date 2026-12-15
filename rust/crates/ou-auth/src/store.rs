@@ -2,14 +2,24 @@
 //! (`InMemoryIdentityStore`) for end-to-end Identity, Session, SSO/OIDC, Passkey,
 //! and StatusPage/Dashboard/Form Private User routes.
 
+use crate::attribution::SignUpAttribution;
 use crate::crypto_tokens::generate_opaque_token;
 use crate::passkeys::StoredWebAuthnCredential;
+use crate::request_origin::{
+    build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
+    RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
+};
 use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::server_sending::{
+    can_send_email_publicly as eval_can_send_email_publicly,
+    is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
+};
 use crate::AuthError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// What a simulated outage answers a count of backup codes with.
@@ -227,17 +237,52 @@ pub struct UserSessionRecord {
     pub is_revoked: bool,
     /// Optional user agent.
     pub user_agent: Option<String>,
-    /// Optional IP address.
+    /// Optional IP address (at most 100 chars).
     pub ip_address: Option<String>,
+    /// Optional explicit device name (`deviceName`, at most 100 chars).
+    #[serde(default)]
+    pub device_name: Option<String>,
+    /// Optional explicit device type (`deviceType`, at most 100 chars).
+    #[serde(default)]
+    pub device_type: Option<String>,
+    /// Optional explicit device OS (`deviceOS`, at most 100 chars).
+    #[serde(default)]
+    pub device_os: Option<String>,
+    /// Optional explicit device browser (`deviceBrowser`, at most 100 chars).
+    #[serde(default)]
+    pub device_browser: Option<String>,
     /// Sign-in timestamp.
     pub created_at: DateTime<Utc>,
     /// Last activity timestamp.
     pub last_active_at: DateTime<Utc>,
     /// Whether session recently confirmed re-authentication.
     pub reauthenticated_at: Option<DateTime<Utc>>,
+    /// Per-session sign-in & origin metadata (`UserSession.additionalInfo`).
+    #[serde(default)]
+    pub additional_info: Option<Value>,
     /// The SAML sign-in that gave this session, when one did in a browser.
     #[serde(default)]
     pub saml_sign_in: Option<SamlSessionSignIn>,
+}
+
+/// Full input for creating a `UserSession` with client IP, device metadata,
+/// and per-session sign-in record (`UserSessionService.createSession`).
+#[derive(Debug, Clone)]
+pub struct CreateSessionInput {
+    /// Owning user UUID.
+    pub user_id: String,
+    /// Whether this was a global (non-SSO) sign-in.
+    pub is_global_login: bool,
+    /// Raw `User-Agent` header.
+    pub user_agent: Option<String>,
+    /// Resolved client IP address.
+    pub ip_address: Option<String>,
+    /// Explicit device metadata extracted from headers/body.
+    pub device: RequestDeviceInfo,
+    /// How the session signed in (`additionalInfo`).
+    pub sign_in: Option<SessionSignIn>,
+    /// Request origin (`signInDevice` / `signInLocation` in `additionalInfo`).
+    pub origin: Option<RequestOrigin>,
 }
 
 /// The refresh token is a credential: it is not printed.
@@ -405,6 +450,32 @@ impl std::fmt::Debug for OidcProviderConfig {
     }
 }
 
+/// One organization the account has joined that has an enabled Project SAML or
+/// OIDC provider (`SsoSignInLinksEmail.findProjects`, #13904).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserSsoProject {
+    /// Project UUID.
+    pub project_id: String,
+    /// Project display name.
+    pub project_name: String,
+}
+
+/// What a sign-up page an invitation opened may display for an unclaimed
+/// account (`SignUpInvitationUtil.read`, #13904).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignUpInvitationDetails {
+    /// Project UUID.
+    pub project_id: String,
+    /// Non-empty trimmed project display name.
+    pub project_name: String,
+    /// Inviter's display name (or email if they have no name), if known.
+    pub inviter_name: Option<String>,
+    /// Name typed by the inviter for the invitee (`TeamMember.inviteeName`), if set.
+    pub invitee_name: Option<String>,
+    /// Whether the invitation was already accepted automatically.
+    pub is_accepted: bool,
+}
+
 /// Reseller partner credential record (`Reseller` in Node).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ResellerRecord {
@@ -490,6 +561,26 @@ pub struct PrivateResourceConfig {
     pub name: String,
 }
 
+/// Extended metadata for a private-access resource (`StatusPage`, `Dashboard`,
+/// `Form`) used for archived/master-password refusals and status-page email
+/// branding/SMTP delivery (#13939).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateResourceDetails {
+    /// Core sign-in configuration.
+    pub config: PrivateResourceConfig,
+    /// Whether the resource is archived (`StatusPage.isArchived`,
+    /// `Dashboard.isArchived`) or disabled (`!Form.isEnabled`).
+    pub is_archived: bool,
+    /// Whether the resource uses master-password protection
+    /// (`enableMasterPassword && masterPassword` set).
+    pub has_master_password: bool,
+    /// Public status-page email logo URL (`StatusPageEmailLogo.getLogoUrl`),
+    /// set only when the page is active and its `logoFile` belongs to the page's project.
+    pub logo_url: Option<String>,
+    /// Optional custom `ProjectSMTPConfig` UUID on a status page (`smtpConfigId`).
+    pub smtp_config_id: Option<String>,
+}
+
 /// Private user belonging to a StatusPage, Dashboard, or Form.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PrivateUserRecord {
@@ -570,6 +661,16 @@ impl std::fmt::Debug for PrivateSessionRecord {
 pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Reads global authentication settings (returns `Err` on simulated/real outage -> fail-closed!).
     async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError>;
+    /// Whether this server's email channel is set up and able to send publicly
+    /// (`ServerSendingStatus.canSendEmailPublicly`, #13938).
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+    /// Whether this server's email channel is positively known to be not set up
+    /// (`ServerSendingStatus.isEmailKnownNotSetUp`, #13938, #13904).
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
+        Ok(false)
+    }
     /// Whether the server awaits its first account: it has neither an
     /// account nor a project (`UserService.isAwaitingFirstAccount`), so the
     /// next account to sign up becomes its admin.
@@ -597,6 +698,22 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<bool, AuthError>;
     /// Inserts or updates a user record.
     async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
+    /// Creates a new user record and persists any sanitized visitor attribution
+    /// columns (`utm*`, `gad*`, `clickIds`, `firstTouchAttribution`) (#14045).
+    async fn create_user_with_attribution(
+        &self,
+        user: UserRecord,
+        _attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        self.upsert_user(user).await
+    }
+    /// Reads the stored visitor attribution for `user_id`, if any (#14045).
+    async fn get_user_attribution(
+        &self,
+        _user_id: &str,
+    ) -> Result<Option<SignUpAttribution>, AuthError> {
+        Ok(None)
+    }
     /// Stores `user_id`'s password again as `hash` with `salt`, if it is still
     /// `stored_hash` with `stored_salt`, as Node's `verifyHashedColumnValue`
     /// stores a password proved under an old hash: one UPDATE that runs no
@@ -621,6 +738,19 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_agent: Option<String>,
         ip_address: Option<String>,
     ) -> Result<UserSessionRecord, AuthError>;
+    /// Creates a new active `UserSession` with full device, IP, and sign-in metadata.
+    async fn create_session_with_options(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<UserSessionRecord, AuthError> {
+        self.create_session(
+            &input.user_id,
+            input.is_global_login,
+            input.user_agent,
+            input.ip_address,
+        )
+        .await
+    }
     /// Finds a session by ID.
     async fn find_session_by_id(
         &self,
@@ -735,6 +865,33 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Whether `project_id` requires single sign-on and manages its people's
     /// sign-in with it (`Project.requireSsoForLogin` and `manageSignInWithSso`).
     async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError>;
+    /// Projects `user_id` has joined (accepted invitations only) that have an
+    /// enabled project SAML or OIDC provider, ordered by project name ascending,
+    /// up to `limit` rows (`SsoSignInLinksEmail.findProjects`, #13904).
+    async fn find_user_sso_projects(
+        &self,
+        _user_id: &str,
+        _limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        Ok(Vec::new())
+    }
+    /// Newest pending (else newest accepted) membership with a non-empty project
+    /// name for an unclaimed account (`SignUpInvitationUtil.read`, #13904).
+    async fn find_sign_up_invitation_details(
+        &self,
+        _user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
+        Ok(None)
+    }
+    /// Accepts every pending invitation of `user_id` into `project_id` and
+    /// returns how many memberships were accepted (`acceptForClaimedAccount`, #13904).
+    async fn accept_project_invitations_for_user(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+    ) -> Result<usize, AuthError> {
+        Ok(0)
+    }
 
     /// Stores a link emailed to an account (`EmailVerificationTokenService.create`).
     async fn save_email_verification_token(
@@ -848,6 +1005,24 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         kind: PrivateResourceKind,
         resource_id: &str,
     ) -> Result<Option<PrivateResourceConfig>, AuthError>;
+    /// Extended private resource metadata including archived/enabled state,
+    /// master-password mode, status-page email logo URL, and custom SMTP ID (#13939).
+    async fn find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
+        Ok(self
+            .find_private_resource(kind, resource_id)
+            .await?
+            .map(|config| PrivateResourceDetails {
+                config,
+                is_archived: false,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            }))
+    }
     async fn find_private_user_by_email(
         &self,
         kind: PrivateResourceKind,
@@ -921,6 +1096,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         session_id: &str,
         reason: &str,
     ) -> Result<(), AuthError>;
+    /// Ends all active private sessions of `private_user_id` for `kind` with
+    /// `reason` (`revokeAllSessionsByPrivateUserId`, #13939).
+    async fn revoke_all_private_sessions(
+        &self,
+        _kind: PrivateResourceKind,
+        _private_user_id: &str,
+        _reason: &str,
+    ) -> Result<usize, AuthError> {
+        Ok(0)
+    }
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError>;
 }
 
@@ -934,11 +1119,28 @@ pub struct SessionRenewal {
     pub reports_activity_while_in_use: bool,
     /// The user agent that renewed it, when it named one.
     pub user_agent: Option<String>,
+    /// The client IP that renewed it, when resolved (`ipAddress`, max 100 chars).
+    pub ip_address: Option<String>,
+    /// Explicit device name sent at renewal (`deviceName`, max 100 chars).
+    pub device_name: Option<String>,
+    /// Explicit device type sent at renewal (`deviceType`, max 100 chars).
+    pub device_type: Option<String>,
+    /// Explicit device OS sent at renewal (`deviceOS`, max 100 chars).
+    pub device_os: Option<String>,
+    /// Explicit device browser sent at renewal (`deviceBrowser`, max 100 chars).
+    pub device_browser: Option<String>,
 }
 
 // ============================================================================
 // In-Memory Reference Store (Full Implementation for Tests & Local Wiring)
 // ============================================================================
+
+#[derive(Debug, Default, Clone)]
+struct InMemoryInvitationMeta {
+    inviter_user_id: Option<String>,
+    invitee_name: Option<String>,
+    seq: u64,
+}
 
 #[derive(Default)]
 struct MemState {
@@ -951,6 +1153,8 @@ struct MemState {
     totp_authenticators: Vec<TotpAuthenticatorRecord>,
     backup_codes: Vec<BackupCodeRecord>,
     invitations: HashMap<String, InvitationRecord>,
+    invitation_meta: HashMap<String, InMemoryInvitationMeta>,
+    invitation_seq: u64,
     email_verification_tokens: HashMap<String, EmailVerificationTokenRecord>,
     saml_providers: HashMap<String, SamlProviderConfig>,
     oidc_providers: HashMap<String, OidcProviderConfig>,
@@ -969,9 +1173,12 @@ struct MemState {
     project_seat_limits: HashMap<String, usize>,
     projects_managing_sign_in_with_sso: HashSet<String>,
     resellers: HashMap<String, ResellerRecord>,
-    private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceConfig>,
+    private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceDetails>,
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
+    private_session_end_reasons: HashMap<String, String>,
+    user_attributions: HashMap<String, SignUpAttribution>,
+    server_email_config: Option<ServerEmailConfig>,
     is_session_revocation_down: bool,
     is_account_store_down: bool,
     is_backup_code_store_down: bool,
@@ -1005,6 +1212,12 @@ impl InMemoryIdentityStore {
     /// Updates global auth settings.
     pub fn set_global_settings(&self, settings: GlobalAuthSettings) {
         self.inner.write().settings = settings;
+    }
+
+    /// Configures server email settings (`GlobalConfig` email columns) for
+    /// `ServerSendingStatus` checks (`#13938`, `#13904`).
+    pub fn set_server_email_config(&self, config: Option<ServerEmailConfig>) {
+        self.inner.write().server_email_config = config;
     }
 
     /// Registers a project's valid team IDs and optional seat limit.
@@ -1080,10 +1293,30 @@ impl InMemoryIdentityStore {
 
     /// Seeds a team invitation.
     pub fn seed_invitation(&self, invitation: InvitationRecord) {
-        self.inner
-            .write()
-            .invitations
-            .insert(invitation.token.clone(), invitation);
+        self.seed_invitation_with_details(invitation, None, None);
+    }
+
+    /// Seeds a team invitation with optional inviter user ID and invitee name
+    /// (`TeamMember.createdByUserId`, `TeamMember.inviteeName`, #13904).
+    pub fn seed_invitation_with_details(
+        &self,
+        invitation: InvitationRecord,
+        inviter_user_id: Option<String>,
+        invitee_name: Option<String>,
+    ) {
+        let mut guard = self.inner.write();
+        guard.invitation_seq = guard.invitation_seq.saturating_add(1);
+        let seq = guard.invitation_seq;
+        let token = invitation.token.clone();
+        guard.invitations.insert(token.clone(), invitation);
+        guard.invitation_meta.insert(
+            token,
+            InMemoryInvitationMeta {
+                inviter_user_id,
+                invitee_name,
+                seq,
+            },
+        );
     }
 
     /// Seeds a reseller account.
@@ -1100,15 +1333,28 @@ impl InMemoryIdentityStore {
 
     /// Seeds a StatusPage, Dashboard, or Form private-access resource.
     pub fn seed_private_resource(&self, cfg: PrivateResourceConfig) {
+        self.seed_private_resource_details(PrivateResourceDetails {
+            config: cfg,
+            is_archived: false,
+            has_master_password: false,
+            logo_url: None,
+            smtp_config_id: None,
+        });
+    }
+
+    /// Seeds a StatusPage, Dashboard, or Form private-access resource with
+    /// full archived, master-password, logo, and custom SMTP metadata (#13939).
+    pub fn seed_private_resource_details(&self, details: PrivateResourceDetails) {
         let mut inner = self.inner.write();
         // Its project is one of the server's.
         inner
             .project_teams
-            .entry(cfg.project_id.clone())
+            .entry(details.config.project_id.clone())
             .or_default();
-        inner
-            .private_resources
-            .insert((cfg.kind, cfg.resource_id.clone()), cfg);
+        inner.private_resources.insert(
+            (details.config.kind, details.config.resource_id.clone()),
+            details,
+        );
     }
 
     /// Makes revoking a session fail until turned off again, as a database
@@ -1183,6 +1429,30 @@ impl IdentityStore for InMemoryIdentityStore {
             ));
         }
         Ok(cfg)
+    }
+
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        if guard.settings.simulate_config_outage {
+            return Ok(false);
+        }
+        let env = ou_config::EnvSource::new();
+        Ok(eval_can_send_email_publicly(
+            guard.server_email_config.as_ref(),
+            &env,
+        ))
+    }
+
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        if guard.settings.simulate_config_outage {
+            return Ok(false);
+        }
+        let env = ou_config::EnvSource::new();
+        Ok(eval_is_email_known_not_set_up(
+            guard.server_email_config.as_ref(),
+            &env,
+        ))
     }
 
     async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {
@@ -1262,6 +1532,33 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(user)
     }
 
+    async fn create_user_with_attribution(
+        &self,
+        mut user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        user.email = user.email.trim().to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        if inner.is_account_store_down {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        inner.users.insert(user.id.clone(), user.clone());
+        if let Some(attr) = attribution.filter(|a| a.has_stored_values()) {
+            inner
+                .user_attributions
+                .insert(user.id.clone(), attr.clone());
+        }
+        Ok(user)
+    }
+
+    async fn get_user_attribution(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpAttribution>, AuthError> {
+        Ok(self.inner.read().user_attributions.get(user_id).cloned())
+    }
+
     async fn upgrade_password_hash(
         &self,
         user_id: &str,
@@ -1293,19 +1590,49 @@ impl IdentityStore for InMemoryIdentityStore {
         user_agent: Option<String>,
         ip_address: Option<String>,
     ) -> Result<UserSessionRecord, AuthError> {
-        let now = Utc::now();
-        let rec = UserSessionRecord {
-            id: Uuid::new_v4().to_string(),
+        self.create_session_with_options(CreateSessionInput {
             user_id: user_id.to_string(),
-            refresh_token: generate_opaque_token(),
-            refresh_token_expires_at: now + ChronoDuration::days(30),
             is_global_login,
-            is_revoked: false,
             user_agent,
             ip_address,
+            device: RequestDeviceInfo::default(),
+            sign_in: None,
+            origin: None,
+        })
+        .await
+    }
+
+    async fn create_session_with_options(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<UserSessionRecord, AuthError> {
+        let now = Utc::now();
+        let additional_info = build_session_additional_info(
+            input.is_global_login,
+            input.sign_in.as_ref(),
+            input.origin.as_ref(),
+        );
+        let reauthenticated_at = read_sign_in_again_reauthenticated_at(Some(&additional_info));
+        let rec = UserSessionRecord {
+            id: Uuid::new_v4().to_string(),
+            user_id: input.user_id,
+            refresh_token: generate_opaque_token(),
+            refresh_token_expires_at: now + ChronoDuration::days(30),
+            is_global_login: input.is_global_login,
+            is_revoked: false,
+            user_agent: input.user_agent,
+            ip_address: truncate_short_text(input.ip_address.as_deref(), SHORT_TEXT_LIMIT),
+            device_name: truncate_short_text(input.device.device_name.as_deref(), SHORT_TEXT_LIMIT),
+            device_type: truncate_short_text(input.device.device_type.as_deref(), SHORT_TEXT_LIMIT),
+            device_os: truncate_short_text(input.device.device_os.as_deref(), SHORT_TEXT_LIMIT),
+            device_browser: truncate_short_text(
+                input.device.device_browser.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ),
             created_at: now,
             last_active_at: now,
-            reauthenticated_at: None,
+            reauthenticated_at,
+            additional_info: Some(additional_info),
             saml_sign_in: None,
         };
         self.inner
@@ -1360,6 +1687,27 @@ impl IdentityStore for InMemoryIdentityStore {
             session.last_active_at = renewal.last_active_at;
             if let Some(user_agent) = &renewal.user_agent {
                 session.user_agent = Some(user_agent.clone());
+            }
+            if let Some(ip) = truncate_short_text(renewal.ip_address.as_deref(), SHORT_TEXT_LIMIT) {
+                session.ip_address = Some(ip);
+            }
+            if let Some(name) =
+                truncate_short_text(renewal.device_name.as_deref(), SHORT_TEXT_LIMIT)
+            {
+                session.device_name = Some(name);
+            }
+            if let Some(kind) =
+                truncate_short_text(renewal.device_type.as_deref(), SHORT_TEXT_LIMIT)
+            {
+                session.device_type = Some(kind);
+            }
+            if let Some(os) = truncate_short_text(renewal.device_os.as_deref(), SHORT_TEXT_LIMIT) {
+                session.device_os = Some(os);
+            }
+            if let Some(browser) =
+                truncate_short_text(renewal.device_browser.as_deref(), SHORT_TEXT_LIMIT)
+            {
+                session.device_browser = Some(browser);
             }
             session.clone()
         }))
@@ -1611,6 +1959,153 @@ impl IdentityStore for InMemoryIdentityStore {
             .read()
             .projects_managing_sign_in_with_sso
             .contains(&project_id.to_ascii_lowercase()))
+    }
+
+    async fn find_user_sso_projects(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        let guard = self.inner.read();
+        let mut joined: HashSet<String> = guard
+            .project_members
+            .iter()
+            .filter(|(_, members)| members.contains(user_id))
+            .map(|(pid, _)| pid.clone())
+            .collect();
+        if let Some(user) = guard.users.get(user_id) {
+            let email = user.email.to_lowercase();
+            for inv in guard.invitations.values() {
+                if inv.accepted && inv.email.to_lowercase() == email {
+                    joined.insert(inv.project_id.clone());
+                }
+            }
+        }
+        let mut projects: Vec<UserSsoProject> = joined
+            .into_iter()
+            .filter(|pid| {
+                let has_saml = guard
+                    .saml_providers
+                    .values()
+                    .any(|p| p.is_enabled && p.owner_id.as_deref() == Some(pid.as_str()));
+                let has_oidc = guard
+                    .oidc_providers
+                    .values()
+                    .any(|p| p.is_enabled && p.owner_id.as_deref() == Some(pid.as_str()));
+                has_saml || has_oidc
+            })
+            .map(|pid| {
+                let name = guard
+                    .project_names
+                    .get(&pid.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| "Project".to_string());
+                UserSsoProject {
+                    project_id: pid,
+                    project_name: name,
+                }
+            })
+            .collect();
+        projects.sort_by(|a, b| {
+            a.project_name
+                .cmp(&b.project_name)
+                .then_with(|| a.project_id.cmp(&b.project_id))
+        });
+        projects.truncate(limit);
+        Ok(projects)
+    }
+
+    async fn find_sign_up_invitation_details(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
+        let guard = self.inner.read();
+        let Some(user) = guard.users.get(user_id) else {
+            return Ok(None);
+        };
+        let email = user.email.to_lowercase();
+        let mut candidates: Vec<(
+            &InvitationRecord,
+            u64,
+            String,
+            Option<&InMemoryInvitationMeta>,
+        )> = guard
+            .invitations
+            .values()
+            .filter(|inv| inv.email.to_lowercase() == email)
+            .filter_map(|inv| {
+                let raw_name = guard
+                    .project_names
+                    .get(&inv.project_id.to_ascii_lowercase())
+                    .map(String::as_str)
+                    .unwrap_or("Project");
+                let trimmed = raw_name.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                let meta = guard.invitation_meta.get(&inv.token);
+                let seq = meta.map_or(0, |m| m.seq);
+                Some((inv, seq, trimmed.to_string(), meta))
+            })
+            .collect();
+        // Prefer pending (`!accepted`) first, then newest (`seq` descending).
+        candidates.sort_by(|a, b| a.0.accepted.cmp(&b.0.accepted).then_with(|| b.1.cmp(&a.1)));
+        let Some((inv, _, project_name, meta)) = candidates.into_iter().next() else {
+            return Ok(None);
+        };
+        let inviter_name = meta
+            .and_then(|m| m.inviter_user_id.as_deref())
+            .and_then(|id| guard.users.get(id))
+            .and_then(|inviter| {
+                let n = inviter.name.trim();
+                if !n.is_empty() {
+                    Some(n.to_string())
+                } else {
+                    let e = inviter.email.trim();
+                    (!e.is_empty()).then(|| e.to_string())
+                }
+            });
+        let invitee_name = meta
+            .and_then(|m| m.invitee_name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        Ok(Some(SignUpInvitationDetails {
+            project_id: inv.project_id.clone(),
+            project_name,
+            inviter_name,
+            invitee_name,
+            is_accepted: inv.accepted,
+        }))
+    }
+
+    async fn accept_project_invitations_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        let mut guard = self.inner.write();
+        let Some(email) = guard.users.get(user_id).map(|u| u.email.to_lowercase()) else {
+            return Ok(0);
+        };
+        let mut accepted = 0usize;
+        for inv in guard.invitations.values_mut() {
+            if !inv.accepted
+                && inv.project_id.eq_ignore_ascii_case(project_id)
+                && inv.email.to_lowercase() == email
+            {
+                inv.accepted = true;
+                accepted += 1;
+            }
+        }
+        if accepted > 0 {
+            guard
+                .project_members
+                .entry(project_id.to_string())
+                .or_default()
+                .insert(user_id.to_string());
+        }
+        Ok(accepted)
     }
 
     async fn save_email_verification_token(
@@ -1959,6 +2454,20 @@ impl IdentityStore for InMemoryIdentityStore {
             .read()
             .private_resources
             .get(&(kind, resource_id.to_string()))
+            .filter(|d| !d.is_archived)
+            .map(|d| d.config.clone()))
+    }
+
+    async fn find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .private_resources
+            .get(&(kind, resource_id.to_string()))
             .cloned())
     }
 
@@ -2122,14 +2631,44 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
-        _reason: &str,
+        reason: &str,
     ) -> Result<(), AuthError> {
         let mut inner = self.inner.write();
-        let session = inner.private_sessions.get_mut(session_id);
-        if let Some(session) = session.filter(|s| s.kind == kind) {
-            session.is_revoked = true;
+        if inner
+            .private_sessions
+            .get_mut(session_id)
+            .filter(|s| s.kind == kind)
+            .map(|s| s.is_revoked = true)
+            .is_some()
+        {
+            inner
+                .private_session_end_reasons
+                .insert(session_id.to_string(), reason.to_string());
         }
         Ok(())
+    }
+
+    async fn revoke_all_private_sessions(
+        &self,
+        kind: PrivateResourceKind,
+        private_user_id: &str,
+        reason: &str,
+    ) -> Result<usize, AuthError> {
+        let mut inner = self.inner.write();
+        let mut revoked_ids = Vec::new();
+        for session in inner.private_sessions.values_mut() {
+            if session.kind == kind && session.user_id == private_user_id && !session.is_revoked {
+                session.is_revoked = true;
+                revoked_ids.push(session.id.clone());
+            }
+        }
+        let count = revoked_ids.len();
+        for id in revoked_ids {
+            inner
+                .private_session_end_reasons
+                .insert(id, reason.to_string());
+        }
+        Ok(count)
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

@@ -64,10 +64,10 @@ export type IoTFleetOwnerTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateIoTFleetOwnerTeam", "IoTAdmin", "IoTMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["IoTAdmin", "IoTMember", "IoTViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIoTFleetOwnerTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIoTFleetOwnerTeam", "IoTAdmin", "IoTMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteIoTFleetOwnerTeam", "IoTAdmin", "IoTMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateIoTFleetOwnerTeam", "IoTAdmin", "IoTMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadIoTFleetOwnerTeam", "IoTAdmin", "IoTMember", "IoTViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditIoTFleetOwnerTeam", "IoTAdmin", "IoTMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteIoTFleetOwnerTeam", "IoTAdmin", "IoTMember"];
 
 /** How the `IoTFleetOwnerTeam` table is stored, read and written. */
 export const IoTFleetOwnerTeamDescriptor: DatabaseModelDescriptor<

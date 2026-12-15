@@ -14,7 +14,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -336,6 +336,9 @@ pub struct SchemaIrPgRelation {
     /// Whether a `many-to-many` relation is read-only (no create or update permissions).
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_only: bool,
+    /// Declared relation-level permission lists (`@ColumnAccessControl`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_control: Option<SchemaIrColumnAccessControl>,
 }
 
 /// Editable PostgreSQL index definition in the canonical Schema IR.
@@ -431,6 +434,10 @@ pub struct SchemaIrPgModel {
     /// Drag-ordered list metadata (`@ListOrderColumn`), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_order: Option<SchemaIrListOrder>,
+    /// Plural record name formatted for the middle of an English sentence
+    /// (`PermissionRefusalUtil.getRecordsInSentence`, e.g. `"monitors"`, `"API keys"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records_in_sentence: Option<String>,
 }
 
 /// Editable ClickHouse column definition in the canonical Schema IR.
@@ -455,6 +462,9 @@ pub struct SchemaIrChColumn {
     pub default_expression: Option<String>,
     /// Skip index name, if declared.
     pub skip_index: Option<String>,
+    /// Declared ClickHouse column-level permission lists (`accessControl`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_control: Option<SchemaIrColumnAccessControl>,
 }
 
 /// Editable ClickHouse model definition in the canonical Schema IR.
@@ -525,6 +535,9 @@ pub struct SchemaIrDocument {
     pub postgres_models: Vec<SchemaIrPgModel>,
     /// All ClickHouse models in canonical order.
     pub clickhouse_models: Vec<SchemaIrChModel>,
+    /// Human-readable `PermissionHelper` display titles keyed by permission enum identifier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub permission_titles: BTreeMap<String, String>,
 }
 
 /// Lightweight manifest written beside unpacked per-model JSON files.
@@ -559,6 +572,8 @@ pub struct UnpackSummary {
 struct HashBody<'a> {
     postgres_models: &'a [SchemaIrPgModel],
     clickhouse_models: &'a [SchemaIrChModel],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    permission_titles: &'a BTreeMap<String, String>,
 }
 
 /// Canonical case-insensitive-first sort key matching `ExtractSchemaIR.ts`'s `localeCompare` order.
@@ -566,9 +581,10 @@ fn canonical_name_key(s: &str) -> (String, &str) {
     (s.to_ascii_lowercase(), s)
 }
 
-fn sort_dedup_strings(values: &mut Vec<String>) {
-    values.sort();
-    values.dedup();
+/// Removes duplicate permission strings while preserving the declared order.
+fn dedup_preserve_order(values: &mut Vec<String>) {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    values.retain(|value| seen.insert(value.clone()));
 }
 
 impl SchemaIrDocument {
@@ -604,19 +620,20 @@ impl SchemaIrDocument {
         serde_json::from_str(&text).map_err(json_err(path))
     }
 
-    /// Computes the canonical SHA-256 hex digest of `{"postgresModels":...,"clickhouseModels":...}`.
+    /// Computes the canonical SHA-256 hex digest of the canonical model set and permission titles.
     pub fn compute_sha256(&self) -> Result<String, SchemaIrError> {
         let body = HashBody {
             postgres_models: &self.postgres_models,
             clickhouse_models: &self.clickhouse_models,
+            permission_titles: &self.permission_titles,
         };
         let compact = serde_json::to_string(&body).map_err(json_err(Path::new("<sha256-body>")))?;
         let digest = Sha256::digest(compact.as_bytes());
         Ok(hex::encode(digest))
     }
 
-    /// Canonically sorts models, columns, relations, indexes, and permission lists, then
-    /// recomputes counts and `sha256`.
+    /// Canonically sorts models, columns, relations, and indexes, deduplicates permission lists
+    /// while preserving their declared order, and recomputes counts and `sha256`.
     ///
     /// ClickHouse column declaration order is preserved because ClickHouse DDL depends on it.
     pub fn canonicalize(&mut self) -> Result<(), SchemaIrError> {
@@ -625,15 +642,22 @@ impl SchemaIrDocument {
             model.primary_keys.dedup();
             model.decorators.sort();
             model.decorators.dedup();
-            sort_dedup_strings(&mut model.table_access_control.create);
-            sort_dedup_strings(&mut model.table_access_control.read);
-            sort_dedup_strings(&mut model.table_access_control.update);
-            sort_dedup_strings(&mut model.table_access_control.delete);
+            dedup_preserve_order(&mut model.table_access_control.create);
+            dedup_preserve_order(&mut model.table_access_control.read);
+            dedup_preserve_order(&mut model.table_access_control.update);
+            dedup_preserve_order(&mut model.table_access_control.delete);
             for col in &mut model.columns {
                 if let Some(ref mut acl) = col.access_control {
-                    sort_dedup_strings(&mut acl.create);
-                    sort_dedup_strings(&mut acl.read);
-                    sort_dedup_strings(&mut acl.update);
+                    dedup_preserve_order(&mut acl.create);
+                    dedup_preserve_order(&mut acl.read);
+                    dedup_preserve_order(&mut acl.update);
+                }
+            }
+            for rel in &mut model.relations {
+                if let Some(ref mut acl) = rel.access_control {
+                    dedup_preserve_order(&mut acl.create);
+                    dedup_preserve_order(&mut acl.read);
+                    dedup_preserve_order(&mut acl.update);
                 }
             }
             model
@@ -666,10 +690,17 @@ impl SchemaIrDocument {
             model.materialized_views.sort();
             model.materialized_views.dedup();
             if let Some(ref mut acl) = model.table_access_control {
-                sort_dedup_strings(&mut acl.create);
-                sort_dedup_strings(&mut acl.read);
-                sort_dedup_strings(&mut acl.update);
-                sort_dedup_strings(&mut acl.delete);
+                dedup_preserve_order(&mut acl.create);
+                dedup_preserve_order(&mut acl.read);
+                dedup_preserve_order(&mut acl.update);
+                dedup_preserve_order(&mut acl.delete);
+            }
+            for col in &mut model.columns {
+                if let Some(ref mut acl) = col.access_control {
+                    dedup_preserve_order(&mut acl.create);
+                    dedup_preserve_order(&mut acl.read);
+                    dedup_preserve_order(&mut acl.update);
+                }
             }
         }
         self.clickhouse_models.sort_by(|a, b| {
@@ -807,6 +838,17 @@ impl SchemaIrDocument {
         manifest_text.push('\n');
         fs::write(&manifest_path, manifest_text).map_err(io_err("write", &manifest_path))?;
 
+        let titles_path = dir.join("permission-titles.json");
+        refuse_symlink(&titles_path)?;
+        if !self.permission_titles.is_empty() {
+            let mut titles_text = serde_json::to_string_pretty(&self.permission_titles)
+                .map_err(json_err(&titles_path))?;
+            titles_text.push('\n');
+            fs::write(&titles_path, titles_text).map_err(io_err("write", &titles_path))?;
+        } else if titles_path.exists() {
+            fs::remove_file(&titles_path).map_err(io_err("remove", &titles_path))?;
+        }
+
         Ok(UnpackSummary {
             postgres_files: self.postgres_models.len(),
             clickhouse_files: self.clickhouse_models.len(),
@@ -845,6 +887,15 @@ impl SchemaIrDocument {
         let postgres_models: Vec<SchemaIrPgModel> = read_json_dir(&pg_dir)?;
         let clickhouse_models: Vec<SchemaIrChModel> = read_json_dir(&ch_dir)?;
 
+        let titles_path = dir.join("permission-titles.json");
+        let permission_titles: BTreeMap<String, String> = if titles_path.exists() {
+            refuse_symlink(&titles_path)?;
+            let text = fs::read_to_string(&titles_path).map_err(io_err("read", &titles_path))?;
+            serde_json::from_str(&text).map_err(json_err(&titles_path))?
+        } else {
+            BTreeMap::new()
+        };
+
         let mut doc = Self {
             schema_version,
             sha256: String::new(),
@@ -853,6 +904,7 @@ impl SchemaIrDocument {
             clickhouse_exported_count: 0,
             postgres_models,
             clickhouse_models,
+            permission_titles,
         };
         doc.canonicalize()?;
         Ok(doc)

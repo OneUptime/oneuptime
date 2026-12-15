@@ -71,8 +71,8 @@ export type ProxmoxClusterFeedRelation =
   | "proxmoxCluster"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateProxmoxClusterFeed", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ProxmoxAdmin", "ProxmoxMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ProxmoxAdmin", "ProxmoxMember", "ProxmoxViewer", "ReadProxmoxClusterFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProxmoxClusterFeed", "ProxmoxAdmin", "ProxmoxMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProxmoxClusterFeed", "ProxmoxAdmin", "ProxmoxMember", "ProxmoxViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

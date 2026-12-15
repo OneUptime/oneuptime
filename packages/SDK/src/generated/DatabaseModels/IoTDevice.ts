@@ -90,7 +90,7 @@ export type IoTDeviceRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["IoTAdmin", "IoTMember", "IoTViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIoTFleet", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadIoTFleet", "IoTAdmin", "IoTMember", "IoTViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

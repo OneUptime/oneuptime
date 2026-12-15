@@ -82,10 +82,10 @@ export type LlmObservabilityConnectionRelation =
   | "project"
   | "service";
 
-const TABLE_CREATE: PermissionList = ["LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["LlmObservabilityAdmin", "LlmObservabilityViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["LlmObservabilityAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "LlmObservabilityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "LlmObservabilityAdmin", "LlmObservabilityViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "LlmObservabilityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "LlmObservabilityAdmin"];
 
 /** How the `LlmObservabilityConnection` table is stored, read and written. */
 export const LlmObservabilityConnectionDescriptor: DatabaseModelDescriptor<

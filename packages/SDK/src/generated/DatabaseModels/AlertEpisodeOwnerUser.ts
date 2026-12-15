@@ -63,10 +63,10 @@ export type AlertEpisodeOwnerUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["AlertAdmin", "AlertMember", "CreateAlertEpisodeOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertEpisodeOwnerUser", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AlertAdmin", "AlertMember", "EditAlertEpisodeOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AlertAdmin", "AlertMember", "DeleteAlertEpisodeOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "CreateAlertEpisodeOwnerUser"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertEpisodeOwnerUser"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "EditAlertEpisodeOwnerUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "DeleteAlertEpisodeOwnerUser"];
 
 /** How the `AlertEpisodeOwnerUser` table is stored, read and written. */
 export const AlertEpisodeOwnerUserDescriptor: DatabaseModelDescriptor<

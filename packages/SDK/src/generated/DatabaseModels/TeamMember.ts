@@ -51,10 +51,10 @@ export type TeamMemberRelation =
   | "team"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["InviteProjectTeamMembers", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["CurrentUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadProjectTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["CurrentUser", "EditProjectTeam", "InviteProjectTeamMembers", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectTeam", "ProjectAdmin", "ProjectOwner", "RemoveProjectTeamMembers"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "InviteProjectTeamMembers"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ProjectUser", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectTeam", "CurrentUser"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "InviteProjectTeamMembers", "EditProjectTeam", "CurrentUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectTeam", "RemoveProjectTeamMembers"];
 
 /** How the `TeamMember` table is stored, read and written. */
 export const TeamMemberDescriptor: DatabaseModelDescriptor<
@@ -88,9 +88,9 @@ export const TeamMemberDescriptor: DatabaseModelDescriptor<
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     hasAcceptedInvitation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["CurrentUser"] } },
-    invitationAcceptedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadProjectTeam"], update: ["CurrentUser"] } },
+    invitationAcceptedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadProjectTeam"], update: ["CurrentUser"] } },
     inviteeEmail: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
-    inviteeName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["InviteProjectTeamMembers", "ProjectAdmin", "ProjectOwner"] } },
+    inviteeName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "InviteProjectTeamMembers"] } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     teamId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

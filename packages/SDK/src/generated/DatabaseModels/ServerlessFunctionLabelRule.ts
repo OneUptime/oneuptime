@@ -72,10 +72,10 @@ export type ServerlessFunctionLabelRuleRelation =
   | "matchLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateServerlessFunctionLabelRule", "ProjectAdmin", "ProjectOwner", "ServerlessAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServerlessFunctionLabelRule", "ServerlessAdmin", "ServerlessMember", "ServerlessViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServerlessFunctionLabelRule", "ProjectAdmin", "ProjectOwner", "ServerlessAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServerlessFunctionLabelRule", "ProjectAdmin", "ProjectOwner", "ServerlessAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServerlessFunctionLabelRule", "ServerlessAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServerlessFunctionLabelRule", "ServerlessAdmin", "ServerlessMember", "ServerlessViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServerlessFunctionLabelRule", "ServerlessAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServerlessFunctionLabelRule", "ServerlessAdmin"];
 
 /** How the `ServerlessFunctionLabelRule` table is stored, read and written. */
 export const ServerlessFunctionLabelRuleDescriptor: DatabaseModelDescriptor<

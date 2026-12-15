@@ -75,10 +75,10 @@ export type FormSSORelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateFormSSO", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["FormAdmin", "FormViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadFormSSO", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditFormSSO", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteFormSSO", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateFormSSO", "FormAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadFormSSO", "FormAdmin", "FormViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditFormSSO", "FormAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteFormSSO", "FormAdmin"];
 
 /** How the `FormSSO` table is stored, read and written. */
 export const FormSSODescriptor: DatabaseModelDescriptor<
@@ -110,25 +110,25 @@ export const FormSSODescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"] } },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"] } },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"] } },
+    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"] } },
+    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"] } },
+    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"] } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    digestMethod: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"], update: TABLE_UPDATE } },
+    digestMethod: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"], update: TABLE_UPDATE } },
     formId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"] } },
-    issuerURL: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"], update: TABLE_UPDATE } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"] } },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"] } },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"] } },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"] } },
+    isTested: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"] } },
+    issuerURL: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"], update: TABLE_UPDATE } },
+    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"] } },
+    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"] } },
+    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"] } },
+    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    publicCertificate: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"], update: TABLE_UPDATE } },
+    publicCertificate: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"], update: TABLE_UPDATE } },
     signOnURL: { type: "URL", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    signatureMethod: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSSO"], update: TABLE_UPDATE } },
+    signatureMethod: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadFormSSO", "FormAdmin"], update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

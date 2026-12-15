@@ -25,6 +25,7 @@ use ou_auth::router::{
     EmailVerificationTokenRecord, IdentityStore, PrivateResourceConfig, PrivateResourceKind,
     PrivateUserRecord, TotpAuthenticatorRecord,
 };
+use ou_auth::server_sending::ServerEmailConfig;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -192,6 +193,14 @@ async fn reset_and_sign_in_links_are_asked_for_and_used_with_typed_fields() -> T
     assert_eq!(sent[1].kind, AccountMailKind::MagicLink);
     assert_eq!(sent[1].to, ADA);
 
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
     let links = json!({ "data": { "email": { "_type": "Email", "value": ADA } } });
     let (status, _, _) = app
         .post("/api/identity/send-sso-sign-in-links", links)

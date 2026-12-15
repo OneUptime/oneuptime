@@ -13,11 +13,19 @@ use ou_agent::config::{
 };
 use ou_agent::framework::{build_http_client, CollectorContext, CollectorRegistry};
 use ou_agent::health::{start_health_server, HealthState};
+use ou_agent::openstack_ai::{
+    evaluate_openstack_auto_execution, execute_openstack_guarded_command, format_resource_output,
+    get_openstack_dry_run_command, read_openstack_change_reach, OPENSTACK_COMMAND_ROUTES,
+};
 use ou_agent::otlp::{OtlpExporter, OtlpExporterConfig};
 use ou_agent::redact::mask_secret;
+use ou_agent::resource_ai::{
+    evaluate_resource_argv, AiResourceType, PrepareGuard, ResourceAiConfig, ResourceCommandJob,
+};
 use ou_config::EnvSource;
 use serde_json::json;
 use std::ffi::OsString;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::process::Command;
 #[cfg(not(test))]
@@ -82,6 +90,83 @@ pub enum AgentCommand {
     Status,
     /// Display recent logs from the system service journal.
     Logs(LogsArgs),
+    /// Run resource AI policy evaluation and guarded execution (used by E2E rigs and diagnostics).
+    ResourceAi(ResourceAiArgs),
+}
+
+/// Subcommands for `oneuptime-agent resource-ai`.
+#[derive(Debug, Args)]
+pub struct ResourceAiArgs {
+    #[command(subcommand)]
+    pub action: ResourceAiAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ResourceAiAction {
+    /// Print the OpenStack read command route catalog as JSON.
+    Routes,
+    /// Evaluate an argv through the agent's resource command policy and print JSON.
+    Evaluate(ResourceAiEvaluateArgs),
+    /// Evaluate the auto-execution approval ladder for an OpenStack command.
+    AutoExec(ResourceAiAutoExecArgs),
+    /// Return the `openstack dry-run <change>` command for a change, or null.
+    DryRunCommand(ResourceAiDryRunArgs),
+    /// Parse `oneuptime-openstack-reach` output from stdin and print JSON.
+    ParseReach,
+    /// Run `PrepareGuard` and execute a guarded OpenStack command using process env credentials.
+    Exec(ResourceAiExecArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ResourceAiEvaluateArgs {
+    /// Resource type (`openstack`, `docker`, etc.).
+    #[arg(long, default_value = "openstack")]
+    pub resource_type: String,
+    /// Command argv tokens (pass after `--`).
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ResourceAiAutoExecArgs {
+    /// Allowlist command patterns (repeatable).
+    #[arg(long = "allowlist")]
+    pub allowlist: Vec<String>,
+    /// Whether approval bypass is enabled.
+    #[arg(long)]
+    pub bypass_approval: bool,
+    /// Full command string to evaluate.
+    #[arg(long)]
+    pub command: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ResourceAiDryRunArgs {
+    /// Full change command string.
+    #[arg(long)]
+    pub command: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ResourceAiExecArgs {
+    /// Job origin (`AiInvestigation` or `AiRemediation`).
+    #[arg(long, default_value = "AiInvestigation")]
+    pub origin: String,
+    /// Claimed policy tier (`Read`, `SafeWrite`, or `RiskyWrite`).
+    #[arg(long, default_value = "Read")]
+    pub tier: String,
+    /// Resource UUID expected by the guard.
+    #[arg(long, default_value = "99999999-9999-4999-8999-999999999999")]
+    pub resource_id: String,
+    /// Command execution timeout in milliseconds.
+    #[arg(long, default_value_t = 60_000)]
+    pub timeout_ms: u64,
+    /// If set, run `PrepareGuard::check` only and do not execute against the cloud.
+    #[arg(long)]
+    pub prepare_only: bool,
+    /// Command argv tokens (pass after `--`).
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub argv: Vec<String>,
 }
 
 /// Arguments for `oneuptime-agent configure`.
@@ -472,6 +557,11 @@ async fn dispatch_cli(
             let out = controller.logs(INFRA_SERVICE_NAME, log_args.lines, log_args.follow)?;
             return Ok(Some(out));
         }
+        Some(AgentCommand::ResourceAi(resource_args)) => {
+            return handle_resource_ai_command(resource_args, &env)
+                .await
+                .map(Some);
+        }
         Some(AgentCommand::Run(run_args)) => {
             let list = run_args
                 .collector
@@ -487,6 +577,114 @@ async fn dispatch_cli(
     resolve_and_run_daemon(&cli.collector, &cli, env, registry, shutdown)
         .await
         .map(|()| None)
+}
+
+async fn handle_resource_ai_command(
+    args: &ResourceAiArgs,
+    env: &EnvSource,
+) -> Result<String, String> {
+    match &args.action {
+        ResourceAiAction::Routes => {
+            let routes: Vec<serde_json::Value> = OPENSTACK_COMMAND_ROUTES
+                .iter()
+                .map(|r| {
+                    json!({
+                        "command": r.command,
+                        "service": r.service.as_str(),
+                    })
+                })
+                .collect();
+            serde_json::to_string(&routes).map_err(|e| e.to_string())
+        }
+        ResourceAiAction::Evaluate(eval_args) => {
+            let rt = AiResourceType::parse(&eval_args.resource_type)
+                .ok_or_else(|| format!("unknown resource type: {}", eval_args.resource_type))?;
+            let result = evaluate_resource_argv(rt, &eval_args.argv);
+            serde_json::to_string(&json!({
+                "tier": result.tier.as_str(),
+                "reason": result.reason,
+                "program": result.program,
+                "args": result.args,
+                "verb": result.verb,
+                "displayCommand": result.display_command,
+                "targets": result.targets,
+                "requiresHuman": result.requires_human,
+            }))
+            .map_err(|e| e.to_string())
+        }
+        ResourceAiAction::AutoExec(auto_args) => {
+            let eval = evaluate_openstack_auto_execution(
+                &auto_args.command,
+                &auto_args.allowlist,
+                auto_args.bypass_approval,
+            );
+            serde_json::to_string(&eval).map_err(|e| e.to_string())
+        }
+        ResourceAiAction::DryRunCommand(dry_args) => {
+            let dry = get_openstack_dry_run_command(&dry_args.command);
+            serde_json::to_string(&json!({ "dryRunCommand": dry })).map_err(|e| e.to_string())
+        }
+        ResourceAiAction::ParseReach => {
+            let mut input = String::new();
+            std::io::stdin()
+                .read_to_string(&mut input)
+                .map_err(|e| format!("failed to read reach stdin: {e}"))?;
+            let reach = read_openstack_change_reach(&input);
+            serde_json::to_string(&reach).map_err(|e| e.to_string())
+        }
+        ResourceAiAction::Exec(exec_args) => {
+            let config = ResourceAiConfig::from_env(env, Some(AiResourceType::OpenStackCloud));
+            let program = exec_args.argv.first().cloned().unwrap_or_default();
+            let cmd_args: Vec<String> = exec_args.argv.iter().skip(1).cloned().collect();
+            let job = ResourceCommandJob {
+                job_id: "rig-job".to_string(),
+                origin: exec_args.origin.clone(),
+                payload: json!({
+                    "resourceType": "OpenStackCloud",
+                    "resourceId": exec_args.resource_id,
+                    "resourceIdentifier": config.resource_identifier,
+                    "program": program,
+                    "args": cmd_args,
+                    "tier": exec_args.tier,
+                }),
+                timeout_in_ms: Some(exec_args.timeout_ms),
+            };
+            match PrepareGuard::check(&config, &job, Some(&exec_args.resource_id), &[]) {
+                Err(refusal) => serde_json::to_string(&json!({
+                    "allowWrites": config.allow_writes,
+                    "refusal": refusal,
+                    "result": serde_json::Value::Null,
+                }))
+                .map_err(|e| e.to_string()),
+                Ok(_guarded) if exec_args.prepare_only => serde_json::to_string(&json!({
+                    "allowWrites": config.allow_writes,
+                    "refusal": serde_json::Value::Null,
+                    "result": serde_json::Value::Null,
+                }))
+                .map_err(|e| e.to_string()),
+                Ok(guarded) => {
+                    let exec_result =
+                        execute_openstack_guarded_command(&config, env, &guarded).await;
+                    let formatted_output = format_resource_output(&exec_result);
+                    serde_json::to_string(&json!({
+                        "allowWrites": config.allow_writes,
+                        "refusal": serde_json::Value::Null,
+                        "result": {
+                            "success": exec_result.success,
+                            "exitCode": if exec_result.exit_code >= 0 {
+                                serde_json::Value::Number(exec_result.exit_code.into())
+                            } else {
+                                serde_json::Value::Null
+                            },
+                            "output": formatted_output,
+                            "errorMessage": exec_result.error,
+                        }
+                    }))
+                    .map_err(|e| e.to_string())
+                }
+            }
+        }
+    }
 }
 
 async fn resolve_and_run_daemon(
@@ -1203,6 +1401,133 @@ mod tests {
         .err()
         .ok_or("a WAL dir below a regular file cannot be opened")?;
         assert!(err.contains("failed to open OTLP retry WAL"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resource_ai_subcommands_expose_openstack_policy_and_guard() -> TestResult {
+        let (_tx, rx) = watch::channel(true);
+        let ctrl = MockController::default();
+        let reg = test_registry();
+
+        // routes
+        let routes_json = execute_cli(
+            ["oneuptime-agent", "resource-ai", "routes"],
+            EnvSource::new(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .ok_or("routes output missing")?;
+        let routes: Vec<serde_json::Value> = serde_json::from_str(&routes_json)?;
+        assert!(routes.len() > 30);
+        assert!(routes
+            .iter()
+            .any(|r| r["command"] == "compute service list" && r["service"] == "compute"));
+
+        // evaluate
+        let eval_json = execute_cli(
+            [
+                "oneuptime-agent",
+                "resource-ai",
+                "evaluate",
+                "--resource-type",
+                "openstack",
+                "--",
+                "openstack",
+                "compute",
+                "service",
+                "list",
+            ],
+            EnvSource::new(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .ok_or("evaluate output missing")?;
+        let eval: serde_json::Value = serde_json::from_str(&eval_json)?;
+        assert_eq!(eval["tier"], "Read");
+
+        // dry-run-command
+        let dry_json = execute_cli(
+            [
+                "oneuptime-agent",
+                "resource-ai",
+                "dry-run-command",
+                "--command",
+                "openstack compute service set --enable compute-01 nova-compute",
+            ],
+            EnvSource::new(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .ok_or("dry-run output missing")?;
+        let dry: serde_json::Value = serde_json::from_str(&dry_json)?;
+        assert_eq!(
+            dry["dryRunCommand"],
+            "openstack dry-run compute service set --enable compute-01 nova-compute"
+        );
+
+        // auto-exec ladder for server evacuate always requires human approval
+        let auto_json = execute_cli(
+            [
+                "oneuptime-agent",
+                "resource-ai",
+                "auto-exec",
+                "--bypass-approval",
+                "--allowlist",
+                "openstack server evacuate 11111111-1111-4111-8111-111111111111",
+                "--command",
+                "openstack server evacuate 11111111-1111-4111-8111-111111111111",
+            ],
+            EnvSource::new(),
+            &ctrl,
+            &reg,
+            rx.clone(),
+        )
+        .await?
+        .ok_or("auto-exec output missing")?;
+        let auto: serde_json::Value = serde_json::from_str(&auto_json)?;
+        assert_eq!(auto["verdict"], "RequiresApproval");
+        assert_eq!(auto["requiresHuman"], true);
+
+        // exec --prepare-only refuses writes when ONEUPTIME_AI_ALLOW_WRITES is unset
+        let exec_json = execute_cli(
+            [
+                "oneuptime-agent",
+                "resource-ai",
+                "exec",
+                "--prepare-only",
+                "--origin",
+                "AiRemediation",
+                "--tier",
+                "SafeWrite",
+                "--",
+                "openstack",
+                "compute",
+                "service",
+                "set",
+                "--enable",
+                "compute-01",
+                "nova-compute",
+            ],
+            EnvSource::from_pairs([
+                ("ONEUPTIME_AI_AGENT_RESOURCE_TYPE", "openstack"),
+                ("OPENSTACK_CLOUD_NAME", "rig"),
+            ]),
+            &ctrl,
+            &reg,
+            rx,
+        )
+        .await?
+        .ok_or("exec output missing")?;
+        let exec_val: serde_json::Value = serde_json::from_str(&exec_json)?;
+        assert_eq!(exec_val["allowWrites"], false);
+        assert!(exec_val["refusal"].is_string());
         Ok(())
     }
 }

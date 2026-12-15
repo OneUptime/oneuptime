@@ -71,7 +71,7 @@ export type CloudResourceInstanceRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer", "CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResource", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCloudResource", "CloudAdmin", "CloudMember", "CloudViewer", "AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

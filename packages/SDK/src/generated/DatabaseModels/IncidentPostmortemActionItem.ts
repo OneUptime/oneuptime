@@ -82,10 +82,10 @@ export type IncidentPostmortemActionItemRelation =
   | "ownerUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentPostmortemActionItem", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentPostmortemActionItem", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentPostmortemActionItem", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentPostmortemActionItem", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "CreateIncidentPostmortemActionItem"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentPostmortemActionItem"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "EditIncidentPostmortemActionItem"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "DeleteIncidentPostmortemActionItem"];
 
 /** How the `IncidentPostmortemActionItem` table is stored, read and written. */
 export const IncidentPostmortemActionItemDescriptor: DatabaseModelDescriptor<

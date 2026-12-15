@@ -209,10 +209,10 @@ export type MonitorRelation =
   | "vmwareVCenters"
   | "xcpNgPools";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["MonitorAdmin", "MonitorMember", "MonitorViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectMonitor", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "CreateProjectMonitor"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadProjectMonitor"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditProjectMonitor"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "DeleteProjectMonitor"];
 
 /** How the `Monitor` table is stored, read and written. */
 export const MonitorDescriptor: DatabaseModelDescriptor<
@@ -259,14 +259,14 @@ export const MonitorDescriptor: DatabaseModelDescriptor<
     disableActiveMonitoringBecauseOfManualIncident: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     firstMeasuredAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
-    incomingEmailCustomLocalPart: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, unique: true, length: 100, access: { read: ["EditProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"], update: TABLE_UPDATE } },
+    incomingEmailCustomLocalPart: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, unique: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditProjectMonitor"], update: TABLE_UPDATE } },
     incomingEmailMonitorHeartbeatCheckedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     incomingEmailMonitorLastEmailReceivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     incomingEmailMonitorRequest: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
-    incomingEmailSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["EditProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"], update: TABLE_UPDATE } },
+    incomingEmailSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditProjectMonitor"], update: TABLE_UPDATE } },
     incomingMonitorRequest: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     incomingRequestMonitorHeartbeatCheckedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    incomingRequestSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["EditProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"], update: TABLE_UPDATE } },
+    incomingRequestSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditProjectMonitor"], update: TABLE_UPDATE } },
     incomingRequestWithSecretAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     incomingRequestWithoutSecretAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     incomingRequestWithoutSecretReason: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
@@ -293,7 +293,7 @@ export const MonitorDescriptor: DatabaseModelDescriptor<
     releasedFromNetworkAlertPolicyId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     serverMonitorRequestReceivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     serverMonitorResponse: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    serverMonitorSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["EditProjectMonitor", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"], update: TABLE_UPDATE } },
+    serverMonitorSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, computed: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditProjectMonitor"], update: TABLE_UPDATE } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     telemetryMonitorLastMonitorAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     telemetryMonitorNextMonitorAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },

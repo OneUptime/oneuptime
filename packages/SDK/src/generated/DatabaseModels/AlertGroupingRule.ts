@@ -158,10 +158,10 @@ export type AlertGroupingRuleRelation =
   | "onCallDutyPolicies"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateAlertGroupingRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertGroupingRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAlertGroupingRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAlertGroupingRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAlertGroupingRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertGroupingRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAlertGroupingRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAlertGroupingRule"];
 
 /** How the `AlertGroupingRule` table is stored, read and written. */
 export const AlertGroupingRuleDescriptor: DatabaseModelDescriptor<

@@ -63,10 +63,10 @@ export type XcpNgPoolOwnerUserRelation =
   | "user"
   | "xcpNgPool";
 
-const TABLE_CREATE: PermissionList = ["CreateXcpNgPoolOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadXcpNgPoolOwnerUser", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
-const TABLE_UPDATE: PermissionList = ["EditXcpNgPoolOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
-const TABLE_DELETE: PermissionList = ["DeleteXcpNgPoolOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateXcpNgPoolOwnerUser", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadXcpNgPoolOwnerUser", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditXcpNgPoolOwnerUser", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteXcpNgPoolOwnerUser", "XcpNgAdmin", "XcpNgMember"];
 
 /** How the `XcpNgPoolOwnerUser` table is stored, read and written. */
 export const XcpNgPoolOwnerUserDescriptor: DatabaseModelDescriptor<

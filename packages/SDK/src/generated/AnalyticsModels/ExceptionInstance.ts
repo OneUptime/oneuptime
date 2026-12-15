@@ -79,10 +79,10 @@ export type ExceptionInstanceColumn =
   | "traceId"
   | "userId";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetryException", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryException", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetryException", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetryException", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "CreateTelemetryException"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryException"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "EditTelemetryException"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "DeleteTelemetryException"];
 
 /** How the `ExceptionItemV3` table is read. */
 export const ExceptionInstanceDescriptor: AnalyticsModelDescriptor<

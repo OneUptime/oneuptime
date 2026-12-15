@@ -70,6 +70,86 @@ const VALID_SERVER_OWNED: &[&str] = &["always", "after-create", "shared"];
 /// Allowed ClickHouse `tableEngine` values.
 const VALID_CH_ENGINES: &[&str] = &["MergeTree", "ReplacingMergeTree", "AggregatingMergeTree"];
 
+/// Returns the expected ClickHouse base DDL type for a logical `TableColumnType` value
+/// (`packages/Common/Types/AnalyticsDatabase/TableColumnType.ts`), matching `ou-db-ch/baseline/schema.sql`.
+pub fn expected_clickhouse_base_type(column_type: &str) -> Option<&'static str> {
+    match column_type {
+        "Text" | "Object ID" | "JSON" | "JSON Array" | "IP" | "Port" => Some("String"),
+        "Boolean" => Some("Bool"),
+        "Number" => Some("Int32"),
+        "Big Number" => Some("Int64"),
+        "Long Number" => Some("Int128"),
+        "UInt8" => Some("UInt8"),
+        "UInt64" => Some("UInt64"),
+        "Decimal" => Some("Float64"),
+        "Date" => Some("DateTime"),
+        "DateTime64" => Some("DateTime64(9)"),
+        "Array of Text" => Some("Array(String)"),
+        "Array of Numbers" => Some("Array(Int32)"),
+        "Array of Big Numbers" => Some("Array(Int64)"),
+        "Array of Decimals" => Some("Array(Float64)"),
+        "Map(String, String)" => Some("Map(String, String)"),
+        _ => None,
+    }
+}
+
+/// Validates that a ClickHouse column's `clickhouse_type` matches its logical `column_type`,
+/// `required`, and `is_low_cardinality` flags.
+fn validate_clickhouse_column_type(
+    column_type: &str,
+    clickhouse_type: &str,
+    required: bool,
+    is_low_cardinality: bool,
+) -> Result<(), String> {
+    if column_type == "AggregateFunction" {
+        if clickhouse_type.starts_with("AggregateFunction(") && clickhouse_type.ends_with(')') {
+            return Ok(());
+        }
+        return Err(format!(
+            "columnType \"AggregateFunction\" must have clickhouseType AggregateFunction(...), found {clickhouse_type:?}"
+        ));
+    }
+
+    let Some(base) = expected_clickhouse_base_type(column_type) else {
+        return Err(format!("unknown ClickHouse columnType {column_type:?}"));
+    };
+
+    if let Some(inner) = clickhouse_type
+        .strip_prefix("SimpleAggregateFunction(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        if let Some((_, arg_type)) = inner.split_once(", ") {
+            if arg_type == base {
+                return Ok(());
+            }
+        }
+        return Err(format!(
+            "SimpleAggregateFunction clickhouseType {clickhouse_type:?} does not match base type {base:?} for columnType {column_type:?}"
+        ));
+    }
+
+    let is_composite = base.starts_with("Array(") || base.starts_with("Map(");
+    let expected = if !required && !is_composite {
+        if is_low_cardinality {
+            format!("LowCardinality(Nullable({base}))")
+        } else {
+            format!("Nullable({base})")
+        }
+    } else if is_low_cardinality {
+        format!("LowCardinality({base})")
+    } else {
+        base.to_string()
+    };
+
+    if clickhouse_type != expected {
+        return Err(format!(
+            "clickhouseType {clickhouse_type:?} does not match expected {expected:?} for columnType {column_type:?} (required={required}, isLowCardinality={is_low_cardinality})"
+        ));
+    }
+
+    Ok(())
+}
+
 /// Validates every structural, referential, and fingerprint invariant of `doc`.
 ///
 /// Returns a [`SchemaValidationReport`] on success or every discovered [`SchemaValidationIssue`]
@@ -513,6 +593,16 @@ pub fn validate_document(
                         col.key
                     ),
                 ));
+            } else if let Err(reason) = validate_clickhouse_column_type(
+                &col.column_type,
+                &col.clickhouse_type,
+                col.required,
+                col.is_low_cardinality,
+            ) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("column {:?}: {reason}", col.key),
+                ));
             }
         }
 
@@ -552,6 +642,15 @@ pub fn validate_document(
                     "defaultSortColumn {:?} is not a column on the table",
                     model.default_sort_column
                 ),
+            ));
+        }
+    }
+
+    for (perm, title) in &doc.permission_titles {
+        if perm.trim().is_empty() || title.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                "document",
+                format!("permissionTitles entry ({perm:?}, {title:?}) must have non-empty key and title"),
             ));
         }
     }

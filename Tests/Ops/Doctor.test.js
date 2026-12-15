@@ -2381,8 +2381,8 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
       ].join("\n"),
     );
     expect(execsIn(result, "app")).toHaveLength(1);
-    expect(execsIn(result, "app")[0]).toContain(
-      "docker compose exec -T app node -e ",
+    expect(execsIn(result, "app")[0]).toBe(
+      "docker compose exec -T app oneuptime in-container doctor",
     );
     expect(
       result.network.requests.some((entry) => entry.url.endsWith(DOCTOR_PATH)),
@@ -2566,9 +2566,7 @@ describe("when OneUptime is not ready at the ingress, asked inside the container
     });
 
     expect(asked).toHaveLength(1);
-    expect(asked[0].args[0]).toBe("node");
-    // The script reads the key the container runs with.
-    expect(asked[0].args[2]).toContain("process.env.ONEUPTIME_SECRET");
+    expect(asked[0].args).toEqual(["oneuptime", "in-container", "doctor"]);
     expect(asked[0].input).toBeUndefined();
     for (const call of result.docker.calls) {
       expect(call).not.toContain(SECRET);

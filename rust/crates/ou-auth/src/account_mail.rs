@@ -6,11 +6,24 @@
 //! confirmation link - goes only into its email, never into an HTTP answer, so
 //! an [`AccountMail`] is where the raw token lives once it is minted.
 
+use crate::request_origin::RequestOriginEmailVars;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
 /// The product name Node's subjects carry (`ProductBrandingText.getProductName`).
 pub const PRODUCT_NAME: &str = "OneUptime";
+
+/// Error returned by [`AccountMailer::try_send`] when delivery cannot proceed
+/// or fails (#13890).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AccountMailError {
+    /// No mail transport is configured on this server.
+    #[error("No mail delivery is set up on this server.")]
+    NotConfigured,
+    /// Mail delivery failed with an underlying transport or template error.
+    #[error("{0}")]
+    DeliveryFailed(String),
+}
 
 /// Which of Node's emails this is (`EmailTemplateType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,18 +84,133 @@ impl std::fmt::Debug for AccountMail {
     }
 }
 
+/// Additional email templates carrying structured request-origin, status-page
+/// delivery (logo + SMTP), or SSO project link metadata (#13939, #13904).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtendedAccountMailKind {
+    /// `StatusPagePasswordChanged`: `"Password Changed."` security alert for a
+    /// status page private user.
+    StatusPagePasswordChanged,
+    /// `PrivateUserPasswordChanged`: `"Password Changed."` security alert for a
+    /// dashboard or form private user.
+    PrivateUserPasswordChanged,
+    /// `StatusPageForgotPassword`: reset link with request origin, logo, and SMTP.
+    StatusPageForgotPassword,
+    /// `StatusPageMagicLink`: sign-in link with request origin, logo, and SMTP.
+    StatusPageMagicLink,
+    /// `PrivateUserForgotPassword`: reset link with request origin and project context.
+    PrivateUserForgotPassword,
+    /// `SsoSignInLinks`: emailed list of project SSO sign-in links (#13904).
+    SsoSignInLinks,
+}
+
+/// Status-page email branding and custom SMTP routing metadata (`#13939`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusPageEmailDelivery {
+    /// Status page UUID.
+    pub status_page_id: String,
+    /// Public logo route URL (`<protocol><host>/status-page-api/logo/<id>`), if logo is set.
+    pub logo_url: Option<String>,
+    /// Optional custom `ProjectSMTPConfig` UUID configured on the status page.
+    pub smtp_config_id: Option<String>,
+}
+
+/// One project SSO sign-in link entry inside a `SsoSignInLinks` email (#13904).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoSignInProjectLink {
+    /// Project display name.
+    pub project_name: String,
+    /// Direct sign-in URL (`/accounts/sso?projectId=<id>`).
+    pub sign_in_url: String,
+}
+
+/// Rich account email payload carrying request origin, branding, SMTP, and
+/// structured template variables (#13939, #13904).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExtendedAccountMail {
+    /// Which rich template this email uses.
+    pub kind: ExtendedAccountMailKind,
+    /// Recipient email address.
+    pub to: String,
+    /// Literal subject line.
+    pub subject: String,
+    /// Optional sensitive link (redacted in `Debug`).
+    pub link: Option<String>,
+    /// Optional resource/page home URL (`homeURL`).
+    pub home_url: Option<String>,
+    /// Optional resource display name (`statusPageName` / `resourceName`).
+    pub resource_name: Option<String>,
+    /// Optional owning project UUID.
+    pub project_id: Option<String>,
+    /// Optional request-origin detail card variables (`requestedAt`, IP, location, device).
+    pub origin: Option<RequestOriginEmailVars>,
+    /// Optional status-page branding and custom SMTP delivery context.
+    pub status_page_delivery: Option<StatusPageEmailDelivery>,
+    /// Project SSO sign-in links (populated for `SsoSignInLinks`).
+    pub sso_projects: Vec<SsoSignInProjectLink>,
+    /// Whether the user belongs to more SSO projects than the 20-project cap.
+    pub has_more_sso_projects: bool,
+}
+
+impl std::fmt::Debug for ExtendedAccountMail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtendedAccountMail")
+            .field("kind", &self.kind)
+            .field("to", &self.to)
+            .field("subject", &self.subject)
+            .field("link", &self.link.as_ref().map(|_| "<redacted>"))
+            .field("home_url", &self.home_url)
+            .field("resource_name", &self.resource_name)
+            .field("project_id", &self.project_id)
+            .field("origin", &self.origin)
+            .field("status_page_delivery", &self.status_page_delivery)
+            .field("sso_projects_count", &self.sso_projects.len())
+            .field("has_more_sso_projects", &self.has_more_sso_projects)
+            .finish()
+    }
+}
+
 /// Delivers account email.
 #[async_trait]
 pub trait AccountMailer: Send + Sync + std::fmt::Debug {
     /// Sends `mail`. Never fails the request that asked: Node does not let a
     /// send change the answer, and logs a failure instead.
     async fn send(&self, mail: AccountMail);
+
+    /// Fallible delivery for routes (such as master-admin password reset link
+    /// delivery, #13890) that must know whether the email was actually handed
+    /// off so they can roll back state or report failure instead of silently
+    /// succeeding. Default delegates to [`Self::send`] and succeeds.
+    async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
+        self.send(mail).await;
+        Ok(())
+    }
+
+    /// Optional hint of whether the mailer has a configured delivery transport
+    /// (`Some(false)` for [`UndeliveredAccountMailer`], `None` when unknown).
+    async fn is_email_configured(&self) -> Option<bool> {
+        None
+    }
+
+    /// Sends a rich [`ExtendedAccountMail`] carrying request origin, status
+    /// page logo/SMTP, or SSO sign-in links (#13939, #13904). Default logs a
+    /// warning so existing implementors remain backwards-compatible.
+    async fn send_extended(&self, mail: ExtendedAccountMail) {
+        let kind = mail.kind;
+        tracing::warn!(
+            ?kind,
+            "Extended account mailer is not wired for this deployment."
+        );
+    }
 }
 
 /// Keeps every email it is given, for tests and local wiring.
 #[derive(Debug, Default)]
 pub struct InMemoryAccountMailer {
     outbox: Mutex<Vec<AccountMail>>,
+    extended_outbox: Mutex<Vec<ExtendedAccountMail>>,
+    fail_next_error: Mutex<Option<AccountMailError>>,
+    configured: Mutex<Option<bool>>,
 }
 
 impl InMemoryAccountMailer {
@@ -95,12 +223,44 @@ impl InMemoryAccountMailer {
     pub fn sent(&self) -> Vec<AccountMail> {
         self.outbox.lock().clone()
     }
+
+    /// Every extended email sent so far, oldest first.
+    pub fn sent_extended(&self) -> Vec<ExtendedAccountMail> {
+        self.extended_outbox.lock().clone()
+    }
+
+    /// Causes subsequent [`AccountMailer::try_send`] calls to fail with `error`
+    /// (`None` clears the fault injection).
+    pub fn set_try_send_error(&self, error: Option<AccountMailError>) {
+        *self.fail_next_error.lock() = error;
+    }
+
+    /// Overrides the value returned by [`AccountMailer::is_email_configured`].
+    pub fn set_configured(&self, configured: Option<bool>) {
+        *self.configured.lock() = configured;
+    }
 }
 
 #[async_trait]
 impl AccountMailer for InMemoryAccountMailer {
     async fn send(&self, mail: AccountMail) {
         self.outbox.lock().push(mail);
+    }
+
+    async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
+        if let Some(error) = self.fail_next_error.lock().clone() {
+            return Err(error);
+        }
+        self.outbox.lock().push(mail);
+        Ok(())
+    }
+
+    async fn is_email_configured(&self) -> Option<bool> {
+        *self.configured.lock()
+    }
+
+    async fn send_extended(&self, mail: ExtendedAccountMail) {
+        self.extended_outbox.lock().push(mail);
     }
 }
 
@@ -117,5 +277,84 @@ impl AccountMailer for UndeliveredAccountMailer {
     async fn send(&self, mail: AccountMail) {
         let kind = mail.kind;
         tracing::warn!(?kind, "{NOT_SENT}");
+    }
+
+    async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
+        let kind = mail.kind;
+        tracing::warn!(?kind, "{NOT_SENT}");
+        Err(AccountMailError::NotConfigured)
+    }
+
+    async fn is_email_configured(&self) -> Option<bool> {
+        Some(false)
+    }
+
+    async fn send_extended(&self, mail: ExtendedAccountMail) {
+        let kind = mail.kind;
+        tracing::warn!(?kind, "{NOT_SENT}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_mail() -> AccountMail {
+        AccountMail {
+            kind: AccountMailKind::ForgotPassword,
+            to: "ada@example.com".to_string(),
+            subject: "Reset your password".to_string(),
+            link: Some(
+                "https://oneuptime.example.com/accounts/reset-password/secret-tok".to_string(),
+            ),
+        }
+    }
+
+    #[tokio::test]
+    async fn undelivered_mailer_reports_not_configured_and_fails_try_send() {
+        let mailer = UndeliveredAccountMailer;
+        assert_eq!(mailer.is_email_configured().await, Some(false));
+        assert_eq!(
+            mailer.try_send(sample_mail()).await,
+            Err(AccountMailError::NotConfigured)
+        );
+    }
+
+    #[tokio::test]
+    async fn in_memory_mailer_records_extended_and_supports_try_send_failures() {
+        let mailer = InMemoryAccountMailer::new();
+        assert_eq!(mailer.is_email_configured().await, None);
+        mailer.set_configured(Some(true));
+        assert_eq!(mailer.is_email_configured().await, Some(true));
+
+        assert_eq!(mailer.try_send(sample_mail()).await, Ok(()));
+        assert_eq!(mailer.sent().len(), 1);
+
+        mailer.set_try_send_error(Some(AccountMailError::DeliveryFailed(
+            "SMTP refused".to_string(),
+        )));
+        assert_eq!(
+            mailer.try_send(sample_mail()).await,
+            Err(AccountMailError::DeliveryFailed("SMTP refused".to_string()))
+        );
+        assert_eq!(mailer.sent().len(), 1);
+
+        let ext = ExtendedAccountMail {
+            kind: ExtendedAccountMailKind::StatusPagePasswordChanged,
+            to: "ada@example.com".to_string(),
+            subject: "Password Changed.".to_string(),
+            link: Some("https://secret.example/tok".to_string()),
+            home_url: Some("https://status.example.com".to_string()),
+            resource_name: Some("Acme Status".to_string()),
+            project_id: Some("proj-1".to_string()),
+            origin: None,
+            status_page_delivery: None,
+            sso_projects: vec![],
+            has_more_sso_projects: false,
+        };
+        let debug_text = format!("{ext:?}");
+        assert!(!debug_text.contains("secret.example"), "{debug_text}");
+        mailer.send_extended(ext).await;
+        assert_eq!(mailer.sent_extended().len(), 1);
     }
 }

@@ -74,10 +74,10 @@ export type MessageQueueLabelRuleRelation =
   | "messageQueueLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateMessageQueueLabelRule", "ProjectAdmin", "ProjectOwner", "QueueAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "QueueAdmin", "QueueMember", "QueueViewer", "ReadMessageQueueLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditMessageQueueLabelRule", "ProjectAdmin", "ProjectOwner", "QueueAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteMessageQueueLabelRule", "ProjectAdmin", "ProjectOwner", "QueueAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateMessageQueueLabelRule", "QueueAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadMessageQueueLabelRule", "QueueAdmin", "QueueMember", "QueueViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditMessageQueueLabelRule", "QueueAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteMessageQueueLabelRule", "QueueAdmin"];
 
 /** How the `MessageQueueLabelRule` table is stored, read and written. */
 export const MessageQueueLabelRuleDescriptor: DatabaseModelDescriptor<

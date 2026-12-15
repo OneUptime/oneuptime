@@ -7,12 +7,19 @@ use axum::Router;
 use clap::{Parser, Subcommand};
 use ou_app::EnterpriseModule;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
-use ou_runtime::{init_tracing_on, LogStream, RuntimeState, ShutdownController};
+use ou_runtime::{init_tracing_on, LogStream, RuntimeState, ShutdownController, StartupGate};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
+
+/// Maximum time the HTTP server waits for lingering connections (such as a
+/// client that opened a TCP socket and sent only half a request) to finish
+/// after a shutdown signal arrives before cutting them (`#13914`, matching
+/// Runner's `METRICS_SERVER_DRAIN_MS` and Node's `HttpServerDrain`).
+pub const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The Enterprise Edition's module, as an Enterprise build of the server
 /// hands it to [`run`] (`ee/Rust`), or `None` for the Community build
@@ -268,15 +275,70 @@ pub async fn build_app_router(
         .map(|(router, _)| router)
 }
 
+/// Serves `router` on `listener` until `shutdown_signal` fires, then waits at
+/// most `drain_timeout` for in-flight connections to finish before aborting
+/// lingering connections (such as a half-sent HTTP request that would
+/// otherwise hold `axum::serve`'s graceful shutdown forever, `#13914`).
+pub async fn serve_router_with_bounded_drain(
+    listener: TcpListener,
+    router: Router,
+    shutdown_signal: ou_runtime::ShutdownSignal,
+    drain_timeout: Duration,
+) {
+    let serve_shutdown = shutdown_signal.clone();
+    let mut server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router)
+            .with_graceful_shutdown(serve_shutdown.wait())
+            .await;
+    });
+
+    tokio::select! {
+        _ = &mut server_task => {}
+        () = shutdown_signal.wait() => {
+            if tokio::time::timeout(drain_timeout, &mut server_task)
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    drain_ms = drain_timeout.as_millis() as u64,
+                    "HTTP server did not finish draining within timeout; cutting remaining connections"
+                );
+                server_task.abort();
+                let _ = server_task.await;
+            }
+        }
+    }
+}
+
 /// Binds and serves the `oneuptime` HTTP server (and the native OTLP/gRPC
 /// server when `FeatureSet::Telemetry` and an OTLP gRPC port are configured)
-/// until `shutdown_signal` fires.
+/// until `shutdown_signal` fires, enforcing [`HTTP_DRAIN_TIMEOUT`].
 pub async fn serve_with_shutdown(
     config: &AppConfig,
     env: &EnvSource,
     state: RuntimeState,
     shutdown_signal: ou_runtime::ShutdownSignal,
     enterprise: Enterprise,
+) -> Result<String, String> {
+    serve_with_shutdown_and_drain(
+        config,
+        env,
+        state,
+        shutdown_signal,
+        enterprise,
+        HTTP_DRAIN_TIMEOUT,
+    )
+    .await
+}
+
+/// [`serve_with_shutdown`] with a caller-chosen bounded drain window.
+pub async fn serve_with_shutdown_and_drain(
+    config: &AppConfig,
+    env: &EnvSource,
+    state: RuntimeState,
+    shutdown_signal: ou_runtime::ShutdownSignal,
+    enterprise: Enterprise,
+    drain_timeout: Duration,
 ) -> Result<String, String> {
     let grpc_addr = otlp_grpc_bind_addr(config, env)?;
     let (router, routes) = build_app_server(config, env, state.clone(), enterprise).await?;
@@ -323,15 +385,29 @@ pub async fn serve_with_shutdown(
     state.gate().open();
     tracing::info!(role = %config.role, %local_addr, "oneuptime server listening");
 
-    let _ = axum::serve(listener, router)
-        .with_graceful_shutdown(shutdown_signal.wait())
-        .await;
+    let gate_shutdown = shutdown_signal.clone();
+    let gate_ref = state.gate().clone();
+    let gate_task = tokio::spawn(async move {
+        gate_shutdown.wait().await;
+        gate_ref.begin_shutdown();
+    });
 
-    if let Some(task) = grpc_task {
-        match task.await {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => return Err(err),
-            Err(err) => return Err(format!("OTLP gRPC server task failed: {err}")),
+    serve_router_with_bounded_drain(listener, router, shutdown_signal, drain_timeout).await;
+    gate_task.abort();
+
+    if let Some(mut task) = grpc_task {
+        match tokio::time::timeout(drain_timeout, &mut task).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(err))) => return Err(err),
+            Ok(Err(err)) => return Err(format!("OTLP gRPC server task failed: {err}")),
+            Err(_) => {
+                tracing::warn!(
+                    drain_ms = drain_timeout.as_millis() as u64,
+                    "OTLP gRPC server did not finish draining within timeout; aborting task"
+                );
+                task.abort();
+                let _ = task.await;
+            }
         }
     }
 
@@ -442,7 +518,34 @@ async fn run_args(
     serve_with_shutdown(&config, env, state, signal, enterprise).await
 }
 
-/// Parses CLI + environment and executes `oneuptime` wired to OS Ctrl-C shutdown.
+/// Waits for either `SIGINT` (Ctrl-C) or `SIGTERM` (on Unix).
+async fn wait_for_os_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        let terminate = async {
+            if let Ok(mut sigterm) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                let _ = sigterm.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = ctrl_c => {}
+            () = terminate => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Parses CLI + environment and executes `oneuptime` wired to OS SIGINT/SIGTERM shutdown.
 pub async fn run_cli<I, T>(
     args: I,
     env: &mut EnvSource,
@@ -453,7 +556,15 @@ where
     T: Into<std::ffi::OsString> + Clone,
 {
     let shutdown = Arc::new(ShutdownController::new());
-    run_cli_with_shutdown(args, env, shutdown, enterprise).await
+    let signal_shutdown = Arc::clone(&shutdown);
+    let signal_task = tokio::spawn(async move {
+        wait_for_os_shutdown_signal().await;
+        let gate = StartupGate::new("OneUptime", "shutdown");
+        signal_shutdown.trigger(&gate);
+    });
+    let result = run_cli_with_shutdown(args, env, shutdown, enterprise).await;
+    signal_task.abort();
+    result
 }
 
 /// Runs the `oneuptime` binary: its ou-ops command, else its server or
@@ -1016,6 +1127,156 @@ mod tests {
             )
             .await?;
         assert_eq!(docs_resp.status(), StatusCode::OK);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bounded_drain_stops_despite_half_sent_http_request(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use axum::routing::get;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let router = Router::new()
+            .route("/status", get(|| async { (StatusCode::OK, "ok") }))
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    (StatusCode::OK, "finished")
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let shutdown = Arc::new(ShutdownController::new());
+        let gate = StartupGate::new("OneUptime", "running");
+        gate.open();
+
+        let drain_timeout = Duration::from_millis(250);
+        let signal = shutdown.subscribe();
+        let server = tokio::spawn(async move {
+            serve_router_with_bounded_drain(listener, router, signal, drain_timeout).await;
+        });
+
+        // 1. Half-sent request: opens TCP socket, writes partial headers without final CRLF,
+        // and keeps the socket open forever (would hang unbounded axum::serve).
+        let mut half_sent = tokio::net::TcpStream::connect(addr).await?;
+        half_sent
+            .write_all(b"GET /status HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .await?;
+        half_sent.flush().await?;
+
+        // 2. Normal in-flight request that completes within the drain window.
+        let mut in_flight = tokio::net::TcpStream::connect(addr).await?;
+        in_flight
+            .write_all(b"GET /slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .await?;
+        in_flight.flush().await?;
+
+        // Give the server a moment to accept both connections before triggering shutdown.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let started_shutdown = tokio::time::Instant::now();
+        shutdown.trigger(&gate);
+
+        // The in-flight request still receives its full HTTP 200 answer during drain.
+        let mut response_buf = Vec::new();
+        in_flight.read_to_end(&mut response_buf).await?;
+        let response_text = String::from_utf8_lossy(&response_buf);
+        assert!(
+            response_text.contains("200 OK") && response_text.contains("finished"),
+            "in-flight request should finish gracefully during drain: {response_text}"
+        );
+
+        // Despite `half_sent` staying open, the server must stop within the bounded drain window.
+        tokio::time::timeout(Duration::from_secs(2), server).await??;
+        let elapsed = started_shutdown.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(200) && elapsed < Duration::from_secs(2),
+            "expected shutdown to wait roughly the 250ms drain timeout, elapsed={elapsed:?}"
+        );
+
+        drop(half_sent);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn serve_with_shutdown_and_drain_cuts_half_sent_request_and_marks_gate_shutting_down(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::AsyncWriteExt;
+
+        let root = tempdir()?;
+        let docs_dir = root.path().join("app/FeatureSet/Docs");
+        std::fs::create_dir_all(docs_dir.join("Content/en/introduction"))?;
+        std::fs::create_dir_all(docs_dir.join("Locales"))?;
+        std::fs::create_dir_all(docs_dir.join("Static"))?;
+        std::fs::write(
+            docs_dir.join("nav.json"),
+            r#"[{"section":"Get Started","title":"Introduction","links":[{"title":"Getting Started","url":"/docs/introduction/getting-started","isGuide":false}]}]"#,
+        )?;
+        std::fs::write(
+            docs_dir.join("Content/en/introduction/getting-started.md"),
+            "# Getting Started\n\nHello.\n",
+        )?;
+
+        let probe_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = probe_listener.local_addr()?.port();
+        drop(probe_listener);
+
+        let env = EnvSource::from_pairs([
+            ("HOST", "oneuptime.com"),
+            ("HTTP_PROTOCOL", "https"),
+            ("ENABLED_FEATURES", "docs,api-reference,install"),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+            ("DATABASE_HOST", "127.0.0.1"),
+            ("DATABASE_PORT", "1"),
+            ("BIND_HOST", "127.0.0.1"),
+            (
+                "ONEUPTIME_FILES_ROOT",
+                root.path().to_str().ok_or("non-utf8 path")?,
+            ),
+        ]);
+        let cfg = AppConfig::from_env(&env, None, Some(port))?;
+        let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
+        let gate = state.gate().clone();
+        let shutdown = Arc::new(ShutdownController::new());
+        let signal = shutdown.subscribe();
+
+        let task = tokio::spawn(async move {
+            serve_with_shutdown_and_drain(
+                &cfg,
+                &env,
+                state,
+                signal,
+                None,
+                Duration::from_millis(200),
+            )
+            .await
+        });
+
+        let addr = format!("127.0.0.1:{port}");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut half_sent = loop {
+            if let Ok(stream) = tokio::net::TcpStream::connect(&addr).await {
+                break stream;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "server did not bind on {addr}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        half_sent
+            .write_all(b"GET /status/ready HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            .await?;
+        half_sent.flush().await?;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Trigger shutdown via controller (as OS SIGTERM/SIGINT does) and confirm bounded stop.
+        let dummy_gate = StartupGate::new("OneUptime", "shutdown");
+        shutdown.trigger(&dummy_gate);
+        let res = tokio::time::timeout(Duration::from_secs(2), task).await???;
+        assert!(res.starts_with("stopped 127.0.0.1:"), "{res}");
+        assert_eq!(gate.state(), ou_runtime::GateState::ShuttingDown);
+        drop(half_sent);
         Ok(())
     }
 }

@@ -74,10 +74,10 @@ export type DataAssetLabelRuleRelation =
   | "matchLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDataAssetLabelRule", "DataObservabilityAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["DataObservabilityAdmin", "ProjectAdmin", "ProjectOwner", "ReadDataAssetLabelRule", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"];
-const TABLE_UPDATE: PermissionList = ["DataObservabilityAdmin", "EditDataAssetLabelRule", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_DELETE: PermissionList = ["DataObservabilityAdmin", "DeleteDataAssetLabelRule", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "CreateDataAssetLabelRule", "DataObservabilityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadDataAssetLabelRule", "DataObservabilityAdmin"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "EditDataAssetLabelRule", "DataObservabilityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "DeleteDataAssetLabelRule", "DataObservabilityAdmin"];
 
 /** How the `DataAssetLabelRule` table is stored, read and written. */
 export const DataAssetLabelRuleDescriptor: DatabaseModelDescriptor<

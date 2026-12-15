@@ -71,8 +71,8 @@ export type VMwareVCenterFeedRelation =
   | "user"
   | "vmwareVCenter";
 
-const TABLE_CREATE: PermissionList = ["CreateVMwareVCenterFeed", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "VMwareAdmin", "VMwareMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadVMwareVCenterFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "VMwareAdmin", "VMwareMember", "VMwareViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateVMwareVCenterFeed", "VMwareAdmin", "VMwareMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVMwareVCenterFeed", "VMwareAdmin", "VMwareMember", "VMwareViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

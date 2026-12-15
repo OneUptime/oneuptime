@@ -96,10 +96,10 @@ export type AlertLabelRuleRelation =
   | "monitors"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateAlertLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAlertLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAlertLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAlertLabelRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertLabelRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAlertLabelRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAlertLabelRule"];
 
 /** How the `AlertLabelRule` table is stored, read and written. */
 export const AlertLabelRuleDescriptor: DatabaseModelDescriptor<

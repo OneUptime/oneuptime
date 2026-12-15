@@ -77,10 +77,10 @@ export type ServiceLevelObjectiveMonitorRuleRelation =
   | "project"
   | "serviceLevelObjective";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceLevelObjectiveMonitorRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLevelObjectiveMonitorRule", "SloAdmin", "SloMember", "SloViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceLevelObjectiveMonitorRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceLevelObjectiveMonitorRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServiceLevelObjectiveMonitorRule", "SloAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLevelObjectiveMonitorRule", "SloAdmin", "SloMember", "SloViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServiceLevelObjectiveMonitorRule", "SloAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServiceLevelObjectiveMonitorRule", "SloAdmin"];
 
 /** How the `ServiceLevelObjectiveMonitorRule` table is stored, read and written. */
 export const ServiceLevelObjectiveMonitorRuleDescriptor: DatabaseModelDescriptor<

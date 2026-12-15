@@ -72,10 +72,10 @@ export type MonitorLabelRuleRelation =
   | "monitorLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateMonitorLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["MonitorAdmin", "MonitorMember", "MonitorViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadMonitorLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditMonitorLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteMonitorLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateMonitorLabelRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadMonitorLabelRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditMonitorLabelRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteMonitorLabelRule"];
 
 /** How the `MonitorLabelRule` table is stored, read and written. */
 export const MonitorLabelRuleDescriptor: DatabaseModelDescriptor<

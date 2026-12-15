@@ -71,8 +71,8 @@ export type PodmanHostFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreatePodmanHostFeed", "PodmanAdmin", "PodmanMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["PodmanAdmin", "PodmanMember", "PodmanViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadPodmanHostFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreatePodmanHostFeed", "PodmanAdmin", "PodmanMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadPodmanHostFeed", "PodmanAdmin", "PodmanMember", "PodmanViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

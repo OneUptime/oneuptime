@@ -54,10 +54,10 @@ export type DataObservabilitySettingRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["DataObservabilityAdmin", "EditDataAsset", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
-const TABLE_READ: PermissionList = ["DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDataAsset", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DataObservabilityAdmin", "EditDataAsset", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
-const TABLE_DELETE: PermissionList = ["DataObservabilityAdmin", "EditDataAsset", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "EditDataAsset", "DataObservabilityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadDataAsset", "DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "EditDataAsset", "DataObservabilityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "EditDataAsset", "DataObservabilityAdmin"];
 
 /** How the `DataObservabilitySetting` table is stored, read and written. */
 export const DataObservabilitySettingDescriptor: DatabaseModelDescriptor<

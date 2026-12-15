@@ -71,8 +71,8 @@ export type OpenStackCloudFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateOpenStackCloudFeed", "OpenStackAdmin", "OpenStackMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["OpenStackAdmin", "OpenStackMember", "OpenStackViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOpenStackCloudFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateOpenStackCloudFeed", "OpenStackAdmin", "OpenStackMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadOpenStackCloudFeed", "OpenStackAdmin", "OpenStackMember", "OpenStackViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

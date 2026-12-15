@@ -35,8 +35,11 @@ RUN apt-get update -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
         ca-certificates \
         dnsutils \
+        fping \
         iputils-ping \
+        krb5-user \
         libcap2-bin \
+        libgssapi-krb5-2 \
         traceroute \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \

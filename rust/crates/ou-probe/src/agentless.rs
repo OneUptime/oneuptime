@@ -17,6 +17,9 @@
 
 use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
+use crate::discovery::{
+    execute_and_report_discovery_scan, expand_scan_targets_bounded, DiscoveryRunOverrides,
+};
 use crate::interface_addresses::list_local_interface_addresses;
 use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::MonitorExecutor;
@@ -28,11 +31,11 @@ use crate::server_busy::{
 };
 use base64::Engine as _;
 use chrono::{SecondsFormat, Utc};
+use futures::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
@@ -55,6 +58,7 @@ const RESERVED_PROBE_ENV_PREFIXES: [&str; 6] = [
 pub struct AgentlessCoordinator {
     config: ProbeConfig,
     client: ProbeApiClient,
+    #[allow(dead_code)]
     executor: MonitorExecutor,
     pending_work: ProbePendingWorkGate,
     server_busy: ServerBusyTracker,
@@ -180,6 +184,9 @@ impl AgentlessCoordinator {
         ) {
             return Ok(0);
         }
+        if self.server_busy.is_backing_off(WORK_PACKET_CAPTURES) {
+            return Ok(0);
+        }
         self.pending_work
             .mark_polled(ProbePendingWorkFeature::PacketCaptures, now_ms);
 
@@ -253,8 +260,10 @@ impl AgentlessCoordinator {
         Ok(count)
     }
 
-    /// Polls `POST /probe/discovery-scan/list`, runs bounded CIDR sweeps (ping + optional SNMP
-    /// sysDescr/sysName/sysObjectID), and posts results to `POST /probe/discovery-scan/result`.
+    /// Polls `POST /probe/discovery-scan/list`, runs full Node-parity subnet discovery scans
+    /// (CIDR + octet ranges up to 32,768 hosts, `fping`/`ping` pre-sweep, multi-credential SNMP
+    /// v1/v2c/v3, reverse DNS, NetBIOS NBSTAT, incremental progress uploads, and scan deadlines),
+    /// and posts progress + final results to `POST /probe/discovery-scan/result`.
     pub async fn poll_discovery_scans_once(&self, now_ms: u64) -> Result<usize, ProbeClientError> {
         let running: Vec<String> = self
             .running_discovery_scans
@@ -262,6 +271,10 @@ impl AgentlessCoordinator {
             .iter()
             .cloned()
             .collect();
+        let max_concurrent = self.config.discovery_max_concurrent_scans.max(1);
+        if running.len() >= max_concurrent {
+            return Ok(0);
+        }
         if !self.pending_work.should_poll(
             ProbePendingWorkFeature::DiscoveryScans,
             !running.is_empty(),
@@ -286,20 +299,35 @@ impl AgentlessCoordinator {
         };
 
         let scans = extract_array(&body, "scans");
-        let count = scans.len();
+        let mut claimed: Vec<(String, Value)> = Vec::new();
         for scan in scans {
             let Some(scan_id) = extract_string_id(&scan, &["_id", "id"]) else {
                 continue;
             };
-            if !self.running_discovery_scans.lock().insert(scan_id.clone()) {
+            let mut guard = self.running_discovery_scans.lock();
+            if guard.len() >= max_concurrent || !guard.insert(scan_id.clone()) {
                 continue;
             }
-            let report = execute_discovery_scan(&self.executor, &scan_id, &scan).await;
-            self.running_discovery_scans.lock().remove(&scan_id);
-            if let Err(err) = self.client.ingest_discovery_scan_result(report).await {
-                tracing::warn!(scan_id, error = %err, "failed to report discovery scan result");
-            }
+            claimed.push((scan_id, scan));
         }
+
+        let count = claimed.len();
+        let overrides = DiscoveryRunOverrides::default();
+        stream::iter(claimed)
+            .for_each_concurrent(max_concurrent, |(scan_id, scan)| {
+                let config = self.config.clone();
+                let client = self.client.clone();
+                let running_set = Arc::clone(&self.running_discovery_scans);
+                let overrides = overrides.clone();
+                async move {
+                    execute_and_report_discovery_scan(
+                        &config, &client, &scan_id, &scan, &overrides,
+                    )
+                    .await;
+                    running_set.lock().remove(&scan_id);
+                }
+            })
+            .await;
         Ok(count)
     }
 
@@ -825,49 +853,10 @@ pub fn is_valid_probe_connection_variable(name: &str) -> bool {
         .any(|prefix| trimmed.starts_with(prefix))
 }
 
-/// Expands an IPv4 CIDR block or single IP into a bounded host list (max `max_hosts`).
+/// Expands an IPv4 CIDR block, octet range, IP range, or single IP into a bounded host list
+/// (max `max_hosts`), delegating to [`crate::discovery::expand_scan_targets_bounded`].
 pub fn expand_scan_targets(raw: &str, max_hosts: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for token in raw
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if out.len() >= max_hosts {
-            break;
-        }
-        if let Some((ip_str, prefix_str)) = token.split_once('/') {
-            if let (Ok(v4), Ok(prefix)) = (ip_str.parse::<Ipv4Addr>(), prefix_str.parse::<u32>()) {
-                if prefix <= 32 {
-                    let base = u32::from(v4);
-                    let host_bits = 32 - prefix;
-                    let mask = if prefix == 0 { 0 } else { !0u32 << host_bits };
-                    let net = base & mask;
-                    let count = if host_bits >= 16 {
-                        max_hosts as u32
-                    } else {
-                        1u32 << host_bits
-                    };
-                    let (start, end) = if prefix <= 30 {
-                        (1u32, count.saturating_sub(1))
-                    } else {
-                        (0u32, count)
-                    };
-                    for offset in start..end {
-                        if out.len() >= max_hosts {
-                            break;
-                        }
-                        out.push(Ipv4Addr::from(net.saturating_add(offset)).to_string());
-                    }
-                    continue;
-                }
-            }
-        }
-        if token.parse::<IpAddr>().is_ok() {
-            out.push(token.to_string());
-        }
-    }
-    out
+    expand_scan_targets_bounded(raw, max_hosts)
 }
 
 async fn detect_tcpdump_version() -> Option<String> {
@@ -984,69 +973,6 @@ async fn run_packet_capture_job(
             Value::String(base64::engine::general_purpose::STANDARD.encode(capped));
     }
     report
-}
-
-async fn execute_discovery_scan(executor: &MonitorExecutor, scan_id: &str, scan: &Value) -> Value {
-    let raw_target = scan
-        .get("ipRange")
-        .or_else(|| scan.get("cidrRange"))
-        .or_else(|| scan.get("targetRange"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let targets = expand_scan_targets(raw_target, 256);
-    let snmp_port = scan
-        .get("snmpPort")
-        .and_then(Value::as_u64)
-        .and_then(|p| u16::try_from(p).ok())
-        .filter(|&p| p > 0)
-        .unwrap_or(161);
-    let community = scan
-        .get("snmpCommunityString")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("public")
-        .to_string();
-    let snmp_version = scan
-        .get("snmpVersion")
-        .and_then(Value::as_str)
-        .unwrap_or("2c");
-
-    let mut discovered = Vec::new();
-    for host in &targets {
-        let (ping_ok, avg_rtt_ms, _, _, _) = executor
-            .check_device_reachability(host, Duration::from_secs(2))
-            .await;
-        let snmp_cfg = SnmpPollConfig::from_json(&json!({
-            "hostname": host,
-            "port": snmp_port,
-            "snmpVersion": snmp_version,
-            "communityString": community,
-            "timeout": 1500,
-            "retries": 0,
-            "monitorInterfaces": false
-        }));
-        let snmp_res = poll_snmp_monitor(&snmp_cfg).await;
-        if ping_ok || snmp_res.is_online {
-            discovered.push(json!({
-                "ipAddress": host,
-                "isPingReachable": ping_ok,
-                "isSnmpReachable": snmp_res.is_online,
-                "avgRttMs": avg_rtt_ms,
-                "sysDescr": snmp_res.system_info.as_ref().and_then(|s| s.sys_descr.clone()),
-                "sysName": snmp_res.system_info.as_ref().and_then(|s| s.sys_name.clone()),
-                "sysObjectId": snmp_res.system_info.as_ref().and_then(|s| s.sys_object_id.clone()),
-            }));
-        }
-    }
-
-    json!({
-        "scanId": scan_id,
-        "status": "Completed",
-        "discoveredHosts": discovered,
-        "totalHostsScanned": targets.len(),
-        "statusMessage": format!("Scanned {} address(es); discovered {} host(s).", targets.len(), discovered.len()),
-        "completedAt": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
-    })
 }
 
 async fn execute_host_collection(http: &Client, job: &Value, host_id: &str) -> Value {
@@ -1548,11 +1474,14 @@ mod tests {
     use crate::test_support::serve;
     use axum::{
         extract::State,
+        http::{HeaderValue, StatusCode},
+        response::IntoResponse,
         routing::{get, post},
         Json, Router,
     };
     use ou_config::EnvSource;
     use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1816,6 +1745,162 @@ mod tests {
                 "missing expected route {expected} in {routes:?}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn all_agentless_fetches_back_off_on_http_429() -> TestResult {
+        #[derive(Clone, Default)]
+        struct BusyCounters {
+            packet_captures: Arc<AtomicUsize>,
+            discovery_scans: Arc<AtomicUsize>,
+            host: Arc<AtomicUsize>,
+            data_observability: Arc<AtomicUsize>,
+            data_security: Arc<AtomicUsize>,
+            vmware: Arc<AtomicUsize>,
+            xcp_ng: Arc<AtomicUsize>,
+            storage_array: Arc<AtomicUsize>,
+            openstack: Arc<AtomicUsize>,
+            openstack_checks: Arc<AtomicUsize>,
+        }
+
+        fn busy_response(counter: &AtomicUsize) -> axum::response::Response {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut resp = (StatusCode::TOO_MANY_REQUESTS, "server busy").into_response();
+            resp.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from_static("30"),
+            );
+            resp
+        }
+
+        let counters = BusyCounters::default();
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/packet-capture/list",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.packet_captures)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/discovery-scan/list",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.discovery_scans)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/host/work",
+                post(|State(c): State<BusyCounters>| async move { busy_response(&c.host) }),
+            )
+            .route(
+                "/probe-ingest/probe/data-observability/work",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.data_observability)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/data-security/work",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.data_security)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/vmware/work",
+                post(|State(c): State<BusyCounters>| async move { busy_response(&c.vmware) }),
+            )
+            .route(
+                "/probe-ingest/probe/xcp-ng/work",
+                post(|State(c): State<BusyCounters>| async move { busy_response(&c.xcp_ng) }),
+            )
+            .route(
+                "/probe-ingest/probe/storage-array/work",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.storage_array)
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/openstack/work",
+                post(|State(c): State<BusyCounters>| async move { busy_response(&c.openstack) }),
+            )
+            .route(
+                "/probe-ingest/probe/openstack/checks/work",
+                post(|State(c): State<BusyCounters>| async move {
+                    busy_response(&c.openstack_checks)
+                }),
+            )
+            .with_state(counters.clone());
+
+        let cp_base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", cp_base.as_str()),
+            ("PROBE_ID", "probe-agentless-429"),
+            ("PROBE_KEY", "a-strong-random-key-agentless-429"),
+            ("PROBE_PACKET_CAPTURE_ENABLED", "true"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let busy = ServerBusyTracker::new();
+        let coord =
+            AgentlessCoordinator::new(cfg, client, exec, ProbePendingWorkGate::new(), busy.clone());
+
+        // First call hits HTTP 429 and enters backoff; immediate second call skips HTTP.
+        assert_eq!(coord.poll_packet_captures_once(1_000).await?, 0);
+        assert_eq!(coord.poll_packet_captures_once(2_000).await?, 0);
+        assert_eq!(counters.packet_captures.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_PACKET_CAPTURES));
+
+        assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 0);
+        assert_eq!(coord.poll_discovery_scans_once(2_000).await?, 0);
+        assert_eq!(counters.discovery_scans.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_DISCOVERY_SCANS));
+
+        assert_eq!(coord.poll_host_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_host_work_once(2_000).await?, 0);
+        assert_eq!(counters.host.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_HOST));
+
+        assert_eq!(
+            coord.poll_data_observability_once(1_000, &|_| None).await?,
+            0
+        );
+        assert_eq!(
+            coord.poll_data_observability_once(2_000, &|_| None).await?,
+            0
+        );
+        assert_eq!(counters.data_observability.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_DATA_OBSERVABILITY));
+
+        assert_eq!(coord.poll_data_security_once(1_000, &|_| None).await?, 0);
+        assert_eq!(coord.poll_data_security_once(2_000, &|_| None).await?, 0);
+        assert_eq!(counters.data_security.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_DATA_SECURITY));
+
+        assert_eq!(coord.poll_vmware_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_vmware_work_once(2_000).await?, 0);
+        assert_eq!(counters.vmware.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_VMWARE));
+
+        assert_eq!(coord.poll_xcp_ng_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_xcp_ng_work_once(2_000).await?, 0);
+        assert_eq!(counters.xcp_ng.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_XCP_NG));
+
+        assert_eq!(coord.poll_storage_array_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_storage_array_work_once(2_000).await?, 0);
+        assert_eq!(counters.storage_array.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_STORAGE_ARRAY));
+
+        assert_eq!(coord.poll_openstack_work_once(1_000).await?, 0);
+        assert_eq!(coord.poll_openstack_work_once(2_000).await?, 0);
+        assert_eq!(counters.openstack.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_OPENSTACK));
+
+        assert_eq!(coord.poll_openstack_checks_once(1_000).await?, 0);
+        assert_eq!(coord.poll_openstack_checks_once(2_000).await?, 0);
+        assert_eq!(counters.openstack_checks.load(Ordering::SeqCst), 1);
+        assert!(busy.is_backing_off(WORK_OPENSTACK_CHECKS));
+
         Ok(())
     }
 }

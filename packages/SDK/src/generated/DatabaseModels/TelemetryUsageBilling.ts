@@ -76,7 +76,7 @@ export type TelemetryUsageBillingRelation =
   | "service";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["BillingAdmin", "BillingMember", "BillingViewer", "ManageProjectBilling", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ManageProjectBilling", "BillingAdmin", "BillingMember", "BillingViewer", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 
@@ -127,8 +127,8 @@ export const TelemetryUsageBillingDescriptor: DatabaseModelDescriptor<
     productType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     reportedToBillingProviderAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation" },
-    retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: ["ManageProjectBilling", "ProjectAdmin", "ProjectOwner"], read: TABLE_READ } },
-    totalCostInUSD: { type: "Number", sqlType: "decimal", tsType: "number", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: ["BillingAdmin", "BillingMember", "BillingViewer", "ManageProjectBilling", "ProjectAdmin", "ProjectOwner"] } },
+    retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: ["ProjectOwner", "ProjectAdmin", "ManageProjectBilling"], read: TABLE_READ } },
+    totalCostInUSD: { type: "Number", sqlType: "decimal", tsType: "number", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: ["ProjectOwner", "ProjectAdmin", "ManageProjectBilling", "BillingAdmin", "BillingMember", "BillingViewer"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

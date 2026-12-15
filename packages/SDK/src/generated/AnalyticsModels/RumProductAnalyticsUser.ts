@@ -33,7 +33,7 @@ export type RumProductAnalyticsUserColumn =
   | "sessions";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin", "TelemetryAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

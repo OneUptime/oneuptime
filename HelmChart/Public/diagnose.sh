@@ -2381,6 +2381,52 @@ check_clickhouse() {
 # 5. Valkey (cache and queues)
 # ---------------------------------------------------------------------------
 
+# Literal environment variables of a pod's first container, read from its
+# Pod spec so this works on distroless images (no printenv) and without
+# exec permission. Cached for the last pod asked. Falls back to printenv
+# only when reading the Pod spec fails and exec is allowed.
+POD_ENV_CACHE_POD=""
+POD_ENV_CACHE_OK=0
+POD_ENV_CACHE_LINES=""
+
+load_pod_env() {
+  local pod="$1" lines=""
+  if [ -z "$pod" ] || [ "$POD_ENV_CACHE_POD" = "$pod" ]; then
+    return
+  fi
+  POD_ENV_CACHE_POD="$pod"
+  POD_ENV_CACHE_OK=0
+  POD_ENV_CACHE_LINES=""
+  if lines=$(kc get pod "$pod" \
+    -o jsonpath='{range .spec.containers[0].env[*]}{.name}={.value}{"\n"}{end}' \
+    2>/dev/null); then
+    POD_ENV_CACHE_OK=1
+    POD_ENV_CACHE_LINES="$lines"
+  fi
+}
+
+pod_env_value() {
+  local pod="$1" name="$2"
+  if [ -z "$pod" ] || [ -z "$name" ]; then
+    return
+  fi
+  if [ "$POD_ENV_CACHE_POD" != "$pod" ]; then
+    load_pod_env "$pod"
+  fi
+  if [ "$POD_ENV_CACHE_OK" -eq 1 ]; then
+    if [ -n "$POD_ENV_CACHE_LINES" ]; then
+      printf '%s\n' "$POD_ENV_CACHE_LINES" | awk -F= -v k="$name" '
+        $1 == k { v = substr($0, index($0, "=") + 1) }
+        END { gsub(/\r/, "", v); print v }
+      '
+    fi
+    return
+  fi
+  if [ "$ACCESS_EXEC" != "no" ]; then
+    kc_exec "$pod" printenv "$name" 2>/dev/null | tr -d '\r'
+  fi
+}
+
 check_valkey() {
   section "Valkey (cache and queues)"
   local pod
@@ -2395,13 +2441,14 @@ check_valkey() {
   if [ -z "$queue_env_pod" ]; then
     queue_env_pod=$(first_ready_pod "app=${RELEASE}-worker")
   fi
-  if [ -n "$queue_env_pod" ] && [ "$ACCESS_EXEC" != "no" ]; then
-    queue_valkey_host=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_HOST 2>/dev/null | tr -d '\r')
-    [ -z "$queue_valkey_host" ] && queue_valkey_host=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_HOST 2>/dev/null | tr -d '\r')
-    queue_valkey_port=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_PORT 2>/dev/null | tr -d '\r')
-    [ -z "$queue_valkey_port" ] && queue_valkey_port=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_PORT 2>/dev/null | tr -d '\r')
-    queue_valkey_sentinels=$(kc_exec "$queue_env_pod" printenv VALKEY_QUEUE_SENTINELS 2>/dev/null | tr -d '\r')
-    [ -z "$queue_valkey_sentinels" ] && queue_valkey_sentinels=$(kc_exec "$queue_env_pod" printenv REDIS_QUEUE_SENTINELS 2>/dev/null | tr -d '\r')
+  if [ -n "$queue_env_pod" ]; then
+    load_pod_env "$queue_env_pod"
+    queue_valkey_host=$(pod_env_value "$queue_env_pod" VALKEY_QUEUE_HOST)
+    [ -z "$queue_valkey_host" ] && queue_valkey_host=$(pod_env_value "$queue_env_pod" REDIS_QUEUE_HOST)
+    queue_valkey_port=$(pod_env_value "$queue_env_pod" VALKEY_QUEUE_PORT)
+    [ -z "$queue_valkey_port" ] && queue_valkey_port=$(pod_env_value "$queue_env_pod" REDIS_QUEUE_PORT)
+    queue_valkey_sentinels=$(pod_env_value "$queue_env_pod" VALKEY_QUEUE_SENTINELS)
+    [ -z "$queue_valkey_sentinels" ] && queue_valkey_sentinels=$(pod_env_value "$queue_env_pod" REDIS_QUEUE_SENTINELS)
   fi
   local has_split_queue_valkey=false
   if [ -n "$queue_valkey_sentinels" ]; then
@@ -2581,9 +2628,10 @@ queue_jobs_run_by() {
   if [ -z "$pod" ]; then
     return
   fi
-  role=$(kc_exec "$pod" printenv APP_ROLE 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
-  ingress=$(kc_exec "$pod" printenv RECEIVES_INGRESS_TRAFFIC 2>/dev/null | tr -d ' \r')
-  disable=$(kc_exec "$pod" printenv DISABLE_QUEUE_WORKERS 2>/dev/null | tr -d ' \r')
+  load_pod_env "$pod"
+  role=$(pod_env_value "$pod" APP_ROLE | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  ingress=$(pod_env_value "$pod" RECEIVES_INGRESS_TRAFFIC | tr -d ' \r')
+  disable=$(pod_env_value "$pod" DISABLE_QUEUE_WORKERS | tr -d ' \r')
   if [ "$role" = "worker" ] || [ "$ingress" = "false" ] || [ "$disable" = "true" ]; then
     echo "workers"
   else
@@ -2605,8 +2653,9 @@ critical_workers_take() {
     WorkerCritical|MonitorIngest|TelemetryMonitorEvaluation|RecordCreatedFollowUp) ;;
     *) return 1 ;;
   esac
+  load_pod_env "$pod"
   name=$(printf '%s' "$queue" | tr '[:upper:]' '[:lower:]')
-  setting=$(kc_exec "$pod" printenv WORKER_QUEUES 2>/dev/null | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
+  setting=$(pod_env_value "$pod" WORKER_QUEUES | tr -d ' \r' | tr '[:upper:]' '[:lower:]')
   case ",$setting," in
     *,-critical,*|*,-"$name",*) return 0 ;;
   esac
@@ -4232,11 +4281,25 @@ EOF
   elif [ "$ACCESS_EXEC" = "no" ]; then
     not_allowed "exec into pods"
   elif [ -n "$APP_EXEC_ERROR" ]; then
-    skipped "Could not run node in $pod, so ${RELEASE}-nginx:${otlp_port} was not checked from inside the cluster either."
+    local runner
+    runner=$(app_exec_runner)
+    skipped "Could not run $runner in $pod, so ${RELEASE}-nginx:${otlp_port} was not checked from inside the cluster either."
   else
-    local output status=0
-    output=$(run_within "$OTLP_GRPC_TIMEOUT" kc_exec "$pod" node -e "$OTLP_GRPC_CHECK_SCRIPT" \
-      "cluster" "${RELEASE}-nginx" "$otlp_port" "$RELEASE" "$NAMESPACE" "$kubectl_cmd" "$proxy_protocol" "$http2_off") || status=$?
+    local output="" status=0
+    if [ "$APP_POD_RUNTIME" != "node" ]; then
+      output=$(run_within "$OTLP_GRPC_TIMEOUT" kc_exec "$pod" oneuptime in-container otlp-grpc \
+        "cluster" "${RELEASE}-nginx" "$otlp_port" "$RELEASE" "$NAMESPACE" "$kubectl_cmd" "$proxy_protocol" "$http2_off") || status=$?
+      if [ -n "$output" ]; then
+        APP_POD_RUNTIME="rust"
+      elif [ "$status" -ne 124 ] && app_exec_missing_binary "oneuptime"; then
+        APP_POD_RUNTIME="node"
+      fi
+    fi
+    if [ "$APP_POD_RUNTIME" = "node" ]; then
+      status=0
+      output=$(run_within "$OTLP_GRPC_TIMEOUT" kc_exec "$pod" node -e "$OTLP_GRPC_CHECK_SCRIPT" \
+        "cluster" "${RELEASE}-nginx" "$otlp_port" "$RELEASE" "$NAMESPACE" "$kubectl_cmd" "$proxy_protocol" "$http2_off") || status=$?
+    fi
     if [ "$status" -eq 124 ]; then
       local proxy_note=""
       if [ "$proxy_protocol" = "true" ]; then
@@ -4245,16 +4308,17 @@ EOF
       output="warn|otlp-grpc-unreachable|nginx|Nothing answers OTLP over gRPC at ${RELEASE}-nginx:${otlp_port}, which the Service ${RELEASE}-nginx publishes as nginx.ports.otlpGrpc (ETIMEDOUT): exporters that send OTLP over gRPC get nothing through.|Check that the gateway pods are running and on the chart's image (${kubectl_cmd} -n ${NAMESPACE} get pods -l app=${RELEASE}-nginx; ${kubectl_cmd} -n ${NAMESPACE} logs deploy/${RELEASE}-nginx --tail=200), and that no NetworkPolicy blocks the app pod from reaching ${RELEASE}-nginx on port ${otlp_port}.${proxy_note} To close the port instead, set nginx.ports.otlpGrpc: null in your Helm values and run helm upgrade. See \"Send OTLP over gRPC\" in the chart's docs/configuration.md."
     fi
     if [ -z "$output" ]; then
-      local why
+      local why runner
+      runner=$(app_exec_runner)
       why=$(exec_failure_words)
       if kube_refused; then
         ACCESS_EXEC=no
         refused_access "exec into pods" "create pods --subresource=exec" "$EXEC_CHECKS" "$why"
       else
         explain_app_exec_failure "$pod" "$why"
-        skipped "Could not run node in $pod, so ${RELEASE}-nginx:${otlp_port} was not checked: $why"
+        skipped "Could not run $runner in $pod, so ${RELEASE}-nginx:${otlp_port} was not checked: $why"
         add_finding "SKIP" "otlp-grpc-unchecked" "nginx" \
-          "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so the gateway's OTLP over gRPC port (${RELEASE}-nginx:${otlp_port}) was not checked" \
+          "Could not run $runner in the app pod $pod$APP_EXEC_CAUSE, so the gateway's OTLP over gRPC port (${RELEASE}-nginx:${otlp_port}) was not checked" \
           "$APP_EXEC_FIX"
       fi
     else
@@ -5318,15 +5382,46 @@ explain_app_exec_failure() {
   APP_EXEC_FIX="Read why the app container is not running or not ready: kubectl -n $NAMESPACE describe pod $pod, and its log, kubectl -n $NAMESPACE logs $pod -c ${RELEASE}-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run this again."
 }
 
-# What kubectl said when node ran in a pod and printed nothing (kube_error),
-# else how the command ended: node killed for its memory ends with 137.
+# Which runtime the app pod answered with: "rust" (oneuptime in-container)
+# or "node" (legacy node -e on pre-Rust images), remembered across checks
+# in the same run so an older Node.js app pod only falls back once (#14270).
+APP_POD_RUNTIME=""
+
+app_exec_runner() {
+  if [ "$APP_POD_RUNTIME" = "node" ]; then
+    printf '%s' "node"
+  else
+    printf '%s' "oneuptime"
+  fi
+}
+
+# Whether the last kc_exec failed because the container does not ship $1
+# (for example, an older Node.js app image has no `oneuptime` binary).
+# Never matches "container not found" or Forbidden.
+app_exec_missing_binary() {
+  local binary="$1" err=""
+  if kube_refused; then
+    return 1
+  fi
+  err=$(cat "$KUBE_ERR_FILE" 2>/dev/null || true)
+  case "$err" in
+    *"executable file not found"*) return 0 ;;
+    *"exec: \"${binary}\":"*|*"exec: '${binary}':"*) return 0 ;;
+    *"${binary}: not found"*|*"${binary}: No such file or directory"*|*"${binary}: no such file or directory"*) return 0 ;;
+  esac
+  return 1
+}
+
+# What kubectl said when the app pod check ran and printed nothing (kube_error),
+# else how the command ended: a process killed for its memory ends with 137.
 exec_failure_words() {
-  local why ended
+  local why ended runner
+  runner=$(app_exec_runner)
   why=$(kube_error)
   if [ -z "$why" ]; then
     ended=$(grep -oE 'command terminated with exit code [0-9]+' "$KUBE_ERR_FILE" 2>/dev/null | tail -n 1)
     if [ -n "$ended" ]; then
-      why="node printed nothing: ${ended}"
+      why="${runner} printed nothing: ${ended}"
     fi
   fi
   printf '%s' "${why:-kubectl exec gave no output}"
@@ -5348,16 +5443,29 @@ check_server_findings() {
     return
   fi
 
-  local output status=0
-  output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID" "$NAMESPACE" "$RELEASE") || status=$?
+  local output="" status=0
+  if [ "$APP_POD_RUNTIME" != "node" ]; then
+    output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" oneuptime in-container server-findings "$CHART_FINDINGS_SAID" "$NAMESPACE" "$RELEASE") || status=$?
+    if [ -n "$output" ]; then
+      APP_POD_RUNTIME="rust"
+    elif [ "$status" -ne 124 ] && app_exec_missing_binary "oneuptime"; then
+      APP_POD_RUNTIME="node"
+    fi
+  fi
+  if [ "$APP_POD_RUNTIME" = "node" ]; then
+    status=0
+    output=$(run_within "$SERVER_FINDINGS_TIMEOUT" kc_exec "$pod" node -e "$SERVER_FINDINGS_SCRIPT" "$CHART_FINDINGS_SAID" "$NAMESPACE" "$RELEASE") || status=$?
+  fi
   if [ "$status" -eq 124 ]; then
-    # Stopped: said as the app not answering, never as no node to run - in
+    # Stopped: said as the app not answering, never as no runtime to run - in
     # the words ServerFindings.js says it with when the script ends itself
     # (#12819), which a script stopped cannot.
     output="${output:+$output
 }HOST|fix|server-not-answering|app|OneUptime did not answer its own health check within $SERVER_FINDINGS_TIMEOUT seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.|Read the app pod's log: kubectl -n $NAMESPACE logs deploy/${RELEASE}-app --tail=200. Then run this script again."
   fi
   if [ -z "$output" ]; then
+    local runner
+    runner=$(app_exec_runner)
     APP_EXEC_ERROR=$(exec_failure_words)
     # Refused (RBAC, or a policy that turns exec away): every check that
     # runs something in a pod would be, so they are named once and skipped.
@@ -5367,9 +5475,9 @@ check_server_findings() {
       return
     fi
     explain_app_exec_failure "$pod" "$APP_EXEC_ERROR"
-    skipped "Could not run node in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
+    skipped "Could not run $runner in $pod, so OneUptime's own checks did not run: $APP_EXEC_ERROR"
     add_finding "SKIP" "server-unchecked" "app" \
-      "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so OneUptime could not say how its databases, migrations, queues and setup are" \
+      "Could not run $runner in the app pod $pod$APP_EXEC_CAUSE, so OneUptime could not say how its databases, migrations, queues and setup are" \
       "$APP_EXEC_FIX"
     return
   fi
@@ -6081,11 +6189,23 @@ check_external_address() {
     return
   fi
 
-  local output
-  output=$(kc_exec "$pod" node -e "$EXTERNAL_ADDRESS_SCRIPT" "$SERVER_ADDRESS_PROOF")
+  local output=""
+  if [ "$APP_POD_RUNTIME" != "node" ]; then
+    output=$(kc_exec "$pod" oneuptime in-container external-address "$SERVER_ADDRESS_PROOF") || true
+    if [ -n "$output" ]; then
+      APP_POD_RUNTIME="rust"
+    elif app_exec_missing_binary "oneuptime"; then
+      APP_POD_RUNTIME="node"
+    fi
+  fi
+  if [ "$APP_POD_RUNTIME" = "node" ]; then
+    output=$(kc_exec "$pod" node -e "$EXTERNAL_ADDRESS_SCRIPT" "$SERVER_ADDRESS_PROOF") || true
+  fi
   if [ -z "$output" ]; then
+    local runner
+    runner=$(app_exec_runner)
     if [ -n "$APP_EXEC_ERROR" ]; then
-      skipped "Could not run node in $pod, so the address was not checked either."
+      skipped "Could not run $runner in $pod, so the address was not checked either."
       return
     fi
     local why
@@ -6097,9 +6217,9 @@ check_external_address() {
       return
     fi
     explain_app_exec_failure "$pod" "$why"
-    skipped "Could not run node in $pod, so the address was not checked: $why"
+    skipped "Could not run $runner in $pod, so the address was not checked: $why"
     add_finding "SKIP" "address-unchecked" "Address" \
-      "Could not run node in the app pod $pod$APP_EXEC_CAUSE, so the address people open was not checked" \
+      "Could not run $runner in the app pod $pod$APP_EXEC_CAUSE, so the address people open was not checked" \
       "$APP_EXEC_FIX"
     return
   fi
@@ -6110,7 +6230,16 @@ check_external_address() {
   if [ "$SERVER_FINDINGS_ANSWERED" = "true" ] \
     && printf '%s\n' "$output" | grep -q '|address-reaches$'; then
     ADDRESS_CHECK_RAN=true
-    checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" node -e "$ADDRESS_CHECK_SCRIPT") || status=$?
+    if [ "$APP_POD_RUNTIME" = "node" ]; then
+      checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" node -e "$ADDRESS_CHECK_SCRIPT") || status=$?
+    else
+      checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" oneuptime in-container address-check) || status=$?
+      if [ -z "$checked" ] && [ "$status" -ne 124 ] && app_exec_missing_binary "oneuptime"; then
+        APP_POD_RUNTIME="node"
+        status=0
+        checked=$(run_within "$ADDRESS_CHECK_TIMEOUT" kc_exec "$pod" node -e "$ADDRESS_CHECK_SCRIPT") || status=$?
+      fi
+    fi
     if [ "$status" -eq 124 ]; then
       checked="${checked:+$checked
 }ERROR|What the proxy in front of OneUptime lets through was not checked: the app pod did not answer within $ADDRESS_CHECK_TIMEOUT seconds."
@@ -7022,9 +7151,20 @@ bundle_from_app() {
     bundle_note "doctor.json and bundle.json, as Kubernetes does not let you exec into pods in $NAMESPACE"
     return
   fi
-  run_within "$SUPPORT_BUNDLE_TIMEOUT" kc_exec "$pod" node -e "$SUPPORT_BUNDLE_SCRIPT" > "$dir/.answer" || status=$?
+  if [ "$APP_POD_RUNTIME" != "node" ]; then
+    run_within "$SUPPORT_BUNDLE_TIMEOUT" kc_exec "$pod" oneuptime in-container diagnose-bundle > "$dir/.answer" || status=$?
+    if [ -s "$dir/.answer" ]; then
+      APP_POD_RUNTIME="rust"
+    elif [ "$status" -ne 124 ] && app_exec_missing_binary "oneuptime"; then
+      APP_POD_RUNTIME="node"
+    fi
+  fi
+  if [ "$APP_POD_RUNTIME" = "node" ]; then
+    status=0
+    run_within "$SUPPORT_BUNDLE_TIMEOUT" kc_exec "$pod" node -e "$SUPPORT_BUNDLE_SCRIPT" > "$dir/.answer" || status=$?
+  fi
   if [ "$status" -eq 124 ]; then
-    # Stopped: what it printed is cut short, and it is said as the app pod not answering, never as no node to run.
+    # Stopped: what it printed is cut short, and it is said as the app pod not answering, never as no runtime to run.
     rm -f "$dir/.answer"
     bundle_note "doctor.json and bundle.json, as the app pod did not answer within $SUPPORT_BUNDLE_TIMEOUT seconds"
     return
@@ -7040,8 +7180,10 @@ bundle_from_app() {
   elif [ "${first%%|*}" = "ERROR" ] || [ "${first%%|*}" = "SKIP" ]; then
     bundle_note "doctor.json and bundle.json, as ${first#*|}"
   else
+    local runner
+    runner=$(app_exec_runner)
     why=$(kube_error)
-    bundle_note "doctor.json and bundle.json, as node could not run in $pod (${why:-kubectl exec gave no output})"
+    bundle_note "doctor.json and bundle.json, as $runner could not run in $pod (${why:-kubectl exec gave no output})"
   fi
   rm -f "$dir/.answer"
 }

@@ -8,11 +8,15 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::hash_link_token;
-use ou_auth::account_mail::{AccountMail, AccountMailKind};
+use ou_auth::account_mail::{AccountMail, AccountMailKind, ExtendedAccountMailKind};
 use ou_auth::crypto_tokens::PasswordHash;
+use ou_auth::invitation_email_window::{
+    InvitationEmailWindow, DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
+};
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::router::{
-    IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
+    IdentityStore, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
+    PrivateUserRecord,
 };
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_config::EnvSource;
@@ -550,6 +554,497 @@ async fn an_http2_request_names_its_host_in_its_authority() -> TestResult {
     Ok(())
 }
 
+async fn private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed(
+) -> TestResult {
+    let limits = MessageLimits::new(
+        Arc::new(InMemoryRateLimitStore::new()),
+        MessageLimitConfig::default(),
+        ClientIpResolver::new(1),
+    );
+    let app = App::with_message_limits(AuthConfig::new(HOST, HttpProtocol::Https, SECRET), limits)?;
+    let smtp_id = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
+    let expected_logo = format!("https://{HOST}/status-page-api/logo/{STATUS_PAGE}");
+
+    let cases = [
+        (
+            PrivateResourceKind::StatusPage,
+            STATUS_PAGE,
+            STATUS_PAGE_URL,
+            ExtendedAccountMailKind::StatusPageForgotPassword,
+            ExtendedAccountMailKind::StatusPagePasswordChanged,
+        ),
+        (
+            PrivateResourceKind::Dashboard,
+            DASHBOARD,
+            DASHBOARD_URL,
+            ExtendedAccountMailKind::PrivateUserForgotPassword,
+            ExtendedAccountMailKind::PrivateUserPasswordChanged,
+        ),
+        (
+            PrivateResourceKind::Form,
+            FORM,
+            FORM_URL,
+            ExtendedAccountMailKind::PrivateUserForgotPassword,
+            ExtendedAccountMailKind::PrivateUserPasswordChanged,
+        ),
+    ];
+
+    for (kind, resource_id, public_url, forgot_ext_kind, changed_ext_kind) in cases {
+        let details = PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: resource_id.to_string(),
+                project_id: resource_id.to_string(),
+                require_sign_in: true,
+                allow_password_sign_in: true,
+                allow_magic_link_sign_in: kind == PrivateResourceKind::StatusPage,
+                public_url: public_url.to_string(),
+                name: "Acme Status".to_string(),
+            },
+            is_archived: false,
+            has_master_password: false,
+            logo_url: (kind == PrivateResourceKind::StatusPage).then(|| expected_logo.clone()),
+            smtp_config_id: (kind == PrivateResourceKind::StatusPage).then(|| smtp_id.to_string()),
+        };
+        app.store.seed_private_resource_details(details);
+        let salt = PasswordHash::generate_salt();
+        app.store
+            .upsert_private_user(PrivateUserRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                kind,
+                resource_id: resource_id.to_string(),
+                project_id: resource_id.to_string(),
+                email: ADA.to_string(),
+                password_hash: PasswordHash::hash(&password(), &salt, SECRET)?,
+                password_salt: Some(salt),
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+            })
+            .await?;
+
+        // Create two active private sessions to verify reset revokes ALL of them.
+        let mut session_cookies = Vec::new();
+        for _ in 0..2 {
+            let login_body = body(
+                kind,
+                resource_id,
+                json!({ "email": ADA, "password": password() }),
+            );
+            let (st, hdrs, ans) = app
+                .post(&route(kind, "login", resource_id), login_body)
+                .await?;
+            assert_eq!(st, StatusCode::OK, "{kind:?} login failed: {ans}");
+            let cookie_str = hdrs
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .filter_map(|c| c.split(';').next())
+                .collect::<Vec<_>>()
+                .join("; ");
+            session_cookies.push(cookie_str);
+        }
+
+        // For StatusPage, claim an invitation email window and also issue a magic link
+        // so we can assert both are cleared by password reset.
+        let mut pre_reset_magic_token = None;
+        if kind == PrivateResourceKind::StatusPage {
+            let claim = InvitationEmailWindow::claim_for_status_page(
+                &*app.state.challenges,
+                resource_id,
+                ADA,
+                DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
+            )
+            .await;
+            assert!(claim.is_claimed);
+            let ask_ml = json!({ "data": { "statusPageId": resource_id, "email": ADA } });
+            let (st, _, _) = app.post("/status-page/send-magic-link", ask_ml).await?;
+            assert_eq!(st, StatusCode::OK);
+            let ml_mail = last_mail(&app).await?;
+            let link = ml_mail.link.ok_or("no magic link")?;
+            pre_reset_magic_token = Some(link.rsplit('/').next().unwrap_or_default().to_string());
+        }
+
+        // Request forgot-password with UA + forwarded IP headers.
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(route(kind, "forgot-password", resource_id))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                header::USER_AGENT,
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120.0.0.0 Safari/537.36",
+            )
+            .header("x-forwarded-for", "198.51.100.42")
+            .body(Body::from(
+                body(kind, resource_id, json!({ "email": ADA })).to_string(),
+            ))?;
+        let (st, _, _) = app.send(req).await?;
+        assert_eq!(st, StatusCode::OK, "{kind:?}");
+
+        let reset_mail = last_mail(&app).await?;
+        let reset_link = reset_mail.link.ok_or("no reset link")?;
+        let reset_token = match reset_link.split_once("resetPasswordToken=") {
+            Some((_, tok)) => tok.to_string(),
+            None => reset_link
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+        };
+
+        let ext_before = app.extended_outbox().await?;
+        let forgot_ext = ext_before
+            .iter()
+            .rev()
+            .find(|m| m.kind == forgot_ext_kind)
+            .ok_or("missing forgot extended mail")?;
+        assert_eq!(forgot_ext.to, ADA);
+        assert_eq!(forgot_ext.resource_name.as_deref(), Some("Acme Status"));
+        assert_eq!(forgot_ext.home_url.as_deref(), Some(public_url));
+        let origin = forgot_ext.origin.as_ref().ok_or("missing origin")?;
+        assert_eq!(origin.request_ip_address, "198.51.100.42");
+        assert!(!origin.request_device.is_empty());
+        if kind == PrivateResourceKind::StatusPage {
+            let delivery = forgot_ext
+                .status_page_delivery
+                .as_ref()
+                .ok_or("missing status page delivery")?;
+            assert_eq!(delivery.logo_url.as_deref(), Some(expected_logo.as_str()));
+            assert_eq!(delivery.smtp_config_id.as_deref(), Some(smtp_id));
+        }
+
+        // Weak password is rejected WITHOUT consuming the reset token or revoking sessions.
+        let weak_req = body(
+            kind,
+            resource_id,
+            json!({ "resetPasswordToken": reset_token, "password": "too-short" }),
+        );
+        let (st, _, ans) = app
+            .post(&route(kind, "reset-password", resource_id), weak_req)
+            .await?;
+        assert_eq!(
+            (st, ans),
+            (
+                StatusCode::BAD_REQUEST,
+                message("Password must be at least 15 characters.")
+            ),
+            "{kind:?}"
+        );
+
+        let predictable_req = body(
+            kind,
+            resource_id,
+            json!({ "resetPasswordToken": reset_token, "password": "password1234567890" }),
+        );
+        let (st, _, ans) = app
+            .post(&route(kind, "reset-password", resource_id), predictable_req)
+            .await?;
+        assert_eq!(
+            (st, ans),
+            (
+                StatusCode::BAD_REQUEST,
+                message("Choose a less predictable password. Try a few unrelated words.")
+            ),
+            "{kind:?}"
+        );
+
+        // Strong password succeeds, revokes all sessions, clears magic link, ends window, emails "Password Changed.".
+        let new_password = format!("{}-strong-reset", password());
+        let reset_req = Request::builder()
+            .method(Method::POST)
+            .uri(route(kind, "reset-password", resource_id))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                header::USER_AGENT,
+                "Mozilla/5.0 (Linux; Android 14) Firefox/125.0",
+            )
+            .header("x-forwarded-for", "203.0.113.77")
+            .body(Body::from(
+                body(
+                    kind,
+                    resource_id,
+                    json!({ "resetPasswordToken": reset_token, "password": new_password }),
+                )
+                .to_string(),
+            ))?;
+        let (st, _, bytes) = app.send(reset_req).await?;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "{kind:?}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+
+        // Both prior sessions are now revoked.
+        let refresh_uri = match kind {
+            PrivateResourceKind::StatusPage => format!("/status-page/refresh-token/{resource_id}"),
+            _ => route(kind, "refresh-token", resource_id),
+        };
+        for cookie_str in &session_cookies {
+            let refresh_req = Request::builder()
+                .method(Method::POST)
+                .uri(&refresh_uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, cookie_str)
+                .body(Body::from("{}"))?;
+            let (refresh_st, _, _) = app.send(refresh_req).await?;
+            assert_eq!(
+                refresh_st,
+                StatusCode::UNAUTHORIZED,
+                "{kind:?} session not revoked"
+            );
+        }
+
+        // For StatusPage: pre-reset magic link was cleared and invitation window was ended.
+        if let Some(ml_tok) = pre_reset_magic_token {
+            let user_after = kept(&app, kind, resource_id).await?;
+            assert!(user_after.magic_link_token.is_none());
+            let (ml_st, _) = sign_in_with_link(&app, resource_id, json!(ml_tok)).await?;
+            assert_eq!(ml_st, StatusCode::BAD_REQUEST);
+
+            let reclaim = InvitationEmailWindow::claim_for_status_page(
+                &*app.state.challenges,
+                resource_id,
+                ADA,
+                DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
+            )
+            .await;
+            assert!(
+                reclaim.is_claimed,
+                "status-page invitation window should be ended by password reset"
+            );
+        }
+
+        // "Password Changed." email was sent with request origin + status-page branding/SMTP.
+        let ext_after = app.extended_outbox().await?;
+        let changed = ext_after
+            .iter()
+            .rev()
+            .find(|m| m.kind == changed_ext_kind)
+            .ok_or("missing Password Changed extended mail")?;
+        assert_eq!(changed.to, ADA);
+        assert_eq!(changed.subject, "Password Changed.");
+        assert_eq!(changed.home_url.as_deref(), Some(public_url));
+        assert_eq!(changed.resource_name.as_deref(), Some("Acme Status"));
+        assert_eq!(changed.project_id.as_deref(), Some(resource_id));
+        let changed_origin = changed.origin.as_ref().ok_or("missing changed origin")?;
+        assert_eq!(changed_origin.request_ip_address, "203.0.113.77");
+        if kind == PrivateResourceKind::StatusPage {
+            let delivery = changed
+                .status_page_delivery
+                .as_ref()
+                .ok_or("missing status page delivery")?;
+            assert_eq!(delivery.logo_url.as_deref(), Some(expected_logo.as_str()));
+            assert_eq!(delivery.smtp_config_id.as_deref(), Some(smtp_id));
+        }
+    }
+    Ok(())
+}
+
+async fn private_resource_refusals_match_node_for_archived_master_password_and_sso_only(
+) -> TestResult {
+    let app = App::new()?;
+
+    // 1. StatusPage: archived, master-password, public, SSO-only.
+    let sp_base = PrivateResourceConfig {
+        kind: PrivateResourceKind::StatusPage,
+        resource_id: STATUS_PAGE.to_string(),
+        project_id: STATUS_PAGE.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        allow_magic_link_sign_in: true,
+        public_url: STATUS_PAGE_URL.to_string(),
+        name: "Acme Status".to_string(),
+    };
+    let sp_cases = [
+        (
+            PrivateResourceDetails {
+                config: sp_base.clone(),
+                is_archived: true,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::BAD_REQUEST,
+            "Status Page not found",
+            "Status Page not found",
+        ),
+        (
+            PrivateResourceDetails {
+                config: sp_base.clone(),
+                is_archived: false,
+                has_master_password: true,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::BAD_REQUEST,
+            "Status Page does not allow private user password authentication.",
+            "Sign-in links are not available for this status page.",
+        ),
+        (
+            PrivateResourceDetails {
+                config: PrivateResourceConfig {
+                    allow_password_sign_in: false,
+                    ..sp_base.clone()
+                },
+                is_archived: false,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::BAD_REQUEST,
+            "Status Page supports authentication by SSO. You cannot use email and password for authentication.",
+            "Status Page supports authentication by SSO. You cannot use a sign-in link for authentication.",
+        ),
+    ];
+    for (details, expected_status, pw_msg, ml_msg) in sp_cases {
+        app.store.seed_private_resource_details(details);
+        let fp = body(
+            PrivateResourceKind::StatusPage,
+            STATUS_PAGE,
+            json!({ "email": ADA }),
+        );
+        let (st, _, ans) = app.post("/status-page/forgot-password", fp).await?;
+        assert_eq!((st, ans), (expected_status, message(pw_msg)));
+
+        let ml = json!({ "data": { "statusPageId": STATUS_PAGE, "email": ADA } });
+        let (st, _, ans) = app.post("/status-page/send-magic-link", ml).await?;
+        assert_eq!((st, ans), (expected_status, message(ml_msg)));
+    }
+
+    // 2. Dashboard: archived, no-sign-in, master-password, SSO-only.
+    let dash_base = PrivateResourceConfig {
+        kind: PrivateResourceKind::Dashboard,
+        resource_id: DASHBOARD.to_string(),
+        project_id: DASHBOARD.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        allow_magic_link_sign_in: false,
+        public_url: DASHBOARD_URL.to_string(),
+        name: "Acme Dash".to_string(),
+    };
+    let dash_cases = [
+        (
+            PrivateResourceDetails {
+                config: dash_base.clone(),
+                is_archived: true,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::NOT_FOUND,
+            "Dashboard not found",
+        ),
+        (
+            PrivateResourceDetails {
+                config: dash_base.clone(),
+                is_archived: false,
+                has_master_password: true,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::BAD_REQUEST,
+            "This dashboard does not ask its visitors to sign in. Open its link to view it.",
+        ),
+        (
+            PrivateResourceDetails {
+                config: PrivateResourceConfig {
+                    allow_password_sign_in: false,
+                    ..dash_base.clone()
+                },
+                is_archived: false,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::BAD_REQUEST,
+            "This dashboard signs its visitors in with single sign-on only. Use Sign in with SSO.",
+        ),
+    ];
+    for (details, expected_status, expected_msg) in dash_cases {
+        app.store.seed_private_resource_details(details);
+        let fp = body(
+            PrivateResourceKind::Dashboard,
+            DASHBOARD,
+            json!({ "email": ADA }),
+        );
+        let (st, _, ans) = app
+            .post(
+                &route(PrivateResourceKind::Dashboard, "forgot-password", DASHBOARD),
+                fp,
+            )
+            .await?;
+        assert_eq!((st, ans), (expected_status, message(expected_msg)));
+    }
+
+    // 3. Form: disabled, no-sign-in, SSO-only.
+    let form_base = PrivateResourceConfig {
+        kind: PrivateResourceKind::Form,
+        resource_id: FORM.to_string(),
+        project_id: FORM.to_string(),
+        require_sign_in: true,
+        allow_password_sign_in: true,
+        allow_magic_link_sign_in: false,
+        public_url: FORM_URL.to_string(),
+        name: "Acme Form".to_string(),
+    };
+    let form_cases = [
+        (
+            PrivateResourceDetails {
+                config: form_base.clone(),
+                is_archived: true,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::NOT_FOUND,
+            "This form is not available. It may have been turned off, or the link may be out of date.",
+        ),
+        (
+            PrivateResourceDetails {
+                config: PrivateResourceConfig {
+                    require_sign_in: false,
+                    ..form_base.clone()
+                },
+                is_archived: false,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::BAD_REQUEST,
+            "This form does not ask its visitors to sign in. Open its link to fill it in.",
+        ),
+        (
+            PrivateResourceDetails {
+                config: PrivateResourceConfig {
+                    allow_password_sign_in: false,
+                    ..form_base.clone()
+                },
+                is_archived: false,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            },
+            StatusCode::BAD_REQUEST,
+            "This form signs its visitors in with single sign-on only. Use Sign in with SSO.",
+        ),
+    ];
+    for (details, expected_status, expected_msg) in form_cases {
+        app.store.seed_private_resource_details(details);
+        let fp = body(PrivateResourceKind::Form, FORM, json!({ "email": ADA }));
+        let (st, _, ans) = app
+            .post(
+                &route(PrivateResourceKind::Form, "forgot-password", FORM),
+                fp,
+            )
+            .await?;
+        assert_eq!((st, ans), (expected_status, message(expected_msg)));
+    }
+
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     a_reset_link_is_emailed_and_kept_only_as_its_hash,
     a_reset_link_works_once_while_it_is_live_and_for_its_own_page,
@@ -557,4 +1052,6 @@ ou_auth::twin_tests!(
     a_status_page_offers_sign_in_links_only_when_turned_on,
     dashboard_and_form_sign_ins_refuse_what_their_own_page_did_not_send,
     an_http2_request_names_its_host_in_its_authority,
+    private_password_reset_enforces_rule_revokes_sessions_ends_window_and_emails_password_changed,
+    private_resource_refusals_match_node_for_archived_master_password_and_sso_only,
 );

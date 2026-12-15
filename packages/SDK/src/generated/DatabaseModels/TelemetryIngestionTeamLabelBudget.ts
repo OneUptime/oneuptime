@@ -70,10 +70,10 @@ export type TelemetryIngestionTeamLabelBudgetRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["BillingAdmin", "BillingMember", "BillingViewer", "ManageProjectBilling", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ManageProjectBilling", "BillingAdmin", "BillingMember", "BillingViewer", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
 
 /** How the `TelemetryIngestionTeamLabelBudget` table is stored, read and written. */
 export const TelemetryIngestionTeamLabelBudgetDescriptor: DatabaseModelDescriptor<

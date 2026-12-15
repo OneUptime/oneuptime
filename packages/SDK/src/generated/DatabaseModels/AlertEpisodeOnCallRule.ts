@@ -91,10 +91,10 @@ export type AlertEpisodeOnCallRuleRelation =
   | "project"
   | "workingHoursHolidayCalendar";
 
-const TABLE_CREATE: PermissionList = ["CreateAlertEpisodeOnCallRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertEpisodeOnCallRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAlertEpisodeOnCallRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAlertEpisodeOnCallRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAlertEpisodeOnCallRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertEpisodeOnCallRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAlertEpisodeOnCallRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAlertEpisodeOnCallRule"];
 
 /** How the `AlertEpisodeOnCallRule` table is stored, read and written. */
 export const AlertEpisodeOnCallRuleDescriptor: DatabaseModelDescriptor<

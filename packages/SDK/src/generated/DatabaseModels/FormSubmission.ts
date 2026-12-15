@@ -85,9 +85,9 @@ export type FormSubmissionRelation =
   | "statusPage";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["FormAdmin", "ProjectAdmin", "ProjectOwner", "ReadFormSubmission"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadFormSubmission", "FormAdmin"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteFormSubmission", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteFormSubmission", "FormAdmin"];
 
 /** How the `FormSubmission` table is stored, read and written. */
 export const FormSubmissionDescriptor: DatabaseModelDescriptor<

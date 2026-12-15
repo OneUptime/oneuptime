@@ -77,10 +77,10 @@ export type IncomingCallPolicyOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncomingCallPolicyOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncomingCallPolicyOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncomingCallPolicyOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncomingCallPolicyOwnerRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncomingCallPolicyOwnerRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadIncomingCallPolicyOwnerRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncomingCallPolicyOwnerRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncomingCallPolicyOwnerRule"];
 
 /** How the `IncomingCallPolicyOwnerRule` table is stored, read and written. */
 export const IncomingCallPolicyOwnerRuleDescriptor: DatabaseModelDescriptor<

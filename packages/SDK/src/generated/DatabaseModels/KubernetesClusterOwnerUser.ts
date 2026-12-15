@@ -63,10 +63,10 @@ export type KubernetesClusterOwnerUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateKubernetesClusterOwnerUser", "KubernetesAdmin", "KubernetesMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["KubernetesAdmin", "KubernetesMember", "KubernetesViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadKubernetesClusterOwnerUser", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditKubernetesClusterOwnerUser", "KubernetesAdmin", "KubernetesMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteKubernetesClusterOwnerUser", "KubernetesAdmin", "KubernetesMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateKubernetesClusterOwnerUser", "KubernetesAdmin", "KubernetesMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadKubernetesClusterOwnerUser", "KubernetesAdmin", "KubernetesMember", "KubernetesViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditKubernetesClusterOwnerUser", "KubernetesAdmin", "KubernetesMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteKubernetesClusterOwnerUser", "KubernetesAdmin", "KubernetesMember"];
 
 /** How the `KubernetesClusterOwnerUser` table is stored, read and written. */
 export const KubernetesClusterOwnerUserDescriptor: DatabaseModelDescriptor<

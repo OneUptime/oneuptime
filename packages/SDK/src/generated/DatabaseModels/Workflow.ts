@@ -108,10 +108,10 @@ export type WorkflowRelation =
   | "runAsGivenByApiKey"
   | "runAsGivenByUser";
 
-const TABLE_CREATE: PermissionList = ["CreateWorkflow", "ProjectAdmin", "ProjectMember", "ProjectOwner", "WorkflowAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadWorkflow", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer"];
-const TABLE_UPDATE: PermissionList = ["EditWorkflow", "ProjectAdmin", "ProjectOwner", "WorkflowAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteWorkflow", "ProjectAdmin", "ProjectMember", "ProjectOwner", "WorkflowAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateWorkflow", "ProjectMember", "WorkflowAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer", "ReadWorkflow"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditWorkflow", "WorkflowAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteWorkflow", "ProjectMember", "WorkflowAdmin"];
 
 /** How the `Workflow` table is stored, read and written. */
 export const WorkflowDescriptor: DatabaseModelDescriptor<
@@ -152,7 +152,7 @@ export const WorkflowDescriptor: DatabaseModelDescriptor<
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     graph: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     graphRevision: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
-    incomingEmailSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, unique: true, encrypted: true, secret: true, access: { read: ["EditWorkflow", "ProjectAdmin", "ProjectOwner", "WorkflowAdmin"], update: TABLE_UPDATE } },
+    incomingEmailSecretKey: { type: "Object ID", sqlType: "text", tsType: "string", nullable: true, unique: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "EditWorkflow", "WorkflowAdmin"], update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isWebhookSigningSecretSet: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: TABLE_READ } },
@@ -173,7 +173,7 @@ export const WorkflowDescriptor: DatabaseModelDescriptor<
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    webhookSecretKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, encrypted: true, secret: true, access: { read: ["EditWorkflow", "ProjectAdmin", "ProjectOwner", "WorkflowAdmin"], update: TABLE_UPDATE } },
+    webhookSecretKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "EditWorkflow", "WorkflowAdmin"], update: TABLE_UPDATE } },
     webhookSigningSecret: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
   },
   relations: {

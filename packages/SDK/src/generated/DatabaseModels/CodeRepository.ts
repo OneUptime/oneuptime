@@ -109,10 +109,10 @@ export type CodeRepositoryRelation =
   | "project"
   | "runner";
 
-const TABLE_CREATE: PermissionList = ["CodeAdmin", "CodeMember", "CreateCodeRepository", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["CodeAdmin", "CodeMember", "CodeViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCodeRepository", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["CodeAdmin", "CodeMember", "EditCodeRepository", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["CodeAdmin", "DeleteCodeRepository", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateCodeRepository", "CodeAdmin", "CodeMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCodeRepository", "CodeAdmin", "CodeMember", "CodeViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditCodeRepository", "CodeAdmin", "CodeMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteCodeRepository", "CodeAdmin"];
 
 /** How the `CodeRepository` table is stored, read and written. */
 export const CodeRepositoryDescriptor: DatabaseModelDescriptor<
@@ -143,18 +143,18 @@ export const CodeRepositoryDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    buildCommand: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditRunbook", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"] } },
+    buildCommand: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditRunbook", "RunbookAdmin"] } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    gitHubAppInstallationId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner", "ReadCodeRepository"] } },
+    gitHubAppInstallationId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadCodeRepository", "CodeAdmin"] } },
     gitHubTriggerLabel: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    gitLabProjectId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner", "ReadCodeRepository"] } },
+    gitLabProjectId: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadCodeRepository", "CodeAdmin"] } },
     isGitHubCommandsEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isGlobalRunnerPicked: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditRunbook", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"] } },
+    isGlobalRunnerPicked: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditRunbook", "RunbookAdmin"] } },
     isProductionReviewEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isProductionReviewFailOnLeakEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -163,7 +163,7 @@ export const CodeRepositoryDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     mainBranchName: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     maxOpenFixPullRequests: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    mintedTokenRefusedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner", "ReadCodeRepository"] } },
+    mintedTokenRefusedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadCodeRepository", "CodeAdmin"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     organizationName: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     productionReviewLlmProviderId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -172,11 +172,11 @@ export const CodeRepositoryDescriptor: DatabaseModelDescriptor<
     repositoryHostedAt: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
     repositoryName: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
     repositoryUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    runnerId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditRunbook", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"] } },
-    secretToken: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: ["CodeAdmin", "CreateCodeRepository", "ProjectAdmin", "ProjectOwner"], update: ["CodeAdmin", "EditCodeRepository", "ProjectAdmin", "ProjectOwner"] } },
-    setupCommand: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditRunbook", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"] } },
+    runnerId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditRunbook", "RunbookAdmin"] } },
+    secretToken: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: ["ProjectOwner", "ProjectAdmin", "CreateCodeRepository", "CodeAdmin"], update: ["ProjectOwner", "ProjectAdmin", "EditCodeRepository", "CodeAdmin"] } },
+    setupCommand: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditRunbook", "RunbookAdmin"] } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
-    testCommand: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditRunbook", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"] } },
+    testCommand: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditRunbook", "RunbookAdmin"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

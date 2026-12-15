@@ -20,6 +20,7 @@ http.workspace = true
 md-5.workspace = true
 minijinja.workspace = true
 ou-http-kit.workspace = true
+ou-markdown.workspace = true
 ou-runtime.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true

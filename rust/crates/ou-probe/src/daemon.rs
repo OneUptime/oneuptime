@@ -28,35 +28,45 @@ use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
 use crate::monitors::MonitorExecutor;
 use crate::network_device::{
-    poll_network_device, run_network_device_diagnostic, DevicePollBatch,
-    NetworkDeviceBatcherConfig, NetworkDeviceResponseBatcher, DIAGNOSTIC_CONCURRENCY,
-    NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
+    poll_network_device, run_network_device_diagnostic, DevicePollBatch, DeviceReachabilityCheck,
+    NetworkDeviceBatcherConfig, NetworkDevicePollReport, NetworkDeviceResponseBatcher,
+    DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
 };
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::snmp_trap::SnmpTrapReceiver;
 use crate::receivers::syslog::SyslogReceiver;
 use crate::recent_problems::{
-    ProbeRecentLogLevel, ProbeRecentProblemsTracker, PROBE_RECENT_PROBLEMS_FIELD,
+    ProbeRecentLogLevel, ProbeRecentProblemsTracker, CHECK_IN_LOG_LINES_FIELD,
+    PROBE_RECENT_PROBLEMS_FIELD,
 };
 use crate::registration::{self, ProbeReadiness};
 use crate::server_busy::{
     ServerBusyTracker, WORK_MONITORS, WORK_MONITOR_TESTS, WORK_NETWORK_DEVICES,
     WORK_NETWORK_DEVICE_DIAGNOSTICS, WORK_PENDING_WORK,
 };
+use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
-use http::StatusCode;
-use ou_runtime::{RuntimeState, ShutdownSignal};
+use http::{header, HeaderName, HeaderValue, StatusCode};
+use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
+use rand::Rng;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 const SYSLOG_BIND_FAILED: &str = "syslog receiver could not bind UDP/TCP port";
+const OTLP_METRICS_EXPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Default per-device poll deadline (`DEVICE_POLL_DEADLINE_MS` in `FetchList.ts`: 10 minutes).
+pub const NETWORK_DEVICE_POLL_DEADLINE: Duration = Duration::from_secs(10 * 60);
+/// Maximum random minute-tick jitter before network device fetches (`PROBE_CRON_JITTER_1M_MAX_MS`).
+const NETWORK_DEVICE_MINUTE_JITTER_MAX_MS: u64 = 15_000;
 
 /// Native Rust Probe daemon instance.
 #[derive(Debug, Clone)]
@@ -79,6 +89,7 @@ pub struct ProbeDaemon {
     auxiliary_fast_interval: Duration,
     auxiliary_minute_interval: Duration,
     auxiliary_slow_interval: Duration,
+    network_device_poll_deadline: Duration,
     start_passive_receivers: bool,
     /// This process among the probe's replicas (`PROBE_INSTANCE_ID`).
     instance_id: String,
@@ -137,6 +148,7 @@ impl ProbeDaemon {
             auxiliary_fast_interval: Duration::from_secs(10),
             auxiliary_minute_interval: Duration::from_secs(60),
             auxiliary_slow_interval: Duration::from_secs(5 * 60),
+            network_device_poll_deadline: NETWORK_DEVICE_POLL_DEADLINE,
             start_passive_receivers: true,
             instance_id: Uuid::new_v4().to_string(),
             started_at: Instant::now(),
@@ -149,6 +161,8 @@ impl ProbeDaemon {
     /// it pings, and whether it reaches the internet.
     fn diagnostics(&self, now: DateTime<Utc>) -> Value {
         let icmp = self.executor.icmp_status();
+        let (playwright_ready, playwright_error) = self.executor.playwright_status();
+        let (rss_bytes, heap_used_bytes) = read_process_memory_bytes();
         let monitor_total = self.config.max_concurrent_monitor_checks();
         let monitor_used = monitor_total.saturating_sub(self.lightweight_sem.available_permits());
         let synthetic_total = self.config.synthetic_max_concurrency.max(1);
@@ -167,6 +181,8 @@ impl ProbeDaemon {
             "monitorSlotsTotal": monitor_total,
             "syntheticSlotsUsed": synthetic_used,
             "syntheticSlotsTotal": synthetic_total,
+            "syntheticWaiterCount": self.executor.synthetic_waiter_count(),
+            "syntheticRejectedCount": self.executor.synthetic_rejected_count(),
             "devicePollSlotsUsed": nd_snap.in_flight,
             "devicePollSlotsTotal": nd_snap.limit,
             "devicePollSaturated": nd_snap.saturated,
@@ -174,9 +190,15 @@ impl ProbeDaemon {
             "monitorBatcherDroppedCount": self.batcher.dropped_count(),
             "deviceBatcherQueueSize": self.network_device_batcher.pending_count(),
             "deviceBatcherDroppedCount": self.network_device_batcher.dropped_count(),
+            "eventLoopMaxDriftMs": 0,
+            "rssBytes": rss_bytes,
+            "heapUsedBytes": heap_used_bytes,
             "icmpCapable": icmp.icmp_capable,
             "icmpError": icmp.icmp_error,
             "icmpFallbackActive": icmp.icmp_fallback_active,
+            "playwrightReady": playwright_ready,
+            "playwrightError": playwright_error,
+            "devShmFreeBytes": Value::Null,
         });
         if let Some(ref prefix) = self.config.config_env_prefix {
             diagnostics["configEnvPrefix"] = Value::String(prefix.clone());
@@ -213,6 +235,16 @@ impl ProbeDaemon {
         {
             if let Ok(val) = serde_json::to_value(problems) {
                 check_in[PROBE_RECENT_PROBLEMS_FIELD] = val;
+            }
+        }
+        if self.config.register_probe_key.is_some() {
+            if let Some(fleet_logs) = self
+                .recent_problems
+                .read_fleet_log_lines_for_check_in(&self.config.hostname)
+            {
+                if let Ok(val) = serde_json::to_value(fleet_logs) {
+                    check_in[CHECK_IN_LOG_LINES_FIELD] = val;
+                }
             }
         }
         check_in
@@ -562,11 +594,14 @@ impl ProbeDaemon {
             if self.server_busy.is_backing_off(WORK_NETWORK_DEVICES) {
                 break;
             }
+            let concurrency = self.config.network_device_poll_concurrency.max(1);
+            // Match Node's `DEVICE_ROOM_TO_ASK = Math.max(1, Math.ceil(DEVICE_POLLS_AT_ONCE / 2))`.
+            let target_batch = concurrency.div_ceil(2);
             let room = self
                 .network_device_sem
                 .available_permits()
-                .max(1)
-                .min(self.config.network_device_poll_concurrency.max(1));
+                .min(target_batch)
+                .max(1);
             let body = match self.client.fetch_network_device_list(room).await {
                 Ok(b) => b,
                 Err(err) if ServerBusyTracker::is_busy_error(&err) => {
@@ -581,6 +616,7 @@ impl ProbeDaemon {
             }
             let batch_len = batch.devices.len();
             self.network_device_poll.set_queued(batch_len);
+            let deadline = self.network_device_poll_deadline;
             let mut tasks = JoinSet::new();
             for device in batch.devices {
                 let sem = Arc::clone(&self.network_device_sem);
@@ -590,7 +626,45 @@ impl ProbeDaemon {
                 tasks.spawn(async move {
                     let _permit = sem.acquire_owned().await;
                     tracker.inc_in_flight();
-                    let report = poll_network_device(&exec, &device).await;
+                    let report = match tokio::time::timeout(
+                        deadline,
+                        poll_network_device(&exec, &device),
+                    )
+                    .await
+                    {
+                        Ok(report) => report,
+                        Err(_) => {
+                            tracing::warn!(
+                                device_id = %device.network_device_id,
+                                deadline_secs = deadline.as_secs(),
+                                "network device poll exceeded per-device deadline; releasing slot"
+                            );
+                            let mode = device.poll_mode.clone().unwrap_or_else(|| {
+                                if device.snmp_monitor.is_some() {
+                                    "snmp".to_string()
+                                } else {
+                                    "ping".to_string()
+                                }
+                            });
+                            Some(NetworkDevicePollReport {
+                                network_device_id: device.network_device_id.clone(),
+                                is_online: false,
+                                poll_mode: mode,
+                                ping_response: DeviceReachabilityCheck {
+                                    is_online: false,
+                                    avg_rtt_ms: None,
+                                    packet_loss_percent: Some(100.0),
+                                    failure_cause: Some(format!(
+                                        "Network device poll exceeded {}s deadline.",
+                                        deadline.as_secs()
+                                    )),
+                                },
+                                snmp_response: None,
+                                monitored_at: Utc::now()
+                                    .to_rfc3339_opts(SecondsFormat::Millis, true),
+                            })
+                        }
+                    };
                     if let Some(report) = report {
                         if let Err(err) = batcher.enqueue(report).await {
                             tracing::warn!(error = %err, "failed to report network device poll");
@@ -732,6 +806,14 @@ impl ProbeDaemon {
     }
 
     async fn run_minute_auxiliary_tick(&self) {
+        // Apply minute cron jitter (`ProbeCronJitter`, up to 15s) on real 1-minute schedules
+        // so fleets of probes do not thundering-herd `/probe/network-device/list`.
+        if self.auxiliary_minute_interval >= Duration::from_secs(30) {
+            let jitter_ms = rand::thread_rng().gen_range(0..=NETWORK_DEVICE_MINUTE_JITTER_MAX_MS);
+            if jitter_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+            }
+        }
         let now_ms = now_epoch_ms();
         let _ = Box::pin(self.poll_and_execute_network_devices_once()).await;
         let _ = self.agentless.poll_discovery_scans_once(now_ms).await;
@@ -755,6 +837,19 @@ impl ProbeDaemon {
 
     /// Runs the full probe daemon lifecycle until `shutdown` fires, then drains cleanly.
     pub async fn run_with_shutdown(
+        self,
+        runtime_state: RuntimeState,
+        shutdown: ShutdownSignal,
+    ) -> Result<String, String> {
+        let subscriber = self.recent_problems.tee_current_subscriber();
+        Box::pin(
+            self.run_with_shutdown_inner(runtime_state, shutdown)
+                .with_subscriber(subscriber),
+        )
+        .await
+    }
+
+    async fn run_with_shutdown_inner(
         self,
         runtime_state: RuntimeState,
         shutdown: ShutdownSignal,
@@ -794,11 +889,61 @@ impl ProbeDaemon {
 
         // Spawn control HTTP server
         let control_shutdown = shutdown.clone();
-        bg_tasks.spawn(async move {
-            let _ = axum::serve(control_listener, control_router)
-                .with_graceful_shutdown(control_shutdown.wait())
-                .await;
-        });
+        bg_tasks.spawn(
+            async move {
+                let _ = axum::serve(control_listener, control_router)
+                    .with_graceful_shutdown(control_shutdown.wait())
+                    .await;
+            }
+            .with_current_subscriber(),
+        );
+
+        // Optional dedicated Prometheus scrape listener (`OPENTELEMETRY_PROMETHEUS_PORT`).
+        if !self.config.disable_telemetry {
+            if let Some(prom_port) = self
+                .config
+                .prometheus_port
+                .filter(|&p| p != self.config.port)
+            {
+                let prom_addr = format!("{}:{prom_port}", self.config.bind_host);
+                match TcpListener::bind(&prom_addr).await {
+                    Ok(listener) => {
+                        let prom_state = runtime_state.clone();
+                        let prom_router = axum::Router::new().route(
+                            "/metrics",
+                            axum_get(move || {
+                                let body = prom_state.render_prometheus_metrics();
+                                async move {
+                                    (
+                                        [(
+                                            header::CONTENT_TYPE,
+                                            "text/plain; version=0.0.4; charset=utf-8",
+                                        )],
+                                        body,
+                                    )
+                                }
+                            }),
+                        );
+                        let prom_shutdown = shutdown.clone();
+                        bg_tasks.spawn(
+                            async move {
+                                let _ = axum::serve(listener, prom_router)
+                                    .with_graceful_shutdown(prom_shutdown.wait())
+                                    .await;
+                            }
+                            .with_current_subscriber(),
+                        );
+                        tracing::info!(%prom_addr, "probe Prometheus metrics endpoint listening");
+                    }
+                    Err(err) => {
+                        tracing::warn!(%prom_addr, error = %err, "failed to bind OPENTELEMETRY_PROMETHEUS_PORT");
+                    }
+                }
+            }
+        }
+        if self.config.enable_profiling {
+            tracing::info!("probe profiling requested (ENABLE_PROFILING=true)");
+        }
 
         // Optional IncomingRequestIngress server
         if let Some(ingress_port) = self.config.ingress_port {
@@ -808,11 +953,14 @@ impl ProbeDaemon {
             match TcpListener::bind(&ingress_addr).await {
                 Ok(listener) => {
                     let ing_shutdown = shutdown.clone();
-                    bg_tasks.spawn(async move {
-                        let _ = axum::serve(listener, ingress_router)
-                            .with_graceful_shutdown(ing_shutdown.wait())
-                            .await;
-                    });
+                    bg_tasks.spawn(
+                        async move {
+                            let _ = axum::serve(listener, ingress_router)
+                                .with_graceful_shutdown(ing_shutdown.wait())
+                                .await;
+                        }
+                        .with_current_subscriber(),
+                    );
                     tracing::info!(%ingress_addr, "probe incoming-request ingress listening");
                 }
                 Err(err) => {
@@ -829,6 +977,50 @@ impl ProbeDaemon {
         };
         tracing::info!(%probe_id, "native Rust probe registered");
 
+        // Discover browser-runner concurrency early without blocking startup.
+        let runner_exec = self.executor.clone();
+        bg_tasks.spawn(
+            async move {
+                let _ = runner_exec.sync_browser_runner_concurrency().await;
+            }
+            .with_current_subscriber(),
+        );
+
+        // Optional OTLP HTTP/JSON self-telemetry exporter (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT`).
+        if !self.config.disable_telemetry {
+            if let Some(ref endpoint) = self.config.otlp_endpoint {
+                let otlp_cfg = self.config.clone();
+                let otlp_endpoint = endpoint.clone();
+                let otlp_started = self.started_at;
+                let otlp_batcher = self.batcher.clone();
+                let otlp_shutdown = shutdown.clone();
+                bg_tasks.spawn(
+                    async move {
+                        let mut tick = tokio::time::interval(OTLP_METRICS_EXPORT_INTERVAL);
+                        let mut stop = Box::pin(otlp_shutdown.wait());
+                        loop {
+                            tokio::select! {
+                                () = &mut stop => break,
+                                _ = tick.tick() => {
+                                    if let Err(err) = export_otlp_metrics_once(
+                                        &otlp_cfg,
+                                        &otlp_endpoint,
+                                        otlp_started.elapsed().as_secs_f64(),
+                                        otlp_batcher.pending_count(),
+                                    )
+                                    .await
+                                    {
+                                        tracing::debug!(error = %err, "probe OTLP metrics export failed");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .with_current_subscriber(),
+                );
+            }
+        }
+
         // Optional passive receivers (non-fatal bind warnings matching Config.ts)
         if self.start_passive_receivers {
             self.spawn_passive_receivers(&mut bg_tasks, &shutdown).await;
@@ -839,24 +1031,30 @@ impl ProbeDaemon {
         // every ten minutes while they are not pinged.
         let icmp_executor = self.executor.clone();
         let icmp_shutdown = shutdown.clone();
-        bg_tasks.spawn(async move {
-            tokio::select! {
-                () = icmp_shutdown.wait() => {}
-                () = icmp_executor.watch_icmp_capability(ICMP_RECHECK_INTERVAL) => {}
+        bg_tasks.spawn(
+            async move {
+                tokio::select! {
+                    () = icmp_shutdown.wait() => {}
+                    () = icmp_executor.watch_icmp_capability(ICMP_RECHECK_INTERVAL) => {}
+                }
             }
-        });
+            .with_current_subscriber(),
+        );
 
         // Whether this probe reaches the internet: asked now and every ten minutes, so one that
         // loses the access it had says so and holds the failed checks of public addresses
         // (`ProbeEgress.start`).
         let egress_executor = self.executor.clone();
         let egress_shutdown = shutdown.clone();
-        bg_tasks.spawn(async move {
-            tokio::select! {
-                () = egress_shutdown.wait() => {}
-                () = egress_executor.watch_egress(PROBE_EGRESS_CHECK_INTERVAL) => {}
+        bg_tasks.spawn(
+            async move {
+                tokio::select! {
+                    () = egress_shutdown.wait() => {}
+                    () = egress_executor.watch_egress(PROBE_EGRESS_CHECK_INTERVAL) => {}
+                }
             }
-        });
+            .with_current_subscriber(),
+        );
 
         tracing::info!(%local_control_addr, "native Rust probe daemon ready");
 
@@ -893,12 +1091,15 @@ impl ProbeDaemon {
                         Err(err) => {
                             let reason = alive_failure_reason(&err);
                             readiness.mark_alive_failure(reason.clone());
-                            self.recent_problems.record_log(
-                                ProbeRecentLogLevel::Warn,
-                                format!("probe /alive heartbeat failed: {reason}"),
-                                Utc::now(),
-                            );
+                            let seq_before = self.recent_problems.next_seq();
                             tracing::warn!(error = %err, "probe /alive heartbeat failed");
+                            if self.recent_problems.next_seq() == seq_before {
+                                self.recent_problems.record_log(
+                                    ProbeRecentLogLevel::Warn,
+                                    format!("probe /alive heartbeat failed: {reason}"),
+                                    Utc::now(),
+                                );
+                            }
                         }
                     }
                 }
@@ -1003,6 +1204,37 @@ impl ProbeDaemon {
     }
 }
 
+/// Reads the current process RSS and data/heap memory usage in bytes from `/proc/self/status`
+/// on Linux (`VmRSS` and `VmData`, converted from KiB to bytes). Returns `(0, 0)` when
+/// unavailable so heartbeat diagnostics never block or fail.
+fn read_process_memory_bytes() -> (u64, u64) {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return (0, 0);
+    };
+    let mut rss_bytes = 0u64;
+    let mut heap_bytes = 0u64;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            if let Some(kb) = rest
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+            {
+                rss_bytes = kb.saturating_mul(1024);
+            }
+        } else if let Some(rest) = line.strip_prefix("VmData:") {
+            if let Some(kb) = rest
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+            {
+                heap_bytes = kb.saturating_mul(1024);
+            }
+        }
+    }
+    (rss_bytes, heap_bytes)
+}
+
 /// Current Unix timestamp in milliseconds (clamped at 0 for pre-epoch clocks).
 fn now_epoch_ms() -> u64 {
     u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
@@ -1033,6 +1265,88 @@ fn monitor_label(monitor: &Value, keys: &[&str]) -> String {
         .to_string()
 }
 
+/// Exports a single OTLP HTTP/JSON metrics snapshot for probe self-telemetry
+/// (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` + `OPENTELEMETRY_EXPORTER_OTLP_HEADERS`).
+pub async fn export_otlp_metrics_once(
+    config: &ProbeConfig,
+    endpoint: &str,
+    uptime_seconds: f64,
+    batcher_queue_size: usize,
+) -> Result<(), String> {
+    let url = if endpoint.ends_with("/v1/metrics") {
+        endpoint.to_string()
+    } else {
+        format!("{}/v1/metrics", endpoint.trim_end_matches('/'))
+    };
+    let client = config
+        .proxy
+        .for_oneuptime(config.trusted_cas.trusted_by(reqwest::Client::builder()))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    for (k, v) in &config.otlp_headers {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            headers.insert(name, val);
+        }
+    }
+    let now_nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string();
+    let rss_bytes = read_process_rss_bytes();
+    let payload = json!({
+        "resourceMetrics": [{
+            "resource": {
+                "attributes": [
+                    { "key": "service.name", "value": { "stringValue": "oneuptime-probe" } },
+                    { "key": "service.version", "value": { "stringValue": config.probe_version } },
+                    { "key": "host.name", "value": { "stringValue": config.hostname } },
+                ]
+            },
+            "scopeMetrics": [{
+                "scope": { "name": "ou-probe", "version": config.probe_version },
+                "metrics": [
+                    {
+                        "name": "oneuptime.probe.up",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": "1" }] }
+                    },
+                    {
+                        "name": "oneuptime.probe.uptime_seconds",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asDouble": uptime_seconds }] }
+                    },
+                    {
+                        "name": "oneuptime.probe.process_rss_bytes",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": rss_bytes.to_string() }] }
+                    },
+                    {
+                        "name": "oneuptime.probe.monitor_batcher_queue_size",
+                        "gauge": { "dataPoints": [{ "timeUnixNano": now_nanos, "asInt": batcher_queue_size.to_string() }] }
+                    }
+                ]
+            }]
+        }]
+    });
+    let resp = client
+        .post(&url)
+        .headers(headers)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "OTLP metrics endpoint answered HTTP {}",
+            resp.status()
+        ));
+    }
+    Ok(())
+}
+
 /// Convenience entrypoint invoked by `oneuptime --role=probe`.
 pub async fn run_probe_daemon_with_shutdown(
     config: ProbeConfig,
@@ -1051,7 +1365,8 @@ mod tests {
     use crate::monitors::probe_egress::ReferenceSitesVerdict;
     use crate::test_support::{capture_logs, dns_reply, joined, serve, FakeDns, FakeResolver};
     use axum::extract::Path;
-    use axum::http::StatusCode;
+    use axum::http::{HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
     use axum::{
         extract::State,
         routing::{get, post},
@@ -1296,6 +1611,17 @@ mod tests {
         );
         assert!(reported_at.ends_with('Z'), "{reported_at}");
         assert!(diagnostics["uptimeSeconds"].is_u64());
+        assert!(diagnostics["rssBytes"].is_u64());
+        assert!(diagnostics["heapUsedBytes"].is_u64());
+        #[cfg(target_os = "linux")]
+        assert!(
+            diagnostics["rssBytes"].as_u64().unwrap_or(0) > 0,
+            "Linux heartbeat diagnostics should report positive rssBytes"
+        );
+        assert!(diagnostics["playwrightReady"].is_boolean());
+        assert!(diagnostics["syntheticWaiterCount"].is_u64());
+        assert!(diagnostics["syntheticRejectedCount"].is_u64());
+        assert!(diagnostics["eventLoopMaxDriftMs"].is_u64());
         assert!(diagnostics["icmpCapable"].is_boolean());
         assert!(diagnostics["icmpFallbackActive"].is_boolean());
         assert_eq!(diagnostics["egress"]["hasReached"], json!(true));
@@ -2305,6 +2631,290 @@ mod tests {
 
         let _ = stop_snmp.send(());
         let _ = snmp_task.await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_work_fetches_back_off_on_http_429() -> TestResult {
+        #[derive(Clone, Default)]
+        struct BusyHits {
+            monitor_list: Arc<AtomicUsize>,
+            monitor_test_list: Arc<AtomicUsize>,
+            pending_work: Arc<AtomicUsize>,
+            network_devices: Arc<AtomicUsize>,
+            network_device_diagnostics: Arc<AtomicUsize>,
+        }
+
+        fn busy_429(counter: &AtomicUsize) -> axum::response::Response {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut resp = (StatusCode::TOO_MANY_REQUESTS, "busy").into_response();
+            resp.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from_static("30"),
+            );
+            resp
+        }
+
+        let hits = BusyHits::default();
+        let app =
+            Router::new()
+                .route(
+                    "/probe-ingest/monitor/list",
+                    post(|State(h): State<BusyHits>| async move { busy_429(&h.monitor_list) }),
+                )
+                .route(
+                    "/probe-ingest/monitor-test/list",
+                    post(|State(h): State<BusyHits>| async move { busy_429(&h.monitor_test_list) }),
+                )
+                .route(
+                    "/probe-ingest/probe/pending-work",
+                    post(|State(h): State<BusyHits>| async move { busy_429(&h.pending_work) }),
+                )
+                .route(
+                    "/probe-ingest/probe/network-device/list",
+                    post(|State(h): State<BusyHits>| async move { busy_429(&h.network_devices) }),
+                )
+                .route(
+                    "/probe-ingest/probe/network-device-diagnostic/list",
+                    post(|State(h): State<BusyHits>| async move {
+                        busy_429(&h.network_device_diagnostics)
+                    }),
+                )
+                .with_state(hits.clone());
+
+        let base = format!("http://{}", serve(app).await?);
+        let cfg = daemon_config(&base, &[])?;
+        let daemon = ProbeDaemon::new(cfg)?;
+        // Enable pending-work refresh so refresh_pending_work_once issues HTTP.
+        daemon.pending_work().update_from_alive_response(
+            &json!({
+                "pendingWork": {
+                    "monitors": true,
+                    "monitorTests": true,
+                    "networkDevices": true,
+                    "networkDeviceDiagnostics": true
+                },
+                "pendingWorkRefreshInMs": 5000
+            }),
+            0,
+        );
+
+        assert_eq!(daemon.poll_and_execute_monitors_once().await?.0, 0);
+        assert_eq!(daemon.poll_and_execute_monitors_once().await?.0, 0);
+        assert_eq!(hits.monitor_list.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_MONITORS));
+
+        assert_eq!(daemon.poll_and_execute_monitor_tests_once().await?, 0);
+        assert_eq!(daemon.poll_and_execute_monitor_tests_once().await?, 0);
+        assert_eq!(hits.monitor_test_list.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_MONITOR_TESTS));
+
+        assert!(daemon.refresh_pending_work_once().await?.is_empty());
+        // Reset the pending-work gate's own refresh timer so only ServerBusy prevents a second HTTP call.
+        daemon
+            .pending_work()
+            .update_from_alive_response(&json!({ "pendingWorkRefreshInMs": 5000 }), 0);
+        assert!(daemon.refresh_pending_work_once().await?.is_empty());
+        assert_eq!(hits.pending_work.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_PENDING_WORK));
+
+        assert_eq!(daemon.poll_and_execute_network_devices_once().await?, 0);
+        assert_eq!(daemon.poll_and_execute_network_devices_once().await?, 0);
+        assert_eq!(hits.network_devices.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_NETWORK_DEVICES));
+
+        assert_eq!(
+            daemon
+                .poll_and_execute_network_device_diagnostics_once()
+                .await?,
+            0
+        );
+        assert_eq!(
+            daemon
+                .poll_and_execute_network_device_diagnostics_once()
+                .await?,
+            0
+        );
+        assert_eq!(hits.network_device_diagnostics.load(Ordering::SeqCst), 1);
+        assert!(daemon
+            .server_busy()
+            .is_backing_off(WORK_NETWORK_DEVICE_DIAGNOSTICS));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn global_probe_emits_recent_log_lines_and_otlp_exporter_pushes_metrics() -> TestResult {
+        // 1. Global probe (REGISTER_PROBE_KEY set) emits recentLogLines on check-in; custom probe does not.
+        let global_cfg = daemon_config(
+            "http://127.0.0.1:9",
+            &[("REGISTER_PROBE_KEY", "a-strong-random-register-key")],
+        )?;
+        let global_daemon = ProbeDaemon::new(global_cfg)?;
+        let sub = global_daemon.recent_problems().tee_current_subscriber();
+        tracing::subscriber::with_default(sub, || {
+            tracing::warn!("global warning captured by tracing layer");
+            tracing::error!("global error captured by tracing layer");
+        });
+        let check_in = global_daemon.build_alive_check_in(Utc::now());
+        assert!(check_in[PROBE_RECENT_PROBLEMS_FIELD]["lines"]
+            .as_array()
+            .is_some_and(|a| a.len() == 2));
+        let fleet = &check_in[CHECK_IN_LOG_LINES_FIELD];
+        assert_eq!(fleet["hostname"], global_daemon.config.hostname);
+        assert_eq!(fleet["lines"].as_array().map(Vec::len), Some(2));
+        global_daemon.recent_problems().mark_check_in_answered();
+        let next = global_daemon.build_alive_check_in(Utc::now());
+        assert!(next.get(CHECK_IN_LOG_LINES_FIELD).is_none());
+
+        // Custom probe (no REGISTER_PROBE_KEY) never attaches recentLogLines.
+        let custom_cfg = daemon_config("http://127.0.0.1:9", &[])?;
+        let custom_daemon = ProbeDaemon::new(custom_cfg)?;
+        custom_daemon.recent_problems().record_log(
+            ProbeRecentLogLevel::Error,
+            "custom probe error",
+            Utc::now(),
+        );
+        let custom_check_in = custom_daemon.build_alive_check_in(Utc::now());
+        assert!(custom_check_in.get(CHECK_IN_LOG_LINES_FIELD).is_none());
+
+        // 2. OTLP HTTP/JSON metrics export carries OPENTELEMETRY_EXPORTER_OTLP_HEADERS.
+        let seen_token = Arc::new(Mutex::new(None::<String>));
+        let seen_body = Arc::new(Mutex::new(Value::Null));
+        let tok_ref = Arc::clone(&seen_token);
+        let body_ref = Arc::clone(&seen_body);
+        let otlp_app = Router::new().route(
+            "/v1/metrics",
+            post(
+                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+                    let tok = Arc::clone(&tok_ref);
+                    let out = Arc::clone(&body_ref);
+                    async move {
+                        *tok.lock() = headers
+                            .get("x-oneuptime-token")
+                            .and_then(|v| v.to_str().ok())
+                            .map(ToString::to_string);
+                        *out.lock() = body;
+                        StatusCode::OK
+                    }
+                },
+            ),
+        );
+        let otlp_addr = serve(otlp_app).await?;
+        let otlp_endpoint = format!("http://{otlp_addr}");
+        let otlp_cfg = daemon_config(
+            "http://127.0.0.1:9",
+            &[
+                (
+                    "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+                    otlp_endpoint.as_str(),
+                ),
+                (
+                    "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+                    "x-oneuptime-token=otlp-secret-123",
+                ),
+            ],
+        )?;
+        export_otlp_metrics_once(&otlp_cfg, &otlp_endpoint, 42.5, 3)
+            .await
+            .map_err(|e| format!("otlp export failed: {e}"))?;
+        assert_eq!(seen_token.lock().as_deref(), Some("otlp-secret-123"));
+        assert!(
+            seen_body.lock()["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+                .as_array()
+                .is_some_and(|m| m.len() == 4)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn network_device_poll_uses_ceil_half_batch_limit_and_enforces_per_device_deadline(
+    ) -> TestResult {
+        let requested_limits = Arc::new(Mutex::new(Vec::<u64>::new()));
+        let reported_batches = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let limits_c = Arc::clone(&requested_limits);
+        let reports_c = Arc::clone(&reported_batches);
+
+        // Silent UDP socket so the SNMP poll hangs until the per-device deadline fires.
+        let silent_udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let silent_port = silent_udp.local_addr()?.port();
+
+        let app = Router::new()
+            .route(
+                "/probe-ingest/probe/network-device/list",
+                post(move |Json(body): Json<Value>| {
+                    let limits = Arc::clone(&limits_c);
+                    async move {
+                        let first = {
+                            let mut g = limits.lock();
+                            if let Some(lim) = body.get("limit").and_then(Value::as_u64) {
+                                g.push(lim);
+                            }
+                            g.len() == 1
+                        };
+                        if first {
+                            Json(json!({
+                                "devices": [{
+                                    "networkDeviceId": "nd-deadline-1",
+                                    "hostname": "127.0.0.1",
+                                    "pollMode": "snmp",
+                                    "snmpMonitor": {
+                                        "snmpVersion": "2c",
+                                        "hostname": "127.0.0.1",
+                                        "port": silent_port,
+                                        "communityString": "public",
+                                        "timeout": 10000,
+                                        "retries": 2,
+                                        "oids": [{ "oid": "1.3.6.1.2.1.1.1.0" }]
+                                    }
+                                }],
+                                "isFullBatch": false
+                            }))
+                        } else {
+                            Json(json!({ "devices": [], "isFullBatch": false }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/network-device/response/ingest-batch",
+                post(move |Json(body): Json<Value>| {
+                    let reports = Arc::clone(&reports_c);
+                    async move {
+                        reports.lock().push(body);
+                        Json(json!({ "ok": true }))
+                    }
+                }),
+            );
+        let addr = serve(app).await?;
+        let cfg = daemon_config(
+            &format!("http://{addr}"),
+            &[("PROBE_NETWORK_DEVICE_POLL_CONCURRENCY", "25")],
+        )?;
+        let mut daemon = ProbeDaemon::new(cfg)?;
+        // Override 10-minute deadline in test to 200ms so deadline enforcement executes fast.
+        daemon.network_device_poll_deadline = Duration::from_millis(200);
+
+        let started = Instant::now();
+        let polled = daemon.poll_and_execute_network_devices_once().await?;
+        assert_eq!(polled, 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "per-device deadline must abort stalled SNMP poll promptly"
+        );
+        // ceil(25 / 2) == 13!
+        assert_eq!(*requested_limits.lock(), vec![13]);
+
+        daemon.network_device_batcher.flush().await;
+        let reports = reported_batches.lock().clone();
+        assert_eq!(reports.len(), 1);
+        let first_report = &reports[0]["responses"][0];
+        assert_eq!(first_report["networkDeviceId"], "nd-deadline-1");
+        assert_eq!(first_report["isOnline"], false);
+        assert!(first_report["pingResponse"]["failureCause"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("deadline"));
         Ok(())
     }
 }

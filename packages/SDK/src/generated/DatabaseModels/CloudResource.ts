@@ -127,10 +127,10 @@ export type CloudResourceRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "CloudAdmin", "CloudMember", "CreateCloudResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer", "CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResource", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "CloudAdmin", "CloudMember", "EditCloudResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "CloudAdmin", "CloudMember", "DeleteCloudResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateCloudResource", "CloudAdmin", "CloudMember", "AppPlatformAdmin", "AppPlatformMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCloudResource", "CloudAdmin", "CloudMember", "CloudViewer", "AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditCloudResource", "CloudAdmin", "CloudMember", "AppPlatformAdmin", "AppPlatformMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteCloudResource", "CloudAdmin", "CloudMember", "AppPlatformAdmin", "AppPlatformMember"];
 
 /** How the `CloudResource` table is stored, read and written. */
 export const CloudResourceDescriptor: DatabaseModelDescriptor<

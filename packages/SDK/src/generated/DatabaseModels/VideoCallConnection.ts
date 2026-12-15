@@ -75,10 +75,10 @@ export type VideoCallConnectionRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateVideoCallConnection", "ProjectAdmin", "ProjectOwner", "SettingsAdmin"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadVideoCallConnection", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditVideoCallConnection", "ProjectAdmin", "ProjectOwner", "SettingsAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteVideoCallConnection", "ProjectAdmin", "ProjectOwner", "SettingsAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "CreateVideoCallConnection"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadVideoCallConnection"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "EditVideoCallConnection"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "DeleteVideoCallConnection"];
 
 /** How the `VideoCallConnection` table is stored, read and written. */
 export const VideoCallConnectionDescriptor: DatabaseModelDescriptor<
@@ -110,9 +110,9 @@ export const VideoCallConnectionDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     authMethod: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    config: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadVideoCallConnection", "SettingsAdmin", "SettingsMember", "SettingsViewer"], update: TABLE_UPDATE } },
-    connectedAccount: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadVideoCallConnection", "SettingsAdmin", "SettingsMember", "SettingsViewer"] } },
-    connectedAccountId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadVideoCallConnection", "SettingsAdmin", "SettingsMember", "SettingsViewer"] } },
+    config: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVideoCallConnection"], update: TABLE_UPDATE } },
+    connectedAccount: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVideoCallConnection"] } },
+    connectedAccountId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVideoCallConnection"] } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -120,8 +120,8 @@ export const VideoCallConnectionDescriptor: DatabaseModelDescriptor<
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastCallStartedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
-    lastError: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadVideoCallConnection", "SettingsAdmin", "SettingsMember", "SettingsViewer"] } },
-    lastErrorAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadVideoCallConnection", "SettingsAdmin", "SettingsMember", "SettingsViewer"] } },
+    lastError: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVideoCallConnection"] } },
+    lastErrorAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVideoCallConnection"] } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

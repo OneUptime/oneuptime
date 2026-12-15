@@ -64,10 +64,10 @@ export type RumProductAnalyticsSavedViewRelation =
   | "project"
   | "rumApplication";
 
-const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin", "TelemetryAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin", "TelemetryAdmin"];
-const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin", "TelemetryAdmin"];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin", "TelemetryAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin"];
 
 /** How the `RumProductAnalyticsSavedView` table is stored, read and written. */
 export const RumProductAnalyticsSavedViewDescriptor: DatabaseModelDescriptor<

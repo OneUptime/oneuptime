@@ -69,10 +69,10 @@ export type TableViewRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateTableView", "CurrentUser", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ProjectUser", "ReadTableView", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["CurrentUser", "EditTableView", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["CurrentUser", "DeleteTableView", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateTableView", "CurrentUser"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ProjectUser", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadTableView"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditTableView", "CurrentUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteTableView", "CurrentUser"];
 
 /** How the `TableView` table is stored, read and written. */
 export const TableViewDescriptor: DatabaseModelDescriptor<

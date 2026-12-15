@@ -98,9 +98,9 @@ export type DataPipelineRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDataAsset", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DataObservabilityAdmin", "DataObservabilityMember", "EditDataAsset", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_DELETE: PermissionList = ["DataObservabilityAdmin", "DeleteDataAsset", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadDataAsset", "DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "EditDataAsset", "DataObservabilityAdmin", "DataObservabilityMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "DeleteDataAsset", "DataObservabilityAdmin"];
 
 /** How the `DataPipeline` table is stored, read and written. */
 export const DataPipelineDescriptor: DatabaseModelDescriptor<

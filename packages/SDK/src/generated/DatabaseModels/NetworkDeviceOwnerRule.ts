@@ -77,10 +77,10 @@ export type NetworkDeviceOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateNetworkDeviceOwnerRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditNetworkDeviceOwnerRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteNetworkDeviceOwnerRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateNetworkDeviceOwnerRule", "NetworkAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadNetworkDeviceOwnerRule", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditNetworkDeviceOwnerRule", "NetworkAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteNetworkDeviceOwnerRule", "NetworkAdmin"];
 
 /** How the `NetworkDeviceOwnerRule` table is stored, read and written. */
 export const NetworkDeviceOwnerRuleDescriptor: DatabaseModelDescriptor<

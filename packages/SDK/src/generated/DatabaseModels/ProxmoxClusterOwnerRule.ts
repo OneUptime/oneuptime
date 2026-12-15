@@ -77,10 +77,10 @@ export type ProxmoxClusterOwnerRuleRelation =
   | "project"
   | "proxmoxClusterLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateProxmoxClusterOwnerRule", "ProjectAdmin", "ProjectOwner", "ProxmoxAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ProxmoxAdmin", "ProxmoxMember", "ProxmoxViewer", "ReadProxmoxClusterOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProxmoxClusterOwnerRule", "ProjectAdmin", "ProjectOwner", "ProxmoxAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteProxmoxClusterOwnerRule", "ProjectAdmin", "ProjectOwner", "ProxmoxAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProxmoxClusterOwnerRule", "ProxmoxAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProxmoxClusterOwnerRule", "ProxmoxAdmin", "ProxmoxMember", "ProxmoxViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProxmoxClusterOwnerRule", "ProxmoxAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProxmoxClusterOwnerRule", "ProxmoxAdmin"];
 
 /** How the `ProxmoxClusterOwnerRule` table is stored, read and written. */
 export const ProxmoxClusterOwnerRuleDescriptor: DatabaseModelDescriptor<

@@ -83,7 +83,7 @@ export type DataPipelineRunRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDataAsset", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadDataAsset", "DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

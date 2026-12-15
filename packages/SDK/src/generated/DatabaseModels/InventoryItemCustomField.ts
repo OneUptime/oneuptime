@@ -64,10 +64,10 @@ export type InventoryItemCustomFieldRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["InventoryAdmin", "InventoryViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryService", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateTelemetryService", "InventoryAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryService", "InventoryAdmin", "InventoryViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditTelemetryService", "InventoryAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteTelemetryService", "InventoryAdmin"];
 
 /** How the `InventoryItemCustomField` table is stored, read and written. */
 export const InventoryItemCustomFieldDescriptor: DatabaseModelDescriptor<

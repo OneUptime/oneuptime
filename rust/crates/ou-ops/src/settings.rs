@@ -197,7 +197,7 @@ impl Environment {
 }
 
 /// The last line that sets `key`, as EditConfig.js's `lastAssignmentOf`.
-fn last_assignment_of(lines: &[&str], key: &str) -> Option<usize> {
+pub(crate) fn last_assignment_of(lines: &[&str], key: &str) -> Option<usize> {
     lines
         .iter()
         .rposition(|line| assigned_key_of(split_line_ending(line).0).as_deref() == Some(key))
@@ -205,7 +205,7 @@ fn last_assignment_of(lines: &[&str], key: &str) -> Option<usize> {
 
 /// EditConfig.js's `withValue`: the value replaced, its leading space and
 /// quotes kept.
-fn with_value_kept_quoted(line: &str, value: &str) -> String {
+pub(crate) fn with_value_kept_quoted(line: &str, value: &str) -> String {
     let (text, ending) = split_line_ending(line);
     let value_start = text.find('=').map_or(text.len(), |at| at + 1);
     let raw = &text[value_start..];

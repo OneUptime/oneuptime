@@ -84,10 +84,10 @@ export type SecurityCasePriorityRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateSecurityCasePriority", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadSecurityCasePriority", "SecurityAdmin", "SecurityMember", "SecurityViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditSecurityCasePriority", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteSecurityCasePriority", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "CreateSecurityCasePriority"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityCasePriority"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "EditSecurityCasePriority"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "DeleteSecurityCasePriority"];
 
 /** How the `SecurityCasePriority` table is stored, read and written. */
 export const SecurityCasePriorityDescriptor: DatabaseModelDescriptor<

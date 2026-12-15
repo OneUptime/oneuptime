@@ -5,12 +5,15 @@
 //! isolation.
 
 use crate::monitors::totp::{TotpCodeIssuer, TotpSecretSpec};
-use crate::wire::{BrowserType, CapturedMetric, ScreenSizeType, SyntheticMonitorResponse};
+use crate::wire::{
+    BrowserType, CapturedMetric, RetryAttempt, ScreenSizeType, SyntheticMonitorResponse,
+};
 use bytes::Bytes;
 use http::{header, HeaderValue, Method, Request, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
+use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::UnixStream;
-use tokio::sync::Semaphore;
+use tokio::sync::Notify;
 
 /// The screenshot bytes one check keeps unless told otherwise
 /// (`PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK`, 8 MiB).
@@ -27,6 +30,23 @@ pub const DEFAULT_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK: u64 = 8 * 1024 * 1024;
 
 /// The most that setting may be (`MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK`, 24 MiB).
 pub const MAX_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK: u64 = 24 * 1024 * 1024;
+
+/// Maximum script retry count allowed by `retryCountOnError` (`MonitorStep.tsx`).
+pub const MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR: u32 = 5;
+
+/// Delay between retrying a failed synthetic script attempt (`RETRY_DELAY_IN_MS` in
+/// `SyntheticMonitor.ts`).
+pub const DEFAULT_SYNTHETIC_RETRY_DELAY: Duration = Duration::from_millis(1_000);
+
+/// How often the probe re-queries `GET /healthz` on the browser runner to sync its
+/// effective concurrency cap.
+const RUNNER_CONCURRENCY_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Timeout for querying `GET /healthz` on the browser runner.
+const RUNNER_HEALTHZ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Optional response header carrying the runner's effective concurrency limit.
+const HEADER_RUNNER_CONCURRENCY: &str = "x-browser-runner-concurrency";
 
 /// How much longer than its script a check may take in the runner, as the TS probe allowed it:
 /// two minutes waiting for a worker (`queueTimeoutInMs`), two more for the worker and its
@@ -125,6 +145,9 @@ pub struct BrowserRunnerJobRequest {
     pub timeout_ms: u64,
     /// Whether the sidecar's SSRF guard may allow RFC 1918 private IPs.
     pub allow_private_networks: bool,
+    /// Optional refusal hint for private-network addresses (`PrivateNetworkMonitorPolicy.getRefusalHint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_network_hint: Option<String>,
     /// The screenshot bytes this run may keep: its share of the check's budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_screenshot_bytes: Option<u64>,
@@ -203,15 +226,169 @@ impl BrowserRunnerKey {
     }
 }
 
+#[derive(Debug)]
+struct LimiterState {
+    active: usize,
+    waiters: usize,
+    rejected: u64,
+    runner_concurrency: Option<usize>,
+    runner_ready: Option<bool>,
+    runner_error: Option<String>,
+    last_synced: Option<Instant>,
+}
+
+/// Dynamic concurrency limiter bounding in-flight synthetic runs to
+/// `min(probe_max_concurrency, runner_concurrency)` (at least 1).
+#[derive(Debug)]
+struct ConcurrencyLimiter {
+    probe_max_concurrency: usize,
+    state: Mutex<LimiterState>,
+    notify: Notify,
+}
+
+struct ConcurrencyPermit {
+    limiter: Arc<ConcurrencyLimiter>,
+}
+
+impl Drop for ConcurrencyPermit {
+    fn drop(&mut self) {
+        {
+            let mut state = self.limiter.state.lock();
+            state.active = state.active.saturating_sub(1);
+        }
+        self.limiter.notify.notify_waiters();
+    }
+}
+
+impl ConcurrencyLimiter {
+    fn new(probe_max_concurrency: usize) -> Self {
+        Self {
+            probe_max_concurrency: probe_max_concurrency.max(1),
+            state: Mutex::new(LimiterState {
+                active: 0,
+                waiters: 0,
+                rejected: 0,
+                runner_concurrency: None,
+                runner_ready: None,
+                runner_error: None,
+                last_synced: None,
+            }),
+            notify: Notify::new(),
+        }
+    }
+
+    fn effective_limit(&self) -> usize {
+        let state = self.state.lock();
+        state
+            .runner_concurrency
+            .map_or(self.probe_max_concurrency, |r| {
+                self.probe_max_concurrency.min(r.max(1))
+            })
+            .max(1)
+    }
+
+    fn needs_sync(&self) -> bool {
+        let state = self.state.lock();
+        state
+            .last_synced
+            .is_none_or(|ts| ts.elapsed() >= RUNNER_CONCURRENCY_REFRESH_INTERVAL)
+    }
+
+    fn mark_synced(&self, runner_concurrency: Option<usize>, ready: bool, error: Option<String>) {
+        let should_notify = {
+            let mut state = self.state.lock();
+            let prev = state
+                .runner_concurrency
+                .map_or(self.probe_max_concurrency, |r| {
+                    self.probe_max_concurrency.min(r.max(1))
+                })
+                .max(1);
+            if let Some(c) = runner_concurrency.filter(|&c| c >= 1) {
+                state.runner_concurrency = Some(c);
+            }
+            state.runner_ready = Some(ready);
+            state.runner_error = error;
+            state.last_synced = Some(Instant::now());
+            let next = state
+                .runner_concurrency
+                .map_or(self.probe_max_concurrency, |r| {
+                    self.probe_max_concurrency.min(r.max(1))
+                })
+                .max(1);
+            next > prev
+        };
+        if should_notify {
+            self.notify.notify_waiters();
+        }
+    }
+
+    fn waiter_count(&self) -> usize {
+        self.state.lock().waiters
+    }
+
+    fn rejected_count(&self) -> u64 {
+        self.state.lock().rejected
+    }
+
+    fn runner_health(&self) -> (Option<bool>, Option<String>) {
+        let state = self.state.lock();
+        (state.runner_ready, state.runner_error.clone())
+    }
+
+    async fn acquire_timeout(self: &Arc<Self>, timeout: Duration) -> Option<ConcurrencyPermit> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let notified = {
+                let mut state = self.state.lock();
+                let limit = state
+                    .runner_concurrency
+                    .map_or(self.probe_max_concurrency, |r| {
+                        self.probe_max_concurrency.min(r.max(1))
+                    })
+                    .max(1);
+                if state.active < limit {
+                    state.active += 1;
+                    return Some(ConcurrencyPermit {
+                        limiter: Arc::clone(self),
+                    });
+                }
+                state.waiters += 1;
+                self.notify.notified()
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let wait_res = if remaining.is_zero() {
+                Err(())
+            } else {
+                tokio::time::timeout(remaining, notified)
+                    .await
+                    .map_err(|_| ())
+            };
+            {
+                let mut state = self.state.lock();
+                state.waiters = state.waiters.saturating_sub(1);
+                if wait_res.is_err() {
+                    state.rejected = state.rejected.saturating_add(1);
+                }
+            }
+            if wait_res.is_err() {
+                return None;
+            }
+        }
+    }
+}
+
 /// Fault-isolated client for dispatching `SyntheticMonitor` checks to `oneuptime-browser-runner`.
 #[derive(Debug, Clone)]
 pub struct BrowserRunnerClient {
     endpoint: Option<BrowserRunnerEndpoint>,
     http: Client,
-    concurrency_sem: Arc<Semaphore>,
+    limiter: Arc<ConcurrencyLimiter>,
     allow_private_networks: bool,
+    private_network_hint: Option<String>,
     key: BrowserRunnerKey,
     screenshot_bytes_per_check: u64,
+    retry_delay: Duration,
+    runner_concurrency_discovery: bool,
 }
 
 impl BrowserRunnerClient {
@@ -231,10 +408,13 @@ impl BrowserRunnerClient {
         Self {
             endpoint,
             http,
-            concurrency_sem: Arc::new(Semaphore::new(max_concurrency.max(1))),
+            limiter: Arc::new(ConcurrencyLimiter::new(max_concurrency.max(1))),
             allow_private_networks,
+            private_network_hint: None,
             key: BrowserRunnerKey::Unset,
             screenshot_bytes_per_check: DEFAULT_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK,
+            retry_delay: DEFAULT_SYNTHETIC_RETRY_DELAY,
+            runner_concurrency_discovery: false,
         }
     }
 
@@ -251,9 +431,156 @@ impl BrowserRunnerClient {
         self
     }
 
+    /// Attaches the private-network refusal hint forwarded to `oneuptime-browser-runner`.
+    pub fn with_private_network_hint(mut self, hint: impl Into<String>) -> Self {
+        let hint = hint.into();
+        self.private_network_hint = (!hint.is_empty()).then_some(hint);
+        self
+    }
+
+    /// Overrides the delay between script error retries (defaults to `1000ms`).
+    pub const fn with_retry_delay(mut self, delay: Duration) -> Self {
+        self.retry_delay = delay;
+        self
+    }
+
+    /// Enables or disables automatic `GET /healthz` runner-concurrency discovery before
+    /// dispatching checks.
+    pub const fn with_runner_concurrency_discovery(mut self, enabled: bool) -> Self {
+        self.runner_concurrency_discovery = enabled;
+        self
+    }
+
+    /// Returns the currently enforced maximum concurrency (`min(probe_max, runner_concurrency)`).
+    pub fn effective_concurrency(&self) -> usize {
+        self.limiter.effective_limit()
+    }
+
     /// Returns `true` if a sidecar endpoint is configured.
     pub fn is_configured(&self) -> bool {
         self.endpoint.is_some()
+    }
+
+    /// Returns `(playwrightReady, playwrightError)` for heartbeat `ProbeReplicaDiagnostics`.
+    pub fn playwright_status(&self) -> (bool, Option<String>) {
+        if self.endpoint.is_none() {
+            return (
+                false,
+                Some(
+                    "Browser runner is not configured (PROBE_BROWSER_RUNNER_URL unset)."
+                        .to_string(),
+                ),
+            );
+        }
+        let (ready, err) = self.limiter.runner_health();
+        (ready.unwrap_or(true), err)
+    }
+
+    /// Current number of synthetic checks waiting for a runner slot.
+    pub fn waiter_count(&self) -> usize {
+        self.limiter.waiter_count()
+    }
+
+    /// Total number of synthetic checks rejected after timing out waiting for a slot.
+    pub fn rejected_count(&self) -> u64 {
+        self.limiter.rejected_count()
+    }
+
+    /// Queries `GET /healthz` on the configured browser runner, updates the effective
+    /// concurrency ceiling when `{ "concurrency": N }` is reported, and returns the
+    /// discovered runner concurrency (if any).
+    pub async fn sync_runner_concurrency(&self) -> Option<usize> {
+        let endpoint = self.endpoint.as_ref()?;
+        let res = match endpoint {
+            BrowserRunnerEndpoint::Http(base_url) => {
+                self.fetch_healthz_concurrency_http(base_url).await
+            }
+            BrowserRunnerEndpoint::UnixSocket(sock_path) => {
+                self.fetch_healthz_concurrency_unix(sock_path).await
+            }
+        };
+        match res {
+            Ok(discovered) => {
+                self.limiter.mark_synced(discovered, true, None);
+                discovered
+            }
+            Err(err) => {
+                self.limiter.mark_synced(None, false, Some(err));
+                None
+            }
+        }
+    }
+
+    async fn maybe_sync_runner_concurrency(&self) {
+        if self.runner_concurrency_discovery && self.limiter.needs_sync() {
+            let _ = self.sync_runner_concurrency().await;
+        }
+    }
+
+    async fn fetch_healthz_concurrency_http(
+        &self,
+        base_url: &str,
+    ) -> Result<Option<usize>, String> {
+        let url = format!("{base_url}/healthz");
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(RUNNER_HEALTHZ_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| format!("Browser runner health check failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Browser runner health check returned HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed reading browser runner health response: {e}"))?;
+        Ok(parse_healthz_concurrency(&body))
+    }
+
+    async fn fetch_healthz_concurrency_unix(
+        &self,
+        socket_path: &PathBuf,
+    ) -> Result<Option<usize>, String> {
+        let mut req = Request::new(Full::new(Bytes::new()));
+        *req.method_mut() = Method::GET;
+        *req.uri_mut() = Uri::from_static("/healthz");
+        req.headers_mut()
+            .insert(header::HOST, HeaderValue::from_static("localhost"));
+
+        let fut = async move {
+            let stream = UnixStream::connect(socket_path)
+                .await
+                .map_err(|e| format!("Browser runner Unix socket connect failed: {e}"))?;
+            let (mut sender, conn) = http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|e| format!("Browser runner Unix socket HTTP handshake failed: {e}"))?;
+            tokio::spawn(conn);
+            let resp = sender
+                .send_request(req)
+                .await
+                .map_err(|e| format!("Browser runner Unix socket health request failed: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Browser runner health check returned HTTP {}",
+                    resp.status().as_u16()
+                ));
+            }
+            let bytes = resp
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| format!("Failed reading browser runner health body: {e}"))?
+                .to_bytes();
+            Ok(parse_healthz_concurrency(&bytes))
+        };
+        tokio::time::timeout(RUNNER_HEALTHZ_TIMEOUT, fut)
+            .await
+            .map_err(|_| "Browser runner Unix socket health check timed out".to_string())?
     }
 
     /// Executes `script` across every `(browser, screen_size)` combination with full
@@ -267,6 +594,31 @@ impl BrowserRunnerClient {
         timeout: Duration,
         totp_secrets: &BTreeMap<String, TotpSecretSpec>,
     ) -> Vec<SyntheticMonitorResponse> {
+        self.run_synthetic_monitor_with_retries(
+            script,
+            browsers,
+            screen_sizes,
+            timeout,
+            totp_secrets,
+            0,
+        )
+        .await
+    }
+
+    /// Executes `script` across every `(browser, screen_size)` combination, retrying
+    /// failing runs up to `retry_count_on_error` times (clamped to `0..=5`) while
+    /// keeping attempt history, issuing fresh TOTP codes per attempt after acquiring
+    /// a concurrency slot, and charging only the final kept attempt against the
+    /// check's screenshot budget.
+    pub async fn run_synthetic_monitor_with_retries(
+        &self,
+        script: &str,
+        browsers: &[BrowserType],
+        screen_sizes: &[ScreenSizeType],
+        timeout: Duration,
+        totp_secrets: &BTreeMap<String, TotpSecretSpec>,
+        retry_count_on_error: u32,
+    ) -> Vec<SyntheticMonitorResponse> {
         let effective_browsers: &[BrowserType] = if browsers.is_empty() {
             &[BrowserType::Chromium]
         } else {
@@ -277,6 +629,7 @@ impl BrowserRunnerClient {
         } else {
             screen_sizes
         };
+        let max_retries = retry_count_on_error.min(MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR);
 
         let runs = effective_browsers.len() * effective_screens.len();
         let mut budget = CheckScreenshotBudget::new(
@@ -287,13 +640,14 @@ impl BrowserRunnerClient {
         for &browser in effective_browsers {
             for &screen in effective_screens {
                 let res = self
-                    .run_single(
+                    .run_single_with_retries(
                         script,
                         browser,
                         screen,
                         timeout,
                         totp_secrets,
                         budget.allowance(),
+                        max_retries,
                     )
                     .await;
                 budget.take(
@@ -309,7 +663,8 @@ impl BrowserRunnerClient {
         results
     }
 
-    async fn run_single(
+    #[allow(clippy::too_many_arguments)]
+    async fn run_single_with_retries(
         &self,
         script: &str,
         browser_type: BrowserType,
@@ -317,9 +672,9 @@ impl BrowserRunnerClient {
         timeout: Duration,
         totp_secrets: &BTreeMap<String, TotpSecretSpec>,
         max_screenshot_bytes: u64,
+        max_retries: u32,
     ) -> SyntheticMonitorResponse {
-        let start = Instant::now();
-        let Some(ref endpoint) = self.endpoint else {
+        if self.endpoint.is_none() {
             return error_synthetic_response(
                 browser_type,
                 screen_size_type,
@@ -327,31 +682,116 @@ impl BrowserRunnerClient {
                     .to_string(),
                 0.0,
             );
-        };
+        }
 
         let mut totp = TotpCodeIssuer::new(totp_secrets.clone());
-        let filled_script = match totp.fill_now(script) {
-            Ok(s) => s,
-            Err(e) => {
-                return error_synthetic_response(
+        let mut attempt_history: Vec<RetryAttempt> = Vec::new();
+
+        loop {
+            let attempt_number = u32::try_from(attempt_history.len() + 1).unwrap_or(u32::MAX);
+            let (mut response, retryable) = self
+                .run_single_attempt(
+                    script,
                     browser_type,
                     screen_size_type,
-                    totp.redact_str(&e.to_string()),
-                    start.elapsed().as_secs_f64() * 1000.0,
+                    timeout,
+                    &mut totp,
+                    max_screenshot_bytes,
+                )
+                .await;
+
+            attempt_history.push(RetryAttempt {
+                attempt_number,
+                script_error: response.script_error.clone(),
+                execution_time_in_ms: response.execution_time_in_ms,
+            });
+
+            let has_error = response.script_error.is_some();
+            if has_error && retryable && attempt_number <= max_retries {
+                if !self.retry_delay.is_zero() {
+                    tokio::time::sleep(self.retry_delay).await;
+                }
+                continue;
+            }
+
+            // Redact every TOTP code issued across all attempts from the final response
+            // and attempt history.
+            response.result = response.result.map(|v| totp.redact_value(&v));
+            response.script_error = response.script_error.map(|e| totp.redact_str(&e));
+            response.log_messages = response
+                .log_messages
+                .iter()
+                .map(|m| totp.redact_str(m))
+                .collect();
+            for attempt in &mut attempt_history {
+                attempt.script_error = attempt.script_error.as_ref().map(|e| totp.redact_str(e));
+            }
+            response.total_attempts = Some(attempt_number);
+            if attempt_history.len() > 1 {
+                response.retry_attempts = Some(attempt_history);
+            } else {
+                response.retry_attempts = None;
+            }
+            return response;
+        }
+    }
+
+    async fn run_single_attempt(
+        &self,
+        script: &str,
+        browser_type: BrowserType,
+        screen_size_type: ScreenSizeType,
+        timeout: Duration,
+        totp: &mut TotpCodeIssuer,
+        max_screenshot_bytes: u64,
+    ) -> (SyntheticMonitorResponse, bool) {
+        let Some(ref endpoint) = self.endpoint else {
+            return (
+                error_synthetic_response(
+                    browser_type,
+                    screen_size_type,
+                    "Synthetic browser runner sidecar is not configured (set PROBE_BROWSER_RUNNER_URL)"
+                        .to_string(),
+                    0.0,
+                ),
+                false,
+            );
+        };
+
+        self.maybe_sync_runner_concurrency().await;
+
+        let slot_wait_start = Instant::now();
+        let Some(_permit) = self.limiter.acquire_timeout(timeout).await else {
+            return (
+                error_synthetic_response(
+                    browser_type,
+                    screen_size_type,
+                    "Timed out waiting for synthetic monitor concurrency slot".to_string(),
+                    slot_wait_start.elapsed().as_secs_f64() * 1000.0,
+                ),
+                true,
+            );
+        };
+
+        // Fill TOTP codes AFTER acquiring our concurrency slot (and waiting for minimum
+        // remaining validity) so queued checks never send an expired code.
+        let filled_script = match totp.fill(script).await {
+            Ok(s) => s,
+            Err(e) => {
+                return (
+                    error_synthetic_response(
+                        browser_type,
+                        screen_size_type,
+                        totp.redact_str(&e.to_string()),
+                        0.0,
+                    ),
+                    false,
                 );
             }
         };
 
-        let Ok(_permit) = tokio::time::timeout(timeout, self.concurrency_sem.acquire()).await
-        else {
-            return error_synthetic_response(
-                browser_type,
-                screen_size_type,
-                "Timed out waiting for synthetic monitor concurrency slot".to_string(),
-                start.elapsed().as_secs_f64() * 1000.0,
-            );
-        };
-
+        // Execution timer begins after slot acquisition and TOTP rollover wait.
+        let start = Instant::now();
         let (viewport_width, viewport_height) = screen_size_type.viewport();
         let req_body = BrowserRunnerJobRequest {
             script: filled_script,
@@ -361,6 +801,7 @@ impl BrowserRunnerClient {
             viewport_height,
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(60_000),
             allow_private_networks: self.allow_private_networks,
+            private_network_hint: self.private_network_hint.clone(),
             max_screenshot_bytes: Some(max_screenshot_bytes),
         };
 
@@ -400,32 +841,38 @@ impl BrowserRunnerClient {
                     }
                     kept
                 });
-                SyntheticMonitorResponse {
-                    result: runner_resp.result.map(|v| totp.redact_value(&v)),
-                    script_error: runner_resp.script_error.map(|e| totp.redact_str(&e)),
-                    log_messages: runner_resp
-                        .log_messages
-                        .iter()
-                        .map(|m| totp.redact_str(m))
-                        .collect(),
-                    captured_metrics: runner_resp.captured_metrics,
-                    execution_time_in_ms: if runner_resp.execution_time_in_ms > 0.0 {
-                        runner_resp.execution_time_in_ms
-                    } else {
-                        elapsed_ms
+                (
+                    SyntheticMonitorResponse {
+                        result: runner_resp.result.map(|v| totp.redact_value(&v)),
+                        script_error: runner_resp.script_error.map(|e| totp.redact_str(&e)),
+                        log_messages: runner_resp
+                            .log_messages
+                            .iter()
+                            .map(|m| totp.redact_str(m))
+                            .collect(),
+                        captured_metrics: runner_resp.captured_metrics,
+                        execution_time_in_ms: if runner_resp.execution_time_in_ms > 0.0 {
+                            runner_resp.execution_time_in_ms
+                        } else {
+                            elapsed_ms
+                        },
+                        screenshots,
+                        browser_type,
+                        screen_size_type,
+                        retry_attempts: None,
+                        total_attempts: Some(1),
                     },
-                    screenshots,
+                    true,
+                )
+            }
+            Err(err_msg) => (
+                error_synthetic_response(
                     browser_type,
                     screen_size_type,
-                    retry_attempts: None,
-                    total_attempts: Some(1),
-                }
-            }
-            Err(err_msg) => error_synthetic_response(
-                browser_type,
-                screen_size_type,
-                totp.redact_str(&err_msg),
-                elapsed_ms,
+                    totp.redact_str(&err_msg),
+                    elapsed_ms,
+                ),
+                true,
             ),
         }
     }
@@ -446,6 +893,15 @@ impl BrowserRunnerClient {
             .send()
             .await
             .map_err(|e| format!("browser runner HTTP request failed: {e}"))?;
+        if let Some(c) = resp
+            .headers()
+            .get(HEADER_RUNNER_CONCURRENCY)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+        {
+            self.limiter.mark_synced(Some(c), true, None);
+        }
         let status = resp.status();
         let body = resp
             .bytes()
@@ -496,6 +952,15 @@ impl BrowserRunnerClient {
             }
             .await
             .map_err(|e| format!("browser runner unix request failed: {e}"))?;
+            if let Some(c) = resp
+                .headers()
+                .get(HEADER_RUNNER_CONCURRENCY)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .filter(|&n| n >= 1)
+            {
+                self.limiter.mark_synced(Some(c), true, None);
+            }
             let status = resp.status();
             let bytes = resp
                 .into_body()
@@ -518,6 +983,14 @@ impl BrowserRunnerClient {
             .await
             .map_err(|_| "browser runner unix socket request timed out".to_string())?
     }
+}
+
+fn parse_healthz_concurrency(body: &[u8]) -> Option<usize> {
+    let val: Value = serde_json::from_slice(body).ok()?;
+    val.get("concurrency")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n >= 1)
 }
 
 fn error_synthetic_response(
@@ -544,9 +1017,14 @@ fn error_synthetic_response(
 mod tests {
     use super::*;
     use crate::test_support::{joined, serve, serve_raw_http};
-    use axum::{http::StatusCode, routing::post, Json, Router};
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
     use serde_json::json;
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixListener;
 
@@ -577,6 +1055,7 @@ mod tests {
             viewport_height: 1080,
             timeout_ms: 1_000,
             allow_private_networks: false,
+            private_network_hint: None,
             max_screenshot_bytes: None,
         }
     }
@@ -919,7 +1398,11 @@ mod tests {
         assert!(zero_ms_res[0].execution_time_in_ms >= 0.0);
 
         // Concurrency slot timeout: hold the single permit while running with 10ms timeout
-        let held = bj_client.concurrency_sem.acquire().await?;
+        let held = bj_client
+            .limiter
+            .acquire_timeout(Duration::from_secs(1))
+            .await
+            .ok_or("acquire permit")?;
         let slot_to = bj_client
             .run_synthetic_monitor(
                 "ZERO_MS",
@@ -1154,6 +1637,204 @@ mod tests {
             err.as_deref(),
             Some("browser runner unix socket request timed out")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failing_script_retries_retry_count_on_error_times_and_keeps_attempt_history(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/run",
+            post(move |Json(job): Json<BrowserRunnerJobRequest>| {
+                let calls = Arc::clone(&calls_ref);
+                async move {
+                    let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n <= 2 {
+                        Json(json!({
+                            "scriptError": format!("attempt {n} failed"),
+                            "screenshots": { "fail": "A".repeat(400) },
+                            "executionTimeInMS": 10.0 * (n as f64),
+                        }))
+                    } else {
+                        Json(json!({
+                            "result": { "ok": true, "budget": job.max_screenshot_bytes },
+                            "screenshots": { "ok": "QUJD" },
+                            "executionTimeInMS": 30.0,
+                        }))
+                    }
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
+            2,
+            false,
+        )
+        .with_retry_delay(Duration::from_millis(1))
+        .with_screenshot_bytes_per_check(1_000);
+
+        let results = client
+            .run_synthetic_monitor_with_retries(
+                "return 1;",
+                &[BrowserType::Chromium],
+                &[ScreenSizeType::Desktop, ScreenSizeType::Mobile],
+                Duration::from_secs(2),
+                &BTreeMap::new(),
+                2,
+            )
+            .await;
+
+        assert_eq!(results.len(), 2);
+        // Desktop failed twice then passed on attempt 3.
+        assert_eq!(results[0].script_error, None);
+        assert_eq!(results[0].total_attempts, Some(3));
+        let history = results[0]
+            .retry_attempts
+            .as_ref()
+            .ok_or("expected retry_attempts on Desktop")?;
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].attempt_number, 1);
+        assert_eq!(history[0].script_error.as_deref(), Some("attempt 1 failed"));
+        assert_eq!(history[1].attempt_number, 2);
+        assert_eq!(history[1].script_error.as_deref(), Some("attempt 2 failed"));
+        assert_eq!(history[2].attempt_number, 3);
+        assert_eq!(history[2].script_error, None);
+        // Failed retried attempts did not consume Desktop's screenshot budget:
+        // Mobile gets 1000 - 3 ("QUJD") = 997 bytes!
+        assert_eq!(
+            results[1].result,
+            Some(json!({ "ok": true, "budget": 997 }))
+        );
+        // Clean single-attempt run omits retry_attempts.
+        assert_eq!(results[1].total_attempts, Some(1));
+        assert_eq!(results[1].retry_attempts, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn totp_is_filled_after_acquiring_concurrency_slot(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let received = Arc::new(Mutex::new(Vec::<String>::new()));
+        let rec_ref = Arc::clone(&received);
+        let app = Router::new().route(
+            "/run",
+            post(move |Json(job): Json<BrowserRunnerJobRequest>| {
+                let rec = Arc::clone(&rec_ref);
+                async move {
+                    rec.lock().push(job.script);
+                    Json(json!({ "result": "ok", "executionTimeInMS": 5.0 }))
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
+            1,
+            false,
+        );
+        // Hold the sole concurrency slot so a queued check with an INVALID TOTP secret
+        // times out waiting for the slot BEFORE touching TOTP (proving TOTP fill runs
+        // after slot acquisition, not before).
+        let held = client
+            .limiter
+            .acquire_timeout(Duration::from_secs(1))
+            .await
+            .ok_or("acquire")?;
+        let bad_secrets = BTreeMap::from([(
+            "BAD".to_string(),
+            TotpSecretSpec {
+                secret: "!!!INVALID!!!".to_string(),
+                algorithm: crate::monitors::totp::TotpAlgorithm::Sha1,
+                digits: 6,
+                period: 30,
+            },
+        )]);
+        let res = client
+            .run_synthetic_monitor(
+                "const code = '{{monitorSecrets.BAD}}';",
+                &[BrowserType::Chromium],
+                &[ScreenSizeType::Desktop],
+                Duration::from_millis(25),
+                &bad_secrets,
+            )
+            .await;
+        assert!(
+            res[0]
+                .script_error
+                .as_deref()
+                .is_some_and(|e| e.contains("concurrency slot")),
+            "expected slot timeout before TOTP fill, got {:?}",
+            res[0].script_error
+        );
+        drop(held);
+        assert!(received.lock().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn runner_healthz_concurrency_caps_probe_in_flight_checks(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let active_ref = Arc::clone(&active);
+        let max_ref = Arc::clone(&max_seen);
+        let app = Router::new()
+            .route(
+                "/healthz",
+                get(|| async { Json(json!({ "status": "ok", "concurrency": 1 })) }),
+            )
+            .route(
+                "/run",
+                post(move || {
+                    let active = Arc::clone(&active_ref);
+                    let max_seen = Arc::clone(&max_ref);
+                    async move {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_seen.fetch_max(now, Ordering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Json(json!({ "result": "ok", "executionTimeInMS": 40.0 }))
+                    }
+                }),
+            );
+        let addr = serve(app).await?;
+
+        // Probe configured for 4 concurrent checks, but runner reports concurrency=1 on /healthz.
+        let client = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{addr}"))),
+            4,
+            false,
+        )
+        .with_runner_concurrency_discovery(true);
+
+        let empty = BTreeMap::new();
+        let (r1, r2, r3) = tokio::join!(
+            client.run_synthetic_monitor("return 1;", &[], &[], Duration::from_secs(2), &empty),
+            client.run_synthetic_monitor("return 2;", &[], &[], Duration::from_secs(2), &empty),
+            client.run_synthetic_monitor("return 3;", &[], &[], Duration::from_secs(2), &empty),
+        );
+        assert!(r1[0].script_error.is_none());
+        assert!(r2[0].script_error.is_none());
+        assert!(r3[0].script_error.is_none());
+        assert_eq!(client.effective_concurrency(), 1);
+        assert_eq!(max_seen.load(Ordering::SeqCst), 1);
+
+        // If runner reports higher concurrency (8) than probe limit (2), probe limit still wins.
+        let high_app = Router::new().route(
+            "/healthz",
+            get(|| async { Json(json!({ "status": "ok", "concurrency": 8 })) }),
+        );
+        let high_addr = serve(high_app).await?;
+        let capped = BrowserRunnerClient::new(
+            Some(BrowserRunnerEndpoint::Http(format!("http://{high_addr}"))),
+            2,
+            false,
+        );
+        assert_eq!(capped.sync_runner_concurrency().await, Some(8));
+        assert_eq!(capped.effective_concurrency(), 2);
         Ok(())
     }
 }

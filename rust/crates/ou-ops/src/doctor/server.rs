@@ -117,6 +117,33 @@ fn unchecked_of(answer: &Value) -> Vec<Unchecked> {
         .collect()
 }
 
+/// UncheckedChecks.js's `uncheckedChecksOf`: `(check, title, sentence)` for
+/// every server check that could not run and was not already emitted as a finding.
+pub fn unchecked_checks_of(answer: &Value) -> Vec<(String, String, String)> {
+    unchecked_of(answer)
+        .into_iter()
+        .map(|entry| (entry.check, entry.title, entry.sentence))
+        .collect()
+}
+
+/// UncheckedChecks.js's `uncheckedNotesOf`: `(joined_titles, sentence)` grouped by reason.
+pub fn unchecked_groups_of(answer: &Value) -> Vec<(String, String)> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for entry in unchecked_of(answer) {
+        match groups
+            .iter_mut()
+            .find(|(sentence, _)| *sentence == entry.sentence)
+        {
+            Some((_, titles)) => titles.push(entry.title),
+            None => groups.push((entry.sentence, vec![entry.title])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(sentence, titles)| (titles.join(", "), sentence))
+        .collect()
+}
+
 /// The checks the report lists as skipped.
 pub fn skipped_of(answer: Option<&Value>) -> Vec<Skipped> {
     answer
@@ -160,7 +187,7 @@ fn unchecked_notes_of(answer: &Value) -> Vec<Finding> {
 }
 
 /// The doctor's own words for the target it runs on (`ServerFindings.js`:
-/// `composeWordsOf` and `quickstartWordsOf`).
+/// `composeWordsOf`, `quickstartWordsOf`, and `kubernetesWordsOf`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerWords {
     /// How long the server had to answer before timing out, in seconds.
@@ -173,8 +200,18 @@ pub struct ServerWords {
     pub key_refused: String,
     /// Fix when OneUptime refused the cluster key (400 / 401).
     pub key_refused_fix: String,
+    /// Message when `ONEUPTIME_SECRET` is empty or still a shipped placeholder.
+    pub key_placeholder: String,
+    /// Fix when `ONEUPTIME_SECRET` is empty or still a shipped placeholder.
+    pub key_placeholder_fix: String,
+    /// Fix when the key read from `ONEUPTIME_SECRET_FILE` was refused.
+    pub key_file_refused_fix: String,
+    /// Fix when `ONEUPTIME_SECRET_FILE` is unreadable or holds a placeholder.
+    pub key_file_fix: String,
     /// Fix when OneUptime's answer was unreadable.
     pub unreadable_fix: String,
+    /// Fix appended to `UNCHECKED` lines on Kubernetes.
+    pub unchecked_fix: String,
     /// Phrase naming what sets `SERVER_PRODUCTS`.
     pub products_set_by: String,
     /// Subject phrase for unknown product names.
@@ -207,7 +244,12 @@ impl ServerWords {
             too_old_fix: "Update OneUptime with npm run update, then run npm run doctor again.".to_string(),
             key_refused,
             key_refused_fix,
+            key_placeholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.".to_string(),
+            key_placeholder_fix: format!("Set ONEUPTIME_SECRET in {CONFIG_FILE} to a long random value (openssl rand -hex 32) and run npm start."),
+            key_file_refused_fix: format!("Run npm start, and {restart_app}."),
+            key_file_fix: format!("Put a long random value in that file (openssl rand -hex 32), readable by the user OneUptime runs as, then {restart_app}."),
             unreadable_fix: "Read the app's log with npm run logs -- app.".to_string(),
+            unchecked_fix: String::new(),
             products_set_by: format!("set by SERVER_PRODUCTS in {CONFIG_FILE}"),
             products_unknown: format!("SERVER_PRODUCTS in {CONFIG_FILE}"),
             products_unknown_fix: format!("Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See {PRODUCTS_GUIDE}"),
@@ -228,11 +270,58 @@ impl ServerWords {
             too_old_fix: format!("Back up, then update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run {COMPOSE} pull and {COMPOSE} up -d."),
             key_refused: "OneUptime did not accept the cluster key in the server-secrets volume, so it runs with another one and the doctor cannot ask it how it is.".to_string(),
             key_refused_fix: format!("Run {WITH_THE_KEY}, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env."),
+            key_placeholder: "OneUptime runs with an ONEUPTIME_SECRET that is empty or still a value OneUptime ships, which it refuses from every caller, so the doctor cannot ask it how it is.".to_string(),
+            key_placeholder_fix: format!("Set ONEUPTIME_SECRET in .env to a long random value (openssl rand -hex 32) and run {WITH_THE_KEY}, so OneUptime runs with it."),
+            key_file_refused_fix: format!("Run {WITH_THE_KEY}, so OneUptime reads the file again."),
+            key_file_fix: format!("Put a long random value in that file (openssl rand -hex 32), readable by the user OneUptime runs as, then run {WITH_THE_KEY}."),
             unreadable_fix: format!("Read the app's log: {APP_LOG}"),
+            unchecked_fix: String::new(),
             products_set_by: "set by SERVER_PRODUCTS in .env".to_string(),
             products_unknown: "SERVER_PRODUCTS in .env".to_string(),
             products_unknown_fix: format!("Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run {COMPOSE} up -d. See {PRODUCTS_GUIDE}"),
             ingestion_unneeded_fix: format!("set DISABLE_TELEMETRY_INGESTION=true in .env, then run {COMPOSE} up -d."),
+        }
+    }
+
+    /// `ServerFindings.js`'s `kubernetesWordsOf`: `diagnose.sh` and `oneuptime doctor --kubernetes`.
+    pub fn kubernetes(namespace: &str, release: &str, kubectl: &str, doctor: &str) -> Self {
+        let ns = if namespace.is_empty() {
+            "oneuptime"
+        } else {
+            namespace
+        };
+        let rel = if release.is_empty() {
+            "oneuptime"
+        } else {
+            release
+        };
+        let kc = if kubectl.is_empty() {
+            "kubectl"
+        } else {
+            kubectl
+        };
+        let doc = if doctor.is_empty() {
+            "oneuptime doctor --kubernetes"
+        } else {
+            doctor
+        };
+        let app_log = format!("{kc} -n {ns} logs deploy/{rel}-app --tail=200");
+        Self {
+            answer_seconds: 20,
+            not_answering_fix: format!("Read the app pod's log: {app_log}. Then run {doc} again."),
+            too_old_fix: format!("Upgrade OneUptime to the latest chart with helm upgrade, then run {doc} again."),
+            key_refused: "OneUptime did not accept the ONEUPTIME_SECRET its own app pod runs with, so the doctor cannot ask it how it is: its pods run with different keys.".to_string(),
+            key_refused_fix: format!("Restart the app so every pod runs with the same key: {kc} -n {ns} rollout restart deploy/{rel}-app. Then run {doc} again."),
+            key_placeholder: "Could not ask OneUptime how it is: oneuptimeSecret (ONEUPTIME_SECRET in the app pod) is empty or still a value OneUptime ships, and OneUptime refuses that value from every caller.".to_string(),
+            key_placeholder_fix: format!("Set oneuptimeSecret in your Helm values to a long random value, such as the output of openssl rand -hex 32, or put one in the Secret that externalSecrets.oneuptimeSecret names. Then run helm upgrade, and {doc} again."),
+            key_file_refused_fix: format!("Restart OneUptime's pods, so that each reads the file again: {kc} -n {ns} rollout restart deployment. Then run {doc} again."),
+            key_file_fix: format!("Put a long random value, such as the output of openssl rand -hex 32, in the secret store that file comes from, and make it readable by the user OneUptime runs as. Then restart OneUptime's pods, which read the file only as they start: {kc} -n {ns} rollout restart deployment."),
+            unreadable_fix: format!("Read the app pod's log: {app_log}."),
+            unchecked_fix: format!("See Admin > OneUptime Health, and read the app pod's log: {app_log}"),
+            products_set_by: "set by products.onThisServer in your Helm values (SERVER_PRODUCTS)".to_string(),
+            products_unknown: "SERVER_PRODUCTS (products.onThisServer in your Helm values)".to_string(),
+            products_unknown_fix: format!("Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run helm upgrade. See {PRODUCTS_GUIDE}"),
+            ingestion_unneeded_fix: "set telemetry.disableIngestion: true in your Helm values, then run helm upgrade.".to_string(),
         }
     }
 }

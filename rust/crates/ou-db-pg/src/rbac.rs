@@ -16,7 +16,14 @@ use crate::props::{
 use crate::query::{
     extract_uuid, sanitize_retired_query, validate_uuid, ScopePredicate, ScopedQueryBranch,
 };
-use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
+use crate::table_permission::{
+    block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
+    missing_table_permission_refusal, relation_query_refusal, relation_select_refusal,
+};
+use ou_schema_ir::{
+    permission_display_title, permission_title, PgColumnDescriptor, PgRelationDescriptor,
+    PgTableDescriptor,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
@@ -32,6 +39,225 @@ const AUTO_GRANTED_TENANT_PERMISSIONS: &[&str] = &[
     "UnAuthorizedSsoUser",
     "ProjectApiKey",
 ];
+
+/// Columns whose read list mirrors the table's read list with `UnAuthorizedSsoUser` mapped to
+/// `ProjectApiKey` (`TIMESTAMP_ACCESS_CONTROL_COLUMNS` in `DatabaseBaseModel`).
+const TIMESTAMP_ACCESS_CONTROL_COLUMNS: &[&str] = &["createdAt", "deletedAt", "updatedAt"];
+
+/// Base-model columns recording who created or last modified a record (`RECORD_ACTOR_COLUMNS` in
+/// `packages/Common/Types/Database/RecordActor.ts`).
+const RECORD_ACTOR_COLUMNS: &[&str] = &[
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUserId",
+];
+
+/// Relation property in `RECORD_ACTOR_COLUMNS` (`LAST_MODIFIED_BY_USER_COLUMN`).
+const LAST_MODIFIED_BY_USER_RELATION: &str = "lastModifiedByUser";
+
+/// Columns merged with the concrete model's table ACL by `OnCallRuleBaseModel`.
+const ON_CALL_RULE_COLUMNS: &[&str] = &[
+    "whenToPage",
+    "workingHours",
+    "workingHoursTimezone",
+    "workingHoursHolidayCalendarId",
+    "aiHoldTimeInMinutes",
+    "pageAs",
+];
+
+/// Relation merged with the concrete model's table ACL by `OnCallRuleBaseModel`.
+const ON_CALL_RULE_RELATION: &str = "workingHoursHolidayCalendar";
+
+/// `DatabaseBaseModel`'s `timestampReadPermissions`: replaces `UnAuthorizedSsoUser` with
+/// `ProjectApiKey`, deduplicating while preserving declared order.
+fn timestamp_read_permissions(table_read: &[&'static str]) -> Vec<&'static str> {
+    if !table_read.contains(&"UnAuthorizedSsoUser") {
+        return table_read.to_vec();
+    }
+    let mut out: Vec<&'static str> = Vec::with_capacity(table_read.len());
+    for &perm in table_read {
+        let mapped = if perm == "UnAuthorizedSsoUser" {
+            "ProjectApiKey"
+        } else {
+            perm
+        };
+        if !out.contains(&mapped) {
+            out.push(mapped);
+        }
+    }
+    out
+}
+
+/// `DatabaseBaseModel`'s `getRecordActorReaders`: whoever may read `createdByUserId` (when
+/// declared on the model), otherwise the table's readers, never `Public`.
+fn record_actor_readers(table: &PgTableDescriptor) -> Vec<&'static str> {
+    let source = find_column(table, "createdByUserId")
+        .and_then(PgColumnDescriptor::declared_read_permissions)
+        .unwrap_or_else(|| table.read_permissions());
+    source
+        .iter()
+        .copied()
+        .filter(|&perm| perm != "Public")
+        .collect()
+}
+
+/// Whether `table` is a `RuleBaseModel` subclass (declares both `criteria` and `emptiedLimits`).
+fn is_rule_base_model(table: &PgTableDescriptor) -> bool {
+    find_column(table, "criteria").is_some() && find_column(table, "emptiedLimits").is_some()
+}
+
+/// Whether `table` is an `OnCallRuleBaseModel` subclass (declares every working-hours column).
+fn is_on_call_rule_base_model(table: &PgTableDescriptor) -> bool {
+    ON_CALL_RULE_COLUMNS
+        .iter()
+        .all(|col| find_column(table, col).is_some())
+}
+
+/// Effective CRUD permission list for a column, matching Node's `DatabaseBaseModel`,
+/// `RuleBaseModel`, and `OnCallRuleBaseModel` merged column access control (#13919).
+pub fn effective_column_permissions(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+    op: DatabaseRequestType,
+) -> Vec<&'static str> {
+    if op == DatabaseRequestType::Delete {
+        return Vec::new();
+    }
+    match col.name {
+        "_id" => RbacEngine::table_permissions(table, op).to_vec(),
+        name if TIMESTAMP_ACCESS_CONTROL_COLUMNS.contains(&name) => match op {
+            DatabaseRequestType::Read => timestamp_read_permissions(table.read_permissions()),
+            _ => RbacEngine::table_permissions(table, op).to_vec(),
+        },
+        "version" => match op {
+            DatabaseRequestType::Read => timestamp_read_permissions(table.read_permissions()),
+            _ => Vec::new(),
+        },
+        name if RECORD_ACTOR_COLUMNS.contains(&name) => match op {
+            DatabaseRequestType::Read => record_actor_readers(table),
+            _ => Vec::new(),
+        },
+        "criteria" if !col.has_declared_access_control() && is_rule_base_model(table) => {
+            RbacEngine::table_permissions(table, op).to_vec()
+        }
+        "emptiedLimits" if !col.has_declared_access_control() && is_rule_base_model(table) => {
+            match op {
+                DatabaseRequestType::Read => table.read_permissions().to_vec(),
+                _ => Vec::new(),
+            }
+        }
+        name if !col.has_declared_access_control()
+            && ON_CALL_RULE_COLUMNS.contains(&name)
+            && is_on_call_rule_base_model(table) =>
+        {
+            RbacEngine::table_permissions(table, op).to_vec()
+        }
+        _ => match op {
+            DatabaseRequestType::Create => col.create_permissions().to_vec(),
+            DatabaseRequestType::Read => col.read_permissions().to_vec(),
+            DatabaseRequestType::Update => col.update_permissions().to_vec(),
+            DatabaseRequestType::Delete => Vec::new(),
+        },
+    }
+}
+
+/// Effective CRUD permission list for a relation property, matching Node's merged
+/// `getColumnAccessControlForAllColumns` (#13918, #13919).
+pub fn effective_relation_permissions(
+    table: &PgTableDescriptor,
+    rel: &PgRelationDescriptor,
+    op: DatabaseRequestType,
+) -> Vec<&'static str> {
+    if op == DatabaseRequestType::Delete {
+        return Vec::new();
+    }
+    if rel.property_name == LAST_MODIFIED_BY_USER_RELATION {
+        return match op {
+            DatabaseRequestType::Read => record_actor_readers(table),
+            _ => Vec::new(),
+        };
+    }
+    if rel.property_name == ON_CALL_RULE_RELATION
+        && !rel.has_declared_access_control()
+        && is_on_call_rule_base_model(table)
+    {
+        return RbacEngine::table_permissions(table, op).to_vec();
+    }
+    match op {
+        DatabaseRequestType::Create => rel.create_permissions().to_vec(),
+        DatabaseRequestType::Read => rel.read_permissions().to_vec(),
+        DatabaseRequestType::Update => rel.update_permissions().to_vec(),
+        DatabaseRequestType::Delete => Vec::new(),
+    }
+}
+
+/// Node's `HeldPermissionsUtil.getColumnWildcard`: an operational resource column accepts its
+/// table's `*AllOperationalResources` wildcard only when the column lets in every permission its
+/// table accepts for `op`.
+fn column_wildcard_for(
+    table: &PgTableDescriptor,
+    op: DatabaseRequestType,
+    col_perms: &[&str],
+) -> Option<&'static str> {
+    let table_perms = RbacEngine::table_permissions(table, op);
+    if table_perms.is_empty() {
+        return None;
+    }
+    let covers_table = table_perms.iter().all(|perm| col_perms.contains(perm));
+    if !covers_table {
+        return None;
+    }
+    operational_wildcard_for(table, op)
+}
+
+/// Node's `ColumnPermissions.getExcludedColumnNamesForRead`: while a session awaits its project's
+/// SSO sign-in, only `_id` is skipped so `createdAt`/`updatedAt`/`deletedAt`/`version` stay checked.
+fn is_excluded_for_read_with_props(col_name: &str, props: &InteractionProps) -> bool {
+    let sso_awaited = props
+        .normalized_tenant_id()
+        .as_deref()
+        .and_then(|tid| props.tenant_access(tid))
+        .is_some_and(|access| access.is_sso_sign_in_awaited);
+    if sso_awaited {
+        col_name == "_id"
+    } else {
+        is_excluded_for_read(col_name)
+    }
+}
+
+/// Formats Node's `TablePermission.checkTableLevelBlockPermissions` refusal for the first matching
+/// table-wide block row in `held` (preferring row order in `held.rows`, then `accepted` order).
+fn find_table_block_refusal(
+    held: &HeldPermissions,
+    accepted: &[&str],
+    op: DatabaseRequestType,
+    singular_name: &str,
+) -> Option<String> {
+    if let Some(row) = held.rows.iter().find(|row| {
+        row.is_block_row() && !row.has_labels() && accepted.contains(&row.permission.as_str())
+    }) {
+        let title = permission_display_title(&row.permission);
+        let teams: Vec<&str> = row.team_name.as_deref().into_iter().collect();
+        return Some(format!(
+            "You are not authorized to {} {} because {}.",
+            op.verb(),
+            singular_name,
+            block_refusal_clause(title, &teams)
+        ));
+    }
+    let (blocked_perm, teams) = held.find_table_wide_block(accepted)?;
+    let title = permission_display_title(&blocked_perm);
+    let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
+    Some(format!(
+        "You are not authorized to {} {} because {}.",
+        op.verb(),
+        singular_name,
+        block_refusal_clause(title, &team_refs)
+    ))
+}
 
 /// `table`'s own labels: their join table, and its columns naming the record and the label.
 /// `None` for a model that carries no labels.
@@ -346,6 +572,10 @@ pub struct RbacUpdateResult {
 /// `BillingPermissions.checkBillingPermissions`).
 pub const SUBSCRIPTION_UNPAID_MESSAGE: &str = "Your current subscription is in an unpaid state. Looks like your payment method failed. Please add a new payment method in Project Settings > Billing and Invoices > Invoices to pay unpaid invoices.";
 
+/// What a caller is told when billing is enabled and their project's plan cannot be confirmed
+/// (Node's `CallerPlan.PLAN_UNKNOWN_MESSAGE`, #14072).
+pub const PLAN_UNKNOWN_MESSAGE: &str = "OneUptime could not confirm which plan this project is on, so nothing was changed. Please try again in a moment.";
+
 /// What a project below `plan` is told (Node's `getPlanRequiredMessage`).
 pub fn plan_required_message(plan: PlanType) -> String {
     format!(
@@ -471,6 +701,15 @@ impl RbacEngine {
             return Ok(());
         };
         let Some(current_plan) = props.current_plan else {
+            // Fail closed when billing is enabled for a tenant write/read reaching a non-Free plan
+            // gate without plan metadata (Node's `CallerPlan.assertPlanKnown`, #14072).
+            if self.is_billing_enabled
+                && props.normalized_tenant_id().is_some()
+                && !PlanType::Free.satisfies(required_plan)
+                && !(op == DatabaseRequestType::Update && is_disable_only_update(update_data))
+            {
+                return Err(DbError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
+            }
             // Self-hosted / billing-disabled installations without plan metadata pass through.
             return Ok(());
         };
@@ -554,8 +793,8 @@ impl RbacEngine {
         HeldPermissions::from_rows(&rows, &globals)
     }
 
-    /// Checks table-level Allow/Block permissions, including operational wildcard and Read-for-Write.
-    pub fn check_table_permission(
+    /// Checks table-level Allow permission (`TablePermission.checkTableLevelPermissions`).
+    fn check_table_allow_permission(
         &self,
         table: &PgTableDescriptor,
         props: &InteractionProps,
@@ -564,61 +803,89 @@ impl RbacEngine {
     ) -> Result<(), DbError> {
         let accepted = Self::table_permissions(table, op);
         let wildcard = operational_wildcard_for(table, op);
-
-        if let Some((blocked_perm, teams)) = held.find_table_wide_block(accepted) {
-            let team_clause = team_clause(&teams);
-            return Err(self.deny(
-                props,
-                format!(
-                    "Permission '{}' to {} {} is blocked{team_clause}.",
-                    blocked_perm,
-                    op.verb(),
-                    table.singular_name
-                ),
-            ));
-        }
-
         if !held.is_granted_any(accepted, wildcard) {
             return Err(self.deny(
                 props,
-                format!(
-                    "You do not have permission to {} {}.",
-                    op.verb(),
-                    table.singular_name
-                ),
+                missing_table_permission_refusal(table, op, accepted, None),
             ));
         }
+        Ok(())
+    }
 
-        // Read-for-Write invariant: Update and Delete also require Read permission on the table.
-        if matches!(
+    /// Checks table-level unlabelled Block permissions (`TablePermission.checkTableLevelBlockPermissions`).
+    fn check_table_block_permission(
+        &self,
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        let accepted = Self::table_permissions(table, op);
+        if let Some(msg) = find_table_block_refusal(held, accepted, op, table.singular_name) {
+            return Err(self.deny(props, msg));
+        }
+        Ok(())
+    }
+
+    /// Checks Read-for-Write on Update and Delete (`TablePermission.checkTableLevelReadForWrite`).
+    fn check_table_read_for_write(
+        &self,
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        if !matches!(
             op,
             DatabaseRequestType::Update | DatabaseRequestType::Delete
         ) {
-            let read_accepted = table.read_permissions();
-            let read_wc = operational_wildcard_for(table, DatabaseRequestType::Read);
-            if let Some((blocked_perm, teams)) = held.find_table_wide_block(read_accepted) {
-                let team_clause = team_clause(&teams);
-                return Err(self.deny(
-                    props,
-                    format!(
-                        "Permission '{}' to read {} is blocked{team_clause}.",
-                        blocked_perm, table.singular_name
-                    ),
-                ));
-            }
-            if !held.is_granted_any(read_accepted, read_wc) {
-                return Err(self.deny(
-                    props,
-                    format!(
-                        "You must have permission to read {} in order to {} it.",
-                        table.singular_name,
-                        op.verb()
-                    ),
-                ));
-            }
+            return Ok(());
         }
-
+        let read_accepted = table.read_permissions();
+        let read_wc = operational_wildcard_for(table, DatabaseRequestType::Read);
+        if let Some((blocked_perm, teams)) = held.find_table_wide_block(read_accepted) {
+            let title = permission_display_title(&blocked_perm);
+            let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
+            return Err(self.deny(
+                props,
+                format!(
+                    "You are not authorized to {} {} because you may not read it: {}.",
+                    op.verb(),
+                    table.singular_name,
+                    block_refusal_clause(title, &team_refs)
+                ),
+            ));
+        }
+        if !held.is_granted_any(read_accepted, read_wc) {
+            return Err(self.deny(
+                props,
+                missing_table_permission_refusal(
+                    table,
+                    op,
+                    read_accepted,
+                    Some("changing or deleting a record needs permission to read it too"),
+                ),
+            ));
+        }
         Ok(())
+    }
+
+    /// Checks table-level Allow/Block permissions, including operational wildcard and Read-for-Write,
+    /// refusing in Node's exact `PermissionRefusalUtil` sentences (#13941, #14173).
+    pub fn check_table_permission(
+        &self,
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        if op == DatabaseRequestType::Create {
+            self.check_table_block_permission(table, props, op, held)?;
+            return self.check_table_allow_permission(table, props, op, held);
+        }
+        self.check_table_allow_permission(table, props, op, held)?;
+        self.check_table_block_permission(table, props, op, held)?;
+        self.check_table_read_for_write(table, props, op, held)
     }
 
     /// Evaluates full Read / Update / Delete permissions, tenant pinning, multi-tenant fan-out,
@@ -803,14 +1070,20 @@ impl RbacEngine {
 
         let held = Self::held_permissions_for(props, tenant_id.as_deref());
 
-        // Table-level Allow / Block + Read-for-Write
-        self.check_table_permission(table, props, op, &held)?;
+        // Node's `BasePermission.checkPermissions` order (#14173):
+        // 1. Table-level Allow check (`TablePermission.checkTableLevelPermissions`)
+        self.check_table_allow_permission(table, props, op, &held)?;
 
-        // UserPermission self-scope (CurrentUser)
+        // 2. UserPermission self-scope (CurrentUser)
         self.apply_current_user_scope(table, props, op, &held, &mut query)?;
 
-        // QueryPermission (every queried column/relation must be readable; no secret/hashed/encrypted queries)
+        // 3. QueryPermission (every queried column/relation, including tenant `projectId`, must be
+        //    readable and unblocked; a blocked owner is refused here with `query on - projectId`)
         self.check_query_columns_permission(table, &query, props, &held)?;
+
+        // 4. Table-level Block + Read-for-Write (`BasePermission.addRecordScopeToQuery`)
+        self.check_table_block_permission(table, props, op, &held)?;
+        self.check_table_read_for_write(table, props, op, &held)?;
 
         // Record Scope: Labelled Blocks + (Label Grants OR Owned Grants) + @CanAccessIfCanReadOn parent scope
         let record_preds = self.build_record_scope_predicates(table, props, op, &held)?;
@@ -958,15 +1231,16 @@ impl RbacEngine {
     ) -> Result<bool, DbError> {
         let parent_read = parent.read_permissions();
         if let Some((blocked, teams)) = held.find_table_wide_block(parent_read) {
-            let team_clause = team_clause(&teams);
+            let title = permission_display_title(&blocked);
+            let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
             return Err(self.deny(
                 props,
                 format!(
-                    "You are not authorized to {} {}. It is read through its {}, and permission '{blocked}' to read {} is blocked{team_clause}.",
+                    "You are not authorized to {} {}. It is read through its {}, and {}.",
                     op.verb(),
                     table.singular_name,
                     parent.singular_name,
-                    parent.plural_name
+                    block_refusal_clause(title, &team_refs)
                 ),
             ));
         }
@@ -977,6 +1251,10 @@ impl RbacEngine {
         if is_parent_read_optional(table.table_name) {
             return Ok(false);
         }
+        let titles: Vec<&str> = parent_read
+            .iter()
+            .filter_map(|perm| permission_title(perm))
+            .collect();
         Err(self.deny(
             props,
             format!(
@@ -985,7 +1263,7 @@ impl RbacEngine {
                 table.singular_name,
                 parent.singular_name,
                 parent.plural_name,
-                parent_read.join(", ")
+                titles.join(", ")
             ),
         ))
     }
@@ -1171,7 +1449,6 @@ impl RbacEngine {
         held: &HeldPermissions,
     ) -> Result<(), DbError> {
         let retired = sanitize_retired_query(table, query);
-        let read_wc = operational_wildcard_for(table, DatabaseRequestType::Read);
 
         for (key, val) in &retired.query {
             // Composite operators
@@ -1185,9 +1462,7 @@ impl RbacEngine {
                         if let Some(fields) = val.get("fields").and_then(Value::as_array) {
                             for f in fields {
                                 if let Some(col_name) = f.as_str() {
-                                    self.check_single_query_column(
-                                        table, col_name, props, held, read_wc,
-                                    )?;
+                                    self.check_single_query_column(table, col_name, props, held)?;
                                 }
                             }
                         }
@@ -1242,9 +1517,7 @@ impl RbacEngine {
                                         held,
                                     )?;
                                 } else if find_column(table, rel_name).is_some() {
-                                    self.check_single_query_column(
-                                        table, rel_name, props, held, read_wc,
-                                    )?;
+                                    self.check_single_query_column(table, rel_name, props, held)?;
                                 }
                             }
                         }
@@ -1255,28 +1528,217 @@ impl RbacEngine {
             }
 
             if let Some(rel) = find_relation(table, key) {
-                if let Some(fk) = rel.join_column {
-                    self.check_single_query_column(table, fk, props, held, read_wc)?;
+                let rel_perms =
+                    effective_relation_permissions(table, rel, DatabaseRequestType::Read);
+                let rel_wc = column_wildcard_for(table, DatabaseRequestType::Read, &rel_perms);
+                if rel_perms.is_empty()
+                    || held.find_table_wide_block(&rel_perms).is_some()
+                    || !held.is_granted_any(&rel_perms, rel_wc)
+                {
+                    if let Some(fk) = rel.join_column {
+                        self.check_single_query_column(table, fk, props, held)?;
+                    } else {
+                        return Err(
+                            self.deny(props, column_query_refusal(rel.property_name, &rel_perms))
+                        );
+                    }
+                } else if let Some(fk) = rel.join_column {
+                    self.check_single_query_column(table, fk, props, held)?;
                 }
                 if let (Some(target), Some(nested)) = (target_table_of(rel), val.as_object()) {
                     if nested.get("_type").is_none() {
-                        self.check_table_permission(
+                        self.check_relation_filter_columns(
+                            table,
+                            rel.property_name,
                             target,
+                            nested,
                             props,
-                            DatabaseRequestType::Read,
                             held,
                         )?;
-                        self.check_query_columns_permission(target, nested, props, held)?;
                     }
                 }
                 continue;
             }
 
             if find_column(table, key).is_some() {
-                self.check_single_query_column(table, key, props, held, read_wc)?;
+                self.check_single_query_column(table, key, props, held)?;
             }
         }
         Ok(())
+    }
+
+    /// Node's `QueryPermission.checkRelationFilterPermission`: validates filter keys inside a
+    /// nested relation predicate (`{ rel: { innerKey: ... } }`) using `RelationReadersUtil`.
+    fn check_relation_filter_columns(
+        &self,
+        _outer: &PgTableDescriptor,
+        relation_name: &str,
+        target: &PgTableDescriptor,
+        nested: &Map<String, Value>,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        let retired = sanitize_retired_query(target, nested);
+        for (inner_key, inner_val) in &retired.query {
+            if let Some(col) = find_column(target, inner_key) {
+                if col.secret || col.hashed || col.encrypted || col.shown_once {
+                    return Err(self.deny(
+                        props,
+                        format!(
+                            "Cannot query protected column '{}' on {}.",
+                            col.name, target.singular_name
+                        ),
+                    ));
+                }
+                if is_excluded_for_read_with_props(col.name, props) {
+                    continue;
+                }
+                if Self::is_read_by_every_reader_of_relation(col) {
+                    continue;
+                }
+                if !self.can_read_related_column(target, col, held) {
+                    let why = self.none_read_reason_sentence(target, held);
+                    let perms = Self::related_column_filter_permissions(target, col);
+                    return Err(self.deny(
+                        props,
+                        relation_query_refusal(
+                            col.name,
+                            target.singular_name,
+                            relation_name,
+                            &perms,
+                            why.as_deref(),
+                        ),
+                    ));
+                }
+            } else if let Some(inner_rel) = find_relation(target, inner_key) {
+                if let (Some(inner_target), Some(inner_nested)) =
+                    (target_table_of(inner_rel), inner_val.as_object())
+                {
+                    if inner_nested.get("_type").is_none() {
+                        self.check_relation_filter_columns(
+                            target,
+                            inner_rel.property_name,
+                            inner_target,
+                            inner_nested,
+                            props,
+                            held,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Node's `RelationReadersUtil.isReadByEveryReaderOfTheRelation`.
+    fn is_read_by_every_reader_of_relation(col: &PgColumnDescriptor) -> bool {
+        col.can_read_on_relation_query && col.relation_readers != Some("column-readers")
+    }
+
+    /// Node's `RelationReadersUtil.isHeldToItsOwnRead`.
+    fn is_held_to_its_own_read(col: &PgColumnDescriptor) -> bool {
+        col.can_read_on_relation_query && col.relation_readers == Some("column-readers")
+    }
+
+    /// Why `held` may read none of `target`'s records (`RelationReadersUtil.getWhyNoneIsRead`
+    /// formatted via `ColumnRefusalMessage.getNoneReadSentence`).
+    fn none_read_reason_sentence(
+        &self,
+        target: &PgTableDescriptor,
+        held: &HeldPermissions,
+    ) -> Option<String> {
+        let target_read = target.read_permissions();
+        if let Some((blocked, teams)) = held.find_table_wide_block(target_read) {
+            let title = permission_display_title(&blocked);
+            let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
+            return Some(format!("{}.", block_refusal_clause(title, &team_refs)));
+        }
+        if let Some(parent_rule) = parent_access_rule(target) {
+            if let Some(parent) = find_table(&parent_rule.parent_table) {
+                let parent_read = parent.read_permissions();
+                if let Some((blocked, teams)) = held.find_table_wide_block(parent_read) {
+                    let title = permission_display_title(&blocked);
+                    let team_refs: Vec<&str> = teams.iter().map(String::as_str).collect();
+                    return Some(format!("{}.", block_refusal_clause(title, &team_refs)));
+                }
+                let parent_wc = operational_wildcard_for(parent, DatabaseRequestType::Read);
+                if !held.is_granted_any(parent_read, parent_wc)
+                    && !is_parent_read_optional(target.table_name)
+                {
+                    let name = if target.singular_name.is_empty() {
+                        target.table_name
+                    } else {
+                        target.singular_name
+                    };
+                    let article = if name.chars().next().is_some_and(|c| {
+                        matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u')
+                    }) {
+                        "An"
+                    } else {
+                        "A"
+                    };
+                    let titles: Vec<&str> = parent_read
+                        .iter()
+                        .filter_map(|perm| permission_title(perm))
+                        .collect();
+                    return Some(format!(
+                        "{article} {name} is read through its {}, and you need one of these permissions to read {}: {}.",
+                        parent.singular_name,
+                        parent.plural_name,
+                        titles.join(", ")
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// Permissions counted when reading or filtering a column of `target` through a relation
+    /// (`RelationReadersUtil.canReadRelatedColumn` / `PendingInviteeProfiles`).
+    fn related_column_filter_permissions(
+        target: &PgTableDescriptor,
+        col: &PgColumnDescriptor,
+    ) -> Vec<&'static str> {
+        let mut perms = effective_column_permissions(target, col, DatabaseRequestType::Read);
+        if perms.is_empty() && !col.has_declared_access_control() {
+            perms = target.read_permissions().to_vec();
+        }
+        if current_user_column(target.table_name).is_some() {
+            perms.retain(|&p| p != "CurrentUser");
+        }
+        perms
+    }
+
+    /// Node's `RelationReadersUtil.canReadRelatedColumn`: whether `held` may read `col` of
+    /// `target` through a relation by its own read list.
+    fn can_read_related_column(
+        &self,
+        target: &PgTableDescriptor,
+        col: &PgColumnDescriptor,
+        held: &HeldPermissions,
+    ) -> bool {
+        if self.none_read_reason_sentence(target, held).is_some() {
+            return false;
+        }
+        let mut table_perms: Vec<&'static str> = target.read_permissions().to_vec();
+        let mut col_perms = effective_column_permissions(target, col, DatabaseRequestType::Read);
+        if col_perms.is_empty() && !col.has_declared_access_control() {
+            col_perms = table_perms.clone();
+        }
+        if current_user_column(target.table_name).is_some() {
+            table_perms.retain(|&p| p != "CurrentUser");
+            col_perms.retain(|&p| p != "CurrentUser");
+        }
+        if col_perms.is_empty() {
+            return false;
+        }
+        let wc =
+            if table_perms.is_empty() || !table_perms.iter().all(|perm| col_perms.contains(perm)) {
+                None
+            } else {
+                operational_wildcard_for(target, DatabaseRequestType::Read)
+            };
+        held.find_table_wide_block(&col_perms).is_none() && held.is_granted_any(&col_perms, wc)
     }
 
     fn check_single_query_column(
@@ -1285,7 +1747,6 @@ impl RbacEngine {
         col_name: &str,
         props: &InteractionProps,
         held: &HeldPermissions,
-        read_wc: Option<&str>,
     ) -> Result<(), DbError> {
         let Some(col) = find_column(table, col_name) else {
             return Ok(());
@@ -1299,34 +1760,24 @@ impl RbacEngine {
                 ),
             ));
         }
-        if is_excluded_for_read(col.name) {
+        if is_excluded_for_read_with_props(col.name, props) {
             return Ok(());
         }
-        let col_perms = col.read_permissions();
-        if let Some((blocked, teams)) = held.find_table_wide_block(col_perms) {
-            let team_clause = team_clause(&teams);
-            return Err(self.deny(
-                props,
-                format!(
-                    "Permission '{}' to query column '{}' on {} is blocked{team_clause}.",
-                    blocked, col.name, table.singular_name
-                ),
-            ));
-        }
-        if !col_perms.is_empty() && !held.is_granted_any(col_perms, read_wc) {
-            return Err(self.deny(
-                props,
-                format!(
-                    "You do not have permission to query column '{}' on {}.",
-                    col.name, table.singular_name
-                ),
-            ));
+        let col_perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
+        let col_wc = column_wildcard_for(table, DatabaseRequestType::Read, &col_perms);
+        if col_perms.is_empty()
+            || held.find_table_wide_block(&col_perms).is_some()
+            || !held.is_granted_any(&col_perms, col_wc)
+        {
+            return Err(self.deny(props, column_query_refusal(col.name, &col_perms)));
         }
         Ok(())
     }
 
-    /// Checks `SelectPermission` and computes per-record column withholding rules
-    /// (`columns_kept_to_labels`, `columns_kept_to_owners`, `owner_only_columns`).
+    /// Checks `SelectPermission` (merged column lists + Node's relation-read rules via
+    /// `can_read_on_relation_query` / `relation_readers`, #13919, #14173) and computes per-record
+    /// column withholding rules (`columns_kept_to_labels`, `columns_kept_to_owners`,
+    /// `owner_only_columns`).
     pub fn check_select_permission(
         &self,
         table: &PgTableDescriptor,
@@ -1338,64 +1789,58 @@ impl RbacEngine {
             caller_user_id: props.user_id.clone(),
             ..ColumnWithholdingPlan::default()
         };
-        let read_wc = operational_wildcard_for(table, DatabaseRequestType::Read);
 
         for (key, val) in select {
             if val == &Value::Bool(false) || val.is_null() || is_retired_column(table, key) {
                 continue;
             }
-            // A relation: a read of the table it points at (every relation points at one).
-            if let Some(target) = find_relation(table, key).and_then(target_table_of) {
-                self.check_table_permission(target, props, DatabaseRequestType::Read, held)?;
-                if let Some(nested) = val.as_object() {
-                    let _ = self.check_select_permission(target, nested, props, held)?;
+            if let Some(rel) = find_relation(table, key) {
+                let rel_perms =
+                    effective_relation_permissions(table, rel, DatabaseRequestType::Read);
+                let rel_wc = column_wildcard_for(table, DatabaseRequestType::Read, &rel_perms);
+                if rel_perms.is_empty()
+                    || held.find_table_wide_block(&rel_perms).is_some()
+                    || !held.is_granted_any(&rel_perms, rel_wc)
+                {
+                    return Err(
+                        self.deny(props, column_select_refusal(rel.property_name, &rel_perms))
+                    );
+                }
+                if let (Some(target), Some(nested)) = (target_table_of(rel), val.as_object()) {
+                    self.check_relation_select_columns(
+                        table,
+                        rel.property_name,
+                        target,
+                        nested,
+                        props,
+                        held,
+                    )?;
                 }
                 continue;
             }
             let Some(col) = find_column(table, key) else {
                 continue;
             };
-            if is_excluded_for_read(col.name) {
+            if is_excluded_for_read_with_props(col.name, props) {
                 continue;
             }
-            let col_perms = col.read_permissions();
-            if col_perms.is_empty() {
-                return Err(self.deny(
-                    props,
-                    format!(
-                        "Column '{}' on {} cannot be read.",
-                        col.name, table.singular_name
-                    ),
-                ));
-            }
-            if let Some((blocked, teams)) = held.find_table_wide_block(col_perms) {
-                let team_clause = team_clause(&teams);
-                return Err(self.deny(
-                    props,
-                    format!(
-                        "Permission '{}' to read column '{}' on {} is blocked{team_clause}.",
-                        blocked, col.name, table.singular_name
-                    ),
-                ));
-            }
-            if !held.is_granted_any(col_perms, read_wc) {
-                return Err(self.deny(
-                    props,
-                    format!(
-                        "You do not have permission to read column '{}' on {}.",
-                        col.name, table.singular_name
-                    ),
-                ));
+            let col_perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
+            let col_wc = column_wildcard_for(table, DatabaseRequestType::Read, &col_perms);
+            if col_perms.is_empty()
+                || held.find_table_wide_block(&col_perms).is_some()
+                || !held.is_granted_any(&col_perms, col_wc)
+            {
+                return Err(self.deny(props, column_select_refusal(col.name, &col_perms)));
             }
 
             // Per-record column withholding when column access is narrower than project-wide
-            let blocked_labels = held.matching_labelled_block_ids(col_perms, read_wc);
+            let blocked_labels = held.matching_labelled_block_ids(&col_perms, col_wc);
             if !blocked_labels.is_empty() {
                 plan.columns_blocked_on_labels
                     .insert(col.name.to_string(), blocked_labels);
             }
 
-            let matching = held.matching_allow_rows(col_perms, read_wc);
+            let matching = held.matching_allow_rows(&col_perms, col_wc);
             let col_global_wide = col_perms.iter().any(|&p| {
                 matches!(p, "Public" | "CurrentUser") && held.allowed_project_wide.contains(p)
             });
@@ -1448,6 +1893,91 @@ impl RbacEngine {
         Ok(plan)
     }
 
+    /// Node's `QueryPermission.checkRelationQueryPermission` (#13919):
+    /// - Skips excluded read columns (`_id`, timestamps, version unless SSO sign-in awaited).
+    /// - Refuses columns without `can_read_on_relation_query` with `400 BadData`.
+    /// - Allows every reader of the relation to read `can_read_on_relation_query` columns whose
+    ///   `relation_readers` is not `"column-readers"`, without checking target table permissions.
+    /// - Enforces the column's own read permissions on `relation_readers == Some("column-readers")`.
+    fn check_relation_select_columns(
+        &self,
+        outer: &PgTableDescriptor,
+        relation_name: &str,
+        target: &PgTableDescriptor,
+        nested: &Map<String, Value>,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Result<(), DbError> {
+        for (inner_key, inner_val) in nested {
+            if inner_val == &Value::Bool(false)
+                || inner_val.is_null()
+                || is_retired_column(target, inner_key)
+            {
+                continue;
+            }
+            if let Some(inner_rel) = find_relation(target, inner_key) {
+                let rel_perms =
+                    effective_relation_permissions(target, inner_rel, DatabaseRequestType::Read);
+                let rel_wc = column_wildcard_for(target, DatabaseRequestType::Read, &rel_perms);
+                if rel_perms.is_empty()
+                    || held.find_table_wide_block(&rel_perms).is_some()
+                    || !held.is_granted_any(&rel_perms, rel_wc)
+                {
+                    return Err(self.deny(
+                        props,
+                        column_select_refusal(inner_rel.property_name, &rel_perms),
+                    ));
+                }
+                if let (Some(inner_target), Some(deeper)) =
+                    (target_table_of(inner_rel), inner_val.as_object())
+                {
+                    self.check_relation_select_columns(
+                        target,
+                        inner_rel.property_name,
+                        inner_target,
+                        deeper,
+                        props,
+                        held,
+                    )?;
+                }
+                continue;
+            }
+            let Some(col) = find_column(target, inner_key) else {
+                continue;
+            };
+            if is_excluded_for_read_with_props(col.name, props) {
+                continue;
+            }
+            if !col.can_read_on_relation_query {
+                return Err(DbError::BadData(format!(
+                    "Column {} on {} does not support read on relation query.",
+                    col.name, target.singular_name
+                )));
+            }
+            if Self::is_read_by_every_reader_of_relation(col) {
+                continue;
+            }
+            if Self::is_held_to_its_own_read(col)
+                && !self.can_read_related_column(target, col, held)
+            {
+                let why = self.none_read_reason_sentence(target, held);
+                let perms = Self::related_column_filter_permissions(target, col);
+                return Err(self.deny(
+                    props,
+                    relation_select_refusal(
+                        col.name,
+                        target.singular_name,
+                        relation_name,
+                        outer.singular_name,
+                        &perms,
+                        why.as_deref(),
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn compute_default_owner_only_withholding(
         &self,
         table: &PgTableDescriptor,
@@ -1466,7 +1996,8 @@ impl RbacEngine {
     }
 
     /// Strips any columns/relations from `select` that `props` is not allowed to read
-    /// (`readableColumnsOnly = true` on `BaseAPI`).
+    /// (`readableColumnsOnly = true` on `BaseAPI`), using Node's merged column lists and
+    /// relation-read rules (#13919).
     pub fn without_unreadable_columns(
         &self,
         table: &PgTableDescriptor,
@@ -1477,22 +2008,24 @@ impl RbacEngine {
             return select.clone();
         }
         let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
-        let read_wc = operational_wildcard_for(table, DatabaseRequestType::Read);
         let mut filtered = Map::new();
 
         for (key, val) in select {
-            if is_excluded_for_read(key) || is_retired_column(table, key) {
+            if is_excluded_for_read_with_props(key, props) || is_retired_column(table, key) {
                 filtered.insert(key.clone(), val.clone());
                 continue;
             }
-            // A relation: kept when the table it points at may be read.
-            if let Some(target) = find_relation(table, key).and_then(target_table_of) {
-                if self
-                    .check_table_permission(target, props, DatabaseRequestType::Read, &held)
-                    .is_ok()
+            if let Some(rel) = find_relation(table, key) {
+                let rel_perms =
+                    effective_relation_permissions(table, rel, DatabaseRequestType::Read);
+                let rel_wc = column_wildcard_for(table, DatabaseRequestType::Read, &rel_perms);
+                if !rel_perms.is_empty()
+                    && held.find_table_wide_block(&rel_perms).is_none()
+                    && held.is_granted_any(&rel_perms, rel_wc)
                 {
-                    if let Some(nested) = val.as_object() {
-                        let clean_nested = self.without_unreadable_columns(target, nested, props);
+                    if let (Some(target), Some(nested)) = (target_table_of(rel), val.as_object()) {
+                        let clean_nested =
+                            self.without_unreadable_related_columns(target, nested, props, &held);
                         filtered.insert(key.clone(), Value::Object(clean_nested));
                     } else {
                         filtered.insert(key.clone(), val.clone());
@@ -1501,10 +2034,11 @@ impl RbacEngine {
                 continue;
             }
             if let Some(col) = find_column(table, key) {
-                let perms = col.read_permissions();
+                let perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
+                let col_wc = column_wildcard_for(table, DatabaseRequestType::Read, &perms);
                 if !perms.is_empty()
-                    && held.find_table_wide_block(perms).is_none()
-                    && held.is_granted_any(perms, read_wc)
+                    && held.find_table_wide_block(&perms).is_none()
+                    && held.is_granted_any(&perms, col_wc)
                 {
                     filtered.insert(key.clone(), val.clone());
                 }
@@ -1514,7 +2048,60 @@ impl RbacEngine {
         filtered
     }
 
-    /// Validates `sort` columns against caller's read permissions (`SortValidator`).
+    /// Strips nested relation select fields that cannot be read through a relation (#13919).
+    fn without_unreadable_related_columns(
+        &self,
+        target: &PgTableDescriptor,
+        nested: &Map<String, Value>,
+        props: &InteractionProps,
+        held: &HeldPermissions,
+    ) -> Map<String, Value> {
+        let mut filtered = Map::new();
+        for (key, val) in nested {
+            if is_excluded_for_read_with_props(key, props) || is_retired_column(target, key) {
+                filtered.insert(key.clone(), val.clone());
+                continue;
+            }
+            if let Some(rel) = find_relation(target, key) {
+                let rel_perms =
+                    effective_relation_permissions(target, rel, DatabaseRequestType::Read);
+                let rel_wc = column_wildcard_for(target, DatabaseRequestType::Read, &rel_perms);
+                if !rel_perms.is_empty()
+                    && held.find_table_wide_block(&rel_perms).is_none()
+                    && held.is_granted_any(&rel_perms, rel_wc)
+                {
+                    if let (Some(inner_target), Some(deeper)) =
+                        (target_table_of(rel), val.as_object())
+                    {
+                        let clean = self.without_unreadable_related_columns(
+                            inner_target,
+                            deeper,
+                            props,
+                            held,
+                        );
+                        filtered.insert(key.clone(), Value::Object(clean));
+                    } else {
+                        filtered.insert(key.clone(), val.clone());
+                    }
+                }
+                continue;
+            }
+            if let Some(col) = find_column(target, key) {
+                if !col.can_read_on_relation_query {
+                    continue;
+                }
+                if Self::is_read_by_every_reader_of_relation(col)
+                    || (Self::is_held_to_its_own_read(col)
+                        && self.can_read_related_column(target, col, held))
+                {
+                    filtered.insert(key.clone(), val.clone());
+                }
+            }
+        }
+        filtered
+    }
+
+    /// Validates `sort` columns against caller's read permissions (`SortValidator`, #13919, #14173).
     pub fn check_sort_permission(
         &self,
         table: &PgTableDescriptor,
@@ -1522,9 +2109,8 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
     ) -> Result<(), DbError> {
-        let read_wc = operational_wildcard_for(table, DatabaseRequestType::Read);
         for key in sort.keys() {
-            if is_retired_column(table, key) || is_excluded_for_read(key) {
+            if is_retired_column(table, key) || is_excluded_for_read_with_props(key, props) {
                 continue;
             }
             if let Some(col) = find_column(table, key) {
@@ -1537,25 +2123,13 @@ impl RbacEngine {
                         ),
                     ));
                 }
-                let perms = col.read_permissions();
-                if let Some((blocked, teams)) = held.find_table_wide_block(perms) {
-                    let team_clause = team_clause(&teams);
-                    return Err(self.deny(
-                        props,
-                        format!(
-                            "Permission '{}' to sort by column '{}' on {} is blocked{team_clause}.",
-                            blocked, col.name, table.singular_name
-                        ),
-                    ));
-                }
-                if !perms.is_empty() && !held.is_granted_any(perms, read_wc) {
-                    return Err(self.deny(
-                        props,
-                        format!(
-                            "You do not have permission to sort by column '{}' on {}.",
-                            col.name, table.singular_name
-                        ),
-                    ));
+                let perms = effective_column_permissions(table, col, DatabaseRequestType::Read);
+                let col_wc = column_wildcard_for(table, DatabaseRequestType::Read, &perms);
+                if perms.is_empty()
+                    || held.find_table_wide_block(&perms).is_some()
+                    || !held.is_granted_any(&perms, col_wc)
+                {
+                    return Err(self.deny(props, column_sort_refusal(col.name, &perms)));
                 }
             }
         }
@@ -1606,7 +2180,6 @@ impl RbacEngine {
 
         let tenant_id = props.normalized_tenant_id();
         let held = Self::held_permissions_for(props, tenant_id.as_deref());
-        let create_wc = operational_wildcard_for(table, DatabaseRequestType::Create);
 
         if !props.is_master_admin {
             self.check_table_permission(table, props, DatabaseRequestType::Create, &held)?;
@@ -1633,8 +2206,10 @@ impl RbacEngine {
                         self.check_owner_only_write(raw_data, props, table, col.name)?;
                     }
                     // `_id` never gets here: it is server-owned on a create, and left out above.
-                    let perms = col.create_permissions();
-                    if let Some((blocked, teams)) = held.find_table_wide_block(perms) {
+                    let perms =
+                        effective_column_permissions(table, col, DatabaseRequestType::Create);
+                    let create_wc = column_wildcard_for(table, DatabaseRequestType::Create, &perms);
+                    if let Some((blocked, teams)) = held.find_table_wide_block(&perms) {
                         let team_clause = team_clause(&teams);
                         return Err(self.deny(
                             props,
@@ -1644,7 +2219,7 @@ impl RbacEngine {
                             ),
                         ));
                     }
-                    if !perms.is_empty() && !held.is_granted_any(perms, create_wc) {
+                    if !perms.is_empty() && !held.is_granted_any(&perms, create_wc) {
                         return Err(self.deny(
                             props,
                             format!(
@@ -1749,6 +2324,50 @@ impl RbacEngine {
         }
     }
 
+    /// Refuses system-only / immutable / unknown columns on an update payload before hooks run
+    /// (`ColumnsOnlyOneUptimeWrites.refuseOnUpdate`, #14197). Column-level update permissions are
+    /// checked after `on_before_update` via [`Self::check_update_permission`].
+    pub fn check_update_system_columns(
+        &self,
+        table: &PgTableDescriptor,
+        raw_data: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        if props.is_root || props.is_master_admin {
+            return Ok(());
+        }
+        for key in raw_data.keys() {
+            if is_retired_column(table, key) {
+                continue;
+            }
+            if key == "_id" {
+                return Err(DbError::BadData(
+                    "Cannot modify primary key '_id' on update.".to_string(),
+                ));
+            }
+            if let Some(col) = find_column(table, key) {
+                if is_server_owned_on_update(col) {
+                    return Err(DbError::BadData(format!(
+                        "Column '{}' on {} is managed by OneUptime and cannot be updated directly.",
+                        col.name, table.singular_name
+                    )));
+                }
+                if table.tenant_column == Some(col.name) {
+                    return Err(DbError::BadData(format!(
+                        "Cannot change tenant column '{}' on update.",
+                        col.name
+                    )));
+                }
+            } else if find_relation(table, key).is_none() {
+                return Err(DbError::BadData(format!(
+                    "Unknown update column '{key}' on {}.",
+                    table.singular_name
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Evaluates `UpdatePermission`:
     /// - Enforces `EditionPermissions` even for master admins (with SCIM tighten-only exception)
     /// - Refuses `ColumnsOnlyOneUptimeWrites` & computed columns with `400 BadData` (unlike Create!)
@@ -1779,7 +2398,6 @@ impl RbacEngine {
 
         let tenant_id = props.normalized_tenant_id();
         let held = Self::held_permissions_for(props, tenant_id.as_deref());
-        let update_wc = operational_wildcard_for(table, DatabaseRequestType::Update);
         let mut clean_data = Map::new();
 
         for (key, val) in raw_data {
@@ -1808,8 +2426,9 @@ impl RbacEngine {
                         col.name
                     )));
                 }
-                let perms = col.update_permissions();
-                if let Some((blocked, teams)) = held.find_table_wide_block(perms) {
+                let perms = effective_column_permissions(table, col, DatabaseRequestType::Update);
+                let update_wc = column_wildcard_for(table, DatabaseRequestType::Update, &perms);
+                if let Some((blocked, teams)) = held.find_table_wide_block(&perms) {
                     let team_clause = team_clause(&teams);
                     return Err(self.deny(
                         props,
@@ -1819,7 +2438,7 @@ impl RbacEngine {
                         ),
                     ));
                 }
-                if perms.is_empty() || !held.is_granted_any(perms, update_wc) {
+                if perms.is_empty() || !held.is_granted_any(&perms, update_wc) {
                     return Err(self.deny(
                         props,
                         format!(
@@ -2525,7 +3144,7 @@ mod tests {
         assert_eq!(
             unread,
             DbError::NotAuthorized(
-                "You do not have permission to query column 'title' on Incident.".to_string()
+                "You do not have permissions to query on - title. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident.".to_string()
             )
         );
         let searched = json!({"title": typed("MultiSearch", json!({"fields": ["title"]}))});
@@ -2562,7 +3181,7 @@ mod tests {
         let (read, update) = (DatabaseRequestType::Read, DatabaseRequestType::Update);
         let notes = UserPermission::allow("ReadIncidentInternalNote");
         let incidents = UserPermission::allow("ReadProjectIncident");
-        let need = "It is read through its Incident, and you need one of these permissions to read Incidents: IncidentAdmin, IncidentMember, IncidentViewer, ProjectAdmin, ProjectMember, ProjectOwner, ReadProjectIncident, Viewer";
+        let need = "It is read through its Incident, and you need one of these permissions to read Incidents: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident";
         let refused = check(vec![notes.clone()], read).err().ok_or("refused")?;
         assert_eq!(
             refused,
@@ -2584,7 +3203,7 @@ mod tests {
         let blocked = check(vec![notes.clone(), incidents.clone(), block], read)
             .err()
             .ok_or("refused")?;
-        assert_eq!(blocked.to_string(), "You are not authorized to read Incident Internal Note. It is read through its Incident, and permission 'ReadProjectIncident' to read Incidents is blocked by team Ops.");
+        assert_eq!(blocked.to_string(), "You are not authorized to read Incident Internal Note. It is read through its Incident, and Read Incident is in the \"Ops\" team's permission block list.");
         // A read of every incident reaches every note; one kept to labels reaches theirs.
         let both = check(vec![notes.clone(), incidents], read)?;
         assert!(both.branches[0].scope_predicates.is_empty());
@@ -2752,8 +3371,27 @@ mod tests {
             .err()
             .ok_or("expected block")?;
         assert_eq!(err.http_status(), 422);
-        let msg = err.to_string();
-        assert!(msg.contains("ReadProjectIncident") && msg.contains("Contractors"));
+        // On a tenant-scoped read, Node's QueryPermission runs before table block check and
+        // refuses pinned `projectId` in Node's exact query refusal words (#14173).
+        assert_eq!(
+            err.to_string(),
+            "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident."
+        );
+        // Direct table-level permission check names the PermissionHelper title and blocking team (#13941).
+        let held_blocked = RbacEngine::held_permissions_for(&blocked_props, Some(P1));
+        let tbl_err = rbac
+            .check_table_permission(
+                incident,
+                &blocked_props,
+                DatabaseRequestType::Read,
+                &held_blocked,
+            )
+            .err()
+            .ok_or("expected table block")?;
+        assert_eq!(
+            tbl_err.to_string(),
+            "You are not authorized to read Incident because Read Incident is in the \"Contractors\" team's permission block list."
+        );
 
         // Operational wildcard ReadAllOperationalResources grants read on Incident
         let wc_props = user_with_perms(
@@ -3417,16 +4055,18 @@ mod tests {
         wh.apply_to_row(&mut r_owner_ok, &[], &[validate_uuid(U1)?], &[]);
         assert_eq!(r_owner_ok["title"], json!("kept-by-owner"));
 
-        // without_unreadable_columns keeps readable nested relations and strips unreadable ones
+        // without_unreadable_columns keeps relations the caller may read (including `labels`,
+        // whose read list accepts ReadProjectIncident) and strips unreadable columns/relations.
         let cleaned_rel = rbac.without_unreadable_columns(
             incident,
-            json!({"_id": true, "project": {"name": true}, "labels": true})
+            json!({"_id": true, "project": {"name": true}, "labels": true, "aiInvestigationDecision": true})
                 .as_object()
                 .ok_or("obj")?,
             &scoped_col_reader,
         );
         assert!(cleaned_rel.contains_key("project"));
-        assert!(!cleaned_rel.contains_key("labels"));
+        assert!(cleaned_rel.contains_key("labels"));
+        assert!(!cleaned_rel.contains_key("aiInvestigationDecision"));
 
         // 6. CreatePermission & UpdatePermission edge rejections
         // Multi-tenant create -> 400
@@ -3660,6 +4300,389 @@ mod tests {
             scope(vec![reads()]),
             Err(DbError::NotAuthorized(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn merged_column_lists_allow_rule_actor_and_working_hours_columns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let held_owner = RbacEngine::held_permissions_for(&owner, Some(P1));
+
+        // 1. RuleBaseModel `criteria` and `emptiedLimits` (#13919)
+        for rule_table in ["AIPostmortemRule", "AlertEpisodeLabelRule"] {
+            let table = find_table(rule_table).ok_or(rule_table)?;
+            let select = object(json!({ "criteria": true, "emptiedLimits": true }));
+            rbac.check_select_permission(table, &select, &owner, &held_owner)?;
+            rbac.check_query_columns_permission(
+                table,
+                &object(json!({ "criteria": "x", "emptiedLimits": "y" })),
+                &owner,
+                &held_owner,
+            )?;
+            let kept = rbac.without_unreadable_columns(table, &select, &owner);
+            assert!(kept.contains_key("criteria"), "{rule_table}.criteria");
+            assert!(
+                kept.contains_key("emptiedLimits"),
+                "{rule_table}.emptiedLimits"
+            );
+        }
+
+        // 2. Record-actor columns and relation on any model (#13919), never readable by Public
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let actor_select = object(json!({
+            "createdByActorType": true,
+            "createdByActorId": true,
+            "lastModifiedAt": true,
+            "lastModifiedByActorType": true,
+            "lastModifiedByActorId": true,
+            "lastModifiedByUserId": true,
+            "lastModifiedByUser": { "name": true },
+        }));
+        rbac.check_select_permission(incident, &actor_select, &owner, &held_owner)?;
+        let public = InteractionProps::public();
+        let held_public = RbacEngine::held_permissions_for(&public, None);
+        let status_page = find_table("StatusPage").ok_or("StatusPage")?;
+        let pub_actor = rbac.check_select_permission(
+            status_page,
+            &object(json!({ "createdByActorType": true })),
+            &public,
+            &held_public,
+        );
+        assert!(
+            pub_actor.is_err(),
+            "Public must never read record-actor columns"
+        );
+
+        // 3. OnCallRuleBaseModel working-hours columns + relation (#13919)
+        let on_call_rule = find_table("IncidentOnCallRule").ok_or("IncidentOnCallRule")?;
+        let wh_select = object(json!({
+            "whenToPage": true,
+            "workingHours": true,
+            "workingHoursTimezone": true,
+            "workingHoursHolidayCalendarId": true,
+            "workingHoursHolidayCalendar": { "name": true },
+            "aiHoldTimeInMinutes": true,
+            "pageAs": true,
+        }));
+        rbac.check_select_permission(on_call_rule, &wh_select, &owner, &held_owner)?;
+        let wh_kept = rbac.without_unreadable_columns(on_call_rule, &wh_select, &owner);
+        for key in [
+            "whenToPage",
+            "workingHours",
+            "workingHoursTimezone",
+            "workingHoursHolidayCalendarId",
+            "workingHoursHolidayCalendar",
+            "aiHoldTimeInMinutes",
+            "pageAs",
+        ] {
+            assert!(wh_kept.contains_key(key), "missing {key}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn relation_read_rules_honor_can_read_on_relation_query_and_column_readers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let monitor_probe = find_table("MonitorProbe").ok_or("MonitorProbe")?;
+
+        // Caller can read MonitorProbe (and its `probe` relation) but NOT the `Probe` table.
+        let mp_reader = user_with_perms(P1, vec![UserPermission::allow("ReadMonitorProbe")]);
+        let held_mp = RbacEngine::held_permissions_for(&mp_reader, Some(P1));
+
+        // `Probe.isGlobalProbe` has canReadOnRelationQuery=true, relationReaders=None, and own
+        // read_permissions=[] -> every reader of `probe` may read it through the relation (#13919).
+        rbac.check_select_permission(
+            monitor_probe,
+            &object(json!({ "probe": { "isGlobalProbe": true, "name": true } })),
+            &mp_reader,
+            &held_mp,
+        )?;
+
+        // `Probe.snmpTrapReceiver` has canReadOnRelationQuery=true, relationReaders="column-readers":
+        // refused to caller lacking Probe read permissions, allowed to caller with ReadProjectProbe.
+        let refused_traps = rbac
+            .check_select_permission(
+                monitor_probe,
+                &object(json!({ "probe": { "snmpTrapReceiver": true } })),
+                &mp_reader,
+                &held_mp,
+            )
+            .err()
+            .ok_or("expected column-readers refusal")?;
+        assert_eq!(
+            refused_traps,
+            DbError::NotAuthorized(
+                "You do not have permissions to read snmpTrapReceiver of Probe through probe on Monitor Probe. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Settings Admin, Settings Member, Settings Viewer, Read Probe.".to_string()
+            )
+        );
+
+        let both = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("ReadMonitorProbe"),
+                UserPermission::allow("ReadProjectProbe"),
+            ],
+        );
+        let held_both = RbacEngine::held_permissions_for(&both, Some(P1));
+        rbac.check_select_permission(
+            monitor_probe,
+            &object(json!({ "probe": { "snmpTrapReceiver": true } })),
+            &both,
+            &held_both,
+        )?;
+
+        // `Probe.key` has canReadOnRelationQuery=false -> refused as 400 BadData even to ProjectOwner.
+        let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let held_owner = RbacEngine::held_permissions_for(&owner, Some(P1));
+        let refused_key = rbac
+            .check_select_permission(
+                monitor_probe,
+                &object(json!({ "probe": { "key": true } })),
+                &owner,
+                &held_owner,
+            )
+            .err()
+            .ok_or("expected bad data for non-relation-readable column")?;
+        assert_eq!(
+            refused_key,
+            DbError::BadData(
+                "Column key on Probe does not support read on relation query.".to_string()
+            )
+        );
+
+        // `UserOnCallLog.acknowledgedByUser` relation has empty read permissions -> refused even to owner.
+        let on_call_log = find_table("UserOnCallLog").ok_or("UserOnCallLog")?;
+        let refused_rel = rbac
+            .check_select_permission(
+                on_call_log,
+                &object(json!({ "acknowledgedByUser": { "name": true } })),
+                &owner,
+                &held_owner,
+            )
+            .err()
+            .ok_or("expected unreadable relation refusal")?;
+        assert_eq!(
+            refused_rel,
+            DbError::NotAuthorized(
+                "You do not have permissions to select on - acknowledgedByUser. No permission allows it: the column is not readable through the API.".to_string()
+            )
+        );
+
+        // `without_unreadable_columns` honors the exact same relation-read rules.
+        let filtered = rbac.without_unreadable_columns(
+            monitor_probe,
+            &object(json!({
+                "probe": {
+                    "isGlobalProbe": true,
+                    "snmpTrapReceiver": true,
+                    "key": true,
+                }
+            })),
+            &mp_reader,
+        );
+        assert_eq!(
+            Value::Object(filtered),
+            json!({ "probe": { "isGlobalProbe": true } })
+        );
+        let filtered_log = rbac.without_unreadable_columns(
+            on_call_log,
+            &object(json!({ "_id": true, "acknowledgedByUser": { "name": true } })),
+            &owner,
+        );
+        assert_eq!(Value::Object(filtered_log), json!({ "_id": true }));
+        Ok(())
+    }
+
+    #[test]
+    fn billing_unknown_plan_refuses_non_free_gate_when_billing_enabled(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let hosted = RbacEngine::new().with_billing_enabled(true);
+        let self_hosted = RbacEngine::new().with_billing_enabled(false);
+        let sso = find_table("ProjectSSO").ok_or("ProjectSSO")?;
+        let scim = find_table("ProjectSCIM").ok_or("ProjectSCIM")?;
+        let ai_agent = find_table("AIAgent").ok_or("AIAgent")?;
+        let workflow = find_table("Workflow").ok_or("Workflow")?;
+        let incident = find_table("Incident").ok_or("Incident")?;
+
+        let mut tenant_no_plan = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        tenant_no_plan.current_plan = None;
+
+        // Hosted (billing enabled): missing plan on a non-Free plan gate refuses with PLAN_UNKNOWN_MESSAGE (#14072).
+        for (table, op) in [
+            (sso, DatabaseRequestType::Create),
+            (scim, DatabaseRequestType::Create),
+            (scim, DatabaseRequestType::Delete),
+            (sso, DatabaseRequestType::Update),
+            (ai_agent, DatabaseRequestType::Create),
+        ] {
+            let err = hosted
+                .check_billing_permissions(table, &tenant_no_plan, op, None)
+                .err()
+                .ok_or("expected PLAN_UNKNOWN_MESSAGE refusal")?;
+            assert_eq!(
+                err,
+                DbError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string())
+            );
+        }
+
+        // Disable-only update leftover is still allowed without knowing the plan (matches Node).
+        hosted.check_billing_permissions(
+            sso,
+            &tenant_no_plan,
+            DatabaseRequestType::Update,
+            Some(&object(json!({ "isEnabled": false }))),
+        )?;
+
+        // Operations met by every plan (Free or ungated) pass even without plan metadata.
+        hosted.check_billing_permissions(
+            incident,
+            &tenant_no_plan,
+            DatabaseRequestType::Create,
+            None,
+        )?;
+        hosted.check_billing_permissions(
+            workflow,
+            &tenant_no_plan,
+            DatabaseRequestType::Create,
+            None,
+        )?;
+        hosted.check_billing_permissions(
+            ai_agent,
+            &tenant_no_plan,
+            DatabaseRequestType::Read,
+            None,
+        )?;
+        hosted.check_billing_permissions(
+            ai_agent,
+            &tenant_no_plan,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+
+        // Root, master admin, tenantless, and billing-disabled installs pass without plan metadata.
+        let mut root = InteractionProps::root();
+        root.tenant_id = Some(P1.to_string());
+        hosted.check_billing_permissions(sso, &root, DatabaseRequestType::Create, None)?;
+
+        let mut ma = tenant_no_plan.clone();
+        ma.is_master_admin = true;
+        hosted.check_billing_permissions(sso, &ma, DatabaseRequestType::Create, None)?;
+
+        let mut tenantless = tenant_no_plan.clone();
+        tenantless.tenant_id = None;
+        hosted.check_billing_permissions(sso, &tenantless, DatabaseRequestType::Create, None)?;
+
+        self_hosted.check_billing_permissions(
+            sso,
+            &tenant_no_plan,
+            DatabaseRequestType::Create,
+            None,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn rbac_refuses_reads_in_nodes_exact_words() -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let service = find_table("Service").ok_or("Service")?;
+
+        // 1. Missing read permission on Service matches Node's `getMissingPermissionRefusal` (#14173).
+        let member_no_service = user_with_perms(P1, vec![UserPermission::allow("ReadAlert")]);
+        let missing = rbac
+            .check_query_permissions(
+                service,
+                &Map::new(),
+                None,
+                None,
+                &member_no_service,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or("expected missing permission refusal")?;
+        assert_eq!(
+            missing,
+            DbError::NotAuthorized(
+                "You do not have permission to read services. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Service, Service Admin, Service Member, Service Viewer.".to_string()
+            )
+        );
+
+        // 2. Blocked owner on Service matches Node's `query on - projectId` sentence (#14173).
+        let blocked_owner = user_with_perms(
+            P1,
+            vec![
+                UserPermission::allow("ProjectOwner"),
+                UserPermission::block("ProjectOwner").with_team(T1, Some("Ops")),
+            ],
+        );
+        let blocked_read = rbac
+            .check_query_permissions(
+                service,
+                &Map::new(),
+                None,
+                None,
+                &blocked_owner,
+                DatabaseRequestType::Read,
+                None,
+            )
+            .err()
+            .ok_or("expected blocked owner refusal")?;
+        assert_eq!(
+            blocked_read,
+            DbError::NotAuthorized(
+                "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Service, Service Admin, Service Member, Service Viewer.".to_string()
+            )
+        );
+
+        // 3. Direct table block refusal names PermissionHelper title and team (#13941, #14173).
+        let held_blocked = RbacEngine::held_permissions_for(&blocked_owner, Some(P1));
+        let table_block = rbac
+            .check_table_permission(
+                service,
+                &blocked_owner,
+                DatabaseRequestType::Read,
+                &held_blocked,
+            )
+            .err()
+            .ok_or("expected table block")?;
+        assert_eq!(
+            table_block,
+            DbError::NotAuthorized(
+                "You are not authorized to read Service because Project Owner is in the \"Ops\" team's permission block list.".to_string()
+            )
+        );
+
+        // 4. Read-for-Write refusal matches Node's `getReadForWriteRefusal` (#14173).
+        let edit_only = user_with_perms(P1, vec![UserPermission::allow("EditService")]);
+        let held_edit = RbacEngine::held_permissions_for(&edit_only, Some(P1));
+        let rfw = rbac
+            .check_table_permission(service, &edit_only, DatabaseRequestType::Update, &held_edit)
+            .err()
+            .ok_or("expected read-for-write refusal")?;
+        assert_eq!(
+            rfw,
+            DbError::NotAuthorized(
+                "You do not have permission to update services: changing or deleting a record needs permission to read it too. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Service, Service Admin, Service Member, Service Viewer.".to_string()
+            )
+        );
+
+        // 5. Table with no permissions for an operation uses `getNobodyMayRefusal` (#14173).
+        let alert_feed = find_table("AlertFeed").ok_or("AlertFeed")?;
+        let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        let held_owner = RbacEngine::held_permissions_for(&owner, Some(P1));
+        let nobody = rbac
+            .check_table_permission(alert_feed, &owner, DatabaseRequestType::Update, &held_owner)
+            .err()
+            .ok_or("expected nobody-may refusal")?;
+        assert_eq!(
+            nobody,
+            DbError::NotAuthorized(
+                "Alert Feed records cannot be updated through the Dashboard or the API: OneUptime keeps them itself.".to_string()
+            )
+        );
         Ok(())
     }
 }

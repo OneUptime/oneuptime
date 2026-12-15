@@ -885,6 +885,45 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
     });
   });
 
+  test("writes a distroless CMD healthcheck when no secret files need to be sourced (#14271)", () => {
+    const distroless = {
+      image: "${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:release",
+      healthcheck: {
+        interval: "15s",
+        retries: 5,
+        start_period: "30s",
+        test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"],
+        timeout: "5s",
+      },
+      logging: FULL_VALKEY.logging,
+      networks: { oneuptime: null },
+      restart: "always",
+      stop_grace_period: "30s",
+    };
+    const written = parsedService(
+      "app",
+      writtenServiceLines("app", distroless, template),
+    );
+
+    expect(written.healthcheck).toEqual({
+      test: ["CMD", "/usr/local/bin/oneuptime-healthcheck"],
+      interval: "15s",
+      timeout: "5s",
+      retries: 5,
+      start_period: "30s",
+    });
+
+    expect(() => {
+      writtenServiceLines(
+        "valkey",
+        Object.assign({}, FULL_VALKEY, {
+          healthcheck: distroless.healthcheck,
+        }),
+        template,
+      );
+    }).toThrow(/CMD healthcheck/);
+  });
+
   test("writes ClamAV under its profile, with its volume, waiting for init-secrets as every service does (#13060)", () => {
     const clamav = parsedService(
       "clamav",

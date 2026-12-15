@@ -77,10 +77,10 @@ export type KubernetesClusterOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateKubernetesClusterOwnerRule", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["KubernetesAdmin", "KubernetesMember", "KubernetesViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadKubernetesClusterOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditKubernetesClusterOwnerRule", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteKubernetesClusterOwnerRule", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateKubernetesClusterOwnerRule", "KubernetesAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadKubernetesClusterOwnerRule", "KubernetesAdmin", "KubernetesMember", "KubernetesViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditKubernetesClusterOwnerRule", "KubernetesAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteKubernetesClusterOwnerRule", "KubernetesAdmin"];
 
 /** How the `KubernetesClusterOwnerRule` table is stored, read and written. */
 export const KubernetesClusterOwnerRuleDescriptor: DatabaseModelDescriptor<

@@ -138,7 +138,7 @@ Med denne tidsplanen tas det sikkerhetskopi av PostgreSQL hver dag kl. 03:00. Cl
 OneUptime kan ikke se øyeblikksbildene dine med mindre de sier fra. La sikkerhetskopieringsverktøyet ditt kjøre denne kommandoen hver gang en sikkerhetskopi blir ferdig, med `failed` i stedet for `succeeded` for en som feilet:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 Kommandoen kjører i OneUptimes app-pod, som har klyngenøkkelen, og forteller OneUptime at en sikkerhetskopi ble ferdig akkurat da. Kjør den der `kubectl` når klyngen din.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Med et hvilket som helst annet verktøy avslutter du skriptet som kjører sikker
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Hvis sikkerhetskopiene dine ikke kan kjøre kommandoen, klikker du i stedet på **Denne serveren sikkerhetskopieres** på punktet Sikkerhetskopier, og OneUptime tar deg på ordet.

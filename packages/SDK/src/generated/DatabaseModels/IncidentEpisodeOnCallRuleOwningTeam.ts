@@ -62,10 +62,10 @@ export type IncidentEpisodeOnCallRuleOwningTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentEpisodeOnCallRuleOwningTeam", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentEpisodeOnCallRuleOwningTeam", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentEpisodeOnCallRuleOwningTeam", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentEpisodeOnCallRuleOwningTeam", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentEpisodeOnCallRuleOwningTeam"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentEpisodeOnCallRuleOwningTeam"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentEpisodeOnCallRuleOwningTeam"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentEpisodeOnCallRuleOwningTeam"];
 
 /** How the `IncidentEpisodeOnCallRuleOwningTeam` table is stored, read and written. */
 export const IncidentEpisodeOnCallRuleOwningTeamDescriptor: DatabaseModelDescriptor<

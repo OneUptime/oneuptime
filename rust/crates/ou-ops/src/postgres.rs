@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::encryption_key_check::{KEY_CHECK_TABLE, PENDING_REHASH_TABLE, SAMPLE_TABLES};
 use crate::runner::Command;
 use crate::settings::Environment;
 
@@ -224,6 +225,19 @@ impl PgTools {
             None,
             Network::None,
         )
+    }
+
+    /// `pg_restore --data-only --table=InstanceEncryptionKeyCheck ...`:
+    /// extracts key-check, pending-rehash, and legacy credential sample rows to stdout.
+    pub fn extract_key_check(&self, folder: &Path, name: &str) -> Command {
+        let mut args = vec![
+            "--data-only".to_string(),
+            format!("--table={KEY_CHECK_TABLE}"),
+            format!("--table={PENDING_REHASH_TABLE}"),
+        ];
+        args.extend(SAMPLE_TABLES.iter().map(|table| format!("--table={table}")));
+        args.push(self.path_of(folder, name));
+        self.command("pg_restore", args, Some(folder), None, Network::None)
     }
 
     /// pg_restore of a dump into `database`, as restore.sh runs it.

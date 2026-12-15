@@ -83,10 +83,10 @@ export type LlmProviderRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectLlm", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectLlm", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectLlm", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectLlm", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProjectLlm"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectLlm"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditProjectLlm"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteProjectLlm"];
 
 /** How the `LlmProvider` table is stored, read and written. */
 export const LlmProviderDescriptor: DatabaseModelDescriptor<
@@ -117,9 +117,9 @@ export const LlmProviderDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    additionalParams: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner"], update: TABLE_UPDATE } },
-    apiKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner"], update: TABLE_UPDATE } },
-    baseUrl: { type: "Short URL", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectAdmin", "ProjectOwner"] } },
+    additionalParams: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin"], update: TABLE_UPDATE } },
+    apiKey: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin"], update: TABLE_UPDATE } },
+    baseUrl: { type: "Short URL", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin"] } },
     costPerMillionTokensInUSDCents: { type: "Number", sqlType: "integer", tsType: "number", required: true, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner"] } },

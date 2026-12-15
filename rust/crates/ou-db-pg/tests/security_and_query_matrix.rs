@@ -3130,8 +3130,20 @@ fn rbac_table_wide_block_overrides_allow_and_names_team() -> Result<(), Box<dyn 
         DatabaseRequestType::Read,
         None,
     );
-    assert!(
-        matches!(err, Err(DbError::NotAuthorized(ref m)) if m.contains("ReadProjectIncident") && m.contains("Compliance"))
+    assert_eq!(
+        err.err(),
+        Some(DbError::NotAuthorized(
+            "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident.".to_string()
+        ))
+    );
+    let held = RbacEngine::held_permissions_for(&blocked, Some(P1));
+    let tbl_err = rbac
+        .check_table_permission(inc, &blocked, DatabaseRequestType::Read, &held)
+        .err()
+        .ok_or("expected table block")?;
+    assert_eq!(
+        tbl_err.to_string(),
+        "You are not authorized to read Incident because Read Incident is in the \"Compliance\" team's permission block list."
     );
     Ok(())
 }
@@ -3609,7 +3621,7 @@ async fn service_workflow_fail_closed_guard_blocks_private_records(
     let svc = PgService::new(exec, cfg);
     let root = InteractionProps::root();
 
-    // StatusPagePrivateUser / private record guard check
+    // Helper still fails closed for in-memory snapshots that omit or set isPrivate=true.
     let inc = find_table("Incident").ok_or("Incident")?;
     let mut row = Map::new();
     row.insert("isPrivate".into(), json!(true));
@@ -3617,33 +3629,85 @@ async fn service_workflow_fail_closed_guard_blocks_private_records(
     let mut pub_row = Map::new();
     pub_row.insert("isPrivate".into(), json!(false));
     assert!(ou_db_pg::can_emit_workflow_for_record(inc, &pub_row));
+    assert!(!ou_db_pg::can_emit_workflow_for_record(inc, &Map::new()));
 
-    // Omitting isPrivate fails closed (0 workflow events); explicit isPrivate: false emits 1 event!
-    let _ = svc
-        .create(
-            inc,
-            json!({"projectId": P1, "title": "Unspecified Privacy Incident"})
-                .as_object()
-                .cloned()
-                .ok_or("o")?,
-            &root,
-            vec![],
-        )
-        .await?;
-    assert_eq!(wf.events().len(), 0);
+    // PgService reports create, update (even when patch omits isPrivate), and soft-delete
+    // workflow events for private-capable tables so the emitter decides privacy from Postgres (#14145).
+    for table_name in ["Incident", "Alert", "IncidentEpisode", "AlertEpisode"] {
+        let table = find_table(table_name).ok_or(table_name)?;
+        let before = wf.events().len();
+        let created = svc
+            .create(
+                table,
+                json!({"projectId": P1, "title": format!("{table_name} initial")})
+                    .as_object()
+                    .cloned()
+                    .ok_or("o")?,
+                &root,
+                vec![],
+            )
+            .await?;
+        let id = created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("_id")?;
+        let uuid = Uuid::parse_str(id)?;
 
-    let _ = svc
-        .create(
-            inc,
-            json!({"projectId": P1, "title": "Public Incident", "isPrivate": false})
-                .as_object()
-                .cloned()
-                .ok_or("o")?,
-            &root,
-            vec![],
-        )
-        .await?;
-    assert_eq!(wf.events().len(), 1);
+        // Update patch omits `isPrivate` — must still report `on-update`.
+        let updated = svc
+            .update_one_by_id(
+                table,
+                uuid,
+                json!({"title": format!("{table_name} updated")})
+                    .as_object()
+                    .cloned()
+                    .ok_or("o")?,
+                None,
+                &root,
+            )
+            .await?;
+        assert_eq!(updated, 1);
+
+        // Soft delete must report `on-delete` without inserting a stub `"isPrivate": true`.
+        let deleted = svc.delete_one_by_id(table, uuid, false, &root).await?;
+        assert_eq!(deleted, 1);
+
+        let events = wf.events();
+        let slice = &events[before..];
+        let triggers: Vec<&str> = slice.iter().map(|e| e.trigger.as_str()).collect();
+        assert_eq!(
+            triggers,
+            vec!["on-create", "on-update", "on-delete"],
+            "{table_name}"
+        );
+        assert!(slice.iter().all(|e| e.table_name == table_name));
+        assert!(slice.iter().all(|e| e.record_id == id));
+        assert_eq!(slice[2].data.get("isPrivate"), None);
+
+        // Hard delete still emits no workflow trigger.
+        let hard_created = svc
+            .create(
+                table,
+                json!({"projectId": P1, "title": format!("{table_name} hard")})
+                    .as_object()
+                    .cloned()
+                    .ok_or("o")?,
+                &root,
+                vec![],
+            )
+            .await?;
+        let hard_id = Uuid::parse_str(
+            hard_created
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("_id")?,
+        )?;
+        let before_hard = wf.events().len();
+        assert_eq!(svc.delete_one_by_id(table, hard_id, true, &root).await?, 1);
+        assert_eq!(wf.events().len(), before_hard);
+    }
     Ok(())
 }
 
@@ -3838,7 +3902,7 @@ fn rbac_select_permission_edges() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("refused")?;
     assert_eq!(
         refused.to_string(),
-        "Column 'aiInvestigationDecision' on Incident cannot be read."
+        "You do not have permissions to select on - aiInvestigationDecision. No permission allows it: the column is not readable through the API."
     );
     let owned = |team: Option<&str>| {
         let row = UserPermission::allow("ReadProjectIncident").with_scope(PermissionScope::Owned);
@@ -3875,7 +3939,10 @@ fn rbac_sort_permission_blocked_column_and_unknown_key() -> Result<(), Box<dyn s
         .check_sort_permission(incident, &sort, &props, &held)
         .err()
         .ok_or("refused")?;
-    assert_eq!(refused.to_string(), "Permission 'ReadProjectIncident' to sort by column 'title' on Incident is blocked by team Ops.");
+    assert_eq!(
+        refused.to_string(),
+        "You do not have permissions to sort on - title. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident."
+    );
     let reader = HeldPermissions::from_rows(&rows[..1], &[]);
     assert_eq!(
         rbac.check_sort_permission(

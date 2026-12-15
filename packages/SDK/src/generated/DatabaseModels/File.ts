@@ -38,7 +38,7 @@ export type FileColumn =
 /** The names of File's relations. */
 export type FileRelation = never;
 
-const TABLE_CREATE: PermissionList = ["AuthenticatedRequest", "CurrentUser"];
+const TABLE_CREATE: PermissionList = ["CurrentUser", "AuthenticatedRequest"];
 const TABLE_READ: PermissionList = [];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
@@ -74,12 +74,12 @@ export const FileDescriptor: DatabaseModelDescriptor<
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE } },
-    file: { type: "File", sqlType: "bytea", tsType: "Uint8Array", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["AuthenticatedRequest", "CurrentUser"] } },
-    fileType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["AuthenticatedRequest", "CurrentUser"] } },
-    imageAccessToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, unique: true, computed: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: ["AuthenticatedRequest", "CurrentUser"] } },
-    isPublic: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: ["AuthenticatedRequest", "CurrentUser"] } },
-    name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["AuthenticatedRequest", "CurrentUser"] } },
-    slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["AuthenticatedRequest", "CurrentUser"] } },
+    file: { type: "File", sqlType: "bytea", tsType: "Uint8Array", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: ["CurrentUser", "AuthenticatedRequest"] } },
+    fileType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["CurrentUser", "AuthenticatedRequest"] } },
+    imageAccessToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, unique: true, computed: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: ["CurrentUser", "AuthenticatedRequest"] } },
+    isPublic: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: ["CurrentUser", "AuthenticatedRequest"] } },
+    name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["CurrentUser", "AuthenticatedRequest"] } },
+    slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: ["CurrentUser", "AuthenticatedRequest"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE } },
   },
   relations: {

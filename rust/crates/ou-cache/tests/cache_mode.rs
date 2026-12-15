@@ -2,7 +2,7 @@
 //! (`getCacheEnvVar`, `parseCachePortEnvVar`, `ShouldRedisTlsEnable`), and builds a URL
 //! that `fred` (what `ValkeyCacheBackend::connect` parses it with) reads back exactly.
 
-use fred::prelude::Config;
+use fred::prelude::{Config, ServerConfig};
 use ou_cache::{CacheMode, ValkeyTls};
 use ou_config::{ConfigError, EnvSource};
 use std::net::SocketAddr;
@@ -248,6 +248,195 @@ fn ipv6_literal_host_is_bracketed_in_the_url() -> TestResult {
     assert_eq!(
         valkey_url(&[("VALKEY_HOST", "[fd00::5]")])?,
         "redis://[fd00::5]:6379"
+    );
+    Ok(())
+}
+
+#[test]
+fn sentinel_mode_connects_without_valkey_host_and_parses_all_nodes() -> TestResult {
+    // Helm's externalValkey.sentinel.enabled: true sets VALKEY_SENTINELS and
+    // VALKEY_SENTINEL_NAME without VALKEY_HOST.
+    let url = valkey_url(&[
+        (
+            "VALKEY_SENTINELS",
+            "sentinel-0.valkey:26379,sentinel-1.valkey:26380,sentinel-2.valkey",
+        ),
+        ("VALKEY_SENTINEL_NAME", "mymaster"),
+        ("VALKEY_PASSWORD", "primary-secret"),
+        ("VALKEY_SENTINEL_PASSWORD", "sentinel-secret"),
+        ("VALKEY_DB", "2"),
+    ])?;
+    assert_eq!(
+        url,
+        "redis-sentinel://:primary-secret@sentinel-0.valkey:26379/2?sentinelServiceName=mymaster&node=sentinel-1.valkey:26380&node=sentinel-2.valkey:26379&sentinelPassword=sentinel-secret"
+    );
+    let config = Config::from_url(&url)?;
+    assert_eq!(config.password.as_deref(), Some("primary-secret"));
+    assert_eq!(config.database, Some(2));
+    match config.server {
+        ServerConfig::Sentinel {
+            hosts,
+            service_name,
+            username,
+            password,
+        } => {
+            assert_eq!(service_name, "mymaster");
+            assert_eq!(username, None);
+            assert_eq!(password.as_deref(), Some("sentinel-secret"));
+            assert_eq!(hosts.len(), 3);
+        }
+        other => return Err(format!("expected Sentinel config, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+#[test]
+fn sentinel_supports_deprecated_redis_aliases_and_valkey_precedence() -> TestResult {
+    let url = valkey_url(&[
+        ("VALKEY_SENTINELS", ""),
+        ("REDIS_SENTINELS", "old-s0:26379,old-s1:26380"),
+        ("REDIS_SENTINEL_NAME", "oldmaster"),
+        ("REDIS_SENTINEL_USERNAME", "suser"),
+        ("REDIS_SENTINEL_PASSWORD", "spass"),
+        ("REDIS_TLS_SENTINEL_MODE", "true"),
+    ])?;
+    assert_eq!(
+        url,
+        "rediss-sentinel://old-s0:26379?sentinelServiceName=oldmaster&node=old-s1:26380&sentinelUsername=suser&sentinelPassword=spass"
+    );
+    // VALKEY_* wins over REDIS_* when both are set, and Sentinel wins over VALKEY_HOST.
+    let url = valkey_url(&[
+        ("VALKEY_HOST", "standalone.local"),
+        ("VALKEY_SENTINELS", "new-s0:26379"),
+        ("REDIS_SENTINELS", "old-s0:26379"),
+        ("VALKEY_SENTINEL_NAME", "newmaster"),
+        ("REDIS_SENTINEL_NAME", "oldmaster"),
+        ("VALKEY_TLS_SENTINEL_MODE", "false"),
+        ("REDIS_TLS_SENTINEL_MODE", "true"),
+    ])?;
+    assert_eq!(
+        url,
+        "redis-sentinel://new-s0:26379?sentinelServiceName=newmaster"
+    );
+    Ok(())
+}
+
+#[test]
+fn incomplete_sentinel_settings_fall_back_to_host_or_in_process() -> TestResult {
+    // Missing SENTINEL_NAME or empty/invalid SENTINELS does not enter Sentinel mode.
+    assert_eq!(
+        CacheMode::from_env(&EnvSource::from_pairs([(
+            "VALKEY_SENTINELS",
+            "sentinel-0:26379",
+        )]))?,
+        CacheMode::InProcess {
+            max_capacity: 100_000,
+        }
+    );
+    assert_eq!(
+        CacheMode::from_env(&EnvSource::from_pairs([(
+            "VALKEY_SENTINEL_NAME",
+            "mymaster",
+        )]))?,
+        CacheMode::InProcess {
+            max_capacity: 100_000,
+        }
+    );
+    assert_eq!(
+        CacheMode::from_env(&EnvSource::from_pairs([
+            ("VALKEY_SENTINELS", " , [broken "),
+            ("VALKEY_SENTINEL_NAME", "mymaster"),
+        ]))?,
+        CacheMode::InProcess {
+            max_capacity: 100_000,
+        }
+    );
+    assert_eq!(
+        valkey_url(&[
+            ("VALKEY_SENTINELS", "sentinel-0:26379"),
+            ("VALKEY_HOST", "standalone.local"),
+        ])?,
+        "redis://standalone.local:6379"
+    );
+    Ok(())
+}
+
+#[test]
+fn sentinel_credentials_and_name_with_special_characters_round_trip() -> TestResult {
+    let primary_pass = "p@ss/w:rd#?%41+=&";
+    let sentinel_pass = "s@nt/n:l#?%2B+=& ";
+    let url = valkey_url(&[
+        ("VALKEY_SENTINELS", "sentinel-0:26379"),
+        ("VALKEY_SENTINEL_NAME", "primary+group &1"),
+        ("VALKEY_USERNAME", "app user"),
+        ("VALKEY_PASSWORD", primary_pass),
+        ("VALKEY_SENTINEL_USERNAME", "sentinel user"),
+        ("VALKEY_SENTINEL_PASSWORD", sentinel_pass),
+    ])?;
+    let config = Config::from_url(&url)?;
+    assert_eq!(config.username.as_deref(), Some("app user"));
+    assert_eq!(config.password.as_deref(), Some(primary_pass));
+    match config.server {
+        ServerConfig::Sentinel {
+            service_name,
+            username,
+            password,
+            ..
+        } => {
+            assert_eq!(service_name, "primary+group &1");
+            assert_eq!(username.as_deref(), Some("sentinel user"));
+            assert_eq!(password.as_deref(), Some(sentinel_pass));
+        }
+        other => return Err(format!("expected Sentinel config, got {other:?}").into()),
+    }
+    // Sentinel username without password omits sentinel auth, matching primary credentials.
+    let no_pw_url = valkey_url(&[
+        ("VALKEY_SENTINELS", "sentinel-0:26379"),
+        ("VALKEY_SENTINEL_NAME", "mymaster"),
+        ("VALKEY_SENTINEL_USERNAME", "sentinel-user"),
+    ])?;
+    assert_eq!(
+        no_pw_url,
+        "redis-sentinel://sentinel-0:26379?sentinelServiceName=mymaster"
+    );
+    Ok(())
+}
+
+#[test]
+fn sentinel_tls_and_database_validation() -> TestResult {
+    for tls_pair in [
+        vec![("VALKEY_TLS_ENABLED", "true")],
+        vec![("VALKEY_TLS_SENTINEL_MODE", "true")],
+        vec![
+            ("VALKEY_TLS_ENABLED", "true"),
+            ("VALKEY_TLS_SENTINEL_MODE", "true"),
+        ],
+        vec![("VALKEY_TLS_CA", "ca-pem")],
+        vec![
+            ("VALKEY_TLS_CERT", "cert-pem"),
+            ("VALKEY_TLS_KEY", "key-pem"),
+        ],
+    ] {
+        let mut pairs = vec![
+            ("VALKEY_SENTINELS", "sentinel-0:26379"),
+            ("VALKEY_SENTINEL_NAME", "mymaster"),
+        ];
+        pairs.extend(tls_pair);
+        let url = valkey_url(&pairs)?;
+        assert!(url.starts_with("rediss-sentinel://"), "{url}");
+    }
+    // Database > 255 is refused in Sentinel mode just like standalone.
+    let refused = CacheMode::from_env(&EnvSource::from_pairs([
+        ("VALKEY_SENTINELS", "sentinel-0:26379"),
+        ("VALKEY_SENTINEL_NAME", "mymaster"),
+        ("VALKEY_DB", "256"),
+    ]));
+    assert_eq!(
+        refused,
+        Err(ConfigError::InvalidValue {
+            key: "VALKEY_DB".to_string(),
+            reason: "database 256 is above 255, the highest this client can select".to_string(),
+        })
     );
     Ok(())
 }

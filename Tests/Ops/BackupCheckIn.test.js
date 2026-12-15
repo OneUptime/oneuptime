@@ -688,4 +688,31 @@ describe("the app's image ships the command the chart's CronJob runs", () => {
       "COPY --from=binary /usr/local/bin/oneuptime /usr/local/bin/oneuptime\n",
     );
   });
+
+  test("all 17 Kubernetes docs locales use oneuptime backup-check-in instead of Node scripts", () => {
+    const docsContentDir = path.join(
+      REPO_ROOT,
+      "packages/App/FeatureSet/Docs/Content",
+    );
+    const locales = fs.readdirSync(docsContentDir).sort();
+
+    expect(locales.length).toBeGreaterThanOrEqual(17);
+    for (const locale of locales) {
+      const page = fs.readFileSync(
+        path.join(docsContentDir, locale, "installation/kubernetes.md"),
+        "utf8",
+      );
+
+      expect(page).not.toContain("backup-check-in.js");
+      expect(page).toContain(
+        "kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded",
+      );
+      expect(page).toContain(
+        "                  - /usr/local/bin/oneuptime\n                  - backup-check-in\n                  - succeeded",
+      );
+      expect(page).toContain(
+        'kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"',
+      );
+    }
+  });
 });

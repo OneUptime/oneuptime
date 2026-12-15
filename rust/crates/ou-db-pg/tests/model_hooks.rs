@@ -675,7 +675,10 @@ async fn a_create_runs_its_hooks_where_node_does() -> TestResult {
     service
         .create(incident, row(json!({"title": "Eight"})), &quiet, vec![])
         .await?;
-    assert_eq!(log.take(), vec!["audit:create", "realtime:create"]);
+    assert_eq!(
+        log.take(),
+        vec!["audit:create", "workflow:on-create", "realtime:create"]
+    );
     exec.inject_next_driver_error(timeout());
     assert!(service
         .create(incident, row(json!({"title": "Nine"})), &quiet, vec![])
@@ -1323,7 +1326,8 @@ async fn a_delete_runs_its_hooks_where_node_does() -> TestResult {
     );
     assert!(log.take().is_empty());
 
-    // A record that may be private starts no workflow as it is deleted, unless read as public.
+    // A record that may be private still reports `on-delete` to the workflow emitter so the
+    // emitter decides privacy fail-closed from Postgres (#14145).
     let incident = table("Incident")?;
     let private = Uuid::new_v4();
     exec.seed_row(
@@ -1336,7 +1340,10 @@ async fn a_delete_runs_its_hooks_where_node_does() -> TestResult {
             .await?,
         1
     );
-    assert_eq!(log.take(), vec!["audit:delete", "realtime:delete"]);
+    assert_eq!(
+        log.take(),
+        vec!["audit:delete", "workflow:on-delete", "realtime:delete"]
+    );
     Ok(())
 }
 
@@ -2016,5 +2023,172 @@ async fn a_count_counts_what_the_read_hooks_let_a_read_read() -> TestResult {
     hooks.register("Incident", Arc::new(CountsEveryRow))?;
     let own_count = service(hooks);
     assert_eq!(counted(&own_count, &owner()).await?, (4, 4, 1));
+    Ok(())
+}
+
+/// Mimics `ou-ai`'s `LlmProviderHooks`: refuses `baseUrl` changes by non-Owner/non-Admin callers
+/// with Node's own refusal sentence, proving `PgService::update_by` runs `on_before_update` before
+/// column-level update permissions (#14197).
+struct BaseUrlGuardHook {
+    refuse: Mutex<bool>,
+    calls: Mutex<usize>,
+}
+
+const LLM_BASE_URL_REFUSAL: &str = "Only Project Owner or Project Admin can change the Base URL of an LLM provider: its API key and Additional Parameters are sent to that address.";
+
+#[async_trait]
+impl ModelHooks for BaseUrlGuardHook {
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        *self.calls.lock() += 1;
+        if *self.refuse.lock() && update_by.data.contains_key("baseUrl") {
+            let held = update_by
+                .props
+                .tenant_access(P1)
+                .map(|a| a.permissions.as_slice())
+                .unwrap_or(&[]);
+            let is_owner_or_admin = held.iter().any(|p| {
+                !p.is_block_permission
+                    && matches!(p.permission.as_str(), "ProjectOwner" | "ProjectAdmin")
+            });
+            if !is_owner_or_admin && !update_by.props.is_root && !update_by.props.is_master_admin {
+                return Err(DbError::NotAuthorized(LLM_BASE_URL_REFUSAL.to_string()));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+#[tokio::test]
+async fn on_before_update_runs_before_column_update_permission_check() -> TestResult {
+    let executor = Arc::new(InMemoryPgExecutor::new());
+    let hook = Arc::new(BaseUrlGuardHook {
+        refuse: Mutex::new(true),
+        calls: Mutex::new(0),
+    });
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("LlmProvider", hook.clone())?;
+    let svc = PgService::new(
+        executor,
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let llm = table("LlmProvider")?;
+    let root = InteractionProps::root();
+    let created = svc
+        .create(
+            llm,
+            row(json!({
+                "projectId": P1,
+                "name": "OpenAI",
+                "llmType": "OpenAI",
+                "baseUrl": "https://api.openai.com/v1",
+            })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    let id = Uuid::parse_str(
+        created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("llm _id")?,
+    )?;
+
+    // A caller with EditProjectLlm + ReadProjectLlm (not ProjectOwner/ProjectAdmin) updates
+    // `baseUrl` -> `on_before_update` runs BEFORE column-level update permissions so the caller
+    // receives the hook's `LLM_BASE_URL_REFUSAL` instead of a generic column refusal (#14197).
+    let editor = member(&["ReadProjectLlm", "EditProjectLlm"]);
+    let err = svc
+        .update_one_by_id(
+            llm,
+            id,
+            row(json!({ "baseUrl": "https://evil.example/v1" })),
+            None,
+            &editor,
+        )
+        .await
+        .err()
+        .ok_or("expected hook refusal")?;
+    assert_eq!(
+        err,
+        DbError::NotAuthorized(LLM_BASE_URL_REFUSAL.to_string())
+    );
+    assert_eq!(*hook.calls.lock(), 1);
+
+    // System-only / immutable columns (`_id`, `createdAt`, `projectId`) and unknown columns are
+    // STILL refused before `on_before_update` runs.
+    for bad_patch in [
+        json!({ "_id": Uuid::new_v4().to_string() }),
+        json!({ "createdAt": "2026-01-01T00:00:00Z" }),
+        json!({ "projectId": Uuid::new_v4().to_string() }),
+        json!({ "noSuchColumn": "x" }),
+    ] {
+        let before = *hook.calls.lock();
+        let err = svc
+            .update_one_by_id(llm, id, row(bad_patch.clone()), None, &editor)
+            .await
+            .err()
+            .ok_or("expected BadData")?;
+        assert!(matches!(err, DbError::BadData(_)), "{bad_patch} -> {err:?}");
+        assert_eq!(*hook.calls.lock(), before);
+    }
+
+    // When `keepRowsCallerMayWrite` finds no writable rows, the hook does not run and Ok(0) returns.
+    let before = *hook.calls.lock();
+    assert_eq!(
+        svc.update_one_by_id(
+            llm,
+            Uuid::new_v4(),
+            row(json!({ "baseUrl": "https://evil.example/v1" })),
+            None,
+            &editor,
+        )
+        .await?,
+        0
+    );
+    assert_eq!(*hook.calls.lock(), before);
+
+    // If `on_before_update` allows the write through, column-level update permissions STILL run
+    // afterward and refuse unauthorized columns!
+    *hook.refuse.lock() = false;
+    let col_err = svc
+        .update_one_by_id(
+            llm,
+            id,
+            row(json!({ "baseUrl": "https://evil.example/v1" })),
+            None,
+            &editor,
+        )
+        .await
+        .err()
+        .ok_or("expected column update permission refusal")?;
+    assert_eq!(
+        col_err,
+        DbError::NotAuthorized(
+            "You do not have permission to update column 'baseUrl' on LLM Provider.".to_string()
+        )
+    );
+    assert_eq!(*hook.calls.lock(), before + 1);
+
+    // ProjectOwner passes both `on_before_update` and `check_update_permission` and updates the row.
+    *hook.refuse.lock() = true;
+    assert_eq!(
+        svc.update_one_by_id(
+            llm,
+            id,
+            row(json!({ "baseUrl": "https://proxy.example/v1" })),
+            None,
+            &owner(),
+        )
+        .await?,
+        1
+    );
     Ok(())
 }

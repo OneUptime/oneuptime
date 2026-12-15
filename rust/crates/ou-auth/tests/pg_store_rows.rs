@@ -156,6 +156,11 @@ async fn rows_node_writes_are_read_by_rust() -> TestResult {
         last_active_at,
         reports_activity_while_in_use: true,
         user_agent: Some("Probe Browser".to_string()),
+        ip_address: None,
+        device_name: None,
+        device_type: None,
+        device_os: None,
+        device_browser: None,
     };
     let renewed = store
         .renew_session(&live.id, &renewal)

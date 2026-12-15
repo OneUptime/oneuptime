@@ -111,10 +111,10 @@ export type ProjectSmtpConfigRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectSMTPConfig", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectSMTPConfig", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectSMTPConfig", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectSMTPConfig", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectSMTPConfig"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectSMTPConfig"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectSMTPConfig"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectSMTPConfig"];
 
 /** How the `ProjectSMTPConfig` table is stored, read and written. */
 export const ProjectSmtpConfigDescriptor: DatabaseModelDescriptor<
@@ -179,7 +179,7 @@ export const ProjectSmtpConfigDescriptor: DatabaseModelDescriptor<
     scope: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     secure: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     sendgridApiKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
-    sendingHealth: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadProjectSMTPConfig"] } },
+    sendingHealth: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadProjectSMTPConfig"] } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     tokenUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     transportType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

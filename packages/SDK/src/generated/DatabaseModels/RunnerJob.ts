@@ -117,7 +117,7 @@ export type RunnerJobRelation =
   | "targetResourceAiAgent";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunbookExecution", "RunbookAdmin", "RunbookMember", "RunbookViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunbookExecution"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 
@@ -169,14 +169,14 @@ export const RunnerJobDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     leaseExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     origin: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { read: TABLE_READ } },
-    output: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunbookExecution", "RunbookAdmin", "RunbookMember", "RunbookViewer"] } },
-    payload: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunbookExecution", "RunbookAdmin", "RunbookMember", "RunbookViewer"] } },
+    output: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunbookExecution"] } },
+    payload: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunbookExecution"] } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     resourceId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     resourceType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
     runbookExecutionId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     runsOnGlobalRunner: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { read: TABLE_READ } },
-    script: { type: "Very Long Text", sqlType: "text", tsType: "string", access: { read: ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunbookExecution", "RunbookAdmin", "RunbookMember", "RunbookViewer"] } },
+    script: { type: "Very Long Text", sqlType: "text", tsType: "string", access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunbookExecution"] } },
     startedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     status: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { read: TABLE_READ } },
     stepId: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { read: TABLE_READ } },

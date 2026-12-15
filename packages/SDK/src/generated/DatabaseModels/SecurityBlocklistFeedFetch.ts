@@ -72,7 +72,7 @@ export type SecurityBlocklistFeedFetchRelation =
   | "securityBlocklistFeed";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityBlocklistFeed", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityBlocklistFeed"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

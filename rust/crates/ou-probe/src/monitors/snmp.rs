@@ -13,20 +13,26 @@
 
 use crate::monitors::network::wildcard_bind_addr;
 use crate::wire::{
-    ProbeAttempt, SnmpDataType, SnmpInterface, SnmpMonitorResponse, SnmpOidResponse,
-    SnmpSecurityLevel, SnmpSystemInfo, SnmpTableResult, SnmpTableResultRow,
+    ProbeAttempt, SnmpDataType, SnmpFibreChannelPort, SnmpInterface, SnmpMonitorResponse,
+    SnmpOidResponse, SnmpSecurityLevel, SnmpSystemInfo, SnmpTableResult, SnmpTableResultRow,
+    SnmpTransceiverMeasurement, SnmpTransceiverReading, SnmpTransceiverResult,
+    SnmpTransceiverThresholds,
 };
+use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::{Aes128, Aes192, Aes256};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use md5::{Digest as Md5Digest, Md5};
+use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::Sha1;
 use sha2::Sha256;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::net::{lookup_host, UdpSocket};
@@ -88,6 +94,28 @@ pub enum SnmpV3AuthProtocol {
     Sha1,
     /// usmHMAC192SHA256AuthProtocol (RFC 7860, 24-byte MAC).
     Sha256,
+}
+
+/// SNMPv3 USM privacy encryption algorithm (`authPriv`, RFC 3826 / Blumenthal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnmpV3PrivProtocol {
+    /// AES-128-CFB128 (RFC 3826).
+    Aes128,
+    /// AES-192-CFB128.
+    Aes192,
+    /// AES-256-CFB128.
+    Aes256,
+}
+
+impl SnmpV3PrivProtocol {
+    /// Required key length in bytes for this cipher.
+    pub const fn key_len(self) -> usize {
+        match self {
+            Self::Aes128 => 16,
+            Self::Aes192 => 24,
+            Self::Aes256 => 32,
+        }
+    }
 }
 
 /// Decoded ASN.1 BER value matching `SnmpDataType`.
@@ -686,21 +714,21 @@ pub fn compute_snmp_v3_hmac(
     let invalid_key = SnmpError::MalformedBer("invalid HMAC key".to_string());
     let digest = match alg {
         SnmpV3AuthProtocol::Md5 => {
-            let mut mac = Hmac::<Md5>::new_from_slice(localized_key)
+            let mut mac = <Hmac<Md5> as Mac>::new_from_slice(localized_key)
                 .ok()
                 .ok_or(invalid_key)?;
             mac.update(message_with_zeroed_auth);
             mac.finalize().into_bytes()[..12].to_vec()
         }
         SnmpV3AuthProtocol::Sha1 => {
-            let mut mac = Hmac::<Sha1>::new_from_slice(localized_key)
+            let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(localized_key)
                 .ok()
                 .ok_or(invalid_key)?;
             mac.update(message_with_zeroed_auth);
             mac.finalize().into_bytes()[..12].to_vec()
         }
         SnmpV3AuthProtocol::Sha256 => {
-            let mut mac = Hmac::<Sha256>::new_from_slice(localized_key)
+            let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(localized_key)
                 .ok()
                 .ok_or(invalid_key)?;
             mac.update(message_with_zeroed_auth);
@@ -740,6 +768,220 @@ pub fn encode_snmp_v3_message(
     )
 }
 
+/// Derives a localized privacy key of length `priv_alg.key_len()` from `passphrase` and
+/// `engine_id` using `auth_alg` (RFC 3414/3826 + Blumenthal key extension when needed).
+pub fn localize_snmp_v3_priv_key(
+    passphrase: &str,
+    engine_id: &[u8],
+    auth_alg: SnmpV3AuthProtocol,
+    priv_alg: SnmpV3PrivProtocol,
+) -> Vec<u8> {
+    let mut key = localize_snmp_v3_key(passphrase, engine_id, auth_alg);
+    if key.is_empty() {
+        return key;
+    }
+    let needed = priv_alg.key_len();
+    while key.len() < needed {
+        let extra = match auth_alg {
+            SnmpV3AuthProtocol::Md5 => Md5::digest(&key).to_vec(),
+            SnmpV3AuthProtocol::Sha1 => Sha1::digest(&key).to_vec(),
+            SnmpV3AuthProtocol::Sha256 => Sha256::digest(&key).to_vec(),
+        };
+        key.extend_from_slice(&extra);
+    }
+    key.truncate(needed);
+    key
+}
+
+fn aes_encrypt_block(
+    priv_alg: SnmpV3PrivProtocol,
+    key: &[u8],
+    block: &mut [u8; 16],
+) -> Result<(), SnmpError> {
+    let arr = aes::Block::from_mut_slice(block);
+    match priv_alg {
+        SnmpV3PrivProtocol::Aes128 => {
+            let cipher = Aes128::new_from_slice(key.get(..16).ok_or_else(|| {
+                SnmpError::MalformedBer("AES-128 privacy key too short".to_string())
+            })?)
+            .map_err(|_| SnmpError::MalformedBer("invalid AES-128 key".to_string()))?;
+            cipher.encrypt_block(arr);
+        }
+        SnmpV3PrivProtocol::Aes192 => {
+            let cipher = Aes192::new_from_slice(key.get(..24).ok_or_else(|| {
+                SnmpError::MalformedBer("AES-192 privacy key too short".to_string())
+            })?)
+            .map_err(|_| SnmpError::MalformedBer("invalid AES-192 key".to_string()))?;
+            cipher.encrypt_block(arr);
+        }
+        SnmpV3PrivProtocol::Aes256 => {
+            let cipher = Aes256::new_from_slice(key.get(..32).ok_or_else(|| {
+                SnmpError::MalformedBer("AES-256 privacy key too short".to_string())
+            })?)
+            .map_err(|_| SnmpError::MalformedBer("invalid AES-256 key".to_string()))?;
+            cipher.encrypt_block(arr);
+        }
+    }
+    Ok(())
+}
+
+fn build_aes_iv(engine_boots: i64, engine_time: i64, salt: &[u8]) -> Result<[u8; 16], SnmpError> {
+    if salt.len() != 8 {
+        return Err(SnmpError::MalformedBer(format!(
+            "AES privParameters must be 8 bytes, got {}",
+            salt.len()
+        )));
+    }
+    let mut iv = [0u8; 16];
+    iv[0..4].copy_from_slice(&(engine_boots as u32).to_be_bytes());
+    iv[4..8].copy_from_slice(&(engine_time as u32).to_be_bytes());
+    iv[8..16].copy_from_slice(salt);
+    Ok(iv)
+}
+
+/// Encrypts `plaintext` with RFC 3826 AES-CFB128 using `(engine_boots, engine_time, salt)`.
+pub fn aes_cfb128_encrypt(
+    priv_alg: SnmpV3PrivProtocol,
+    key: &[u8],
+    engine_boots: i64,
+    engine_time: i64,
+    salt: &[u8; 8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, SnmpError> {
+    let mut feedback = build_aes_iv(engine_boots, engine_time, salt)?;
+    let mut out = Vec::with_capacity(plaintext.len());
+    for chunk in plaintext.chunks(16) {
+        let mut keystream = feedback;
+        aes_encrypt_block(priv_alg, key, &mut keystream)?;
+        let mut next_feedback = [0u8; 16];
+        for (i, &p) in chunk.iter().enumerate() {
+            let c = p ^ keystream[i];
+            out.push(c);
+            next_feedback[i] = c;
+        }
+        feedback = next_feedback;
+    }
+    Ok(out)
+}
+
+/// Decrypts `ciphertext` with RFC 3826 AES-CFB128 using `(engine_boots, engine_time, salt)`.
+pub fn aes_cfb128_decrypt(
+    priv_alg: SnmpV3PrivProtocol,
+    key: &[u8],
+    engine_boots: i64,
+    engine_time: i64,
+    salt: &[u8],
+    ciphertext: &[u8],
+) -> Result<Vec<u8>, SnmpError> {
+    let mut feedback = build_aes_iv(engine_boots, engine_time, salt)?;
+    let mut out = Vec::with_capacity(ciphertext.len());
+    for chunk in ciphertext.chunks(16) {
+        let mut keystream = feedback;
+        aes_encrypt_block(priv_alg, key, &mut keystream)?;
+        let mut next_feedback = [0u8; 16];
+        for (i, &c) in chunk.iter().enumerate() {
+            out.push(c ^ keystream[i]);
+            next_feedback[i] = c;
+        }
+        feedback = next_feedback;
+    }
+    Ok(out)
+}
+
+/// Encodes an SNMPv3 message with optional HMAC authentication and optional AES-CFB128
+/// privacy encryption (`noAuthNoPriv`, `authNoPriv`, or `authPriv`).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_snmp_v3_priv_pdu_message(
+    msg_id: i64,
+    engine_id: &[u8],
+    engine_boots: i64,
+    engine_time: i64,
+    user_name: &str,
+    context_name: &str,
+    auth: Option<(SnmpV3AuthProtocol, &[u8])>,
+    privacy: Option<(SnmpV3PrivProtocol, &[u8], [u8; 8])>,
+    pdu_tag: u8,
+    request_id: i64,
+    error_status_or_non_rep: i64,
+    error_index_or_max_rep: i64,
+    varbinds: &[SnmpVarbind],
+) -> Result<Vec<u8>, SnmpError> {
+    let auth_len = match auth {
+        None => 0usize,
+        Some((SnmpV3AuthProtocol::Md5 | SnmpV3AuthProtocol::Sha1, _)) => 12,
+        Some((SnmpV3AuthProtocol::Sha256, _)) => 24,
+    };
+    let mut msg_flags: u8 = 0x04; // reportable
+    if auth.is_some() {
+        msg_flags |= 0x01;
+    }
+    if privacy.is_some() {
+        msg_flags |= 0x02;
+    }
+
+    let mut global_data = ber_encode_int(msg_id);
+    global_data.extend_from_slice(&ber_encode_int(65507));
+    global_data.extend_from_slice(&ber_tlv(0x04, &[msg_flags]));
+    global_data.extend_from_slice(&ber_encode_int(3)); // USM = 3
+    let global_seq = ber_tlv(0x30, &global_data);
+
+    let placeholder_auth = vec![0u8; auth_len];
+    let priv_salt_bytes: &[u8] = match &privacy {
+        Some((_, _, salt)) => salt.as_slice(),
+        None => &[],
+    };
+    let priv_params = ber_tlv(0x04, priv_salt_bytes);
+
+    let mut usm_inner = ber_tlv(0x04, engine_id);
+    usm_inner.extend_from_slice(&ber_encode_int(engine_boots));
+    usm_inner.extend_from_slice(&ber_encode_int(engine_time));
+    usm_inner.extend_from_slice(&ber_tlv(0x04, user_name.as_bytes()));
+    usm_inner.extend_from_slice(&ber_tlv(0x04, &placeholder_auth));
+    usm_inner.extend_from_slice(&priv_params);
+    let usm_seq = ber_tlv(0x30, &usm_inner);
+    let sec_params = ber_tlv(0x04, &usm_seq);
+
+    let mut pdu_body = ber_encode_int(request_id);
+    pdu_body.extend_from_slice(&ber_encode_int(error_status_or_non_rep));
+    pdu_body.extend_from_slice(&ber_encode_int(error_index_or_max_rep));
+    pdu_body.extend_from_slice(&encode_varbinds(varbinds)?);
+    let pdu = ber_tlv(pdu_tag, &pdu_body);
+
+    let mut scoped = ber_tlv(0x04, engine_id);
+    scoped.extend_from_slice(&ber_tlv(0x04, context_name.as_bytes()));
+    scoped.extend_from_slice(&pdu);
+    let scoped_plain = ber_tlv(0x30, &scoped);
+
+    let msg_data = match privacy {
+        Some((priv_alg, priv_key, salt)) => {
+            let ct = aes_cfb128_encrypt(
+                priv_alg,
+                priv_key,
+                engine_boots,
+                engine_time,
+                &salt,
+                &scoped_plain,
+            )?;
+            ber_tlv(0x04, &ct)
+        }
+        None => scoped_plain,
+    };
+
+    let mut msg_body = ber_encode_int(SnmpVersion::V3 as i64);
+    msg_body.extend_from_slice(&global_seq);
+    msg_body.extend_from_slice(&sec_params);
+    msg_body.extend_from_slice(&msg_data);
+    let mut full = ber_tlv(0x30, &msg_body);
+
+    if let Some((alg, localized_key)) = auth {
+        let digest = compute_snmp_v3_hmac(localized_key, &full, alg)?;
+        let auth_end = full.len() - msg_data.len() - priv_params.len();
+        full[auth_end - auth_len..auth_end].copy_from_slice(&digest);
+    }
+
+    Ok(full)
+}
+
 /// Encodes an SNMPv3 message with explicit PDU `error_status/non_repeaters` and
 /// `error_index/max_repetitions` fields (used for `GetBulkRequest`).
 #[allow(clippy::too_many_arguments)]
@@ -757,60 +999,34 @@ pub fn encode_snmp_v3_pdu_message(
     error_index_or_max_rep: i64,
     varbinds: &[SnmpVarbind],
 ) -> Result<Vec<u8>, SnmpError> {
-    let auth_len = match auth {
-        None => 0usize,
-        Some((SnmpV3AuthProtocol::Md5 | SnmpV3AuthProtocol::Sha1, _)) => 12,
-        Some((SnmpV3AuthProtocol::Sha256, _)) => 24,
-    };
-    let msg_flags: u8 = if auth.is_some() { 0x05 } else { 0x04 }; // reportable + optional authFlag
-
-    let mut global_data = ber_encode_int(msg_id);
-    global_data.extend_from_slice(&ber_encode_int(65507));
-    global_data.extend_from_slice(&ber_tlv(0x04, &[msg_flags]));
-    global_data.extend_from_slice(&ber_encode_int(3)); // USM = 3
-    let global_seq = ber_tlv(0x30, &global_data);
-
-    let placeholder_auth = vec![0u8; auth_len];
-    let mut usm_inner = ber_tlv(0x04, engine_id);
-    usm_inner.extend_from_slice(&ber_encode_int(engine_boots));
-    usm_inner.extend_from_slice(&ber_encode_int(engine_time));
-    usm_inner.extend_from_slice(&ber_tlv(0x04, user_name.as_bytes()));
-    usm_inner.extend_from_slice(&ber_tlv(0x04, &placeholder_auth));
-    let priv_params = ber_tlv(0x04, &[]);
-    usm_inner.extend_from_slice(&priv_params);
-    let usm_seq = ber_tlv(0x30, &usm_inner);
-    let sec_params = ber_tlv(0x04, &usm_seq);
-
-    let mut pdu_body = ber_encode_int(request_id);
-    pdu_body.extend_from_slice(&ber_encode_int(error_status_or_non_rep));
-    pdu_body.extend_from_slice(&ber_encode_int(error_index_or_max_rep));
-    pdu_body.extend_from_slice(&encode_varbinds(varbinds)?);
-    let pdu = ber_tlv(pdu_tag, &pdu_body);
-
-    let mut scoped = ber_tlv(0x04, engine_id);
-    scoped.extend_from_slice(&ber_tlv(0x04, context_name.as_bytes()));
-    scoped.extend_from_slice(&pdu);
-    let scoped_seq = ber_tlv(0x30, &scoped);
-
-    let mut msg_body = ber_encode_int(SnmpVersion::V3 as i64);
-    msg_body.extend_from_slice(&global_seq);
-    msg_body.extend_from_slice(&sec_params);
-    msg_body.extend_from_slice(&scoped_seq);
-    let mut full = ber_tlv(0x30, &msg_body);
-
-    if let Some((alg, localized_key)) = auth {
-        let digest = compute_snmp_v3_hmac(localized_key, &full, alg)?;
-        // Definite-length BER has no trailers: only privParameters and the ScopedPDU follow
-        // the authentication parameters.
-        let auth_end = full.len() - scoped_seq.len() - priv_params.len();
-        full[auth_end - auth_len..auth_end].copy_from_slice(&digest);
-    }
-
-    Ok(full)
+    encode_snmp_v3_priv_pdu_message(
+        msg_id,
+        engine_id,
+        engine_boots,
+        engine_time,
+        user_name,
+        context_name,
+        auth,
+        None,
+        pdu_tag,
+        request_id,
+        error_status_or_non_rep,
+        error_index_or_max_rep,
+        varbinds,
+    )
 }
 
 /// Decodes an SNMP v1, v2c, or v3 BER packet into `SnmpMessage`.
 pub fn decode_snmp_message(packet: &[u8]) -> Result<SnmpMessage, SnmpError> {
+    decode_snmp_message_with_priv(packet, None)
+}
+
+/// Decodes an SNMP v1, v2c, or v3 BER packet, decrypting an SNMPv3 `authPriv` encrypted
+/// ScopedPDU when `priv_ctx` is provided.
+pub fn decode_snmp_message_with_priv(
+    packet: &[u8],
+    priv_ctx: Option<(SnmpV3PrivProtocol, &[u8])>,
+) -> Result<SnmpMessage, SnmpError> {
     let (top_tag, top_content, _) = ber_read_tlv(packet)?;
     if top_tag != 0x30 {
         return Err(SnmpError::MalformedBer(
@@ -836,7 +1052,7 @@ pub fn decode_snmp_message(packet: &[u8]) -> Result<SnmpMessage, SnmpError> {
     };
 
     if version == SnmpVersion::V3 {
-        return decode_snmp_v3_tail(after_ver);
+        return decode_snmp_v3_tail(after_ver, priv_ctx);
     }
 
     let (comm_tag, comm_bytes, after_comm) = ber_read_tlv(after_ver)?;
@@ -850,7 +1066,10 @@ pub fn decode_snmp_message(packet: &[u8]) -> Result<SnmpMessage, SnmpError> {
     decode_pdu(version, Some(community), None, pdu_tag, pdu_content)
 }
 
-fn decode_snmp_v3_tail(after_ver: &[u8]) -> Result<SnmpMessage, SnmpError> {
+fn decode_snmp_v3_tail(
+    after_ver: &[u8],
+    priv_ctx: Option<(SnmpV3PrivProtocol, &[u8])>,
+) -> Result<SnmpMessage, SnmpError> {
     // msgGlobalData SEQUENCE
     let (gd_tag, gd_content, after_gd) = ber_read_tlv(after_ver)?;
     if gd_tag != 0x30 {
@@ -884,16 +1103,49 @@ fn decode_snmp_v3_tail(after_ver: &[u8]) -> Result<SnmpMessage, SnmpError> {
     let (_, boots_bytes, u2) = ber_read_tlv(u1)?;
     let (_, time_bytes, u3) = ber_read_tlv(u2)?;
     let (_, user_bytes, u4) = ber_read_tlv(u3)?;
-    let (_, auth_params, _) = ber_read_tlv(u4)?;
+    let (_, auth_params, u5) = ber_read_tlv(u4)?;
+    let priv_params = if u5.is_empty() {
+        &[][..]
+    } else {
+        ber_read_tlv(u5).map(|(_, p, _)| p).unwrap_or(&[])
+    };
 
-    // msgData: ScopedPDU SEQUENCE (plaintext)
+    let engine_boots = ber_decode_i64(boots_bytes)?;
+    let engine_time = ber_decode_i64(time_bytes)?;
+
+    // msgData: ScopedPDU SEQUENCE (plaintext) or OCTET STRING (encrypted)
     let (sd_tag, sd_content, _) = ber_read_tlv(after_sp)?;
-    if sd_tag != 0x30 {
+    let decrypted_buf: Vec<u8>;
+    let scoped_content = if sd_tag == 0x30 {
+        sd_content
+    } else if sd_tag == 0x04 {
+        let Some((priv_alg, priv_key)) = priv_ctx else {
+            return Err(SnmpError::MalformedBer(
+                "encrypted SNMPv3 ScopedPDU requires privacy key decryption".to_string(),
+            ));
+        };
+        decrypted_buf = aes_cfb128_decrypt(
+            priv_alg,
+            priv_key,
+            engine_boots,
+            engine_time,
+            priv_params,
+            sd_content,
+        )?;
+        let (dec_tag, dec_content, _) = ber_read_tlv(&decrypted_buf)?;
+        if dec_tag != 0x30 {
+            return Err(SnmpError::MalformedBer(
+                "decrypted SNMPv3 ScopedPDU is not a BER SEQUENCE".to_string(),
+            ));
+        }
+        dec_content
+    } else {
         return Err(SnmpError::MalformedBer(
             "encrypted SNMPv3 ScopedPDU requires privacy key decryption".to_string(),
         ));
-    }
-    let (_, ctx_engine, s1) = ber_read_tlv(sd_content)?;
+    };
+
+    let (_, ctx_engine, s1) = ber_read_tlv(scoped_content)?;
     let (_, ctx_name_bytes, s2) = ber_read_tlv(s1)?;
     let (pdu_tag, pdu_content, _) = ber_read_tlv(s2)?;
 
@@ -901,8 +1153,8 @@ fn decode_snmp_v3_tail(after_ver: &[u8]) -> Result<SnmpMessage, SnmpError> {
         msg_id,
         security_level,
         engine_id: engine_id.to_vec(),
-        engine_boots: ber_decode_i64(boots_bytes)?,
-        engine_time: ber_decode_i64(time_bytes)?,
+        engine_boots,
+        engine_time,
         user_name: String::from_utf8_lossy(user_bytes).into_owned(),
         auth_params: auth_params.to_vec(),
         context_engine_id: ctx_engine.to_vec(),
@@ -1027,6 +1279,7 @@ pub fn parse_if_mib_interfaces(varbinds: &[SnmpVarbind]) -> Vec<SnmpInterface> {
             out_errors: None,
             in_discards: None,
             out_discards: None,
+            fibre_channel: None,
         });
         match prefix {
             "1.3.6.1.2.1.2.2.1.2" => entry.name = vb.value.to_display_string(), // ifDescr
@@ -1145,6 +1398,8 @@ pub async fn poll_snmp_get(
                 interface_walk_failure: None,
                 system_info: None,
                 table_results: None,
+                transceivers: None,
+                entity_info: None,
             };
         }
     };
@@ -1188,6 +1443,8 @@ pub async fn poll_snmp_get(
         interface_walk_failure: None,
         system_info: if has_sys { Some(sys) } else { None },
         table_results: None,
+        transceivers: None,
+        entity_info: None,
     }
 }
 
@@ -1201,6 +1458,16 @@ async fn exchange_snmp_request(
     packet: &[u8],
     request_id: i64,
     timeout: Duration,
+) -> Result<SnmpMessage, (String, bool)> {
+    exchange_snmp_request_with_priv(target, packet, request_id, timeout, None).await
+}
+
+async fn exchange_snmp_request_with_priv(
+    target: SocketAddr,
+    packet: &[u8],
+    request_id: i64,
+    timeout: Duration,
+    priv_ctx: Option<(SnmpV3PrivProtocol, &[u8])>,
 ) -> Result<SnmpMessage, (String, bool)> {
     let sock = UdpSocket::bind(wildcard_bind_addr(target))
         .await
@@ -1216,7 +1483,7 @@ async fn exchange_snmp_request(
             .await
             .map_err(|_| (format!("SNMP poll to {target} timed out"), true))?
             .map_err(udp_failure("recv"))?;
-        let reply = decode_snmp_message(&buf[..len])
+        let reply = decode_snmp_message_with_priv(&buf[..len], priv_ctx)
             .ok()
             .filter(|msg| msg.request_id == request_id);
         if let Some(msg) = reply {
@@ -1243,6 +1510,8 @@ fn snmp_err_resp(start: Instant, cause: String, is_timeout: bool) -> SnmpMonitor
         interface_walk_failure: None,
         system_info: None,
         table_results: None,
+        transceivers: None,
+        entity_info: None,
     }
 }
 
@@ -1318,6 +1587,10 @@ pub struct SnmpV3PollAuth {
     pub auth_protocol: Option<SnmpV3AuthProtocol>,
     /// Authentication passphrase.
     pub auth_key: Option<String>,
+    /// Privacy encryption protocol (`aes`, `aes128`, `aes192`, `aes256`) when `authPriv`.
+    pub priv_protocol: Option<SnmpV3PrivProtocol>,
+    /// Privacy passphrase when `authPriv`.
+    pub priv_key: Option<String>,
     /// Optional SNMPv3 context name (e.g. `"VF:128"`).
     pub context_name: String,
     /// Optional pre-known authoritative engine ID bytes.
@@ -1345,10 +1618,18 @@ pub struct SnmpPollConfig {
     pub retries: u32,
     /// Whether to walk IF-MIB `ifTable`/`ifXTable` for interface status & counters.
     pub monitor_interfaces: bool,
+    /// Opt-in optical transceiver DOM collection (`collectTransceivers`).
+    pub collect_transceivers: bool,
+    /// Opt-in ARP/FDB endpoint collection (`collectEndpoints`).
+    pub collect_endpoints: bool,
     /// Additional SNMP tables to walk (`tableResults`).
     pub tables: Vec<SnmpPollTable>,
     /// Whether to also read the standard SNMPv2 system group + `snmpEngineID`.
     pub read_system_info: bool,
+    /// Maximum OIDs sent per SNMP GET PDU (`PROBE_SNMP_GET_CHUNK_SIZE`, default `20`, min `1`).
+    pub get_chunk_size: usize,
+    /// Optional cache key enabling cross-poll SNMP inventory caching (`SnmpInventoryCache`).
+    pub inventory_cache_key: Option<String>,
 }
 
 impl SnmpPollConfig {
@@ -1446,6 +1727,14 @@ impl SnmpPollConfig {
             .unwrap_or_default();
 
         let v3_auth = value.get("snmpV3Auth").and_then(parse_snmp_v3_auth);
+        let collect_transceivers = value
+            .get("collectTransceivers")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let collect_endpoints = value
+            .get("collectEndpoints")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
         Self {
             hostname,
@@ -1457,8 +1746,12 @@ impl SnmpPollConfig {
             timeout: Duration::from_millis(timeout_ms),
             retries,
             monitor_interfaces,
+            collect_transceivers,
+            collect_endpoints,
             tables,
             read_system_info: true,
+            get_chunk_size: crate::config::DEFAULT_SNMP_GET_CHUNK_SIZE,
+            inventory_cache_key: None,
         }
     }
 
@@ -1518,6 +1811,20 @@ fn parse_snmp_v3_auth(value: &Value) -> Option<SnmpV3PollAuth> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
+    let priv_protocol = map
+        .get("privProtocol")
+        .and_then(Value::as_str)
+        .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+            "aes" | "aes128" | "aes-128" | "aescfb128" => Some(SnmpV3PrivProtocol::Aes128),
+            "aes192" | "aes-192" | "aescfb192" => Some(SnmpV3PrivProtocol::Aes192),
+            "aes256" | "aes-256" | "aescfb256" => Some(SnmpV3PrivProtocol::Aes256),
+            _ => None,
+        });
+    let priv_key = map
+        .get("privKey")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let context_name = map
         .get("contextName")
         .and_then(Value::as_str)
@@ -1535,6 +1842,8 @@ fn parse_snmp_v3_auth(value: &Value) -> Option<SnmpV3PollAuth> {
         username,
         auth_protocol,
         auth_key,
+        priv_protocol,
+        priv_key,
         context_name,
         engine_id,
     })
@@ -1633,6 +1942,26 @@ impl SnmpSession {
         })
     }
 
+    fn localized_priv_key(&self) -> Option<(SnmpV3PrivProtocol, Vec<u8>)> {
+        if self.version != SnmpVersion::V3 {
+            return None;
+        }
+        let auth_cfg = self.v3_auth.as_ref()?;
+        if auth_cfg.security_level != SnmpSecurityLevel::AuthPriv {
+            return None;
+        }
+        let auth_alg = auth_cfg.auth_protocol?;
+        let priv_alg = auth_cfg.priv_protocol?;
+        let priv_pass = auth_cfg.priv_key.as_deref()?;
+        if self.v3_engine_id.is_empty() {
+            return None;
+        }
+        Some((
+            priv_alg,
+            localize_snmp_v3_priv_key(priv_pass, &self.v3_engine_id, auth_alg, priv_alg),
+        ))
+    }
+
     fn encode_pdu(
         &self,
         pdu_tag: u8,
@@ -1667,7 +1996,12 @@ impl SnmpSession {
                     None
                 };
                 let auth_ref = localized.as_ref().map(|(alg, key)| (*alg, key.as_slice()));
-                encode_snmp_v3_pdu_message(
+                let localized_priv = self.localized_priv_key();
+                let salt: [u8; 8] = rand::thread_rng().gen();
+                let priv_ref = localized_priv
+                    .as_ref()
+                    .map(|(alg, key)| (*alg, key.as_slice(), salt));
+                encode_snmp_v3_priv_pdu_message(
                     request_id,
                     &self.v3_engine_id,
                     self.v3_engine_boots,
@@ -1675,12 +2009,54 @@ impl SnmpSession {
                     &auth_cfg.username,
                     &auth_cfg.context_name,
                     auth_ref,
+                    priv_ref,
                     pdu_tag,
                     request_id,
                     non_rep_or_err,
                     max_rep_or_idx,
                     varbinds,
                 )
+            }
+        }
+    }
+
+    async fn discover_v3_engine_if_needed(&mut self, timeout: Duration) {
+        if self.version != SnmpVersion::V3 || !self.v3_engine_id.is_empty() {
+            return;
+        }
+        let needs_engine = self
+            .v3_auth
+            .as_ref()
+            .is_some_and(|a| a.security_level != SnmpSecurityLevel::NoAuthNoPriv);
+        if !needs_engine {
+            return;
+        }
+        let req_id = rand::thread_rng().gen_range(1..=i64::from(i32::MAX));
+        if let Ok(probe_pkt) = encode_snmp_v3_pdu_message(
+            req_id,
+            &[],
+            0,
+            0,
+            "",
+            "",
+            None,
+            PDU_GET_REQUEST,
+            req_id,
+            0,
+            0,
+            &[],
+        ) {
+            if let Ok(report) =
+                exchange_snmp_request_with_priv(self.target, &probe_pkt, req_id, timeout, None)
+                    .await
+            {
+                if let Some(ref v3) = report.v3 {
+                    if !v3.engine_id.is_empty() {
+                        self.v3_engine_id = v3.engine_id.clone();
+                        self.v3_engine_boots = v3.engine_boots;
+                        self.v3_engine_time = v3.engine_time;
+                    }
+                }
             }
         }
     }
@@ -1693,6 +2069,7 @@ impl SnmpSession {
         oids: &[String],
         timeout: Duration,
     ) -> Result<SnmpMessage, (String, bool)> {
+        self.discover_v3_engine_if_needed(timeout).await;
         let varbinds: Vec<SnmpVarbind> = oids
             .iter()
             .map(|oid| SnmpVarbind {
@@ -1704,7 +2081,13 @@ impl SnmpSession {
         let packet = self
             .encode_pdu(pdu_tag, request_id, non_rep, max_rep, &varbinds)
             .map_err(|e| (e.to_string(), false))?;
-        let reply = exchange_snmp_request(self.target, &packet, request_id, timeout).await?;
+        let localized_priv = self.localized_priv_key();
+        let priv_ref = localized_priv
+            .as_ref()
+            .map(|(alg, key)| (*alg, key.as_slice()));
+        let reply =
+            exchange_snmp_request_with_priv(self.target, &packet, request_id, timeout, priv_ref)
+                .await?;
         if let Some(ref v3) = reply.v3 {
             if !v3.engine_id.is_empty() {
                 self.v3_engine_id = v3.engine_id.clone();
@@ -1823,6 +2206,7 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
         }
     }
 
+    let chunk_size = config.get_chunk_size.max(1);
     let max_attempts = config.retries.saturating_add(1).max(1);
     let mut attempts: Vec<ProbeAttempt> = Vec::with_capacity(max_attempts as usize);
     let mut last_error: Option<(String, bool)> = None;
@@ -1831,11 +2215,34 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
     for attempt_idx in 1..=max_attempts {
         let attempt_start = Instant::now();
         let attempted_at = Utc::now();
-        match session
-            .exchange(PDU_GET_REQUEST, 0, 0, &query_oids, config.timeout)
-            .await
-        {
-            Ok(msg) if msg.error_status == 0 => {
+        let mut combined_varbinds: Vec<SnmpVarbind> = Vec::with_capacity(query_oids.len());
+        let mut chunk_err: Option<(String, bool, bool)> = None;
+
+        for oid_chunk in query_oids.chunks(chunk_size) {
+            match session
+                .exchange(PDU_GET_REQUEST, 0, 0, oid_chunk, config.timeout)
+                .await
+            {
+                Ok(msg) if msg.error_status == 0 => {
+                    combined_varbinds.extend(msg.varbinds);
+                }
+                Ok(msg) => {
+                    let cause = format!(
+                        "SNMP agent returned error-status {} at index {}",
+                        msg.error_status, msg.error_index
+                    );
+                    chunk_err = Some((cause, false, true));
+                    break;
+                }
+                Err((cause, is_timeout)) => {
+                    chunk_err = Some((cause, is_timeout, false));
+                    break;
+                }
+            }
+        }
+
+        match chunk_err {
+            None => {
                 attempts.push(ProbeAttempt {
                     attempt_number: attempt_idx,
                     attempted_at,
@@ -1845,28 +2252,10 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
                     failure_cause: None,
                     response_code: None,
                 });
-                get_varbinds = Some(msg.varbinds);
+                get_varbinds = Some(combined_varbinds);
                 break;
             }
-            Ok(msg) => {
-                let cause = format!(
-                    "SNMP agent returned error-status {} at index {}",
-                    msg.error_status, msg.error_index
-                );
-                attempts.push(ProbeAttempt {
-                    attempt_number: attempt_idx,
-                    attempted_at,
-                    response_received_at: Utc::now(),
-                    response_time_in_ms: Some(attempt_start.elapsed().as_secs_f64() * 1000.0),
-                    is_online: false,
-                    failure_cause: Some(cause.clone()),
-                    response_code: None,
-                });
-                last_error = Some((cause, false));
-                // Agent protocol errors won't improve on immediate retry.
-                break;
-            }
-            Err((cause, is_timeout)) => {
+            Some((cause, is_timeout, is_protocol_error)) => {
                 attempts.push(ProbeAttempt {
                     attempt_number: attempt_idx,
                     attempted_at,
@@ -1877,6 +2266,10 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
                     response_code: None,
                 });
                 last_error = Some((cause, is_timeout));
+                if is_protocol_error {
+                    // Agent protocol errors won't improve on immediate retry.
+                    break;
+                }
             }
         }
     }
@@ -1897,6 +2290,8 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
             interface_walk_failure: None,
             system_info: None,
             table_results: None,
+            transceivers: None,
+            entity_info: None,
         };
     };
 
@@ -1923,8 +2318,40 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
         })
         .collect();
 
-    // Optional IF-MIB interface walk.
-    let (interfaces, interface_walk_failure) = if config.monitor_interfaces {
+    // Cross-poll SNMP inventory cache (`SnmpInventoryCache`, #12307/#13954): caches static
+    // ENTITY-MIB chassis info for 60 minutes, automatically invalidated on sysUpTime reboot or
+    // sysObjectID/sysName/sysDescr identity change.
+    let (entity_info, cached_ent_vbs) = if let Some(ref cache_key) = config.inventory_cache_key {
+        let sys_opt = has_sys.then_some(&sys);
+        if let Some(cached) =
+            GLOBAL_SNMP_INVENTORY_CACHE.get_valid(cache_key, sys_opt, Instant::now())
+        {
+            (cached.entity_info, cached.entity_varbinds)
+        } else {
+            let mut ent_vbs = Vec::new();
+            for col in ENT_PHYSICAL_WALK_COLUMNS {
+                if let Ok(mut vbs) = session.walk_subtree(col, 2048, config.timeout, 25).await {
+                    ent_vbs.append(&mut vbs);
+                }
+            }
+            let parsed_entity = parse_chassis_entity_info(&ent_vbs);
+            if has_sys {
+                GLOBAL_SNMP_INVENTORY_CACHE.record(
+                    cache_key,
+                    &sys,
+                    parsed_entity.clone(),
+                    ent_vbs.clone(),
+                    Instant::now(),
+                );
+            }
+            (parsed_entity, ent_vbs)
+        }
+    } else {
+        (None, Vec::new())
+    };
+
+    // Optional IF-MIB interface walk (+ Fibre Channel port enrichment when FC ports exist).
+    let (mut interfaces, interface_walk_failure) = if config.monitor_interfaces {
         let mut if_vbs = Vec::new();
         let mut walk_err = None;
         for root in IF_MIB_WALK_ROOTS {
@@ -1944,6 +2371,44 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
         }
     } else {
         (None, None)
+    };
+
+    // Enrich Fibre Channel interfaces (`ifType == 56`) from Cisco CISCO-FC-FE-MIB or
+    // Brocade SW-MIB + FCMGMT-MIB.
+    if let Some(ref mut ifaces) = interfaces {
+        let has_fc = ifaces
+            .iter()
+            .any(|i| i.interface_type == Some(FIBRE_CHANNEL_IF_TYPE));
+        if has_fc {
+            let fc_ports = walk_fibre_channel_ports(
+                &mut session,
+                sys.sys_object_id.as_deref(),
+                ifaces,
+                config.timeout,
+            )
+            .await;
+            for iface in ifaces.iter_mut() {
+                if let Some(fc) = fc_ports.get(&iface.interface_index) {
+                    iface.fibre_channel = Some(fc.clone());
+                }
+            }
+        }
+    }
+
+    // Opt-in optical transceiver DOM collection (`collectTransceivers`).
+    let transceivers = if config.collect_transceivers {
+        let ifaces_slice = interfaces.as_deref().unwrap_or(&[]);
+        let found = walk_optical_transceivers(
+            &mut session,
+            sys.sys_object_id.as_deref(),
+            ifaces_slice,
+            &cached_ent_vbs,
+            config.timeout,
+        )
+        .await;
+        (!found.is_empty()).then_some(found)
+    } else {
+        None
     };
 
     // Optional generic SNMP table walks.
@@ -1988,7 +2453,1194 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
         interface_walk_failure,
         system_info: has_sys.then_some(sys),
         table_results,
+        transceivers,
+        entity_info,
     }
+}
+
+// ---------------------------------------------------------------------------
+// SNMP Inventory Cache (`SnmpInventoryCache.ts`, #12307 / #13954)
+// ---------------------------------------------------------------------------
+
+/// How long static SNMP inventory stays cached before refresh (60 minutes).
+pub const SNMP_INVENTORY_REFRESH_TTL: Duration = Duration::from_secs(60 * 60);
+/// Maximum devices kept in the process-wide SNMP inventory cache.
+pub const SNMP_INVENTORY_CACHE_MAX_DEVICES: usize = 50_000;
+
+/// Cached static inventory snapshot for one device.
+#[derive(Debug, Clone)]
+pub struct CachedSnmpInventory {
+    /// Identity fingerprint (`SHA-1(sysObjectID\nsysName\nsysDescr)`).
+    pub identity: String,
+    /// `sysUpTimeSeconds` at the last poll (monotonically non-decreasing unless rebooted).
+    pub sys_up_time_seconds: u64,
+    /// Timestamp when the inventory was read.
+    pub read_at: Instant,
+    /// Parsed chassis `entityInfo` JSON.
+    pub entity_info: Option<Value>,
+    /// Raw `entPhysicalTable` varbinds reused by transceiver correlation.
+    pub entity_varbinds: Vec<SnmpVarbind>,
+}
+
+#[derive(Debug, Default)]
+struct InventoryCacheInner {
+    entries: HashMap<String, CachedSnmpInventory>,
+    order: VecDeque<String>,
+}
+
+/// Bounded TTL cache for static SNMP device inventory (ENTITY-MIB), invalidated on TTL expiry,
+/// device reboot (`sysUpTimeSeconds` drop), or identity change (`sysObjectId`/`sysName`/`sysDescr`).
+#[derive(Debug)]
+pub struct SnmpInventoryCache {
+    max_entries: usize,
+    refresh_ttl: Duration,
+    inner: Mutex<InventoryCacheInner>,
+}
+
+impl SnmpInventoryCache {
+    /// Creates an `SnmpInventoryCache` with explicit capacity and refresh TTL.
+    pub fn new(max_entries: usize, refresh_ttl: Duration) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            refresh_ttl,
+            inner: Mutex::new(InventoryCacheInner::default()),
+        }
+    }
+
+    /// Computes the SHA-1 identity fingerprint of `sys` (`sysObjectID`, `sysName`, `sysDescr`).
+    pub fn identity_of(sys: &SnmpSystemInfo) -> String {
+        let mut h = Sha1::new();
+        h.update(sys.sys_object_id.as_deref().unwrap_or(""));
+        h.update(b"\n");
+        h.update(sys.sys_name.as_deref().unwrap_or(""));
+        h.update(b"\n");
+        h.update(sys.sys_descr.as_deref().unwrap_or(""));
+        hex::encode(h.finalize())
+    }
+
+    /// Returns a cached snapshot if `key` is cached, within TTL, matches `sys` identity, and
+    /// `sysUpTimeSeconds` has not rolled backwards (no reboot).
+    pub fn get_valid(
+        &self,
+        key: &str,
+        sys: Option<&SnmpSystemInfo>,
+        now: Instant,
+    ) -> Option<CachedSnmpInventory> {
+        let sys = sys?;
+        let uptime = sys.sys_up_time_seconds?;
+        let id = Self::identity_of(sys);
+        let mut guard = self.inner.lock();
+        let entry = guard.entries.get_mut(key)?;
+        if entry.identity != id
+            || uptime < entry.sys_up_time_seconds
+            || now.saturating_duration_since(entry.read_at) >= self.refresh_ttl
+        {
+            return None;
+        }
+        entry.sys_up_time_seconds = uptime;
+        Some(entry.clone())
+    }
+
+    /// Stores a fresh inventory snapshot for `key` (only when `sys.sys_up_time_seconds` is known).
+    pub fn record(
+        &self,
+        key: &str,
+        sys: &SnmpSystemInfo,
+        entity_info: Option<Value>,
+        entity_varbinds: Vec<SnmpVarbind>,
+        now: Instant,
+    ) {
+        let Some(uptime) = sys.sys_up_time_seconds else {
+            return;
+        };
+        let mut guard = self.inner.lock();
+        let is_new = !guard.entries.contains_key(key);
+        if is_new {
+            while guard.entries.len() >= self.max_entries {
+                let Some(oldest) = guard.order.pop_front() else {
+                    break;
+                };
+                guard.entries.remove(&oldest);
+            }
+            guard.order.push_back(key.to_string());
+        }
+        guard.entries.insert(
+            key.to_string(),
+            CachedSnmpInventory {
+                identity: Self::identity_of(sys),
+                sys_up_time_seconds: uptime,
+                read_at: now,
+                entity_info,
+                entity_varbinds,
+            },
+        );
+    }
+
+    /// Removes all entries from the cache.
+    pub fn clear(&self) {
+        let mut guard = self.inner.lock();
+        guard.entries.clear();
+        guard.order.clear();
+    }
+}
+
+/// Process-wide SNMP inventory cache shared across device polls.
+pub static GLOBAL_SNMP_INVENTORY_CACHE: LazyLock<SnmpInventoryCache> = LazyLock::new(|| {
+    SnmpInventoryCache::new(SNMP_INVENTORY_CACHE_MAX_DEVICES, SNMP_INVENTORY_REFRESH_TTL)
+});
+
+/// `entPhysicalTable` columns needed for chassis identity and optical transceiver correlation.
+const ENT_PHYSICAL_WALK_COLUMNS: [&str; 8] = [
+    "1.3.6.1.2.1.47.1.1.1.1.2",  // entPhysicalDescr
+    "1.3.6.1.2.1.47.1.1.1.1.4",  // entPhysicalContainedIn
+    "1.3.6.1.2.1.47.1.1.1.1.5",  // entPhysicalClass
+    "1.3.6.1.2.1.47.1.1.1.1.7",  // entPhysicalName
+    "1.3.6.1.2.1.47.1.1.1.1.8",  // entPhysicalHardwareRev
+    "1.3.6.1.2.1.47.1.1.1.1.11", // entPhysicalSerialNum
+    "1.3.6.1.2.1.47.1.1.1.1.12", // entPhysicalMfgName
+    "1.3.6.1.2.1.47.1.1.1.1.13", // entPhysicalModelName
+];
+
+#[derive(Debug, Default, Clone)]
+struct EntPhysicalRow {
+    descr: Option<String>,
+    contained_in: Option<u32>,
+    class: Option<u32>,
+    name: Option<String>,
+    hw_rev: Option<String>,
+    serial: Option<String>,
+    mfg: Option<String>,
+    model: Option<String>,
+}
+
+fn parse_ent_physical_rows(varbinds: &[SnmpVarbind]) -> BTreeMap<u32, EntPhysicalRow> {
+    let mut rows: BTreeMap<u32, EntPhysicalRow> = BTreeMap::new();
+    for vb in varbinds {
+        let Some((prefix, idx_str)) = vb.oid.rsplit_once('.') else {
+            continue;
+        };
+        let Ok(idx) = idx_str.parse::<u32>() else {
+            continue;
+        };
+        let row = rows.entry(idx).or_default();
+        let text = || {
+            let s = vb.value.to_display_string();
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        };
+        match prefix {
+            "1.3.6.1.2.1.47.1.1.1.1.2" => row.descr = text(),
+            "1.3.6.1.2.1.47.1.1.1.1.4" => row.contained_in = vb.value.as_u64().map(|v| v as u32),
+            "1.3.6.1.2.1.47.1.1.1.1.5" => row.class = vb.value.as_u64().map(|v| v as u32),
+            "1.3.6.1.2.1.47.1.1.1.1.7" => row.name = text(),
+            "1.3.6.1.2.1.47.1.1.1.1.8" => row.hw_rev = text(),
+            "1.3.6.1.2.1.47.1.1.1.1.11" => row.serial = text(),
+            "1.3.6.1.2.1.47.1.1.1.1.12" => row.mfg = text(),
+            "1.3.6.1.2.1.47.1.1.1.1.13" => row.model = text(),
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// Extracts chassis `entityInfo` JSON from walked `entPhysicalTable` varbinds.
+fn parse_chassis_entity_info(varbinds: &[SnmpVarbind]) -> Option<Value> {
+    let rows = parse_ent_physical_rows(varbinds);
+    // Prefer physical class `chassis(3)` or `stack(11)`, else first row with serial/model/mfg.
+    let chassis = rows
+        .values()
+        .find(|r| matches!(r.class, Some(3 | 11)))
+        .or_else(|| {
+            rows.values()
+                .find(|r| r.mfg.is_some() || r.model.is_some() || r.serial.is_some())
+        })?;
+    let mut obj = serde_json::Map::new();
+    if let Some(ref v) = chassis.mfg {
+        obj.insert("manufacturer".to_string(), Value::String(v.clone()));
+    }
+    if let Some(ref v) = chassis.model {
+        obj.insert("modelName".to_string(), Value::String(v.clone()));
+    }
+    if let Some(ref v) = chassis.serial {
+        obj.insert("serialNumber".to_string(), Value::String(v.clone()));
+    }
+    if let Some(ref v) = chassis.hw_rev {
+        obj.insert("hardwareRev".to_string(), Value::String(v.clone()));
+    }
+    if let Some(ref v) = chassis.descr {
+        obj.insert("description".to_string(), Value::String(v.clone()));
+    }
+    (!obj.is_empty()).then_some(Value::Object(obj))
+}
+
+// ---------------------------------------------------------------------------
+// Fibre Channel port parsers & walker (`FibreChannelParsers.ts`, #13954)
+// ---------------------------------------------------------------------------
+
+/// IANA `ifType` for Fibre Channel (`fibreChannel(56)`).
+pub const FIBRE_CHANNEL_IF_TYPE: u32 = 56;
+
+const CISCO_FC_IF_COLUMNS: [&str; 3] = [
+    "1.3.6.1.4.1.9.9.289.1.1.2.1.3", // fcIfOperMode
+    "1.3.6.1.4.1.9.9.289.1.1.2.1.7", // fcIfOperStatusCause
+    "1.3.6.1.4.1.9.9.289.1.1.2.1.8", // fcIfOperStatusCauseDescr
+];
+
+const CISCO_FC_IF_ERROR_COLUMNS: [&str; 10] = [
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.1",  // linkFailures
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.2",  // syncLosses
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.3",  // sigLosses
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.5",  // invalidTxWords
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.6",  // invalidCrcs
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.26", // framesDiscard
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.28", // txBbCreditZero
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.35", // timeoutDiscards
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.37", // creditLoss
+    "1.3.6.1.4.1.9.9.289.1.2.1.1.43", // txBbCreditZeroHc
+];
+
+const BROCADE_SW_FC_PORT_COLUMNS: [&str; 10] = [
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3",  // phyState
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4",  // opStatus
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.5",  // admStatus
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.20", // noTxCredits
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.22", // rxCrcs
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.26", // rxEncOutFrs
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.28", // c3Discards
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.36", // name
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.37", // specifier
+    "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39", // brcdType
+];
+
+const FCMGMT_PORT_STAT_COLUMNS: [&str; 7] = [
+    "1.3.6.1.3.94.4.5.1.8",  // bbCreditZero
+    "1.3.6.1.3.94.4.5.1.28", // class3Discards
+    "1.3.6.1.3.94.4.5.1.39", // linkFailures
+    "1.3.6.1.3.94.4.5.1.40", // invalidCrc
+    "1.3.6.1.3.94.4.5.1.41", // invalidTxWords
+    "1.3.6.1.3.94.4.5.1.43", // lossOfSignal
+    "1.3.6.1.3.94.4.5.1.44", // lossOfSync
+];
+
+fn parse_octet_or_u64_counter(value: &SnmpValue) -> Option<u64> {
+    if let Some(n) = value.as_u64() {
+        return Some(n);
+    }
+    if let SnmpValue::OctetString(bytes) = value {
+        if bytes.len() <= 8 && !bytes.is_empty() {
+            let mut acc = 0u64;
+            for &b in bytes {
+                acc = (acc << 8) | u64::from(b);
+            }
+            return Some(acc);
+        }
+    }
+    None
+}
+
+/// Parses Cisco `CISCO-FC-FE-MIB` (`fcIfTable` + `fcIfErrorTable`) varbinds into per-`ifIndex`
+/// [`SnmpFibreChannelPort`] entries.
+pub fn parse_cisco_fibre_channel_ports(
+    varbinds: &[SnmpVarbind],
+    interfaces: &[SnmpInterface],
+) -> BTreeMap<u32, SnmpFibreChannelPort> {
+    let mut ports: BTreeMap<u32, SnmpFibreChannelPort> = BTreeMap::new();
+    let up_by_idx: HashMap<u32, bool> = interfaces
+        .iter()
+        .map(|i| (i.interface_index, i.is_operationally_up))
+        .collect();
+
+    for vb in varbinds {
+        let Some((prefix, idx_str)) = vb.oid.rsplit_once('.') else {
+            continue;
+        };
+        let Ok(if_idx) = idx_str.parse::<u32>() else {
+            continue;
+        };
+        let is_up = up_by_idx.get(&if_idx).copied().unwrap_or(false);
+        match prefix {
+            "1.3.6.1.4.1.9.9.289.1.1.2.1.3" => {
+                let port_type = match vb.value.as_u64() {
+                    Some(1) => Some("Auto"),
+                    Some(2) => Some("F"),
+                    Some(3) => Some("FL"),
+                    Some(4) => Some("E"),
+                    Some(5) => Some("Other"),
+                    Some(6) => Some("TE"),
+                    Some(7) => Some("SD"),
+                    Some(9) => Some("NP"),
+                    Some(10) => Some("TF"),
+                    Some(11) => Some("TNP"),
+                    _ => None,
+                };
+                if let Some(pt) = port_type {
+                    ports.entry(if_idx).or_default().port_type = Some(pt.to_string());
+                }
+            }
+            "1.3.6.1.4.1.9.9.289.1.1.2.1.8" if !is_up => {
+                let descr = vb.value.to_display_string();
+                let trimmed = descr.trim();
+                if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none") {
+                    ports.entry(if_idx).or_default().down_reason = Some(trimmed.to_string());
+                }
+            }
+            "1.3.6.1.4.1.9.9.289.1.2.1.1.1"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.2"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.3"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.5"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.6"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.26"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.28"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.35"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.37"
+            | "1.3.6.1.4.1.9.9.289.1.2.1.1.43" => {
+                if let Some(val) = parse_octet_or_u64_counter(&vb.value) {
+                    let key = match prefix {
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.1" => "linkFailures",
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.2" => "lossOfSync",
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.3" => "lossOfSignal",
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.5" => "invalidTransmissionWords",
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.6" => "crcErrors",
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.26" => "discards",
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.28" | "1.3.6.1.4.1.9.9.289.1.2.1.1.43" => {
+                            "bbCreditZero"
+                        }
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.35" => "timeoutDiscards",
+                        "1.3.6.1.4.1.9.9.289.1.2.1.1.37" => "creditLoss",
+                        _ => continue,
+                    };
+                    let entry = ports.entry(if_idx).or_default();
+                    let counters = entry.counters.get_or_insert_with(BTreeMap::new);
+                    // Prefer 64-bit HC counter (.43) over 32-bit (.28).
+                    if prefix == "1.3.6.1.4.1.9.9.289.1.2.1.1.43" || !counters.contains_key(key) {
+                        counters.insert(key.to_string(), val);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    ports
+}
+
+/// Parses Brocade `SW-MIB` (`swFCPortTable`) + Fibre Alliance `FCMGMT-MIB`
+/// (`connUnitPortStatTable`) varbinds and joins each port to its matching IF-MIB `ifIndex`.
+pub fn parse_brocade_fibre_channel_ports(
+    sw_vbs: &[SnmpVarbind],
+    fc_stat_vbs: &[SnmpVarbind],
+    interfaces: &[SnmpInterface],
+) -> BTreeMap<u32, SnmpFibreChannelPort> {
+    #[derive(Default)]
+    struct RawBrocadePort {
+        phy_state: Option<u64>,
+        op_status: Option<u64>,
+        brcd_type: Option<u64>,
+        specifier: Option<String>,
+        name: Option<String>,
+        counters: BTreeMap<String, u64>,
+    }
+
+    let mut by_port_idx: BTreeMap<u32, RawBrocadePort> = BTreeMap::new();
+    for vb in sw_vbs {
+        let Some((prefix, idx_str)) = vb.oid.rsplit_once('.') else {
+            continue;
+        };
+        let Ok(p_idx) = idx_str.parse::<u32>() else {
+            continue;
+        };
+        let row = by_port_idx.entry(p_idx).or_default();
+        match prefix {
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3" => row.phy_state = vb.value.as_u64(),
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4" => row.op_status = vb.value.as_u64(),
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.20" => {
+                if let Some(v) = parse_octet_or_u64_counter(&vb.value) {
+                    row.counters.insert("bbCreditZero".to_string(), v);
+                }
+            }
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.22" => {
+                if let Some(v) = parse_octet_or_u64_counter(&vb.value) {
+                    row.counters.insert("crcErrors".to_string(), v);
+                }
+            }
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.26" => {
+                if let Some(v) = parse_octet_or_u64_counter(&vb.value) {
+                    row.counters
+                        .insert("invalidTransmissionWords".to_string(), v);
+                }
+            }
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.28" => {
+                if let Some(v) = parse_octet_or_u64_counter(&vb.value) {
+                    row.counters.insert("discards".to_string(), v);
+                }
+            }
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.36" => row.name = Some(vb.value.to_display_string()),
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.37" => {
+                row.specifier = Some(vb.value.to_display_string());
+            }
+            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39" => row.brcd_type = vb.value.as_u64(),
+            _ => {}
+        }
+    }
+
+    // Merge 64-bit OCTET STRING counters from FCMGMT-MIB `connUnitPortStatTable` (indexed by
+    // `<unitId>.<portIndex>` — the trailing arc is the 1-based port index).
+    for vb in fc_stat_vbs {
+        let Some((rest, port_idx_str)) = vb.oid.rsplit_once('.') else {
+            continue;
+        };
+        let Ok(p_idx) = port_idx_str.parse::<u32>() else {
+            continue;
+        };
+        let Some(val) = parse_octet_or_u64_counter(&vb.value) else {
+            continue;
+        };
+        let key = if rest.starts_with("1.3.6.1.3.94.4.5.1.8.") || rest == "1.3.6.1.3.94.4.5.1.8" {
+            "bbCreditZero"
+        } else if rest.starts_with("1.3.6.1.3.94.4.5.1.28.") || rest == "1.3.6.1.3.94.4.5.1.28" {
+            "discards"
+        } else if rest.starts_with("1.3.6.1.3.94.4.5.1.39.") || rest == "1.3.6.1.3.94.4.5.1.39" {
+            "linkFailures"
+        } else if rest.starts_with("1.3.6.1.3.94.4.5.1.40.") || rest == "1.3.6.1.3.94.4.5.1.40" {
+            "crcErrors"
+        } else if rest.starts_with("1.3.6.1.3.94.4.5.1.41.") || rest == "1.3.6.1.3.94.4.5.1.41" {
+            "invalidTransmissionWords"
+        } else if rest.starts_with("1.3.6.1.3.94.4.5.1.43.") || rest == "1.3.6.1.3.94.4.5.1.43" {
+            "lossOfSignal"
+        } else if rest.starts_with("1.3.6.1.3.94.4.5.1.44.") || rest == "1.3.6.1.3.94.4.5.1.44" {
+            "lossOfSync"
+        } else {
+            continue;
+        };
+        by_port_idx
+            .entry(p_idx)
+            .or_default()
+            .counters
+            .insert(key.to_string(), val);
+    }
+
+    let mut result = BTreeMap::new();
+    for (p_idx, row) in by_port_idx {
+        // Join to IF-MIB interface by specifier (e.g. "3/15" inside "FC port 3/15"), name, or index.
+        let matched_if = interfaces.iter().find(|iface| {
+            if let Some(ref spec) = row.specifier {
+                let s = spec.trim();
+                if !s.is_empty()
+                    && (iface.name == s
+                        || iface.name.ends_with(&format!(" {s}"))
+                        || iface.name.ends_with(&format!("/{s}")))
+                {
+                    return true;
+                }
+            }
+            if let Some(ref n) = row.name {
+                let t = n.trim();
+                if !t.is_empty() && iface.name == t {
+                    return true;
+                }
+            }
+            false
+        });
+        let target_if_idx = matched_if.map(|i| i.interface_index).or_else(|| {
+            interfaces
+                .iter()
+                .find(|i| {
+                    i.interface_index == p_idx && i.interface_type == Some(FIBRE_CHANNEL_IF_TYPE)
+                })
+                .map(|i| i.interface_index)
+        });
+        let Some(if_idx) = target_if_idx else {
+            continue;
+        };
+
+        let port_type = match row.brcd_type {
+            Some(2) => Some("Other"),
+            Some(3) => Some("FL"),
+            Some(4) => Some("F"),
+            Some(5) => Some("E"),
+            Some(6) => Some("G"),
+            Some(7) => Some("EX"),
+            Some(8) => Some("D"),
+            _ => None,
+        }
+        .map(ToString::to_string);
+
+        let down_reason = if row.op_status != Some(1) {
+            match row.phy_state {
+                Some(1) => Some("No card"),
+                Some(2) => Some("No module"),
+                Some(3) => Some("Laser fault"),
+                Some(4) => Some("No light"),
+                Some(5) => Some("No sync"),
+                Some(7) => Some("Port fault"),
+                Some(8) => Some("Diagnostics fault"),
+                Some(9) => Some("Locking to reference"),
+                Some(10) => Some("Validating"),
+                Some(11) => Some("Invalid module"),
+                Some(14) => Some("No signal detected"),
+                _ => match row.op_status {
+                    Some(2) => Some("Offline"),
+                    Some(3) => Some("Testing"),
+                    Some(4) => Some("Faulty"),
+                    _ => None,
+                },
+            }
+            .map(ToString::to_string)
+        } else {
+            None
+        };
+
+        result.insert(
+            if_idx,
+            SnmpFibreChannelPort {
+                port_type,
+                down_reason,
+                counters: (!row.counters.is_empty()).then_some(row.counters),
+                rates_per_second: None,
+            },
+        );
+    }
+    result
+}
+
+async fn walk_fibre_channel_ports(
+    session: &mut SnmpSession,
+    sys_object_id: Option<&str>,
+    interfaces: &[SnmpInterface],
+    timeout: Duration,
+) -> BTreeMap<u32, SnmpFibreChannelPort> {
+    let is_brocade = sys_object_id.is_some_and(|oid| oid.starts_with("1.3.6.1.4.1.1588"));
+    if !is_brocade {
+        let mut cisco_vbs = Vec::new();
+        for col in CISCO_FC_IF_COLUMNS
+            .iter()
+            .chain(CISCO_FC_IF_ERROR_COLUMNS.iter())
+        {
+            if let Ok(mut vbs) = session.walk_subtree(col, 1024, timeout, 25).await {
+                cisco_vbs.append(&mut vbs);
+            }
+        }
+        let parsed = parse_cisco_fibre_channel_ports(&cisco_vbs, interfaces);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
+    let mut sw_vbs = Vec::new();
+    for col in BROCADE_SW_FC_PORT_COLUMNS {
+        if let Ok(mut vbs) = session.walk_subtree(col, 1024, timeout, 25).await {
+            sw_vbs.append(&mut vbs);
+        }
+    }
+    let mut stat_vbs = Vec::new();
+    if !sw_vbs.is_empty() {
+        for col in FCMGMT_PORT_STAT_COLUMNS {
+            if let Ok(mut vbs) = session.walk_subtree(col, 1024, timeout, 25).await {
+                stat_vbs.append(&mut vbs);
+            }
+        }
+    }
+    parse_brocade_fibre_channel_ports(&sw_vbs, &stat_vbs, interfaces)
+}
+
+// ---------------------------------------------------------------------------
+// Optical Transceiver (DOM) parsers & walker (`TransceiverParsers.ts`, #13954)
+// ---------------------------------------------------------------------------
+
+const JUNIPER_DOM_COLUMNS: [&str; 12] = [
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.5", // jnxDomCurrentRxLaserPower (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.6", // jnxDomCurrentTxLaserBiasCurrent (uA)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.7", // jnxDomCurrentTxLaserOutputPower (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.8", // jnxDomCurrentModuleTemperature (°C)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.16", // rxPowerHighAlarm (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.17", // rxPowerLowAlarm (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.18", // rxPowerHighWarning (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.19", // rxPowerLowWarning (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.20", // txPowerHighAlarm (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.21", // txPowerLowAlarm (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.22", // txPowerHighWarning (0.01 dBm)
+    "1.3.6.1.4.1.2636.3.60.1.1.1.1.23", // txPowerLowWarning (0.01 dBm)
+];
+
+const CISCO_ENT_SENSOR_VALUE_COLUMNS: [&str; 5] = [
+    "1.3.6.1.4.1.9.9.91.1.1.1.1.1", // type
+    "1.3.6.1.4.1.9.9.91.1.1.1.1.2", // scale
+    "1.3.6.1.4.1.9.9.91.1.1.1.1.3", // precision
+    "1.3.6.1.4.1.9.9.91.1.1.1.1.4", // value
+    "1.3.6.1.4.1.9.9.91.1.1.1.1.5", // status
+];
+
+const CISCO_ENT_SENSOR_THRESHOLD_COLUMNS: [&str; 3] = [
+    "1.3.6.1.4.1.9.9.91.1.2.1.1.2", // severity (10=minor, 20=major, 30=critical)
+    "1.3.6.1.4.1.9.9.91.1.2.1.1.3", // relation (1=<, 2=<=, 3=>, 4=>=)
+    "1.3.6.1.4.1.9.9.91.1.2.1.1.4", // value
+];
+
+const ENT_PHY_SENSOR_COLUMNS: [&str; 5] = [
+    "1.3.6.1.2.1.99.1.1.1.1", // type
+    "1.3.6.1.2.1.99.1.1.1.2", // scale
+    "1.3.6.1.2.1.99.1.1.1.3", // precision
+    "1.3.6.1.2.1.99.1.1.1.4", // value
+    "1.3.6.1.2.1.99.1.1.1.5", // status
+];
+
+const ENT_ALIAS_MAPPING_COL: &str = "1.3.6.1.2.1.47.1.3.2.1.2";
+
+fn snmp_signed_i64(value: &SnmpValue) -> Option<i64> {
+    match value {
+        SnmpValue::Integer(v) => Some(*v),
+        SnmpValue::Gauge32(v) | SnmpValue::Counter32(v) | SnmpValue::TimeTicks(v) => {
+            Some(i64::from(*v))
+        }
+        SnmpValue::Counter64(v) => i64::try_from(*v).ok(),
+        _ => None,
+    }
+}
+
+fn entity_sensor_scale_factor(scale: u32) -> f64 {
+    match scale {
+        1 => 1e-24,
+        2 => 1e-21,
+        3 => 1e-18,
+        4 => 1e-15,
+        5 => 1e-12,
+        6 => 1e-9,
+        7 => 1e-6,
+        8 => 1e-3,
+        9 => 1.0,
+        10 => 1e3,
+        11 => 1e6,
+        12 => 1e9,
+        13 => 1e12,
+        14 => 1e15,
+        15 => 1e18,
+        16 => 1e21,
+        17 => 1e24,
+        _ => 1.0,
+    }
+}
+
+fn entity_sensor_scaled_value(raw: i64, scale: u32, precision: u32) -> f64 {
+    (raw as f64) * entity_sensor_scale_factor(scale) / 10f64.powi(precision as i32)
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn watts_to_dbm(watts: f64) -> Option<f64> {
+    let mw = watts * 1000.0;
+    if mw <= 0.0 || !mw.is_finite() {
+        return None;
+    }
+    Some(round2(10.0 * mw.log10()))
+}
+
+/// Parses `JUNIPER-DOM-MIB` (`jnxDomCurrentTable`) varbinds into [`SnmpTransceiverResult`] entries.
+pub fn parse_juniper_dom_transceivers(varbinds: &[SnmpVarbind]) -> Vec<SnmpTransceiverResult> {
+    #[derive(Default)]
+    struct JnxRow {
+        rx_power: Option<f64>,
+        tx_power: Option<f64>,
+        bias_ma: Option<f64>,
+        temp_c: Option<f64>,
+        rx_th: SnmpTransceiverThresholds,
+        tx_th: SnmpTransceiverThresholds,
+    }
+
+    let mut by_if: BTreeMap<u32, JnxRow> = BTreeMap::new();
+    for vb in varbinds {
+        let Some((prefix, idx_str)) = vb.oid.rsplit_once('.') else {
+            continue;
+        };
+        let Ok(if_idx) = idx_str.parse::<u32>() else {
+            continue;
+        };
+        let Some(raw) = snmp_signed_i64(&vb.value) else {
+            continue;
+        };
+        let row = by_if.entry(if_idx).or_default();
+        match prefix {
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.5" if raw > -4000 => {
+                row.rx_power = Some(round2(raw as f64 / 100.0));
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.6" if raw >= 0 => {
+                row.bias_ma = Some(round2(raw as f64 / 1000.0));
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.7" if raw > -4000 => {
+                row.tx_power = Some(round2(raw as f64 / 100.0));
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.8" => {
+                row.temp_c = Some(round2(raw as f64));
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.16" => {
+                row.rx_th.high_alarm = Some(round2(raw as f64 / 100.0))
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.17" => {
+                row.rx_th.low_alarm = Some(round2(raw as f64 / 100.0))
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.18" => {
+                row.rx_th.high_warning = Some(round2(raw as f64 / 100.0))
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.19" => {
+                row.rx_th.low_warning = Some(round2(raw as f64 / 100.0))
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.20" => {
+                row.tx_th.high_alarm = Some(round2(raw as f64 / 100.0))
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.21" => {
+                row.tx_th.low_alarm = Some(round2(raw as f64 / 100.0))
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.22" => {
+                row.tx_th.high_warning = Some(round2(raw as f64 / 100.0))
+            }
+            "1.3.6.1.4.1.2636.3.60.1.1.1.1.23" => {
+                row.tx_th.low_warning = Some(round2(raw as f64 / 100.0))
+            }
+            _ => {}
+        }
+    }
+
+    let has_th = |t: &SnmpTransceiverThresholds| {
+        t.low_alarm.is_some()
+            || t.low_warning.is_some()
+            || t.high_warning.is_some()
+            || t.high_alarm.is_some()
+    };
+
+    let mut out = Vec::new();
+    for (if_idx, row) in by_if {
+        let mut measurements = BTreeMap::new();
+        if let Some(v) = row.rx_power {
+            measurements.insert(
+                "rxPower".to_string(),
+                SnmpTransceiverMeasurement {
+                    readings: vec![SnmpTransceiverReading {
+                        value: v,
+                        lane: None,
+                    }],
+                    thresholds: has_th(&row.rx_th).then_some(row.rx_th),
+                },
+            );
+        }
+        if let Some(v) = row.tx_power {
+            measurements.insert(
+                "txPower".to_string(),
+                SnmpTransceiverMeasurement {
+                    readings: vec![SnmpTransceiverReading {
+                        value: v,
+                        lane: None,
+                    }],
+                    thresholds: has_th(&row.tx_th).then_some(row.tx_th),
+                },
+            );
+        }
+        if let Some(v) = row.bias_ma {
+            measurements.insert(
+                "biasCurrent".to_string(),
+                SnmpTransceiverMeasurement {
+                    readings: vec![SnmpTransceiverReading {
+                        value: v,
+                        lane: None,
+                    }],
+                    thresholds: None,
+                },
+            );
+        }
+        if let Some(v) = row.temp_c {
+            measurements.insert(
+                "temperature".to_string(),
+                SnmpTransceiverMeasurement {
+                    readings: vec![SnmpTransceiverReading {
+                        value: v,
+                        lane: None,
+                    }],
+                    thresholds: None,
+                },
+            );
+        }
+        if !measurements.is_empty() {
+            out.push(SnmpTransceiverResult {
+                interface_index: if_idx,
+                vendor: None,
+                part_number: None,
+                serial_number: None,
+                revision: None,
+                transceiver_type: None,
+                wavelength_nm: None,
+                measurements,
+                faults: None,
+                source: "JUNIPER-DOM-MIB".to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// Parses `ENTITY-SENSOR-MIB` (RFC 3433) or `CISCO-ENTITY-SENSOR-MIB` optical transceiver DOM
+/// sensors, correlating them to IF-MIB ports via `entPhysicalTable` and `entAliasMappingTable`.
+pub fn parse_entity_sensor_transceivers(
+    source: &str,
+    entity_vbs: &[SnmpVarbind],
+    alias_vbs: &[SnmpVarbind],
+    sensor_vbs: &[SnmpVarbind],
+    cisco_threshold_vbs: &[SnmpVarbind],
+    interfaces: &[SnmpInterface],
+) -> Vec<SnmpTransceiverResult> {
+    #[derive(Default)]
+    struct SensorRow {
+        sensor_type: Option<u32>,
+        scale: u32,
+        precision: u32,
+        value: Option<i64>,
+        status: Option<u32>,
+    }
+
+    let ent_rows = parse_ent_physical_rows(entity_vbs);
+    // Map entPhysicalIndex -> ifIndex from entAliasMappingIdentifier ("1.3.6.1.2.1.2.2.1.1.<ifIndex>").
+    let mut ent_to_if: HashMap<u32, u32> = HashMap::new();
+    for vb in alias_vbs {
+        let Some(rest) = vb.oid.strip_prefix("1.3.6.1.2.1.47.1.3.2.1.2.") else {
+            continue;
+        };
+        let Some((ent_str, _)) = rest.split_once('.') else {
+            continue;
+        };
+        let Ok(ent_idx) = ent_str.parse::<u32>() else {
+            continue;
+        };
+        if let SnmpValue::ObjectIdentifier(ref ptr) = vb.value {
+            if let Some(if_str) = ptr.strip_prefix("1.3.6.1.2.1.2.2.1.1.") {
+                if let Ok(if_idx) = if_str.parse::<u32>() {
+                    ent_to_if.insert(ent_idx, if_idx);
+                }
+            }
+        }
+    }
+
+    let mut sensors: BTreeMap<u32, SensorRow> = BTreeMap::new();
+    for vb in sensor_vbs {
+        let Some((prefix, idx_str)) = vb.oid.rsplit_once('.') else {
+            continue;
+        };
+        let Ok(idx) = idx_str.parse::<u32>() else {
+            continue;
+        };
+        let row = sensors.entry(idx).or_insert_with(|| SensorRow {
+            scale: 9,
+            ..SensorRow::default()
+        });
+        let col = prefix.rsplit('.').next().unwrap_or("");
+        match col {
+            "1" => row.sensor_type = vb.value.as_u64().map(|v| v as u32),
+            "2" => row.scale = vb.value.as_u64().map(|v| v as u32).unwrap_or(9),
+            "3" => row.precision = vb.value.as_u64().map(|v| v as u32).unwrap_or(0),
+            "4" => row.value = snmp_signed_i64(&vb.value),
+            "5" => row.status = vb.value.as_u64().map(|v| v as u32),
+            _ => {}
+        }
+    }
+
+    // Parse Cisco thresholds indexed by `<entPhysicalIndex>.<thresholdIdx>`.
+    #[derive(Default)]
+    struct RawCiscoTh {
+        severity: Option<u32>,
+        relation: Option<u32>,
+        value: Option<i64>,
+    }
+    let mut raw_th: BTreeMap<(u32, u32), RawCiscoTh> = BTreeMap::new();
+    for vb in cisco_threshold_vbs {
+        let Some(rest) = vb.oid.strip_prefix("1.3.6.1.4.1.9.9.91.1.2.1.1.") else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.split('.').collect();
+        if parts.len() != 3 {
+            continue;
+        }
+        let (Ok(ent_idx), Ok(th_idx)) = (parts[1].parse::<u32>(), parts[2].parse::<u32>()) else {
+            continue;
+        };
+        let entry = raw_th.entry((ent_idx, th_idx)).or_default();
+        match parts[0] {
+            "2" => entry.severity = vb.value.as_u64().map(|v| v as u32),
+            "3" => entry.relation = vb.value.as_u64().map(|v| v as u32),
+            "4" => entry.value = snmp_signed_i64(&vb.value),
+            _ => {}
+        }
+    }
+
+    let mut by_if: BTreeMap<u32, SnmpTransceiverResult> = BTreeMap::new();
+    for (sensor_idx, srow) in &sensors {
+        if srow.status.is_some_and(|st| st != 1) {
+            continue;
+        }
+        let Some(raw_val) = srow.value else {
+            continue;
+        };
+        let ent = ent_rows.get(sensor_idx);
+        let label = format!(
+            "{} {}",
+            ent.and_then(|e| e.name.as_deref()).unwrap_or(""),
+            ent.and_then(|e| e.descr.as_deref()).unwrap_or("")
+        )
+        .to_ascii_lowercase();
+
+        // Classify optical DOM reading kind from sensor type + entity name/descr.
+        let kind: Option<&'static str> = match srow.sensor_type {
+            Some(14) => {
+                // dBm (Cisco/RFC3433 extension)
+                if label.contains("rx") || label.contains("receive") {
+                    Some("rxPower")
+                } else if label.contains("tx") || label.contains("transmit") {
+                    Some("txPower")
+                } else {
+                    None
+                }
+            }
+            Some(6) => {
+                // watts (optical power in mW/uW -> convert to dBm)
+                if label.contains("rx") || label.contains("receive") {
+                    Some("rxPower")
+                } else if label.contains("tx") || label.contains("transmit") {
+                    Some("txPower")
+                } else {
+                    None
+                }
+            }
+            Some(8) => {
+                // celsius
+                if label.contains("temp")
+                    || label.contains("dom")
+                    || label.contains("transceiver")
+                    || label.contains("xcvr")
+                    || label.contains("sfp")
+                {
+                    Some("temperature")
+                } else {
+                    None
+                }
+            }
+            Some(3) => {
+                // voltsDC
+                if label.contains("volt") || label.contains("vcc") || label.contains("supply") {
+                    Some("voltage")
+                } else {
+                    None
+                }
+            }
+            Some(5) => {
+                // amperes (bias current -> mA)
+                if label.contains("bias") || label.contains("current") {
+                    Some("biasCurrent")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            continue;
+        };
+
+        let convert_val = |raw: i64| -> Option<f64> {
+            let scaled = entity_sensor_scaled_value(raw, srow.scale, srow.precision);
+            match (srow.sensor_type, kind) {
+                (Some(6), "rxPower" | "txPower") => watts_to_dbm(scaled),
+                (Some(5), "biasCurrent") => Some(round2(scaled * 1000.0)), // A -> mA
+                _ => Some(round2(scaled)),
+            }
+        };
+        let Some(display_val) = convert_val(raw_val) else {
+            continue;
+        };
+
+        // Walk up entPhysicalContainedIn to find parent module/port and its ifIndex.
+        let mut cursor = *sensor_idx;
+        let mut parent_mod: Option<&EntPhysicalRow> = None;
+        let mut found_if: Option<u32> = None;
+        for _ in 0..8 {
+            if let Some(&if_idx) = ent_to_if.get(&cursor) {
+                found_if = Some(if_idx);
+            }
+            if let Some(row) = ent_rows.get(&cursor) {
+                if matches!(row.class, Some(5 | 9 | 10)) && parent_mod.is_none() {
+                    parent_mod = Some(row);
+                }
+                if found_if.is_none() {
+                    if let Some(ref name) = row.name {
+                        if let Some(iface) = interfaces.iter().find(|i| {
+                            i.name.eq_ignore_ascii_case(name)
+                                || name
+                                    .to_ascii_lowercase()
+                                    .contains(&i.name.to_ascii_lowercase())
+                        }) {
+                            found_if = Some(iface.interface_index);
+                        }
+                    }
+                }
+                if found_if.is_some() && parent_mod.is_some() {
+                    break;
+                }
+                match row.contained_in {
+                    Some(parent) if parent > 0 && parent != cursor => cursor = parent,
+                    _ => break,
+                }
+            } else {
+                break;
+            }
+        }
+        let Some(if_idx) = found_if else {
+            continue;
+        };
+
+        // Assemble thresholds for this sensor if Cisco thresholds were present.
+        let mut th = SnmpTransceiverThresholds::default();
+        let mut any_th = false;
+        for ((ent_i, _), rth) in &raw_th {
+            if *ent_i != *sensor_idx {
+                continue;
+            }
+            let Some(v) = rth.value.and_then(convert_val) else {
+                continue;
+            };
+            match (rth.severity, rth.relation) {
+                (Some(20 | 30), Some(1 | 2)) => {
+                    th.low_alarm = Some(v);
+                    any_th = true;
+                }
+                (Some(10), Some(1 | 2)) => {
+                    th.low_warning = Some(v);
+                    any_th = true;
+                }
+                (Some(10), Some(3 | 4)) => {
+                    th.high_warning = Some(v);
+                    any_th = true;
+                }
+                (Some(20 | 30), Some(3 | 4)) => {
+                    th.high_alarm = Some(v);
+                    any_th = true;
+                }
+                _ => {}
+            }
+        }
+
+        let xcvr = by_if
+            .entry(if_idx)
+            .or_insert_with(|| SnmpTransceiverResult {
+                interface_index: if_idx,
+                vendor: parent_mod.and_then(|p| p.mfg.clone()),
+                part_number: parent_mod.and_then(|p| p.model.clone()),
+                serial_number: parent_mod.and_then(|p| p.serial.clone()),
+                revision: parent_mod.and_then(|p| p.hw_rev.clone()),
+                transceiver_type: parent_mod.and_then(|p| p.descr.clone()),
+                wavelength_nm: None,
+                measurements: BTreeMap::new(),
+                faults: None,
+                source: source.to_string(),
+            });
+        let meas = xcvr.measurements.entry(kind.to_string()).or_default();
+        meas.readings.push(SnmpTransceiverReading {
+            value: display_val,
+            lane: None,
+        });
+        if any_th && meas.thresholds.is_none() {
+            meas.thresholds = Some(th);
+        }
+    }
+
+    by_if.into_values().collect()
+}
+
+async fn walk_optical_transceivers(
+    session: &mut SnmpSession,
+    sys_object_id: Option<&str>,
+    interfaces: &[SnmpInterface],
+    cached_ent_vbs: &[SnmpVarbind],
+    timeout: Duration,
+) -> Vec<SnmpTransceiverResult> {
+    // 1. Juniper JUNIPER-DOM-MIB when sysObjectID is Juniper (1.3.6.1.4.1.2636).
+    if sys_object_id.is_some_and(|oid| oid.starts_with("1.3.6.1.4.1.2636")) {
+        let mut jnx_vbs = Vec::new();
+        for col in JUNIPER_DOM_COLUMNS {
+            if let Ok(mut vbs) = session.walk_subtree(col, 1024, timeout, 25).await {
+                jnx_vbs.append(&mut vbs);
+            }
+        }
+        let parsed = parse_juniper_dom_transceivers(&jnx_vbs);
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
+    // 2. Ensure entPhysicalTable + entAliasMappingTable are available for sensor correlation.
+    let mut ent_vbs = cached_ent_vbs.to_vec();
+    if ent_vbs.is_empty() {
+        for col in ENT_PHYSICAL_WALK_COLUMNS {
+            if let Ok(mut vbs) = session.walk_subtree(col, 2048, timeout, 25).await {
+                ent_vbs.append(&mut vbs);
+            }
+        }
+    }
+    let alias_vbs = session
+        .walk_subtree(ENT_ALIAS_MAPPING_COL, 2048, timeout, 25)
+        .await
+        .unwrap_or_default();
+
+    // 3. Try CISCO-ENTITY-SENSOR-MIB first on Cisco or when Cisco sensors respond.
+    let mut cisco_sensor_vbs = Vec::new();
+    for col in CISCO_ENT_SENSOR_VALUE_COLUMNS {
+        if let Ok(mut vbs) = session.walk_subtree(col, 2048, timeout, 25).await {
+            cisco_sensor_vbs.append(&mut vbs);
+        }
+    }
+    if !cisco_sensor_vbs.is_empty() {
+        let mut th_vbs = Vec::new();
+        for col in CISCO_ENT_SENSOR_THRESHOLD_COLUMNS {
+            if let Ok(mut vbs) = session.walk_subtree(col, 4096, timeout, 25).await {
+                th_vbs.append(&mut vbs);
+            }
+        }
+        let parsed = parse_entity_sensor_transceivers(
+            "CISCO-ENTITY-SENSOR-MIB",
+            &ent_vbs,
+            &alias_vbs,
+            &cisco_sensor_vbs,
+            &th_vbs,
+            interfaces,
+        );
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
+    // 4. Standard ENTITY-SENSOR-MIB (RFC 3433).
+    let mut rfc_sensor_vbs = Vec::new();
+    for col in ENT_PHY_SENSOR_COLUMNS {
+        if let Ok(mut vbs) = session.walk_subtree(col, 2048, timeout, 25).await {
+            rfc_sensor_vbs.append(&mut vbs);
+        }
+    }
+    if !rfc_sensor_vbs.is_empty() {
+        let parsed = parse_entity_sensor_transceivers(
+            "ENTITY-SENSOR-MIB",
+            &ent_vbs,
+            &alias_vbs,
+            &rfc_sensor_vbs,
+            &[],
+            interfaces,
+        );
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
+    // 5. Fallback Juniper DOM walk even if sysObjectID wasn't Juniper.
+    let mut jnx_vbs = Vec::new();
+    for col in JUNIPER_DOM_COLUMNS {
+        if let Ok(mut vbs) = session.walk_subtree(col, 1024, timeout, 25).await {
+            jnx_vbs.append(&mut vbs);
+        }
+    }
+    parse_juniper_dom_transceivers(&jnx_vbs)
 }
 
 /// Request parameters for an on-demand SNMP walk diagnostic (`NetworkDeviceSnmpWalkRequest`).
@@ -2454,6 +4106,7 @@ mod tests {
     use super::*;
     use crate::test_support::joined;
     use serde_json::json;
+    use std::sync::Arc;
     use tokio::task::JoinHandle;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -3175,6 +4828,7 @@ mod tests {
                 out_errors: Some(4),
                 in_discards: Some(1),
                 out_discards: Some(3),
+                fibre_channel: None,
             }]
         );
     }
@@ -3766,6 +5420,429 @@ mod tests {
         assert_eq!(page2.rows[0].value, json!("9007199254740993"));
         assert_eq!(page2.rows[1].is_hex, Some(true));
         assert_eq!(page2.rows[1].value, json!("00 1A 2B"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snmp_get_chunks_oids_according_to_get_chunk_size(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = sock.local_addr()?;
+        let chunk_sizes = Arc::new(parking_lot::Mutex::new(Vec::<usize>::new()));
+        let seen_chunks = Arc::clone(&chunk_sizes);
+
+        let agent = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            for _ in 0..3 {
+                let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                if let Ok(req) = decode_snmp_message(&buf[..n]) {
+                    seen_chunks.lock().push(req.varbinds.len());
+                    let reply_vbs: Vec<SnmpVarbind> = req
+                        .varbinds
+                        .iter()
+                        .enumerate()
+                        .map(|(i, vb)| SnmpVarbind {
+                            oid: vb.oid.clone(),
+                            value: SnmpValue::Integer(100 + i as i64),
+                        })
+                        .collect();
+                    if let Ok(resp) = encode_snmp_v1_v2c_message(
+                        req.version,
+                        req.community.as_deref().unwrap_or("public"),
+                        PDU_GET_RESPONSE,
+                        req.request_id,
+                        0,
+                        0,
+                        &reply_vbs,
+                    ) {
+                        let _ = sock.send_to(&resp, peer).await;
+                    }
+                }
+            }
+        });
+
+        let mut cfg = SnmpPollConfig::from_json(&json!({
+            "snmpVersion": "2c",
+            "hostname": "127.0.0.1",
+            "port": addr.port(),
+            "communityString": "public",
+            "timeout": 2000,
+            "retries": 0,
+            "oids": [
+                { "oid": "1.3.6.1.4.1.99.1.0", "name": "metricA" },
+                { "oid": "1.3.6.1.4.1.99.2.0", "name": "metricB" },
+                { "oid": "1.3.6.1.4.1.99.3.0", "name": "metricC" },
+                { "oid": "1.3.6.1.4.1.99.4.0", "name": "metricD" },
+                { "oid": "1.3.6.1.4.1.99.5.0", "name": "metricE" }
+            ]
+        }));
+        cfg.read_system_info = false;
+        cfg.get_chunk_size = 2;
+
+        let res = poll_snmp_monitor(&cfg).await;
+        let _ = agent.await;
+
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(*chunk_sizes.lock(), vec![2, 2, 1]);
+        assert_eq!(res.oid_responses.len(), 5);
+        assert_eq!(res.oid_responses[0].name.as_deref(), Some("metricA"));
+        assert_eq!(res.oid_responses[4].name.as_deref(), Some("metricE"));
+        Ok(())
+    }
+
+    #[test]
+    fn snmp_v3_auth_priv_aes128_and_aes256_roundtrip() -> TestResult {
+        let engine_id = hex::decode("8000137001ac100101")?;
+        let salt = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+        let vbs = vec![vb(
+            "1.3.6.1.2.1.1.1.0",
+            SnmpValue::OctetString(b"Encrypted Switch".to_vec()),
+        )];
+
+        for (auth_alg, priv_alg) in [
+            (SnmpV3AuthProtocol::Sha1, SnmpV3PrivProtocol::Aes128),
+            (SnmpV3AuthProtocol::Sha256, SnmpV3PrivProtocol::Aes256),
+        ] {
+            let auth_key = localize_snmp_v3_key("authpass1234", &engine_id, auth_alg);
+            let priv_key =
+                localize_snmp_v3_priv_key("privpass5678", &engine_id, auth_alg, priv_alg);
+            let packet = encode_snmp_v3_priv_pdu_message(
+                42,
+                &engine_id,
+                7,
+                12345,
+                "secuser",
+                "VF:10",
+                Some((auth_alg, &auth_key)),
+                Some((priv_alg, &priv_key, salt)),
+                PDU_GET_RESPONSE,
+                42,
+                0,
+                0,
+                &vbs,
+            )?;
+
+            // Plaintext string must NOT appear in wire ciphertext.
+            assert!(
+                !packet
+                    .windows(b"Encrypted Switch".len())
+                    .any(|w| w == b"Encrypted Switch"),
+                "SNMPv3 authPriv packet leaked plaintext"
+            );
+            // Decoding without privacy key fails with the existing error.
+            assert!(decode_snmp_message(&packet).is_err());
+
+            // Decoding with the localized privacy key recovers exact ScopedPDU & varbinds.
+            let decoded = decode_snmp_message_with_priv(&packet, Some((priv_alg, &priv_key)))?;
+            assert_eq!(decoded.version, SnmpVersion::V3);
+            assert_eq!(decoded.request_id, 42);
+            assert_eq!(decoded.varbinds, vbs);
+            let hdr = decoded.v3.ok_or("missing v3 header")?;
+            assert_eq!(hdr.security_level, SnmpSecurityLevel::AuthPriv);
+            assert_eq!(hdr.user_name, "secuser");
+            assert_eq!(hdr.context_name, "VF:10");
+            assert_eq!(hdr.engine_boots, 7);
+            assert_eq!(hdr.engine_time, 12345);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snmp_v3_auth_priv_live_poll_against_fake_agent() -> TestResult {
+        let engine_id = hex::decode("80001f888012345678")?;
+        let auth_alg = SnmpV3AuthProtocol::Sha256;
+        let priv_alg = SnmpV3PrivProtocol::Aes128;
+        let auth_key = localize_snmp_v3_key("my-auth-secret", &engine_id, auth_alg);
+        let priv_key = localize_snmp_v3_priv_key("my-priv-secret", &engine_id, auth_alg, priv_alg);
+
+        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = sock.local_addr()?;
+        let eng_c = engine_id.clone();
+        let ak_c = auth_key.clone();
+        let pk_c = priv_key.clone();
+
+        let agent = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            // 1. Engine discovery probe (unencrypted empty GET -> agent answers with engine_id).
+            // 2. Encrypted authPriv GET request -> agent decrypts and replies encrypted.
+            for _ in 0..2 {
+                let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                if let Ok(req) = decode_snmp_message(&buf[..n]) {
+                    if let Ok(report) = encode_snmp_v3_pdu_message(
+                        req.request_id,
+                        &eng_c,
+                        3,
+                        900,
+                        "",
+                        "",
+                        None,
+                        PDU_GET_RESPONSE,
+                        req.request_id,
+                        0,
+                        0,
+                        &[],
+                    ) {
+                        let _ = sock.send_to(&report, peer).await;
+                    }
+                } else if let Ok(req) =
+                    decode_snmp_message_with_priv(&buf[..n], Some((priv_alg, &pk_c)))
+                {
+                    let reply_vbs = vec![vb(
+                        "1.3.6.1.2.1.1.1.0",
+                        SnmpValue::OctetString(b"Encrypted Core Router".to_vec()),
+                    )];
+                    let salt = [0xaa, 0xbb, 0xcc, 0xdd, 0x11, 0x22, 0x33, 0x44];
+                    if let Ok(resp) = encode_snmp_v3_priv_pdu_message(
+                        req.request_id,
+                        &eng_c,
+                        3,
+                        900,
+                        "netops",
+                        "ctx-prod",
+                        Some((auth_alg, &ak_c)),
+                        Some((priv_alg, &pk_c, salt)),
+                        PDU_GET_RESPONSE,
+                        req.request_id,
+                        0,
+                        0,
+                        &reply_vbs,
+                    ) {
+                        let _ = sock.send_to(&resp, peer).await;
+                    }
+                }
+            }
+        });
+
+        let mut cfg = SnmpPollConfig::from_json(&json!({
+            "snmpVersion": "3",
+            "hostname": "127.0.0.1",
+            "port": addr.port(),
+            "timeout": 2000,
+            "retries": 0,
+            "snmpV3Auth": {
+                "securityLevel": "authPriv",
+                "username": "netops",
+                "authProtocol": "sha256",
+                "authKey": "my-auth-secret",
+                "privProtocol": "aes128",
+                "privKey": "my-priv-secret",
+                "contextName": "ctx-prod"
+            },
+            "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+        }));
+        cfg.read_system_info = false;
+
+        let res = poll_snmp_monitor(&cfg).await;
+        let _ = agent.await;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.oid_responses.len(), 1);
+        assert_eq!(res.oid_responses[0].value, json!("Encrypted Core Router"));
+        Ok(())
+    }
+
+    #[test]
+    fn snmp_inventory_cache_hits_and_invalidates_on_reboot_identity_change_and_ttl() {
+        let cache = SnmpInventoryCache::new(10, Duration::from_secs(60));
+        let t0 = Instant::now();
+        let sys = SnmpSystemInfo {
+            sys_descr: Some("Cisco NX-OS 9.3".into()),
+            sys_name: Some("core-sw-1".into()),
+            sys_object_id: Some("1.3.6.1.4.1.9.12.3.1.3.1812".into()),
+            sys_up_time_seconds: Some(10_000),
+            ..SnmpSystemInfo::default()
+        };
+        let entity = Some(json!({ "manufacturer": "Cisco", "modelName": "N9K-C93180YC" }));
+        cache.record("dev-1", &sys, entity.clone(), Vec::new(), t0);
+
+        // Same run, higher uptime, within TTL -> cache hit.
+        let mut sys_next = sys.clone();
+        sys_next.sys_up_time_seconds = Some(10_060);
+        let hit = cache.get_valid("dev-1", Some(&sys_next), t0 + Duration::from_secs(30));
+        assert!(hit.is_some());
+        assert_eq!(hit.and_then(|c| c.entity_info), entity);
+
+        // Reboot (sysUpTime went backwards) -> cache invalidated.
+        let mut sys_rebooted = sys.clone();
+        sys_rebooted.sys_up_time_seconds = Some(120);
+        assert!(cache
+            .get_valid("dev-1", Some(&sys_rebooted), t0 + Duration::from_secs(40))
+            .is_none());
+
+        // Identity change (firmware upgrade changed sysDescr) -> cache invalidated.
+        let mut sys_upgraded = sys_next.clone();
+        sys_upgraded.sys_descr = Some("Cisco NX-OS 10.4".into());
+        assert!(cache
+            .get_valid("dev-1", Some(&sys_upgraded), t0 + Duration::from_secs(40))
+            .is_none());
+
+        // TTL expiry -> cache invalidated.
+        assert!(cache
+            .get_valid("dev-1", Some(&sys_next), t0 + Duration::from_secs(61))
+            .is_none());
+    }
+
+    #[test]
+    fn transceiver_and_fibre_channel_parsers_extract_dom_and_san_counters() -> TestResult {
+        let ifaces = vec![
+            SnmpInterface {
+                interface_index: 101,
+                name: "Ethernet1/1".to_string(),
+                alias: None,
+                is_operationally_up: true,
+                is_administratively_up: true,
+                mac_address: None,
+                interface_type: Some(6),
+                speed_in_bits_per_second: Some(10_000_000_000),
+                in_octets: None,
+                out_octets: None,
+                in_errors: None,
+                out_errors: None,
+                in_discards: None,
+                out_discards: None,
+                fibre_channel: None,
+            },
+            SnmpInterface {
+                interface_index: 201,
+                name: "FC port 3/15".to_string(),
+                alias: None,
+                is_operationally_up: false,
+                is_administratively_up: true,
+                mac_address: None,
+                interface_type: Some(FIBRE_CHANNEL_IF_TYPE),
+                speed_in_bits_per_second: Some(32_000_000_000),
+                in_octets: None,
+                out_octets: None,
+                in_errors: None,
+                out_errors: None,
+                in_discards: None,
+                out_discards: None,
+                fibre_channel: None,
+            },
+        ];
+
+        // 1. Cisco ENTITY-SENSOR-MIB optical transceiver + thresholds.
+        let ent_vbs = vec![
+            vb("1.3.6.1.2.1.47.1.1.1.1.5.1000", SnmpValue::Integer(9)), // module
+            vb(
+                "1.3.6.1.2.1.47.1.1.1.1.7.1000",
+                SnmpValue::OctetString(b"Ethernet1/1".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.2.1.47.1.1.1.1.12.1000",
+                SnmpValue::OctetString(b"Finisar".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.2.1.47.1.1.1.1.13.1000",
+                SnmpValue::OctetString(b"FTLX1475D3BCL".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.2.1.47.1.1.1.1.11.1000",
+                SnmpValue::OctetString(b"SN-OPTIC-1".to_vec()),
+            ),
+            vb("1.3.6.1.2.1.47.1.1.1.1.4.1001", SnmpValue::Integer(1000)),
+            vb("1.3.6.1.2.1.47.1.1.1.1.5.1001", SnmpValue::Integer(8)), // sensor
+            vb(
+                "1.3.6.1.2.1.47.1.1.1.1.2.1001",
+                SnmpValue::OctetString(b"Ethernet1/1 Receive Power Sensor".to_vec()),
+            ),
+        ];
+        let alias_vbs = vec![vb(
+            "1.3.6.1.2.1.47.1.3.2.1.2.1000.0",
+            SnmpValue::ObjectIdentifier("1.3.6.1.2.1.2.2.1.1.101".into()),
+        )];
+        let sensor_vbs = vec![
+            vb("1.3.6.1.4.1.9.9.91.1.1.1.1.1.1001", SnmpValue::Integer(14)), // dBm
+            vb("1.3.6.1.4.1.9.9.91.1.1.1.1.2.1001", SnmpValue::Integer(9)),  // units
+            vb("1.3.6.1.4.1.9.9.91.1.1.1.1.3.1001", SnmpValue::Integer(1)),  // precision 1 -> /10
+            vb("1.3.6.1.4.1.9.9.91.1.1.1.1.4.1001", SnmpValue::Integer(-45)), // -4.5 dBm
+            vb("1.3.6.1.4.1.9.9.91.1.1.1.1.5.1001", SnmpValue::Integer(1)),  // ok
+        ];
+        let th_vbs = vec![
+            vb(
+                "1.3.6.1.4.1.9.9.91.1.2.1.1.2.1001.1",
+                SnmpValue::Integer(20),
+            ), // major (alarm)
+            vb("1.3.6.1.4.1.9.9.91.1.2.1.1.3.1001.1", SnmpValue::Integer(2)), // <= (low)
+            vb(
+                "1.3.6.1.4.1.9.9.91.1.2.1.1.4.1001.1",
+                SnmpValue::Integer(-140),
+            ), // -14.0 dBm
+        ];
+        let xcvrs = parse_entity_sensor_transceivers(
+            "CISCO-ENTITY-SENSOR-MIB",
+            &ent_vbs,
+            &alias_vbs,
+            &sensor_vbs,
+            &th_vbs,
+            &ifaces,
+        );
+        assert_eq!(xcvrs.len(), 1);
+        assert_eq!(xcvrs[0].interface_index, 101);
+        assert_eq!(xcvrs[0].vendor.as_deref(), Some("Finisar"));
+        assert_eq!(xcvrs[0].serial_number.as_deref(), Some("SN-OPTIC-1"));
+        let rx = &xcvrs[0].measurements["rxPower"];
+        assert_eq!(rx.readings[0].value, -4.5);
+        assert_eq!(
+            rx.thresholds.as_ref().and_then(|t| t.low_alarm),
+            Some(-14.0)
+        );
+
+        // 2. Juniper DOM transceiver parser.
+        let jnx = parse_juniper_dom_transceivers(&[
+            vb(
+                "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.101",
+                SnmpValue::Integer(-325),
+            ), // -3.25 dBm
+            vb(
+                "1.3.6.1.4.1.2636.3.60.1.1.1.1.8.101",
+                SnmpValue::Integer(38),
+            ), // 38 C
+        ]);
+        assert_eq!(jnx.len(), 1);
+        assert_eq!(jnx[0].measurements["rxPower"].readings[0].value, -3.25);
+        assert_eq!(jnx[0].measurements["temperature"].readings[0].value, 38.0);
+
+        // 3. Brocade SW-MIB + FCMGMT-MIB Fibre Channel parser (8-byte OCTET STRING counters).
+        let sw_vbs = vec![
+            vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3.16", SnmpValue::Integer(4)), // No light
+            vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.16", SnmpValue::Integer(2)), // Offline
+            vb(
+                "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.37.16",
+                SnmpValue::OctetString(b"3/15".to_vec()),
+            ),
+            vb(
+                "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39.16",
+                SnmpValue::Integer(5),
+            ), // E-Port
+        ];
+        let fc_stats = vec![
+            vb(
+                "1.3.6.1.3.94.4.5.1.40.1.16",
+                SnmpValue::OctetString(vec![0, 0, 0, 0, 0, 0, 0x01, 0x05]), // 261 CRC errors
+            ),
+            vb(
+                "1.3.6.1.3.94.4.5.1.43.1.16",
+                SnmpValue::OctetString(vec![0, 0, 0, 0, 0, 0, 0, 7]), // 7 loss of signal
+            ),
+        ];
+        let fc_map = parse_brocade_fibre_channel_ports(&sw_vbs, &fc_stats, &ifaces);
+        let fc = fc_map
+            .get(&201)
+            .ok_or("expected joined FC port for ifIndex 201")?;
+        assert_eq!(fc.port_type.as_deref(), Some("E"));
+        assert_eq!(fc.down_reason.as_deref(), Some("No light"));
+        assert_eq!(
+            fc.counters.as_ref().and_then(|c| c.get("crcErrors")),
+            Some(&261)
+        );
+        assert_eq!(
+            fc.counters.as_ref().and_then(|c| c.get("lossOfSignal")),
+            Some(&7)
+        );
         Ok(())
     }
 }

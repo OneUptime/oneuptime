@@ -1271,19 +1271,7 @@ pub fn evaluate_resource_argv(
             &["stop", "reboot", "terminate"],
             &["terminate"],
         ),
-        AiResourceType::OpenStackCloud => evaluate_simple_catalog(
-            argv,
-            &[
-                "server-list",
-                "server-show",
-                "network-list",
-                "volume-list",
-                "hypervisor-list",
-            ],
-            &["server-reboot", "server-start"],
-            &["server-stop", "server-migrate"],
-            &["server-migrate"],
-        ),
+        AiResourceType::OpenStackCloud => crate::openstack_ai::evaluate_openstack_argv(argv),
         AiResourceType::XcpNgPool => evaluate_simple_catalog(
             argv,
             &[
@@ -2524,7 +2512,17 @@ pub async fn handle_resource_command_job(
         match PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets) {
             Ok(guarded) => {
                 let _ = client.job_heartbeat(&job.job_id, &config.agent_id).await;
-                execute_guarded_command(&guarded, program_override).await
+                if guarded.resource_type == AiResourceType::OpenStackCloud
+                    && program_override.is_none()
+                {
+                    let proc_env = EnvSource::from_process_env().unwrap_or_default();
+                    crate::openstack_ai::execute_openstack_guarded_command(
+                        config, &proc_env, &guarded,
+                    )
+                    .await
+                } else {
+                    execute_guarded_command(&guarded, program_override).await
+                }
             }
             Err(refusal) => ResourceCommandExecutionResult {
                 success: false,
@@ -3111,7 +3109,13 @@ mod tests {
         assert_eq!(
             evaluate_resource_argv(
                 AiResourceType::OpenStackCloud,
-                &["openstack".into(), "server-reboot".into(), "srv-1".into()],
+                &[
+                    "openstack".into(),
+                    "server".into(),
+                    "reboot".into(),
+                    "--soft".into(),
+                    "srv-1".into(),
+                ],
             )
             .tier,
             ResourceCommandTier::SafeWrite

@@ -67,10 +67,10 @@ export type TelemetrySourceMapRelation =
   | "project"
   | "service";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetrySourceMap", "ProjectAdmin", "ProjectOwner", "ServiceAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetrySourceMap", "ServiceAdmin", "ServiceMember", "ServiceViewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetrySourceMap", "ProjectAdmin", "ProjectOwner", "ServiceAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetrySourceMap", "ProjectAdmin", "ProjectOwner", "ServiceAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateTelemetrySourceMap", "ServiceAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetrySourceMap", "ServiceAdmin", "ServiceMember", "ServiceViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditTelemetrySourceMap", "ServiceAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteTelemetrySourceMap", "ServiceAdmin"];
 
 /** How the `TelemetrySourceMap` table is stored, read and written. */
 export const TelemetrySourceMapDescriptor: DatabaseModelDescriptor<
@@ -102,8 +102,8 @@ export const TelemetrySourceMapDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     bundlePath: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    content: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadTelemetrySourceMap", "ServiceAdmin"] } },
-    contentHash: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, serverOwned: "always", access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadTelemetrySourceMap", "ServiceAdmin"] } },
+    content: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadTelemetrySourceMap", "ServiceAdmin"] } },
+    contentHash: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, serverOwned: "always", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadTelemetrySourceMap", "ServiceAdmin"] } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

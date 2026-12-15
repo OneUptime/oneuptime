@@ -72,10 +72,10 @@ export type ServiceLabelRuleRelation =
   | "project"
   | "serviceLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceLabelRule", "ProjectAdmin", "ProjectOwner", "ServiceAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLabelRule", "ServiceAdmin", "ServiceMember", "ServiceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceLabelRule", "ProjectAdmin", "ProjectOwner", "ServiceAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceLabelRule", "ProjectAdmin", "ProjectOwner", "ServiceAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServiceLabelRule", "ServiceAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLabelRule", "ServiceAdmin", "ServiceMember", "ServiceViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServiceLabelRule", "ServiceAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServiceLabelRule", "ServiceAdmin"];
 
 /** How the `ServiceLabelRule` table is stored, read and written. */
 export const ServiceLabelRuleDescriptor: DatabaseModelDescriptor<

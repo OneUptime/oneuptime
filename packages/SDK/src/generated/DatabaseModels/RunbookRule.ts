@@ -90,10 +90,10 @@ export type RunbookRuleRelation =
   | "project"
   | "runbooks";
 
-const TABLE_CREATE: PermissionList = ["CreateRunbookRule", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunbookRule", "RunbookAdmin", "RunbookMember", "RunbookViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRunbookRule", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteRunbookRule", "ProjectAdmin", "ProjectOwner", "RunbookAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateRunbookRule", "RunbookAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunbookRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditRunbookRule", "RunbookAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteRunbookRule", "RunbookAdmin"];
 
 /** How the `RunbookRule` table is stored, read and written. */
 export const RunbookRuleDescriptor: DatabaseModelDescriptor<

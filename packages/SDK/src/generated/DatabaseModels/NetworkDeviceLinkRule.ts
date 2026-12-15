@@ -65,10 +65,10 @@ export type NetworkDeviceLinkRuleRelation =
   | "parentDeviceLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateNetworkDeviceLinkRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceLinkRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditNetworkDeviceLinkRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteNetworkDeviceLinkRule", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateNetworkDeviceLinkRule", "NetworkAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadNetworkDeviceLinkRule", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditNetworkDeviceLinkRule", "NetworkAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteNetworkDeviceLinkRule", "NetworkAdmin"];
 
 /** How the `NetworkDeviceLinkRule` table is stored, read and written. */
 export const NetworkDeviceLinkRuleDescriptor: DatabaseModelDescriptor<

@@ -63,10 +63,10 @@ export type SecurityWatchlistItemRelation =
   | "project"
   | "securityWatchlist";
 
-const TABLE_CREATE: PermissionList = ["EditProjectDetectionRule", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadProjectDetectionRule", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectDetectionRule", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_DELETE: PermissionList = ["EditProjectDetectionRule", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditProjectDetectionRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadProjectDetectionRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditProjectDetectionRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditProjectDetectionRule"];
 
 /** How the `SecurityWatchlistItem` table is stored, read and written. */
 export const SecurityWatchlistItemDescriptor: DatabaseModelDescriptor<

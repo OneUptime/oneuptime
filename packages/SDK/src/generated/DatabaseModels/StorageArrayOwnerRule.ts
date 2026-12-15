@@ -77,10 +77,10 @@ export type StorageArrayOwnerRuleRelation =
   | "project"
   | "storageArrayLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateStorageArrayOwnerRule", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStorageArrayOwnerRule", "StorageArrayAdmin", "StorageArrayMember", "StorageArrayViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStorageArrayOwnerRule", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteStorageArrayOwnerRule", "ProjectAdmin", "ProjectOwner", "StorageArrayAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateStorageArrayOwnerRule", "StorageArrayAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadStorageArrayOwnerRule", "StorageArrayAdmin", "StorageArrayMember", "StorageArrayViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditStorageArrayOwnerRule", "StorageArrayAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteStorageArrayOwnerRule", "StorageArrayAdmin"];
 
 /** How the `StorageArrayOwnerRule` table is stored, read and written. */
 export const StorageArrayOwnerRuleDescriptor: DatabaseModelDescriptor<

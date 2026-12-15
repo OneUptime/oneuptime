@@ -121,10 +121,10 @@ export type KubernetesCostAllocationColumn =
   | "windowEnd"
   | "windowStart";
 
-const TABLE_CREATE: PermissionList = ["CreateKubernetesCluster", "KubernetesAdmin", "KubernetesMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["KubernetesAdmin", "KubernetesMember", "KubernetesViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadKubernetesCluster", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateKubernetesCluster", "KubernetesAdmin", "KubernetesMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadKubernetesCluster", "KubernetesAdmin", "KubernetesMember", "KubernetesViewer"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteKubernetesCluster", "KubernetesAdmin", "KubernetesMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteKubernetesCluster", "KubernetesAdmin", "KubernetesMember"];
 
 /** How the `KubernetesCostAllocationV1` table is read. */
 export const KubernetesCostAllocationDescriptor: AnalyticsModelDescriptor<

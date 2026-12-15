@@ -87,10 +87,10 @@ export type ProjectCallSMSConfigRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectCallSMSConfig", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectCallSMSConfig", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectCallSMSConfig", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectCallSMSConfig", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectCallSMSConfig"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectCallSMSConfig"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectCallSMSConfig"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectCallSMSConfig"];
 
 /** How the `ProjectCallSMSConfig` table is stored, read and written. */
 export const ProjectCallSMSConfigDescriptor: DatabaseModelDescriptor<
@@ -139,10 +139,10 @@ export const ProjectCallSMSConfigDescriptor: DatabaseModelDescriptor<
     providerConfig: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     providerSecrets: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
     providerType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    sendingHealth: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectAdmin", "ProjectOwner", "ReadProjectCallSMSConfig"] } },
+    sendingHealth: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadProjectCallSMSConfig"] } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     twilioAccountSID: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    twilioAuthToken: { type: "Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadProjectCallSMSConfig"], update: TABLE_UPDATE } },
+    twilioAuthToken: { type: "Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadProjectCallSMSConfig"], update: TABLE_UPDATE } },
     twilioCallVoice: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     twilioPrimaryPhoneNumber: { type: "Phone", sqlType: "varchar", tsType: "string", nullable: true, length: 30, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     twilioSecondaryPhoneNumbers: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

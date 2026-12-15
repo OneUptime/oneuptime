@@ -85,6 +85,39 @@ impl LockLeaseRenewer for ValkeyLockRenewer {
     }
 }
 
+/// [`LockLeaseRenewer`] backed by any [`DistributedLock`] that supports
+/// compare-and-set lease extension ([`DistributedLock::extend`]), covering
+/// both Valkey (`ValkeyCacheBackend`) and single-node (`LocalCacheBackend`).
+#[derive(Clone)]
+pub struct DistributedLockRenewer {
+    lock: Arc<dyn DistributedLock>,
+}
+
+impl fmt::Debug for DistributedLockRenewer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DistributedLockRenewer")
+            .field("supports_extend", &self.lock.supports_extend())
+            .finish()
+    }
+}
+
+impl DistributedLockRenewer {
+    /// Creates a lease renewer backed by `lock`.
+    pub fn new(lock: Arc<dyn DistributedLock>) -> Self {
+        Self { lock }
+    }
+}
+
+#[async_trait]
+impl LockLeaseRenewer for DistributedLockRenewer {
+    async fn renew(&self, lease: &LockLease, ttl: Duration) -> Result<bool, String> {
+        self.lock
+            .extend(lease, ttl)
+            .await
+            .map_err(|err| err.to_string())
+    }
+}
+
 /// Active evaluation lock guard with optional background lease renewal.
 pub struct EvaluationLockGuard {
     lock: Arc<dyn DistributedLock>,
@@ -191,5 +224,83 @@ impl Drop for EvaluationLockGuard {
         if let Some(handle) = self.task.take() {
             handle.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn distributed_lock_renewer_keeps_monitor_lock_alive_past_ttl_without_overlap(
+    ) -> TestResult {
+        let lock: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(100));
+        let key = "mutex:MonitorStatusTimeline.create-test-monitor";
+        let ttl = Duration::from_millis(150);
+
+        let lease = lock
+            .acquire(key, ttl)
+            .await?
+            .ok_or("acquire initial lock")?;
+        let renewer: Arc<dyn LockLeaseRenewer> =
+            Arc::new(DistributedLockRenewer::new(Arc::clone(&lock)));
+        let guard = EvaluationLockGuard::start(
+            Arc::clone(&lock),
+            lease,
+            ttl,
+            Duration::from_millis(50),
+            Some(renewer),
+        );
+
+        // Hold for ~350ms (> 2x the 150ms TTL): no overlapping acquire is allowed.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(!guard.is_lost());
+        assert!(guard.ensure_held().is_ok());
+        assert!(lock.acquire(key, ttl).await?.is_none());
+
+        guard.release().await;
+        let next = lock
+            .acquire(key, ttl)
+            .await?
+            .ok_or("lock should be free after release")?;
+        assert!(lock.release(&next).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn distributed_lock_renewer_detects_lost_lock() -> TestResult {
+        let lock: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(100));
+        let key = "mutex:MonitorStatusTimeline.create-lost-monitor";
+        let ttl = Duration::from_millis(150);
+
+        let lease = lock
+            .acquire(key, ttl)
+            .await?
+            .ok_or("acquire initial lock")?;
+        let stolen = lease.clone();
+        let renewer: Arc<dyn LockLeaseRenewer> =
+            Arc::new(DistributedLockRenewer::new(Arc::clone(&lock)));
+        let guard = EvaluationLockGuard::start(
+            Arc::clone(&lock),
+            lease,
+            ttl,
+            Duration::from_millis(50),
+            Some(renewer),
+        );
+
+        // Release behind the guard's back to simulate eviction/theft.
+        assert!(lock.release(&stolen).await?);
+        tokio::time::sleep(Duration::from_millis(140)).await;
+
+        assert!(guard.is_lost());
+        assert_eq!(
+            guard.ensure_held(),
+            Err(MONITOR_EVALUATION_LOCK_LOST_MESSAGE)
+        );
+        guard.release().await;
+        Ok(())
     }
 }

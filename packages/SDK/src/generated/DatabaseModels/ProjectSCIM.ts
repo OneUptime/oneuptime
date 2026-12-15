@@ -76,9 +76,9 @@ export type ProjectSCIMRelation =
   | "teams";
 
 const TABLE_CREATE: PermissionList = ["ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectSSO", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectSSO"];
 const TABLE_UPDATE: PermissionList = ["ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectSSO", "ProjectAdmin", "ProjectOwner"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectSSO"];
 
 /** How the `ProjectSCIM` table is stored, read and written. */
 export const ProjectSCIMDescriptor: DatabaseModelDescriptor<

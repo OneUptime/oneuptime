@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 OneUptime не видит ваши снимки, если они не сообщают ему о себе. Пусть ваш инструмент резервного копирования выполняет эту команду каждый раз, когда резервное копирование завершается, с `failed` вместо `succeeded` для неудачного:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 Команда выполняется в поде приложения OneUptime, где хранится ключ кластера, и сообщает OneUptime, что резервное копирование только что завершилось. Выполняйте её там, где `kubectl` достаёт до вашего кластера.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Если ваше резервное копирование не может выполнить команду, нажмите **Для этого сервера есть резервные копии** в пункте «Резервные копии», и OneUptime поверит вам на слово.

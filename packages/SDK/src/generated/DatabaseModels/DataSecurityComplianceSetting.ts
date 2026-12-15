@@ -78,10 +78,10 @@ export type DataSecurityComplianceSettingRelation =
   | "project"
   | "turnedOffByUser";
 
-const TABLE_CREATE: PermissionList = ["CreateDataSecurityCheckSetting", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadDataSecurityCheckSetting", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditDataSecurityCheckSetting", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_DELETE: PermissionList = ["DeleteDataSecurityCheckSetting", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateDataSecurityCheckSetting"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadDataSecurityCheckSetting"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditDataSecurityCheckSetting"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "DeleteDataSecurityCheckSetting"];
 
 /** How the `DataSecurityComplianceSetting` table is stored, read and written. */
 export const DataSecurityComplianceSettingDescriptor: DatabaseModelDescriptor<

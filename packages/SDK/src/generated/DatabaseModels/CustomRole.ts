@@ -60,10 +60,10 @@ export type CustomRoleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["EditProjectTeamPermissions", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["EditProjectTeamPermissions", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectTeamPermissions", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["EditProjectTeamPermissions", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectTeamPermissions"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectTeam", "EditProjectTeamPermissions"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectTeamPermissions"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectTeamPermissions"];
 
 /** How the `CustomRole` table is stored, read and written. */
 export const CustomRoleDescriptor: DatabaseModelDescriptor<

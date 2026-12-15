@@ -94,10 +94,10 @@ export type IncidentSlaRuleRelation =
   | "monitors"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentSlaRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentSlaRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentSlaRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentSlaRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentSlaRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentSlaRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentSlaRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentSlaRule"];
 
 /** How the `IncidentSlaRule` table is stored, read and written. */
 export const IncidentSlaRuleDescriptor: DatabaseModelDescriptor<

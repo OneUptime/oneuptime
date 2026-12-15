@@ -74,10 +74,10 @@ export type AlertStateRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AlertAdmin", "CreateAlertState", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertState", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AlertAdmin", "EditAlertState", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AlertAdmin", "DeleteAlertState", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "AlertAdmin", "CreateAlertState"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertState"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "AlertAdmin", "EditAlertState"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "AlertAdmin", "DeleteAlertState"];
 
 /** How the `AlertState` table is stored, read and written. */
 export const AlertStateDescriptor: DatabaseModelDescriptor<

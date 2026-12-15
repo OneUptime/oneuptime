@@ -72,10 +72,10 @@ export type KubernetesClusterLabelRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateKubernetesClusterLabelRule", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["KubernetesAdmin", "KubernetesMember", "KubernetesViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadKubernetesClusterLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditKubernetesClusterLabelRule", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteKubernetesClusterLabelRule", "KubernetesAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateKubernetesClusterLabelRule", "KubernetesAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadKubernetesClusterLabelRule", "KubernetesAdmin", "KubernetesMember", "KubernetesViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditKubernetesClusterLabelRule", "KubernetesAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteKubernetesClusterLabelRule", "KubernetesAdmin"];
 
 /** How the `KubernetesClusterLabelRule` table is stored, read and written. */
 export const KubernetesClusterLabelRuleDescriptor: DatabaseModelDescriptor<

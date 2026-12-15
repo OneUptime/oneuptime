@@ -165,12 +165,20 @@ backup_dump_version_is_newer() {
     return 1
 }
 
-# The version of OneUptime installed here: the one the app runs, else the
+# The version of OneUptime installed here: the one the app container's
+# Config.Env (APP_VERSION) or OCI version label says via docker inspect (works
+# on distroless Rust and stopped containers alike, with no printenv), else the
 # one in this folder's package.json; nothing when neither says.
 backup_dumps_installed_version() {
-    local version
+    local container_id="" version=""
 
-    version="$(docker compose exec -T app printenv APP_VERSION 2>/dev/null || true)"
+    container_id="$(docker compose ps --all --quiet app 2>/dev/null | awk 'NR == 1')"
+    if [ -n "$container_id" ]; then
+        version="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container_id" 2>/dev/null | sed -n 's/^APP_VERSION=//p' | awk 'NR == 1')"
+        if [ -z "$version" ]; then
+            version="$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$container_id" 2>/dev/null || true)"
+        fi
+    fi
     version="$(printf '%s' "$version" | tr -cd '0-9A-Za-z._+-')"
 
     if [ -z "$version" ] && [ -f ./package.json ]; then

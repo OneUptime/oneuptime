@@ -63,10 +63,10 @@ export type DockerSwarmClusterOwnerUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerSwarmClusterOwnerUser", "DockerSwarmAdmin", "DockerSwarmMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerSwarmClusterOwnerUser", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DockerSwarmAdmin", "DockerSwarmMember", "EditDockerSwarmClusterOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteDockerSwarmClusterOwnerUser", "DockerSwarmAdmin", "DockerSwarmMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateDockerSwarmClusterOwnerUser", "DockerSwarmAdmin", "DockerSwarmMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDockerSwarmClusterOwnerUser", "DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditDockerSwarmClusterOwnerUser", "DockerSwarmAdmin", "DockerSwarmMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteDockerSwarmClusterOwnerUser", "DockerSwarmAdmin", "DockerSwarmMember"];
 
 /** How the `DockerSwarmClusterOwnerUser` table is stored, read and written. */
 export const DockerSwarmClusterOwnerUserDescriptor: DatabaseModelDescriptor<

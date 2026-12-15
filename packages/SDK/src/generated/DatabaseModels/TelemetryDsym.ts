@@ -66,10 +66,10 @@ export type TelemetryDsymRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetryDsym", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryDsym", "RumAdmin", "RumMember", "RumViewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetryDsym", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetryDsym", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateTelemetryDsym", "RumAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryDsym", "RumAdmin", "RumMember", "RumViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditTelemetryDsym", "RumAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteTelemetryDsym", "RumAdmin"];
 
 /** How the `TelemetryDsym` table is stored, read and written. */
 export const TelemetryDsymDescriptor: DatabaseModelDescriptor<
@@ -116,7 +116,7 @@ export const TelemetryDsymDescriptor: DatabaseModelDescriptor<
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     sizeInBytes: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     symbolCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    symbols: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: ["ProjectAdmin", "ProjectOwner", "ReadTelemetryDsym", "RumAdmin"] } },
+    symbols: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadTelemetryDsym", "RumAdmin"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

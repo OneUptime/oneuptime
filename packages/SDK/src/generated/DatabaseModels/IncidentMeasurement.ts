@@ -101,10 +101,10 @@ export type IncidentMeasurementRelation =
   | "project"
   | "startIncidentState";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentMeasurement", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentMeasurement", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentMeasurement", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentMeasurement", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentMeasurement"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentMeasurement"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentMeasurement"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentMeasurement"];
 
 /** How the `IncidentMeasurement` table is stored, read and written. */
 export const IncidentMeasurementDescriptor: DatabaseModelDescriptor<
