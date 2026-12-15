@@ -19,8 +19,8 @@ use axum::Router;
 use ou_crypto::extract_inline_image_tokens;
 use ou_db_pg::{
     has_markdown_columns, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
-    CreateBy, DatabaseRequestType, DbError, InteractionProps, OwnerTableRegistry, PgExecutor,
-    PgHooks, PgService, PgServiceConfig, ReadReplicaRouter,
+    CreateBy, DatabaseRequestType, DbError, DeleteBy, InteractionProps, OwnerTableRegistry,
+    PgExecutor, PgHooks, PgService, PgServiceConfig, ReadReplicaRouter, UpdateBy,
 };
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_wire::{
@@ -974,11 +974,13 @@ async fn handle_update_item(
         );
     }
 
-    match state
-        .service
-        .update_one_by_id(table, id, data, list_changes, &props)
-        .await
-    {
+    let mut update_by = UpdateBy::by_id(id, data, props.clone());
+    update_by.list_changes = list_changes;
+    if let Some(misc) = body.get("miscDataProps").and_then(Value::as_object) {
+        update_by.misc_data_props = misc.clone();
+    }
+
+    match state.service.update_by(table, update_by).await {
         Ok(0) => {
             let err = state
                 .service
@@ -1008,16 +1010,21 @@ async fn handle_delete_item(
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
+    let misc_data_props = body
+        .get("miscDataProps")
+        .and_then(Value::as_object)
+        .cloned();
     let props = match auth_for(state, headers, qp, Some(body)).await {
         Ok(p) => p,
         Err(e) => return refusal_response(&e, req_id.as_deref()),
     };
 
-    match state
-        .service
-        .delete_one_by_id(table, id, false, &props)
-        .await
-    {
+    let mut delete_by = DeleteBy::by_id(id, props.clone());
+    if let Some(misc) = misc_data_props {
+        delete_by.misc_data_props = misc;
+    }
+
+    match state.service.delete_by(table, delete_by).await {
         Ok(0) => {
             let err = state
                 .service

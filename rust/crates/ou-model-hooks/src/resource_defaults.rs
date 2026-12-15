@@ -16,8 +16,8 @@ use crate::monitor_steps_identity::assign_monitor_steps_ids;
 use async_trait::async_trait;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow,
-    UpdateBy,
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -876,6 +876,519 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
     }
 }
 
+// ============================================================================
+// CustomDomainHooks (StatusPageDomain, DashboardDomain, FormDomain)
+// ============================================================================
+
+/// Kind of custom domain table backed by [`CustomDomainHooks`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomDomainTableKind {
+    StatusPage,
+    Dashboard,
+    Form,
+}
+
+impl CustomDomainTableKind {
+    fn example_subdomain(self) -> &'static str {
+        match self {
+            Self::StatusPage => "status",
+            Self::Dashboard => "dashboard",
+            Self::Form => "report",
+        }
+    }
+
+    fn conflict_tables(self) -> &'static [&'static str] {
+        match self {
+            Self::StatusPage => &["DashboardDomain", "FormDomain"],
+            Self::Dashboard => &["StatusPageDomain", "FormDomain"],
+            Self::Form => &["StatusPageDomain", "DashboardDomain", "FormDomain"],
+        }
+    }
+}
+
+/// Validates a plain DNS subdomain label chain (labels 1..=63 ASCII `[a-z0-9-]`,
+/// no leading/trailing `-`, total length <= 253).
+pub fn is_valid_dns_subdomain(subdomain: &str) -> bool {
+    if subdomain.is_empty() || subdomain.len() > 253 {
+        return false;
+    }
+    subdomain.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// Normalizes and validates a submitted subdomain matching Node's
+/// `StatusPageDomainService.normalizeAndValidateSubdomain` /
+/// `DashboardDomainService` / `FormDomainService`.
+pub fn normalize_and_validate_subdomain(
+    raw: Option<&str>,
+    kind: CustomDomainTableKind,
+) -> Result<String, DbError> {
+    let normalized = raw.unwrap_or("").trim().to_ascii_lowercase();
+    if normalized.is_empty() || normalized == "@" {
+        return Ok(String::new());
+    }
+    if !is_valid_dns_subdomain(&normalized) {
+        return Err(DbError::BadData(format!(
+            "Subdomain {normalized} is not valid. Use a plain subdomain such as \"{}\" — schemes, ports, paths and \"/\" are not allowed.",
+            kind.example_subdomain()
+        )));
+    }
+    Ok(normalized)
+}
+
+/// Shared custom-domain hooks for `StatusPageDomain`, `DashboardDomain`, and
+/// `FormDomain`: verifies the parent `Domain` is verified, normalizes/validates
+/// `subdomain`, computes `fullDomain`, enforces cross-kind uniqueness
+/// (`CustomDomainConflicts`), generates `cnameVerificationToken`, and resets
+/// SSL ordering flags on create.
+#[derive(Debug, Clone, Copy)]
+pub struct CustomDomainHooks {
+    kind: CustomDomainTableKind,
+}
+
+impl CustomDomainHooks {
+    pub const fn new(kind: CustomDomainTableKind) -> Self {
+        Self { kind }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for CustomDomainHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let domain_id = create_by
+            .data
+            .get("domainId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| {
+                create_by
+                    .data
+                    .get("domain")
+                    .and_then(ou_db_pg::relation_id::read)
+            })
+            .ok_or_else(|| DbError::BadData("Please select a valid domain.".to_string()))?;
+
+        let domain_table = find_table("Domain")
+            .ok_or_else(|| DbError::Database("Domain table metadata missing.".to_string()))?;
+        let mut q = Map::new();
+        q.insert("_id".to_string(), Value::String(domain_id.clone()));
+        let mut select = Map::new();
+        select.insert("domain".to_string(), Value::Bool(true));
+        select.insert("isVerified".to_string(), Value::Bool(true));
+
+        let domain_row = ctx
+            .service
+            .find_by(
+                domain_table,
+                q,
+                Some(&select),
+                None,
+                0,
+                1,
+                &root_props(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next();
+
+        let Some(domain_row) = domain_row else {
+            return Err(DbError::BadData(
+                "This domain is not verified. Please verify it in Project Settings > Advanced > Domains."
+                    .to_string(),
+            ));
+        };
+        let is_verified = domain_row
+            .get("isVerified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !is_verified {
+            return Err(DbError::BadData(
+                "This domain is not verified. Please verify it in Project Settings > Advanced > Domains."
+                    .to_string(),
+            ));
+        }
+
+        let base_domain = extract_str(domain_row.get("domain"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if base_domain.is_empty() {
+            return Err(DbError::BadData(
+                "Please select a valid domain.".to_string(),
+            ));
+        }
+
+        let raw_subdomain = extract_str(create_by.data.get("subdomain"));
+        let normalized_subdomain =
+            normalize_and_validate_subdomain(raw_subdomain.as_deref(), self.kind)?;
+        let full_domain = if normalized_subdomain.is_empty() {
+            base_domain
+        } else {
+            format!("{normalized_subdomain}.{base_domain}")
+        };
+
+        // Cross-kind uniqueness (`CustomDomainConflicts.assertNameIsFree`).
+        for &other_name in self.kind.conflict_tables() {
+            if let Some(other_table) = find_table(other_name) {
+                let mut cq = Map::new();
+                cq.insert("fullDomain".to_string(), Value::String(full_domain.clone()));
+                let mut csel = Map::new();
+                csel.insert("_id".to_string(), Value::Bool(true));
+                if !ctx
+                    .service
+                    .find_by(
+                        other_table,
+                        cq,
+                        Some(&csel),
+                        None,
+                        0,
+                        1,
+                        &root_props(),
+                        false,
+                    )
+                    .await?
+                    .rows
+                    .is_empty()
+                {
+                    return Err(DbError::BadData(format!(
+                        "{full_domain} is already in use: a domain can show only one status page, dashboard or form. Choose another subdomain, or remove {full_domain} where it is used first."
+                    )));
+                }
+            }
+        }
+
+        create_by
+            .data
+            .insert("domainId".to_string(), Value::String(domain_id));
+        create_by
+            .data
+            .insert("subdomain".to_string(), Value::String(normalized_subdomain));
+        create_by
+            .data
+            .insert("fullDomain".to_string(), Value::String(full_domain));
+        create_by.data.insert(
+            "cnameVerificationToken".to_string(),
+            Value::String(Uuid::new_v4().to_string()),
+        );
+        create_by
+            .data
+            .insert("isSslOrdered".to_string(), Value::Bool(false));
+        create_by
+            .data
+            .insert("isSslProvisioned".to_string(), Value::Bool(false));
+        create_by.data.remove("certificateReissueRequestedAt");
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if update_by.data.contains_key("subdomain") {
+            if self.kind == CustomDomainTableKind::Form {
+                return Err(DbError::BadData(
+                    "A form domain's subdomain cannot be changed. Add the domain you want, then delete this one."
+                        .to_string(),
+                ));
+            }
+            let raw_subdomain = extract_str(update_by.data.get("subdomain"));
+            let normalized = normalize_and_validate_subdomain(raw_subdomain.as_deref(), self.kind)?;
+            update_by
+                .data
+                .insert("subdomain".to_string(), Value::String(normalized));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+// ============================================================================
+// CustomRoleHooks (WorkflowsOfDeletedRoles on delete)
+// ============================================================================
+
+const WORKFLOWS_RUN_AS_INSTEAD_KEY: &str = "workflowsRunAs";
+const WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY: &str = "workflowsRunAsCustomRoleId";
+
+#[derive(Debug, Clone)]
+struct DeletedRoleWorkflowsPlan {
+    workflow_ids: Vec<Uuid>,
+    run_as: String,
+    custom_role_id: Option<Uuid>,
+}
+
+/// `CustomRole` hooks (`CustomRoleService` / `WorkflowsOfDeletedRoles`):
+/// before deleting a custom role that workflows run as, validates the delete's
+/// `miscDataProps.workflowsRunAs` (`"Default"` or `"CustomRole"` +
+/// `workflowsRunAsCustomRoleId`) and switches those workflows once the role is
+/// deleted.
+#[derive(Debug, Clone, Default)]
+pub struct CustomRoleHooks {
+    pool: Option<PgPool>,
+}
+
+impl CustomRoleHooks {
+    pub fn new(pool: Option<PgPool>) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for CustomRoleHooks {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if delete_by.props.is_root {
+            return Ok(OnDelete::new(delete_by));
+        }
+
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        select.insert("name".to_string(), Value::Bool(true));
+
+        let roles = ctx
+            .service
+            .find_by(
+                ctx.table,
+                delete_by.query.clone(),
+                Some(&select),
+                None,
+                0,
+                LIMIT_PER_PROJECT,
+                &delete_by.props,
+                false,
+            )
+            .await?
+            .rows;
+
+        let mut role_ids: Vec<Uuid> = Vec::new();
+        let mut role_names: Vec<String> = Vec::new();
+        for row in &roles {
+            if let Some(id_str) = row.get("_id").and_then(Value::as_str) {
+                if let Ok(uuid) = Uuid::parse_str(id_str) {
+                    role_ids.push(uuid);
+                }
+            }
+            if let Some(name) = row.get("name").and_then(Value::as_str) {
+                if !name.trim().is_empty() {
+                    role_names.push(name.trim().to_string());
+                }
+            }
+        }
+        if role_ids.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+
+        let workflow_table = find_table("Workflow")
+            .ok_or_else(|| DbError::Database("Workflow table metadata missing.".to_string()))?;
+
+        // Find all workflows running as any of the roles being deleted.
+        let mut wf_rows: Vec<PgRow> = Vec::new();
+        let mut wf_select = Map::new();
+        wf_select.insert("_id".to_string(), Value::Bool(true));
+        wf_select.insert("projectId".to_string(), Value::Bool(true));
+        wf_select.insert("name".to_string(), Value::Bool(true));
+        for role_id in &role_ids {
+            let mut wq = Map::new();
+            wq.insert(
+                "runAsCustomRoleId".to_string(),
+                Value::String(role_id.to_string()),
+            );
+            let matched = ctx
+                .service
+                .find_by(
+                    workflow_table,
+                    wq,
+                    Some(&wf_select),
+                    None,
+                    0,
+                    LIMIT_PER_PROJECT,
+                    &root_props(),
+                    false,
+                )
+                .await?
+                .rows;
+            wf_rows.extend(matched);
+        }
+
+        let mut workflow_ids: Vec<Uuid> = Vec::new();
+        let mut workflow_projects: HashSet<String> = HashSet::new();
+        let mut seen_wf: HashSet<Uuid> = HashSet::new();
+        for row in &wf_rows {
+            if let Some(id_str) = row.get("_id").and_then(Value::as_str) {
+                if let Ok(uuid) = Uuid::parse_str(id_str) {
+                    if seen_wf.insert(uuid) {
+                        workflow_ids.push(uuid);
+                    }
+                }
+            }
+            if let Some(pid) = row.get("projectId").and_then(ou_db_pg::relation_id::read) {
+                workflow_projects.insert(pid.to_ascii_lowercase());
+            }
+        }
+
+        if workflow_ids.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+
+        let raw_instead = delete_by
+            .misc_data_props
+            .get(WORKFLOWS_RUN_AS_INSTEAD_KEY)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let Some(instead) = raw_instead else {
+            let role_label = if role_names.len() == 1 {
+                format!("the custom role \"{}\"", role_names[0])
+            } else {
+                "this custom role".to_string()
+            };
+            return Err(DbError::BadData(format!(
+                "Workflows run as {role_label}. Deleting the role would stop them until someone changes what they run as, so say what they run as instead: send miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_KEY} as \"Default\", or as \"CustomRole\" with miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY} naming another custom role you could give a team."
+            )));
+        };
+
+        let plan = match instead {
+            "Default" => DeletedRoleWorkflowsPlan {
+                workflow_ids,
+                run_as: "Default".to_string(),
+                custom_role_id: None,
+            },
+            "CustomRole" => {
+                let raw_target = delete_by
+                    .misc_data_props
+                    .get(WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let target_uuid = Uuid::parse_str(raw_target).map_err(|_| {
+                    DbError::BadData(format!(
+                        "Name the custom role the workflows run as instead in miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY}."
+                    ))
+                })?;
+                if role_ids.contains(&target_uuid) {
+                    return Err(DbError::BadData(
+                        "The workflows can't run as a custom role that is being deleted. Choose Default or another custom role."
+                            .to_string(),
+                    ));
+                }
+                // Verify the replacement custom role exists in each affected workflow's project.
+                for pid in &workflow_projects {
+                    let mut rq = Map::new();
+                    rq.insert("_id".to_string(), Value::String(target_uuid.to_string()));
+                    rq.insert("projectId".to_string(), Value::String(pid.clone()));
+                    let mut rsel = Map::new();
+                    rsel.insert("_id".to_string(), Value::Bool(true));
+                    if ctx
+                        .service
+                        .find_by(ctx.table, rq, Some(&rsel), None, 0, 1, &root_props(), false)
+                        .await?
+                        .rows
+                        .is_empty()
+                    {
+                        return Err(DbError::BadData(
+                            "The replacement custom role was not found in this project."
+                                .to_string(),
+                        ));
+                    }
+                }
+                DeletedRoleWorkflowsPlan {
+                    workflow_ids,
+                    run_as: "CustomRole".to_string(),
+                    custom_role_id: Some(target_uuid),
+                }
+            }
+            _ => {
+                return Err(DbError::BadData(format!(
+                    "miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_KEY} says what the workflows that run as a deleted custom role run as instead: \"Default\", or \"CustomRole\" with miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY}."
+                )));
+            }
+        };
+
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(plan),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(plan) = on_delete.carry_forward.take::<DeletedRoleWorkflowsPlan>() else {
+            return Ok(());
+        };
+        if let Some(pool) = &self.pool {
+            for wf_id in &plan.workflow_ids {
+                if let Err(err) = sqlx::query(
+                    r#"UPDATE "Workflow"
+                       SET "runAs" = $1,
+                           "runAsCustomRoleId" = $2,
+                           "updatedAt" = NOW(),
+                           "version" = "version" + 1
+                       WHERE "_id" = $3
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(&plan.run_as)
+                .bind(plan.custom_role_id)
+                .bind(*wf_id)
+                .execute(pool)
+                .await
+                {
+                    tracing::error!(
+                        workflow_id = %wf_id,
+                        error = %err,
+                        "Could not switch workflow to what it runs as once its custom role was deleted"
+                    );
+                }
+            }
+            return Ok(());
+        }
+        if let Some(workflow_table) = find_table("Workflow") {
+            for wf_id in &plan.workflow_ids {
+                let mut data = Map::new();
+                data.insert("runAs".to_string(), Value::String(plan.run_as.clone()));
+                data.insert(
+                    "runAsCustomRoleId".to_string(),
+                    plan.custom_role_id
+                        .map(|id| Value::String(id.to_string()))
+                        .unwrap_or(Value::Null),
+                );
+                if let Err(err) = ctx
+                    .service
+                    .update_one_by_id(workflow_table, *wf_id, data, None, &root_props())
+                    .await
+                {
+                    tracing::error!(
+                        workflow_id = %wf_id,
+                        error = %err,
+                        "Could not switch workflow to what it runs as once its custom role was deleted"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -916,5 +1429,45 @@ mod tests {
         assert_eq!(format_number_with_prefix(None, 7), "#7");
         assert_eq!(format_number_with_prefix(Some("  "), 7), "#7");
         assert_eq!(format_number_with_prefix(Some("MAINT-"), 7), "MAINT-7");
+    }
+
+    #[test]
+    fn custom_domain_subdomain_normalization_and_validation() {
+        assert_eq!(
+            normalize_and_validate_subdomain(Some("  Status "), CustomDomainTableKind::StatusPage)
+                .ok()
+                .as_deref(),
+            Some("status")
+        );
+        assert_eq!(
+            normalize_and_validate_subdomain(Some("@"), CustomDomainTableKind::StatusPage)
+                .ok()
+                .as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            normalize_and_validate_subdomain(None, CustomDomainTableKind::Dashboard)
+                .ok()
+                .as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            normalize_and_validate_subdomain(
+                Some("sub.status-1"),
+                CustomDomainTableKind::StatusPage
+            )
+            .ok()
+            .as_deref(),
+            Some("sub.status-1")
+        );
+        assert!(normalize_and_validate_subdomain(
+            Some("169.254.169.254/latest/meta-data/#"),
+            CustomDomainTableKind::StatusPage
+        )
+        .is_err());
+        assert!(
+            normalize_and_validate_subdomain(Some("-bad"), CustomDomainTableKind::StatusPage)
+                .is_err()
+        );
     }
 }

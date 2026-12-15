@@ -926,8 +926,31 @@ impl RbacEngine {
         // 1. Public & read-only credential gate
         self.check_public_and_credential_rules(table, props, op)?;
 
-        // 2. Multi-tenant writes are always refused with 400 BadData
+        // 2. Multi-tenant writes are refused with 400 BadData — except on tables that allow
+        // user-scoped operations without a tenant (`@AllowUserQueryWithoutTenant`, e.g.
+        // `TeamMember` for accepting or declining pending project invitations with
+        // `is-multi-tenant-query: true`). Matching Node's `TenantPermission.addTenantScopeToQuery`
+        // branch order, such writes drop `tenant_id` so the caller holds only global/CurrentUser
+        // permissions and `check_single_tenant_query` strictly pins the query to `props.user_id`.
         if props.is_multi_tenant_request && op.is_write() {
+            if table.is_multi_tenant_query_allowed
+                && table.allow_user_query_without_tenant
+                && props.user_id.is_some()
+                && current_user_column(table.table_name).is_some()
+            {
+                let mut tenantless = props.clone();
+                tenantless.is_multi_tenant_request = false;
+                tenantless.tenant_id = None;
+                return self.check_single_tenant_query(
+                    table,
+                    raw_query,
+                    raw_select,
+                    raw_sort,
+                    &tenantless,
+                    op,
+                    update_data,
+                );
+            }
             return Err(DbError::BadData(
                 "Multi-tenant queries are not allowed for write operations.".to_string(),
             ));
@@ -2167,7 +2190,12 @@ impl RbacEngine {
             });
         }
 
-        if props.is_multi_tenant_request {
+        // Multi-tenant creates have no single target project on tenant-scoped tables.
+        // Creating a `Project` (`tenant_column == Some("_id")`, its own new tenant) or a
+        // non-tenant table (`tenant_column == None`) does not belong to an existing project;
+        // the Dashboard sends `is-multi-tenant-query: true` on `POST /api/project` so ModelAPI
+        // omits any stale `tenantid` header (matching Node's `CreatePermission.checkCreateInMemberProject`).
+        if props.is_multi_tenant_request && table.tenant_column.is_some_and(|tc| tc != "_id") {
             return Err(DbError::BadData(
                 "Multi-tenant requests cannot create records.".to_string(),
             ));
@@ -4683,6 +4711,90 @@ mod tests {
                 "Alert Feed records cannot be updated through the Dashboard or the API: OneUptime keeps them itself.".to_string()
             )
         );
+        Ok(())
+    }
+
+    #[test]
+    fn multi_tenant_create_allows_project_and_refuses_tenant_scoped_tables(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let rbac = RbacEngine::new();
+        let project = find_table("Project").ok_or("Project")?;
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let team_member = find_table("TeamMember").ok_or("TeamMember")?;
+
+        let mut props = InteractionProps::for_user(U1, None::<String>);
+        props.is_multi_tenant_request = true;
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec![],
+            global_permissions: vec!["User".into(), "Public".into(), "CurrentUser".into()],
+        });
+
+        // Dashboard Welcome / ProjectPicker sends `is-multi-tenant-query: true` on POST /api/project.
+        let project_data = object(json!({"name": "First Project"}));
+        let created = rbac.check_create_permission(project, &project_data, &props, vec![])?;
+        assert_eq!(created.data["name"], json!("First Project"));
+
+        // Tenant-scoped tables (e.g. Incident) still reject multi-tenant creates with 400 BadData.
+        let incident_data = object(json!({"title": "Outage"}));
+        let err = rbac
+            .check_create_permission(incident, &incident_data, &props, vec![])
+            .err()
+            .ok_or("expected 400")?;
+        assert_eq!(err.http_status(), 400);
+
+        // TeamMember (`@AllowUserQueryWithoutTenant` + `is_multi_tenant_query_allowed`) allows
+        // accepting/declining the caller's own invitation with `is-multi-tenant-query: true`,
+        // strictly scoped to `userId = caller` and `CurrentUser`-writable columns.
+        let accept_data = object(json!({"hasAcceptedInvitation": true}));
+        let accepted = rbac.check_update_permission(
+            team_member,
+            &object(json!({"_id": P1})),
+            &accept_data,
+            &props,
+        )?;
+        assert_eq!(accepted.branches.len(), 1);
+        assert_eq!(accepted.branches[0].query["userId"], json!(U1));
+
+        // Refuses targeting another user's TeamMember row.
+        let cross_user = rbac
+            .check_update_permission(
+                team_member,
+                &object(json!({"_id": P1, "userId": U2})),
+                &accept_data,
+                &props,
+            )
+            .err()
+            .ok_or("expected 422")?;
+        assert_eq!(cross_user.http_status(), 422);
+
+        // Refuses updating admin-only columns (e.g. `teamId`) via multi-tenant CurrentUser write.
+        let admin_col = rbac
+            .check_update_permission(
+                team_member,
+                &object(json!({"_id": P1})),
+                &object(json!({"teamId": T1})),
+                &props,
+            )
+            .err()
+            .ok_or("expected 422")?;
+        assert_eq!(admin_col.http_status(), 422);
+
+        // `TeamMember` delete does not grant `CurrentUser`, so tenantless multi-tenant delete
+        // is still refused with 422 NotAuthorized (never widens past table permissions).
+        let delete_err = rbac
+            .check_query_permissions(
+                team_member,
+                &object(json!({"_id": P1})),
+                None,
+                None,
+                &props,
+                DatabaseRequestType::Delete,
+                None,
+            )
+            .err()
+            .ok_or("expected 422")?;
+        assert_eq!(delete_err.http_status(), 422);
+
         Ok(())
     }
 }

@@ -4102,7 +4102,16 @@ impl OnCallStore for InMemoryOnCallStore {
     ) -> Result<(), DomainError> {
         log.id = log.id.to_lowercase();
         log.project_id = log.project_id.to_lowercase();
-        self.execution_logs.write().insert(log.id.clone(), log);
+        let mut guard = self.execution_logs.write();
+        if let Some(existing) = guard.get(&log.id) {
+            if existing.acknowledged_at.is_some() {
+                log.status = existing.status;
+                log.status_message = existing.status_message.clone();
+                log.acknowledged_at = existing.acknowledged_at;
+                log.acknowledged_by_user_id = existing.acknowledged_by_user_id.clone();
+            }
+        }
+        guard.insert(log.id.clone(), log);
         Ok(())
     }
 

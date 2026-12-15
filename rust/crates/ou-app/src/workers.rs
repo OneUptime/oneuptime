@@ -808,7 +808,7 @@ impl DomainJobExecutor for NetworkDeviceStalePollsExecutor {
                  AND COALESCE("isPollingEnabled", TRUE) = TRUE
                  AND COALESCE("isReachable", TRUE) = TRUE
                  AND "lastPollReceivedAt" IS NOT NULL
-                 AND "lastPollReceivedAt" < NOW() - make_interval(mins => GREATEST(COALESCE("pollingIntervalInMinutes", 5), 1) * $1)
+                 AND "lastPollReceivedAt" < NOW() - make_interval(mins => (GREATEST(COALESCE("pollingIntervalInMinutes", 5), 1) * $1)::int)
                LIMIT $2"#,
         )
         .bind(NETWORK_DEVICE_STALE_MULTIPLIER)
@@ -1360,7 +1360,7 @@ impl ProbeNetworkDevicePollConsumer {
                    "interfacesUp" = COALESCE($12, "interfacesUp"),
                    "interfacesDown" = COALESCE($13, "interfacesDown"),
                    "lastWalkLog" = COALESCE($14, "lastWalkLog"),
-                   "nextPollAt" = $3 + make_interval(mins => GREATEST(COALESCE("pollingIntervalInMinutes", 5), 1)),
+                   "nextPollAt" = $3 + make_interval(mins => GREATEST(COALESCE("pollingIntervalInMinutes", 5), 1)::int),
                    "updatedAt" = NOW(),
                    "version" = "version" + 1
                WHERE "_id" = $1

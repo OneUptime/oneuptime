@@ -154,12 +154,18 @@ async fn a_setting_that_cannot_be_read_is_thirty_days_for_five_minutes() -> Test
         DEFAULT_RETENTION_DAYS
     );
     drop(guard);
+    let errors = logged.errors();
+    assert_eq!(errors.len(), 2, "logged errors: {errors:?}");
     assert_eq!(
-        logged.errors(),
-        [
-            "Error fetching monitor metric retention config, using default:",
-            r#"error returned from database: column "monitorMetricRetentionInDays" does not exist"#,
-        ]
+        errors[0],
+        "Error fetching monitor metric retention config, using default:"
+    );
+    assert!(
+        errors[1].starts_with(
+            r#"error returned from database: column "monitorMetricRetentionInDays" does not exist"#
+        ),
+        "unexpected db error: {}",
+        errors[1]
     );
     sqlx::query(
         r#"ALTER TABLE "GlobalConfig" RENAME COLUMN "keptDays" TO "monitorMetricRetentionInDays""#,

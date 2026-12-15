@@ -7,8 +7,8 @@
 
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
-    UpdateBy,
+    CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy, UserPermission,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
@@ -168,7 +168,7 @@ async fn resource_defaults_and_numeric_precision_round_trip() -> TestResult {
         .to_string();
     assert!(Uuid::parse_str(&step_id).is_ok());
     assert_eq!(
-        monitor["monitorSteps"]["value"]["defaultMonitorStatusId"]["value"],
+        monitor["monitorSteps"]["value"]["defaultMonitorStatusId"],
         json!(op_status_id)
     );
 
@@ -422,6 +422,152 @@ async fn resource_defaults_and_numeric_precision_round_trip() -> TestResult {
         layer["restrictionTimes"]["value"]["restrictionType"],
         json!("None")
     );
+
+    // 8. StatusPageDomain computes fullDomain + cnameVerificationToken from verified Domain,
+    //    and rejects unverified domains.
+    let spd_table = find_table("StatusPageDomain").ok_or("StatusPageDomain table")?;
+    let spd = svc
+        .create(
+            spd_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "domainId": domain["_id"],
+                "subdomain": "Status",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    assert_eq!(spd["subdomain"], json!("status"));
+    assert_eq!(spd["fullDomain"], json!("status.api.example.test"));
+    assert!(Uuid::parse_str(
+        spd["cnameVerificationToken"]
+            .as_str()
+            .ok_or("cnameVerificationToken")?
+    )
+    .is_ok());
+    assert_eq!(spd["isSslOrdered"], json!(false));
+    assert_eq!(spd["isSslProvisioned"], json!(false));
+
+    // Unverified domain is refused for StatusPageDomain.
+    let unverified_domain = svc
+        .create(
+            domain_table,
+            obj(json!({
+                "projectId": project_id,
+                "domain": "unverified.example.com",
+                "isVerified": false,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let unverified_err = svc
+        .create(
+            spd_table,
+            obj(json!({
+                "projectId": project_id,
+                "statusPageId": sp_id,
+                "domainId": unverified_domain["_id"],
+                "subdomain": "status",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await;
+    assert!(unverified_err.is_err());
+
+    // 9. CustomRole delete with workflows running as it: refused without miscDataProps,
+    //    switches workflows to replacement role when miscDataProps specifies it.
+    let cr_table = find_table("CustomRole").ok_or("CustomRole table")?;
+    let wf_table = find_table("Workflow").ok_or("Workflow table")?;
+    let role_other = svc
+        .create(
+            cr_table,
+            obj(json!({ "projectId": project_id, "name": "Replacement Role" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let role_other_id = role_other["_id"]
+        .as_str()
+        .ok_or("role_other _id")?
+        .to_string();
+    let role_deleted = svc
+        .create(
+            cr_table,
+            obj(json!({ "projectId": project_id, "name": "Deleted Role" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let role_deleted_id = Uuid::parse_str(role_deleted["_id"].as_str().ok_or("role_deleted _id")?)?;
+    let wf = svc
+        .create(
+            wf_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Runs As Deleted Role",
+                "isEnabled": false,
+                "runAs": "CustomRole",
+                "runAsCustomRoleId": role_deleted_id.to_string(),
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let wf_id = wf["_id"].as_str().ok_or("wf _id")?.to_string();
+
+    let mut owner_props = InteractionProps::for_user(Uuid::new_v4().to_string(), Some(&project_id));
+    owner_props.user_tenant_access_permission.insert(
+        project_id.clone(),
+        ou_db_pg::UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    owner_props.current_plan = Some(ou_db_pg::PlanType::Enterprise);
+
+    let missing_choice = svc
+        .delete_by(
+            cr_table,
+            DeleteBy::by_id(role_deleted_id, owner_props.clone()),
+        )
+        .await;
+    assert!(missing_choice.is_err());
+
+    let mut del_with_choice = DeleteBy::by_id(role_deleted_id, owner_props);
+    del_with_choice.misc_data_props.insert(
+        "workflowsRunAs".to_string(),
+        Value::String("CustomRole".to_string()),
+    );
+    del_with_choice.misc_data_props.insert(
+        "workflowsRunAsCustomRoleId".to_string(),
+        Value::String(role_other_id.clone()),
+    );
+    let deleted_count = svc.delete_by(cr_table, del_with_choice).await?;
+    assert_eq!(deleted_count, 1);
+
+    let mut wf_q = Map::new();
+    wf_q.insert("_id".to_string(), Value::String(wf_id));
+    let mut wf_sel = Map::new();
+    wf_sel.insert("runAs".to_string(), Value::Bool(true));
+    wf_sel.insert("runAsCustomRoleId".to_string(), Value::Bool(true));
+    let updated_wf = svc
+        .find_by(wf_table, wf_q, Some(&wf_sel), None, 0, 1, &root, false)
+        .await?
+        .rows
+        .into_iter()
+        .next()
+        .ok_or("updated workflow")?;
+    assert_eq!(updated_wf["runAs"], json!("CustomRole"));
+    assert_eq!(updated_wf["runAsCustomRoleId"], json!(role_other_id));
 
     Ok(())
 }

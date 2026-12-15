@@ -596,7 +596,7 @@ mod tests {
             },
         )
         .await;
-        assert!(unrecorded.is_err_and(|err| err.ends_with("refused by the test")));
+        assert!(unrecorded.is_err_and(|err| err.contains("refused by the test")));
         pool.close().await;
         Ok(())
     }

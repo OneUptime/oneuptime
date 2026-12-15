@@ -180,6 +180,30 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             "WorkspaceNotificationRule",
             Arc::new(resource_defaults::WorkspaceNotificationRuleHooks),
         ),
+        (
+            "StatusPageDomain",
+            Arc::new(resource_defaults::CustomDomainHooks::new(
+                resource_defaults::CustomDomainTableKind::StatusPage,
+            )),
+        ),
+        (
+            "DashboardDomain",
+            Arc::new(resource_defaults::CustomDomainHooks::new(
+                resource_defaults::CustomDomainTableKind::Dashboard,
+            )),
+        ),
+        (
+            "FormDomain",
+            Arc::new(resource_defaults::CustomDomainHooks::new(
+                resource_defaults::CustomDomainTableKind::Form,
+            )),
+        ),
+        (
+            "CustomRole",
+            Arc::new(resource_defaults::CustomRoleHooks::new(
+                deps.postgres.clone(),
+            )),
+        ),
     ]
 }
 
@@ -243,6 +267,10 @@ mod tests {
             "StatusPageResource",
             "IncidentCustomField",
             "WorkspaceNotificationRule",
+            "StatusPageDomain",
+            "DashboardDomain",
+            "FormDomain",
+            "CustomRole",
             // Remaining state list & archivable value hooks
             "MonitorStatus",
             "ScheduledMaintenanceState",

@@ -331,7 +331,9 @@ impl TestClickHouse {
             return Ok(None);
         }
         let db_name = format!("ou_w3_t2_{}", Uuid::new_v4().simple());
-        let admin = ClickHouseClient::new(ClickHouseConfig::new(url.clone()))?;
+        let mut admin_cfg = ClickHouseConfig::new(url.clone());
+        admin_cfg.database = "default".to_string();
+        let admin = ClickHouseClient::new(admin_cfg)?;
         admin
             .execute(&format!("CREATE DATABASE IF NOT EXISTS {db_name}"))
             .await?;
