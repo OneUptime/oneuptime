@@ -416,6 +416,10 @@ pub async fn issue_channel_verification_code(
         ));
     }
 
+    if let Some(reason) = compute_cannot_send_reason(state, &channel).await? {
+        return Err(DomainError::BadData(reason));
+    }
+
     let now_ms = state.now_ms();
     let remaining_secs = resend_retry_after_seconds(
         channel.verification_code_sent_at_ms,
@@ -579,6 +583,53 @@ async fn handle_channel_verify(
         .upsert_notification_channel(channel.clone())
         .await?;
 
+    let default_paging_ladder = state
+        .store
+        .get_project(&channel.project_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|p| p.default_paging_ladder);
+
+    // Best-effort creation of default notification rules for the newly verified
+    // channel (Node's `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
+    if let Err(err) = state
+        .store
+        .create_default_notification_rules_for_channel(
+            &channel.project_id,
+            &channel.user_id,
+            kind,
+            &channel.id,
+            default_paging_ladder.as_ref(),
+        )
+        .await
+    {
+        tracing::error!("Failed to create default notification rules on verify: {err}");
+    }
+
+    // Verifying an SMS number also verifies self-added UserCall rows with the
+    // same phone number (`UserCallService.verifyNumbersProvenBySms`) and
+    // returns `{ "alsoVerifiedForCalls": count }`.
+    if kind == VerificationChannelKind::Sms {
+        let also_verified = match state
+            .store
+            .verify_matching_call_numbers_for_sms(
+                &channel.project_id,
+                &channel.user_id,
+                &channel.address,
+                default_paging_ladder.as_ref(),
+            )
+            .await
+        {
+            Ok(count) => count,
+            Err(err) => {
+                tracing::error!("Failed to auto-verify matching call numbers for SMS: {err}");
+                0
+            }
+        };
+        return Ok(Json(json!({ "alsoVerifiedForCalls": also_verified })));
+    }
+
     Ok(Json(json!({})))
 }
 
@@ -636,7 +687,7 @@ async fn handle_channel_resend(
 
     // Where the new code stands, so the dialog shows its times and the next
     // cooldown without asking again (Node's ChannelVerificationResendRoute).
-    Ok(Json(verification_status_json(&state, &updated)))
+    Ok(Json(verification_status_json(&state, &updated).await?))
 }
 
 async fn handle_channel_status(
@@ -659,25 +710,135 @@ async fn handle_channel_status(
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
     let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
 
-    Ok(Json(verification_status_json(&state, &channel)))
+    Ok(Json(verification_status_json(&state, &channel).await?))
+}
+
+const WHO_MAY_TURN_CHANNELS_ON_SENTENCE: &str =
+    "A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings > Notifications > Notification Channels.";
+const WHO_MAY_TURN_CALLS_ON_SENTENCE: &str =
+    "A Project Owner, a Billing Admin or someone with Manage Billing can turn them on in Project Settings > Notifications > Notification Channels.";
+const WHO_CAN_ADD_BALANCE_SENTENCE: &str =
+    "A Project Owner or someone with Manage Billing can add balance in Project Settings > Notifications > Notification Channels.";
+const WHO_CAN_ADD_TWILIO_SENTENCE: &str =
+    "The OneUptime server's administrator can add one in Admin Dashboard > Settings > Call and SMS, or a Project Owner or Project Admin can add one for this project in Project Settings > Notifications > Call and SMS.";
+
+/// Computes why a verification code cannot currently be sent for `channel`, matching
+/// Node's `getReasonCodeCannotBeSent` on `UserSmsService`, `UserCallService`,
+/// `UserWhatsAppService`, `UserIncomingCallNumberService`, and `UserEmailService`.
+pub(crate) async fn compute_cannot_send_reason(
+    state: &CoreDomainState,
+    channel: &NotificationChannelRecord,
+) -> Result<Option<String>, DomainError> {
+    if channel.is_verified || channel.kind == VerificationChannelKind::Email {
+        return Ok(None);
+    }
+    let Some(project) = state.store.get_project(&channel.project_id).await? else {
+        return Ok(Some("Project not found".to_string()));
+    };
+    let global = state.store.get_global_config().await?;
+    let billing_enabled = state.config.billing_enabled;
+
+    match channel.kind {
+        VerificationChannelKind::Email => Ok(None),
+        VerificationChannelKind::Sms => {
+            if !project.enable_sms_notifications {
+                return Ok(Some(format!(
+                    "SMS is off in this project. {WHO_MAY_TURN_CHANNELS_ON_SENTENCE}"
+                )));
+            }
+            if !project.project_twilio_can_send_sms
+                && project.sms_or_call_balance_cents <= 100
+                && billing_enabled
+            {
+                return Ok(Some(format!(
+                    "This project's balance is too low to send SMS. {WHO_CAN_ADD_BALANCE_SENTENCE}"
+                )));
+            }
+            let server_sms_ok = global.twilio_configured && global.sms_set_up_problem.is_none();
+            if !project.project_twilio_can_send_sms && !server_sms_ok {
+                return Ok(Some(format!(
+                    "No Twilio account is set up to send SMS. {WHO_CAN_ADD_TWILIO_SENTENCE}"
+                )));
+            }
+            Ok(None)
+        }
+        VerificationChannelKind::Call => {
+            if !project.enable_call_notifications {
+                return Ok(Some(format!(
+                    "Phone calls are off in this project. {WHO_MAY_TURN_CALLS_ON_SENTENCE}"
+                )));
+            }
+            if !project.project_twilio_can_send_call
+                && project.sms_or_call_balance_cents <= 100
+                && billing_enabled
+            {
+                return Ok(Some(format!(
+                    "This project's balance is too low to make phone calls. {WHO_CAN_ADD_BALANCE_SENTENCE}"
+                )));
+            }
+            let server_call_ok = global.twilio_configured && global.call_set_up_problem.is_none();
+            if !project.project_twilio_can_send_call && !server_call_ok {
+                return Ok(Some(format!(
+                    "No Twilio account is set up to make phone calls. {WHO_CAN_ADD_TWILIO_SENTENCE}"
+                )));
+            }
+            Ok(None)
+        }
+        VerificationChannelKind::WhatsApp => {
+            if !project.enable_whatsapp_notifications {
+                return Ok(Some(format!(
+                    "WhatsApp is off in this project. {WHO_MAY_TURN_CHANNELS_ON_SENTENCE}"
+                )));
+            }
+            if project.sms_or_call_balance_cents <= 100 && billing_enabled {
+                return Ok(Some(format!(
+                    "This project's balance is too low to send WhatsApp messages. {WHO_CAN_ADD_BALANCE_SENTENCE}"
+                )));
+            }
+            Ok(None)
+        }
+        VerificationChannelKind::IncomingCallNumber => {
+            if !project.enable_sms_notifications {
+                return Ok(Some(format!(
+                    "Numbers for incoming calls are verified by SMS, which is off in this project. {WHO_MAY_TURN_CHANNELS_ON_SENTENCE}"
+                )));
+            }
+            if !project.project_twilio_can_send_sms
+                && project.sms_or_call_balance_cents <= 100
+                && billing_enabled
+            {
+                return Ok(Some(format!(
+                    "Numbers for incoming calls are verified by SMS, and this project's balance is too low to send SMS. {WHO_CAN_ADD_BALANCE_SENTENCE}"
+                )));
+            }
+            let server_sms_ok = global.twilio_configured && global.sms_set_up_problem.is_none();
+            if !project.project_twilio_can_send_sms && !server_sms_ok {
+                return Ok(Some(format!(
+                    "Numbers for incoming calls are verified by SMS, and no Twilio account is set up to send SMS. {WHO_CAN_ADD_TWILIO_SENTENCE}"
+                )));
+            }
+            Ok(None)
+        }
+    }
 }
 
 /// Where a row's code stands, in the shape the dashboard's verify dialog
 /// reads (Node's `ChannelVerification.getStatus` written out by
 /// `VerificationCodeStatusJSON.toJSON`): whether a code is waiting and until
-/// when, and how long before another may be sent. A code whose attempts are
-/// spent is no code at all. `cannotSendReason` is always null: the project
-/// send settings it reads are not ported.
-fn verification_status_json(state: &CoreDomainState, channel: &NotificationChannelRecord) -> Value {
+/// when, how long before another may be sent, and `cannotSendReason`.
+async fn verification_status_json(
+    state: &CoreDomainState,
+    channel: &NotificationChannelRecord,
+) -> Result<Value, DomainError> {
     if channel.is_verified {
-        return json!({
+        return Ok(json!({
             "isVerified": true,
             "codeState": "none",
             "codeSentAt": null,
             "codeExpiresAt": null,
             "resendAvailableInSeconds": 0,
             "cannotSendReason": null,
-        });
+        }));
     }
     let now_ms = state.now_ms();
     let code_state = match channel.verification_code_expires_at_ms {
@@ -693,7 +854,8 @@ fn verification_status_json(state: &CoreDomainState, channel: &NotificationChann
         _ => "none",
     };
     let has_code = code_state != "none";
-    json!({
+    let cannot_send_reason = compute_cannot_send_reason(state, channel).await?;
+    Ok(json!({
         "isVerified": false,
         "codeState": code_state,
         "codeSentAt": channel.verification_code_sent_at_ms.filter(|_| has_code).and_then(iso_millis),
@@ -703,8 +865,8 @@ fn verification_status_json(state: &CoreDomainState, channel: &NotificationChann
             now_ms,
             state.config.verification_resend_cooldown_seconds,
         ),
-        "cannotSendReason": null,
-    })
+        "cannotSendReason": cannot_send_reason,
+    }))
 }
 
 /// A millisecond timestamp as JavaScript's `Date.toISOString()` writes it.
@@ -1700,6 +1862,30 @@ async fn reduce_routine_emails(
     })))
 }
 
+const ADMIN_METHOD_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ReadProjectUserNotificationRule",
+];
+
+const ADMIN_METHOD_MANAGE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ManageProjectUserNotificationMethod",
+];
+
+async fn allow_unverified_admin_phone_for_server(state: &CoreDomainState) -> bool {
+    if state.config.billing_enabled {
+        return false;
+    }
+    state
+        .store
+        .get_global_config()
+        .await
+        .map(|cfg| cfg.allow_unverified_admin_phone_notifications)
+        .unwrap_or(false)
+}
+
 async fn admin_list_notification_methods(
     State(state): State<Arc<CoreDomainState>>,
     Path(user_id): Path<String>,
@@ -1709,42 +1895,71 @@ async fn admin_list_notification_methods(
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
-        "Only Project Owners or Admins can manage another user's notification methods.",
-    )?;
+    let is_self = props
+        .user_id
+        .as_deref()
+        .is_some_and(|uid| uid.eq_ignore_ascii_case(&target_uid));
+    if is_self {
+        assert_authenticated_project_member(&props, &project_id)?;
+    } else {
+        assert_permitted_in_project(
+            &props,
+            &project_id,
+            ADMIN_METHOD_READ_PERMISSIONS,
+            "Only Project Owners or Admins can manage another user's notification methods.",
+        )?;
+    }
+    if !state
+        .store
+        .is_active_project_member(&project_id, &target_uid)
+        .await?
+    {
+        return Err(DomainError::BadData(
+            "This user is not a member of this project.".to_string(),
+        ));
+    }
+    let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
     let methods: Vec<Value> = state
         .store
         .list_notification_channels_for_user(&project_id, &target_uid)
         .await?
         .iter()
-        .filter_map(admin_method_view)
+        .filter_map(|ch| admin_method_view(ch, allow_unverified))
         .collect();
     Ok(Json(json!({
         "userId": target_uid,
         "methods": methods,
+        "allowUnverifiedAdminPhoneNotifications": allow_unverified,
     })))
 }
 
-/// A notification method as an administrator sees it: masked, never the row
-/// (Node's `UserNotificationMethodAdminService`: "LIST returns masked
+/// A notification method as an administrator sees it: masked, never the raw
+/// address (`UserNotificationMethodAdminService`: "LIST returns masked
 /// identifiers only ... the raw column never enters a response body"). The
 /// incoming-call number is not a notification method and is not listed.
-fn admin_method_view(channel: &NotificationChannelRecord) -> Option<Value> {
-    let (method_type, is_email) = match channel.kind {
-        VerificationChannelKind::Email => ("Email", true),
-        VerificationChannelKind::Sms => ("SMS", false),
-        VerificationChannelKind::Call => ("Call", false),
-        VerificationChannelKind::WhatsApp => ("WhatsApp", false),
+fn admin_method_view(
+    channel: &NotificationChannelRecord,
+    allow_unverified_admin_phone: bool,
+) -> Option<Value> {
+    let (method_type, is_email, is_phone) = match channel.kind {
+        VerificationChannelKind::Email => ("Email", true, false),
+        VerificationChannelKind::Sms => ("SMS", false, true),
+        VerificationChannelKind::Call => ("Call", false, true),
+        VerificationChannelKind::WhatsApp => ("WhatsApp", false, false),
         VerificationChannelKind::IncomingCallNumber => return None,
     };
+    let is_usable_unverified = !channel.is_verified
+        && is_phone
+        && allow_unverified_admin_phone
+        && channel.is_added_by_admin;
     Some(json!({
         "methodId": channel.id,
         "methodType": method_type,
         "maskedIdentifier": mask_identifier(&channel.address, is_email),
         "isVerified": channel.is_verified,
+        "isAddedByAdmin": channel.is_added_by_admin,
+        "isUsableUnverified": is_usable_unverified,
+        "isAdminAddable": true,
     }))
 }
 
@@ -1806,29 +2021,35 @@ async fn admin_add_notification_method(
     assert_permitted_in_project(
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
+        ADMIN_METHOD_MANAGE_PERMISSIONS,
         "Only Project Owners or Admins can add notification methods for another user.",
     )?;
     let method_type = payload
         .get("methodType")
         .and_then(Value::as_str)
         .and_then(VerificationChannelKind::parse_method_type)
+        .filter(|k| *k != VerificationChannelKind::IncomingCallNumber)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
-    let address = payload
-        .get("address")
+    let value = payload
+        .get("value")
+        .or_else(|| payload.get("address"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("address is required.".to_string()))?;
+        .ok_or_else(|| DomainError::BadData("value is required.".to_string()))?;
+    let is_added_by_admin = !props
+        .user_id
+        .as_deref()
+        .is_some_and(|actor| actor.eq_ignore_ascii_case(&target_uid));
 
     let record = NotificationChannelRecord {
         id: Uuid::new_v4().to_string(),
         kind: method_type,
         project_id,
         user_id: target_uid,
-        address: address.to_string(),
+        address: value.to_string(),
         is_verified: false,
-        is_added_by_admin: true,
+        is_added_by_admin,
         verification_code_digest: None,
         verification_code_expires_at_ms: None,
         verification_failed_attempts: 0,
@@ -1836,13 +2057,32 @@ async fn admin_add_notification_method(
         last_send_error: None,
         referenced_by_rules_count: 0,
     };
-    let (issued, _) = issue_channel_verification_code(&state, record).await?;
-    Ok(Json(json!({
-        "id": issued.id,
-        "kind": issued.kind,
-        "address": issued.address,
-        "isVerified": issued.is_verified,
-    })))
+    let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
+    let skip_first_code = is_added_by_admin
+        && allow_unverified
+        && matches!(
+            method_type,
+            VerificationChannelKind::Sms | VerificationChannelKind::Call
+        );
+    let saved = if skip_first_code {
+        if !state
+            .store
+            .is_active_project_member(&record.project_id, &record.user_id)
+            .await?
+        {
+            return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
+        }
+        state
+            .store
+            .upsert_notification_channel(record.clone())
+            .await?;
+        record
+    } else {
+        issue_channel_verification_code(&state, record).await?.0
+    };
+    let view = admin_method_view(&saved, allow_unverified)
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    Ok(Json(view))
 }
 
 async fn admin_notification_method_deletion_impact(
@@ -1860,21 +2100,20 @@ async fn admin_notification_method_deletion_impact(
     assert_permitted_in_project(
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
+        ADMIN_METHOD_MANAGE_PERMISSIONS,
         "Only Project Owners or Admins can inspect deletion impact.",
     )?;
-    let channel = state
+    let impact = state
         .store
-        .get_notification_channel(kind, &mid)
-        .await?
-        .filter(|c| {
-            c.project_id.eq_ignore_ascii_case(&project_id)
-                && c.user_id.eq_ignore_ascii_case(&target_uid)
-        })
-        .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
+        .get_notification_method_deletion_impact(&project_id, &target_uid, kind, &mid)
+        .await?;
     Ok(Json(json!({
-        "methodId": channel.id,
-        "referencedByRulesCount": channel.referenced_by_rules_count,
+        "rulesDeletedCount": impact.rules_deleted_count,
+        "coverageLostCount": impact.coverage_lost_count,
+        "verifiedMethodCountAfterDeletion": impact.verified_method_count_after_deletion,
+        "reachability": impact.reachability,
+        "isFallbackEnabled": impact.is_fallback_enabled,
+        "isTruncated": impact.is_truncated,
     })))
 }
 
@@ -1894,7 +2133,7 @@ async fn admin_resend_notification_method_code(
     assert_permitted_in_project(
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
+        ADMIN_METHOD_MANAGE_PERMISSIONS,
         "Only Project Owners or Admins can resend verification codes for another user.",
     )?;
     let channel = state
@@ -1906,11 +2145,8 @@ async fn admin_resend_notification_method_code(
                 && c.user_id.eq_ignore_ascii_case(&target_uid)
         })
         .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
-    let (updated, _) = issue_channel_verification_code(&state, channel).await?;
-    Ok(Json(json!({
-        "methodId": updated.id,
-        "sent": true,
-    })))
+    let _ = issue_channel_verification_code(&state, channel).await?;
+    Ok(Json(json!({})))
 }
 
 async fn admin_update_notification_method(
@@ -1923,6 +2159,7 @@ async fn admin_update_notification_method(
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let mid = parse_uuid(&method_id, "Invalid method ID.")?;
     let kind = VerificationChannelKind::parse_method_type(&method_type)
+        .filter(|k| *k != VerificationChannelKind::IncomingCallNumber)
         .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
@@ -1931,7 +2168,7 @@ async fn admin_update_notification_method(
     assert_permitted_in_project(
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
+        ADMIN_METHOD_MANAGE_PERMISSIONS,
         "Only Project Owners or Admins can update notification methods.",
     )?;
     let mut channel = state
@@ -1943,8 +2180,10 @@ async fn admin_update_notification_method(
                 && c.user_id.eq_ignore_ascii_case(&target_uid)
         })
         .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
+    let allow_unverified = allow_unverified_admin_phone_for_server(&state).await;
     if let Some(addr) = payload
-        .get("address")
+        .get("value")
+        .or_else(|| payload.get("address"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1954,6 +2193,10 @@ async fn admin_update_notification_method(
         // new address, as Node's replace sends one - in place of the old.
         channel.address = addr.to_string();
         channel.is_verified = false;
+        channel.is_added_by_admin = !props
+            .user_id
+            .as_deref()
+            .is_some_and(|actor| actor.eq_ignore_ascii_case(&target_uid));
         channel.verification_code_sent_at_ms = None;
         channel = issue_channel_verification_code(&state, channel).await?.0;
     } else {
@@ -1962,11 +2205,9 @@ async fn admin_update_notification_method(
             .upsert_notification_channel(channel.clone())
             .await?;
     }
-    Ok(Json(json!({
-        "id": channel.id,
-        "address": channel.address,
-        "isVerified": channel.is_verified,
-    })))
+    let view = admin_method_view(&channel, allow_unverified)
+        .ok_or_else(|| DomainError::BadData("Invalid methodType.".to_string()))?;
+    Ok(Json(view))
 }
 
 async fn admin_delete_notification_method(
@@ -1985,7 +2226,7 @@ async fn admin_delete_notification_method(
     assert_permitted_in_project(
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
+        ADMIN_METHOD_MANAGE_PERMISSIONS,
         "Only Project Owners or Admins can delete notification methods.",
     )?;
     let exists = state
@@ -2002,7 +2243,7 @@ async fn admin_delete_notification_method(
         ));
     }
     state.store.delete_notification_channel(kind, &mid).await?;
-    Ok(Json(json!({ "deleted": true, "methodId": mid })))
+    Ok(Json(json!({})))
 }
 
 /// The server's custom channels that are on, for anybody signed in: what
@@ -2470,6 +2711,33 @@ async fn push_critical_alert_preferences(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let uid = assert_authenticated_user(&props)?;
+    if let Some(sound) = payload
+        .get("sound")
+        .or_else(|| payload.get("criticalAlertSound"))
+    {
+        let valid = sound.as_str().is_some_and(|s| {
+            matches!(
+                s,
+                "default" | "klaxon" | "siren" | "digital" | "smoke_alarm" | "rising"
+            )
+        });
+        if !valid {
+            return Err(DomainError::BadData(
+                "Invalid critical alert sound. Choose default, klaxon, siren, digital, smoke_alarm or rising.".to_string(),
+            ));
+        }
+    }
+    if let Some(vol) = payload
+        .get("volume")
+        .or_else(|| payload.get("criticalAlertVolume"))
+    {
+        let valid = vol.as_i64().is_some_and(|v| (10..=100).contains(&v));
+        if !valid {
+            return Err(DomainError::BadData(
+                "Critical alert volume must be a whole percentage between 10 and 100.".to_string(),
+            ));
+        }
+    }
     let devices = state.store.list_push_devices_for_user(&uid).await?;
     let prefs = Value::Object(payload);
     for mut d in devices {

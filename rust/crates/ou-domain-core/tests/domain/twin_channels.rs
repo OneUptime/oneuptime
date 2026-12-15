@@ -13,8 +13,8 @@ use super::{key, sql, TwinStore};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     ChannelStore, CustomNotificationChannelRecord, DomainError, FailedAttemptIncrement,
-    InMemoryCoreStore, NotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord,
-    TestableChannelRecord, VerificationChannelKind,
+    InMemoryCoreStore, NotificationChannelRecord, NotificationDeletionImpact, PushDeviceRecord,
+    TelegramChannelRecord, TestableChannelRecord, VerificationChannelKind,
 };
 use serde_json::Value;
 use sqlx::PgPool;
@@ -370,6 +370,89 @@ impl ChannelStore for TwinStore {
         match self.pg().await? {
             Some(pg) => pg.list_custom_notification_channels().await,
             None => self.memory().list_custom_notification_channels().await,
+        }
+    }
+
+    async fn create_default_notification_rules_for_channel(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.create_default_notification_rules_for_channel(
+                    project_id,
+                    user_id,
+                    kind,
+                    channel_id,
+                    default_paging_ladder,
+                )
+                .await
+            }
+            None => {
+                self.memory()
+                    .create_default_notification_rules_for_channel(
+                        project_id,
+                        user_id,
+                        kind,
+                        channel_id,
+                        default_paging_ladder,
+                    )
+                    .await
+            }
+        }
+    }
+
+    async fn verify_matching_call_numbers_for_sms(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        phone: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.verify_matching_call_numbers_for_sms(
+                    project_id,
+                    user_id,
+                    phone,
+                    default_paging_ladder,
+                )
+                .await
+            }
+            None => {
+                self.memory()
+                    .verify_matching_call_numbers_for_sms(
+                        project_id,
+                        user_id,
+                        phone,
+                        default_paging_ladder,
+                    )
+                    .await
+            }
+        }
+    }
+
+    async fn get_notification_method_deletion_impact(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+    ) -> Result<NotificationDeletionImpact, DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.get_notification_method_deletion_impact(project_id, user_id, kind, channel_id)
+                    .await
+            }
+            None => {
+                self.memory()
+                    .get_notification_method_deletion_impact(project_id, user_id, kind, channel_id)
+                    .await
+            }
         }
     }
 }

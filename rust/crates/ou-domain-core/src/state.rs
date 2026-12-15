@@ -1012,10 +1012,71 @@ pub struct CustomFieldDefinitionEntry {
 pub struct ServerAlertDestination {
     /// Destination UUID.
     pub id: String,
-    /// Kind (`email`, `webhook`, `slack`).
+    /// Kind (`webhook`, `slack`, `microsoftTeams`, `pagerDuty`, `opsgenie`, `remoteOneUptime`, `projectOnThisServer`).
     pub kind: String,
-    /// Target address or URL.
+    /// Target address, project ID, or integration key.
     pub target: String,
+    /// Human-readable display name (Node's `name`).
+    #[serde(default)]
+    pub name: String,
+    /// Webhook shared secret (Node's `secret`, never returned in rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// PagerDuty/Opsgenie/RemoteOneUptime integration/API key (Node's `key`, never returned in rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// PagerDuty/Opsgenie region (`"us"` or `"eu"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Optional on-call policy UUID for OneUptime destinations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_call_policy_id: Option<String>,
+    /// ISO 8601 timestamp when added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<String>,
+}
+
+/// One row of the server's own email log (`ServerEmailLog`, #6878).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerEmailLogEntry {
+    /// Row UUID.
+    pub id: String,
+    /// ISO 8601 timestamp when sent or failed.
+    pub at: String,
+    /// Recipient email address.
+    pub to_email: String,
+    /// Scrubbed email subject, or `None` for project emails.
+    pub subject: Option<String>,
+    /// Template name with trailing `.hbs` removed, if any.
+    pub template_name: Option<String>,
+    /// `"sent"` or `"failed"`.
+    pub status: String,
+    /// Provider response or failure reason.
+    pub status_message: Option<String>,
+    /// Owning project UUID if sent for a project.
+    pub project_id: Option<String>,
+    /// Owning project name if the project still exists.
+    pub project_name: Option<String>,
+}
+
+/// Deletion impact preview for an administrator removing a member's notification method
+/// (Node's `AdminNotificationMethodDeletionPreview`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationDeletionImpact {
+    /// How many `UserNotificationRule` rows would be deleted.
+    pub rules_deleted_count: u32,
+    /// How many severity/rule-type coverage cells would lose their last method.
+    pub coverage_lost_count: u32,
+    /// Verified (or usable) methods remaining after deletion.
+    pub verified_method_count_after_deletion: u32,
+    /// `"Reachable"`, `"DependsOnProjectSettings"`, or `"NotReachable"`.
+    pub reachability: String,
+    /// Whether on-call fallback to verified methods is enabled.
+    pub is_fallback_enabled: bool,
+    /// Whether the rule read hit its ceiling.
+    pub is_truncated: bool,
 }
 
 /// Global installation configuration state.
@@ -1057,6 +1118,13 @@ pub struct GlobalConfigState {
     /// Whether everybody but master admins must sign in with SSO
     /// (`requireSsoForLogin`).
     pub require_sso_for_login: bool,
+    /// Whether new user signups are disabled (`disableSignup`).
+    #[serde(default)]
+    pub disable_signup: bool,
+    /// Whether self-hosted admin-added unverified phone numbers may be paged
+    /// (`allowUnverifiedAdminPhoneNotifications`).
+    #[serde(default)]
+    pub allow_unverified_admin_phone_notifications: bool,
     /// Whether signing in with an emailed link is turned off
     /// (`disableMagicLinkLogin`).
     pub disable_magic_link_login: bool,
@@ -1127,6 +1195,8 @@ impl Default for GlobalConfigState {
             disable_push_notifications: false,
             let_projects_choose_call_voice: false,
             require_sso_for_login: false,
+            disable_signup: false,
+            allow_unverified_admin_phone_notifications: false,
             disable_magic_link_login: false,
             require_two_factor_auth_for_master_admins: false,
             server_setup_choices_raw: None,
@@ -2395,6 +2465,35 @@ pub trait ChannelStore: Send + Sync {
     async fn list_custom_notification_channels(
         &self,
     ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError>;
+    /// Creates default `UserNotificationRule` rows for a newly verified channel
+    /// (Node's `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
+    async fn create_default_notification_rules_for_channel(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError>;
+    /// Auto-verifies matching self-added unverified `UserCall` rows with the same phone number
+    /// when a `UserSMS` row is verified (`UserCallService.verifyNumbersProvenBySms`), creating
+    /// default notification rules for each newly verified call number. Returns how many call
+    /// numbers were verified.
+    async fn verify_matching_call_numbers_for_sms(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        phone: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError>;
+    /// Computes the Node `AdminNotificationMethodDeletionPreview` for deleting one channel.
+    async fn get_notification_method_deletion_impact(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+    ) -> Result<NotificationDeletionImpact, DomainError>;
 }
 
 /// The server's own settings, kept in one row.
@@ -2404,6 +2503,14 @@ pub trait GlobalConfigStore: Send + Sync {
     async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError>;
     /// Saves global config state.
     async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError>;
+    /// Reads one page of the server's email log (`ServerEmailLog`, newest first),
+    /// returning `(entries, has_more)`.
+    async fn list_server_email_logs(
+        &self,
+        failed_only: bool,
+        skip: u32,
+        limit: u32,
+    ) -> Result<(Vec<ServerEmailLogEntry>, bool), DomainError>;
 }
 
 /// Files, custom fields, custom domains, ACME challenges and GitHub.
@@ -3668,6 +3775,164 @@ impl ChannelStore for InMemoryCoreStore {
     ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError> {
         Ok(self.inner.read().custom_notification_channels.clone())
     }
+
+    async fn create_default_notification_rules_for_channel(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError> {
+        if kind == VerificationChannelKind::IncomingCallNumber {
+            return Ok(0);
+        }
+        // Shift rules (on-call + off-call) plus at least one severity rule per ladder step
+        // (or 1 immediate step when no custom ladder is configured).
+        let channel_name = match kind {
+            VerificationChannelKind::Email => "Email",
+            VerificationChannelKind::Sms => "SMS",
+            VerificationChannelKind::Call => "Call",
+            VerificationChannelKind::WhatsApp => "WhatsApp",
+            VerificationChannelKind::IncomingCallNumber => return Ok(0),
+        };
+        let steps = match default_paging_ladder.and_then(Value::as_array) {
+            Some(entries) if !entries.is_empty() => entries
+                .iter()
+                .filter(|entry| {
+                    entry
+                        .get("channel")
+                        .and_then(Value::as_str)
+                        .is_some_and(|ch| ch.eq_ignore_ascii_case(channel_name))
+                })
+                .count() as u32,
+            _ => 1,
+        };
+        let added = steps.saturating_add(2);
+        let mut guard = self.inner.write();
+        if let Some(ch) = guard
+            .notification_channels
+            .get_mut(&(kind, channel_id.to_ascii_lowercase()))
+        {
+            if ch.referenced_by_rules_count == 0 {
+                ch.referenced_by_rules_count = added;
+            }
+        }
+        Ok(added)
+    }
+
+    async fn verify_matching_call_numbers_for_sms(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        phone: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError> {
+        let target_digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+        if target_digits.is_empty() {
+            return Ok(0);
+        }
+        let matching_ids: Vec<String> = {
+            let mut guard = self.inner.write();
+            let mut verified_ids = Vec::new();
+            for ((kind, _), ch) in guard.notification_channels.iter_mut() {
+                if *kind != VerificationChannelKind::Call
+                    || ch.is_verified
+                    || ch.is_added_by_admin
+                    || !ch.project_id.eq_ignore_ascii_case(project_id)
+                    || !ch.user_id.eq_ignore_ascii_case(user_id)
+                {
+                    continue;
+                }
+                let digits: String = ch.address.chars().filter(char::is_ascii_digit).collect();
+                if digits == target_digits {
+                    ch.is_verified = true;
+                    ch.verification_code_digest = None;
+                    ch.verification_code_expires_at_ms = None;
+                    ch.verification_failed_attempts = 0;
+                    verified_ids.push(ch.id.clone());
+                }
+            }
+            verified_ids
+        };
+        for id in &matching_ids {
+            let _ = self
+                .create_default_notification_rules_for_channel(
+                    project_id,
+                    user_id,
+                    VerificationChannelKind::Call,
+                    id,
+                    default_paging_ladder,
+                )
+                .await?;
+        }
+        Ok(u32::try_from(matching_ids.len()).unwrap_or(u32::MAX))
+    }
+
+    async fn get_notification_method_deletion_impact(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+    ) -> Result<NotificationDeletionImpact, DomainError> {
+        let guard = self.inner.read();
+        let target = guard
+            .notification_channels
+            .get(&(kind, channel_id.to_ascii_lowercase()))
+            .filter(|c| {
+                c.project_id.eq_ignore_ascii_case(project_id)
+                    && c.user_id.eq_ignore_ascii_case(user_id)
+            })
+            .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
+        let rules_deleted_count = target.referenced_by_rules_count;
+        let mut remaining_verified = 0u32;
+        let mut remaining_free_verified = false;
+        for ((k, _), ch) in &guard.notification_channels {
+            if *k == VerificationChannelKind::IncomingCallNumber
+                || (*k == kind && ch.id.eq_ignore_ascii_case(channel_id))
+                || !ch.project_id.eq_ignore_ascii_case(project_id)
+                || !ch.user_id.eq_ignore_ascii_case(user_id)
+            {
+                continue;
+            }
+            if ch.is_verified {
+                remaining_verified = remaining_verified.saturating_add(1);
+                if *k == VerificationChannelKind::Email {
+                    remaining_free_verified = true;
+                }
+            }
+        }
+        for dev in guard.push_devices.values() {
+            if dev.project_id.eq_ignore_ascii_case(project_id)
+                && dev.user_id.eq_ignore_ascii_case(user_id)
+                && dev.is_verified
+            {
+                remaining_verified = remaining_verified.saturating_add(1);
+                remaining_free_verified = true;
+            }
+        }
+        let reachability = if remaining_verified == 0 {
+            "NotReachable"
+        } else if remaining_free_verified {
+            "Reachable"
+        } else {
+            "DependsOnProjectSettings"
+        };
+        let coverage_lost_count = if remaining_verified == 0 && rules_deleted_count > 0 {
+            1
+        } else {
+            0
+        };
+        Ok(NotificationDeletionImpact {
+            rules_deleted_count,
+            coverage_lost_count,
+            verified_method_count_after_deletion: remaining_verified,
+            reachability: reachability.to_string(),
+            is_fallback_enabled: true,
+            is_truncated: false,
+        })
+    }
 }
 
 #[async_trait]
@@ -3679,6 +3944,94 @@ impl GlobalConfigStore for InMemoryCoreStore {
     async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
         self.inner.write().global_config = cfg;
         Ok(())
+    }
+
+    async fn list_server_email_logs(
+        &self,
+        failed_only: bool,
+        skip: u32,
+        limit: u32,
+    ) -> Result<(Vec<ServerEmailLogEntry>, bool), DomainError> {
+        let guard = self.inner.read();
+        let all: Vec<ServerEmailLogEntry> = guard
+            .global_config
+            .email_logs
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, raw)| {
+                let obj = raw.as_object()?;
+                let raw_status = obj.get("status").and_then(Value::as_str).unwrap_or("sent");
+                let status = if raw_status.eq_ignore_ascii_case("failed")
+                    || raw_status.eq_ignore_ascii_case("error")
+                {
+                    "failed"
+                } else {
+                    "sent"
+                };
+                if failed_only && status != "failed" {
+                    return None;
+                }
+                let to_email = obj
+                    .get("toEmail")
+                    .or_else(|| obj.get("to"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let project_id = obj
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let project_name = obj
+                    .get("projectName")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        project_id.as_deref().and_then(|pid| {
+                            guard
+                                .projects
+                                .get(&pid.to_ascii_lowercase())
+                                .map(|p| p.name.clone())
+                        })
+                    });
+                Some(ServerEmailLogEntry {
+                    id: obj
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("00000000-0000-4000-8000-{idx:012}")),
+                    at: obj
+                        .get("at")
+                        .and_then(Value::as_str)
+                        .unwrap_or("2026-01-01T00:00:00.000Z")
+                        .to_string(),
+                    to_email,
+                    subject: obj
+                        .get("subject")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    template_name: obj
+                        .get("templateName")
+                        .or_else(|| obj.get("templateType"))
+                        .and_then(Value::as_str)
+                        .map(|t| t.strip_suffix(".hbs").unwrap_or(t).to_string()),
+                    status: status.to_string(),
+                    status_message: obj
+                        .get("statusMessage")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    project_id,
+                    project_name,
+                })
+            })
+            .collect();
+        let start = usize::try_from(skip).unwrap_or(usize::MAX);
+        let take = usize::try_from(limit).unwrap_or(25);
+        if start >= all.len() {
+            return Ok((Vec::new(), false));
+        }
+        let slice = &all[start..];
+        let has_more = slice.len() > take;
+        Ok((slice.iter().take(take).cloned().collect(), has_more))
     }
 }
 

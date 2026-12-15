@@ -33,20 +33,6 @@ use std::sync::Arc;
 const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
 const SIGN_IN_FIRST: &str = "Authentication required. Please sign in to access this resource.";
 
-/// The server's products as a fresh installation has them: every one on.
-fn every_product_on() -> Value {
-    json!({
-        "alerts": true,
-        "cloud": true,
-        "incidents": true,
-        "kubernetes": true,
-        "monitors": true,
-        "network": true,
-        "on-call": true,
-        "status-pages": true,
-    })
-}
-
 /// Node opens the server's products to a master admin and to the master API
 /// key, which the command line reads them with
 /// (`isAuthorizedMasterAdminOrMasterApiKeyMiddleware`), and to nobody else.
@@ -57,7 +43,20 @@ async fn the_server_products_are_read_by_a_master_admin_or_the_master_api_key() 
     for call in [fx.get(uri).by_master(), fx.get(uri).with_master_api_key()] {
         let reply = call.send().await?;
         reply.assert_ok();
-        assert_eq!(reply.json, json!({ "products": every_product_on() }));
+        assert_eq!(
+            reply.json,
+            json!({
+                "off": {},
+                "switchedOff": [],
+                "preset": "everything",
+                "source": "starting-value",
+                "startingValue": "",
+                "startingValueUnknownNames": [],
+                "isTelemetryIngestionStopped": false,
+                "shouldSuggestStoppingIngestion": false,
+                "changedAt": null,
+            })
+        );
     }
 
     // No access token (Node's isAuthorizedMasterAdminMiddleware): 401.
@@ -580,6 +579,12 @@ fn destination(id: &str, kind: &str, target: &str) -> ServerAlertDestination {
         id: id.to_string(),
         kind: kind.to_string(),
         target: target.to_string(),
+        name: String::new(),
+        secret: None,
+        key: None,
+        region: None,
+        on_call_policy_id: None,
+        added_at: None,
     }
 }
 
@@ -603,7 +608,7 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
     let reply = fx
         .post(DESTINATIONS)
         .by_master()
-        .json(json!({ "kind": "slack", "target": SLACK_HOOK }))
+        .json(json!({ "destination": { "kind": "slack", "name": "Ops Slack", "url": SLACK_HOOK } }))
         .send()
         .await?;
     reply.assert_ok();
@@ -611,12 +616,19 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
         .as_str()
         .ok_or("no destination id")?
         .to_string();
-    let row = json!({ "id": id, "kind": "slack", "target": "https://hooks.slack.com/•••" });
-    assert_eq!(reply.json, json!({ "destination": row }));
-    assert_eq!(
-        destinations(&fx).await?,
-        vec![destination(&id, "slack", SLACK_HOOK)]
-    );
+    let row = json!({
+        "id": id,
+        "kind": "slack",
+        "name": "Ops Slack",
+        "target": "https://hooks.slack.com/•••",
+        "addedAt": "2026-01-01T00:00:00.000Z",
+    });
+    assert_eq!(reply.json["destination"], row);
+    assert_eq!(reply.json["destinations"], json!([row]));
+    let mut expected = destination(&id, "slack", SLACK_HOOK);
+    expected.name = "Ops Slack".to_string();
+    expected.added_at = Some("2026-01-01T00:00:00.000Z".to_string());
+    assert_eq!(destinations(&fx).await?, vec![expected]);
 
     let reply = fx.get(DESTINATIONS).by_master().send().await?;
     reply.assert_ok();
@@ -730,12 +742,25 @@ async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() 
     let rows: Vec<Value> = cases
         .iter()
         .enumerate()
-        .map(
-            |(i, (kind, _, shown))| json!({ "id": format!("d{i}"), "kind": kind, "target": shown }),
-        )
+        .map(|(i, (kind, _, shown))| {
+            json!({
+                "id": format!("d{i}"),
+                "kind": kind,
+                "name": "",
+                "target": shown,
+                "addedAt": null,
+            })
+        })
         .collect();
     assert_eq!(reply.json, json!({ "destinations": rows }));
-    assert_eq!(destinations(&fx).await?, seeded);
+    let stored = destinations(&fx).await?;
+    assert_eq!(stored.len(), seeded.len());
+    for (got, want) in stored.iter().zip(seeded.iter()) {
+        assert_eq!(
+            (&got.id, &got.kind, &got.target),
+            (&want.id, &want.kind, &want.target)
+        );
+    }
     Ok(())
 }
 
@@ -831,7 +856,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
 
     let reply = fx.post(END_SESSIONS).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "endedSessionCount": 4 }));
+    assert_eq!(reply.json, json!({ "sessionsEnded": 4 }));
     let sessions: Vec<(String, u32)> = users_by_id(&fx)
         .await?
         .into_iter()
@@ -849,7 +874,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
 
     let reply = fx.post(CLEAR_SIGN_IN).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "clearedUserCount": 2 }));
+    assert_eq!(reply.json, json!({ "peopleCleared": 2 }));
     let owner = user(&fx, OWNER).await?;
     assert_eq!(
         (
@@ -1153,7 +1178,9 @@ async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -
     for call in [fx.get(uri).by_master(), fx.get(uri).with_master_api_key()] {
         let reply = call.send().await?;
         reply.assert_ok();
-        assert_eq!(reply.json, json!({ "hidden": false, "choices": {} }));
+        assert!(reply.json["checks"].is_array());
+        assert!(reply.json["openRequired"].is_array());
+        assert_eq!(reply.json["isHiddenForReader"], json!(false));
     }
     for call in [fx.get(uri), fx.get(uri).with_api_key()] {
         call.send()
@@ -1168,8 +1195,8 @@ async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -
     Ok(())
 }
 
-/// A master admin makes a choice for a step of the checklist, and hides
-/// it; both are kept, and the checklist reads them back.
+/// A master admin makes a choice for a check of the checklist, and hides
+/// it; both are kept in Node's `serverSetupChoices` shape, and the checklist reads them back.
 #[tokio::test]
 async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestResult {
     let fx = Fixture::new()?;
@@ -1177,33 +1204,50 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
     let reply = fx
         .post(choice)
         .by_master()
-        .json(json!({ "step": "backups", "choice": "backed-up" }))
+        .json(json!({ "check": "backups", "choice": "confirmed" }))
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "choices": { "backups": "backed-up" } }));
+    let backups = reply.json["checks"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|c| c["id"] == "backups"))
+        .ok_or("backups check missing")?;
+    assert_eq!(backups["status"], "confirmed");
+    assert_eq!(backups["isFinished"], true);
+    assert_eq!(backups["choice"]["kind"], "confirmed");
+
     let reply = fx
         .post(choice)
         .by_master()
-        .json(json!({ "step": "email", "choice": "email-and-push-only" }))
+        .json(json!({ "check": "signups", "choice": "skipped" }))
         .send()
         .await?;
-    let both = json!({ "backups": "backed-up", "email": "email-and-push-only" });
-    assert_eq!(reply.json, json!({ "choices": both }));
+    reply.assert_ok();
+    let signups = reply.json["checks"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|c| c["id"] == "signups"))
+        .ok_or("signups check missing")?;
+    assert_eq!(signups["status"], "skipped");
+    assert!(!reply.json["openRequired"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v == "signups")));
+
     for (body, message) in [
-        (json!({ "choice": "backed-up" }), "step is required."),
         (
-            json!({ "step": "  ", "choice": "backed-up" }),
-            "step is required.",
+            json!({ "choice": "confirmed" }),
+            "Unknown setup checklist check.",
         ),
         (
-            json!({ "step": 7, "choice": "backed-up" }),
-            "step is required.",
+            json!({ "check": "unknown-check", "choice": "skipped" }),
+            "Unknown setup checklist check.",
         ),
-        (json!({ "step": "backups" }), "choice is required."),
         (
-            json!({ "step": "backups", "choice": null }),
-            "choice is required.",
+            json!({ "check": "backups", "choice": "skipped" }),
+            "This choice cannot be made for this check.",
+        ),
+        (
+            json!({ "check": "email", "choice": "skipped" }),
+            "This choice cannot be made for this check.",
         ),
     ] {
         fx.post(choice)
@@ -1214,110 +1258,184 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
             .assert_error(StatusCode::BAD_REQUEST, message);
     }
 
+    // Undo a choice with null.
+    let undo = fx
+        .post(choice)
+        .by_master()
+        .json(json!({ "check": "signups", "choice": null }))
+        .send()
+        .await?;
+    undo.assert_ok();
+    assert!(undo.json["openRequired"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v == "signups")));
+
     let hide = "/api/global-config/setup-checklist/hide";
     let reply = fx.post(hide).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "hidden": true }));
-    let cfg = fx.store.get_global_config().await?;
-    assert!(cfg.setup_checklist_hidden);
-    assert_eq!(serde_json::to_value(&cfg.setup_checklist_choices)?, both);
+    assert_eq!(reply.json["isHiddenForReader"], json!(true));
     let reply = fx
         .get("/api/global-config/setup-checklist")
         .by_master()
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "hidden": true, "choices": both }));
+    assert_eq!(reply.json["isHiddenForReader"], json!(true));
     let reply = fx
         .post(hide)
         .by_master()
         .json(json!({ "hidden": false }))
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "hidden": false }));
-    assert!(!fx.store.get_global_config().await?.setup_checklist_hidden);
+    assert_eq!(reply.json["isHiddenForReader"], json!(false));
     Ok(())
 }
 
 /// Whether the server's email and Twilio are set up, as the sending
 /// status, the channel status and the environment pages tell a master
-/// admin, and the email log as it is kept.
+/// admin, and the email log in Node's `ServerEmailLogAnswer` shape.
 #[tokio::test]
 async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResult {
     let fx = Fixture::new()?;
-    let expect = |uri: &'static str, body: Value| (uri, body);
-    let set_up = [
-        expect(
-            "/api/global-config/sending-status",
-            json!({ "emailConfigured": true, "twilioConfigured": true }),
-        ),
-        expect(
-            "/api/global-config/messaging-channel-status",
-            json!({ "email": true, "sms": true, "call": true }),
-        ),
-        expect(
-            "/api/global-config/twilio-environment",
-            json!({ "configured": true }),
-        ),
-        expect(
-            "/api/global-config/email-environment",
-            json!({ "configured": true }),
-        ),
-        expect("/api/global-config/email-log", json!({ "logs": [] })),
-    ];
-    for (uri, body) in set_up {
-        let reply = fx.get(uri).by_master().send().await?;
-        reply.assert_ok();
-        assert_eq!(reply.json, body, "{uri}");
-    }
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    sending.assert_ok();
+    assert_eq!(sending.json["emailConfigured"], json!(true));
+    assert_eq!(sending.json["twilioConfigured"], json!(true));
+    assert_eq!(sending.json["channels"].as_array().map(Vec::len), Some(4));
 
-    let log = json!({ "to": "ops@acme.test", "status": "Sent" });
+    let msg = fx
+        .get("/api/global-config/messaging-channel-status")
+        .by_master()
+        .send()
+        .await?;
+    msg.assert_ok();
+    assert_eq!(msg.json["email"], json!(true));
+    assert_eq!(msg.json["sms"], json!(true));
+    assert_eq!(msg.json["call"], json!(true));
+    assert_eq!(msg.json["channels"].as_array().map(Vec::len), Some(2));
+
+    let twilio_env = fx
+        .get("/api/global-config/twilio-environment")
+        .by_master()
+        .send()
+        .await?;
+    twilio_env.assert_ok();
+    assert_eq!(twilio_env.json, json!({ "configured": true }));
+
+    let email_env = fx
+        .get("/api/global-config/email-environment")
+        .by_master()
+        .send()
+        .await?;
+    email_env.assert_ok();
+    assert_eq!(email_env.json, json!({ "configured": true }));
+
+    let empty_log = fx
+        .get("/api/global-config/email-log")
+        .by_master()
+        .send()
+        .await?;
+    empty_log.assert_ok();
+    assert_eq!(
+        empty_log.json,
+        json!({ "entries": [], "hasMore": false, "retentionInDays": 3 })
+    );
+
+    let log_id = "e1000000-0000-4000-8000-000000000001";
+    let failed_id = "e1000000-0000-4000-8000-000000000002";
     configure(&fx, |cfg| {
         cfg.email_configured = false;
         cfg.twilio_configured = false;
-        cfg.email_logs = vec![log.clone()];
+        cfg.email_logs = vec![
+            json!({
+                "id": log_id,
+                "toEmail": "ops@acme.test",
+                "subject": "Reset your password",
+                "templateType": "ForgotPassword.hbs",
+                "status": "Success",
+                "projectId": PROJECT,
+            }),
+            json!({
+                "id": failed_id,
+                "toEmail": "fail@acme.test",
+                "subject": "Verify email",
+                "templateType": "SignupWelcomeEmail.hbs",
+                "status": "Error",
+                "statusMessage": "550 Relay denied",
+            }),
+        ];
     })
     .await?;
-    let not_set_up = [
-        expect(
-            "/api/global-config/sending-status",
-            json!({ "emailConfigured": false, "twilioConfigured": false }),
-        ),
-        expect(
-            "/api/global-config/messaging-channel-status",
-            json!({ "email": false, "sms": false, "call": false }),
-        ),
-        expect(
-            "/api/global-config/twilio-environment",
-            json!({ "configured": false }),
-        ),
-        expect(
-            "/api/global-config/email-environment",
-            json!({ "configured": false }),
-        ),
-        expect("/api/global-config/email-log", json!({ "logs": [log] })),
-    ];
-    for (uri, body) in not_set_up {
-        let reply = fx.get(uri).by_master().send().await?;
-        assert_eq!(reply.json, body, "{uri}");
-    }
+
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    sending.assert_ok();
+    assert_eq!(sending.json["emailConfigured"], json!(false));
+    assert_eq!(sending.json["twilioConfigured"], json!(false));
+    assert_eq!(sending.json["channels"][0]["state"], json!("not-set-up"));
+
+    let logs = fx
+        .get("/api/global-config/email-log")
+        .by_master()
+        .send()
+        .await?;
+    logs.assert_ok();
+    assert_eq!(logs.json["hasMore"], json!(false));
+    assert_eq!(logs.json["retentionInDays"], json!(3));
+    let entries = logs.json["entries"].as_array().ok_or("entries array")?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["toEmail"], "ops@acme.test");
+    assert_eq!(entries[0]["templateName"], "ForgotPassword");
+    assert_eq!(entries[0]["status"], "sent");
+    assert_eq!(entries[0]["projectName"], "Acme Prod");
+    assert_eq!(entries[1]["status"], "failed");
+    assert_eq!(entries[1]["statusMessage"], "550 Relay denied");
+
+    let failed_only = fx
+        .get("/api/global-config/email-log?failedOnly=true")
+        .by_master()
+        .send()
+        .await?;
+    failed_only.assert_ok();
+    assert_eq!(
+        failed_only.json["entries"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(failed_only.json["entries"][0]["toEmail"], "fail@acme.test");
     Ok(())
 }
 
-/// What the Require SSO card counts: the sessions signed in without SSO,
-/// and the people other than master admins who still have a password or
-/// other local sign-in saved.
+/// What the Require SSO card counts (#14038): distinct non-master-admin people
+/// signed in without SSO (`{ peopleCount }`), and distinct non-master-admin
+/// people who still have any local sign-in setting saved (`{ peopleCount }`).
 #[tokio::test]
 async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> TestResult {
     let fx = Fixture::new()?;
     let sessions = "/api/global-config/sessions-without-sso";
     let saved = "/api/global-config/saved-sign-in-settings";
+    // Fixture seeds 4 users: MASTER (excluded), OWNER, MEMBER, OUTSIDER (each 1 session).
     let reply = fx.get(sessions).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "sessionCount": 4 }));
+    assert_eq!(reply.json, json!({ "peopleCount": 3 }));
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
     let reply = fx.get(saved).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "clearableUserCount": 3 }));
+    assert_eq!(reply.json, json!({ "peopleCount": 3 }));
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
 
+    // Multiple sessions on one person still count as 1 distinct person!
     let mut owner = user(&fx, OWNER).await?;
     owner.has_local_sign_in = false;
     owner.password_hash = Some("scrypt-hash".to_string());
@@ -1328,14 +1446,21 @@ async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> Te
     outsider.sessions_without_sso = 0;
     fx.store.upsert_user(outsider).await?;
     let reply = fx.get(sessions).by_master().send().await?;
-    assert_eq!(reply.json, json!({ "sessionCount": 7 }));
+    assert_eq!(reply.json, json!({ "peopleCount": 2 }));
     let reply = fx.get(saved).by_master().send().await?;
-    assert_eq!(reply.json, json!({ "clearableUserCount": 2 }));
+    assert_eq!(reply.json, json!({ "peopleCount": 2 }));
+
+    // A pending password reset token also counts as a saved local sign-in setting.
+    let mut outsider_reset = user(&fx, OUTSIDER).await?;
+    outsider_reset.reset_password_token_hash = Some("pending-reset-hash".to_string());
+    fx.store.upsert_user(outsider_reset).await?;
+    let reply = fx.get(saved).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "peopleCount": 3 }));
     Ok(())
 }
 
 /// How many projects keep resolved incidents or alerts a server maximum
-/// would clean up, out of all projects.
+/// would clean up, out of all projects, plus Node's `?kind=&maximumInDays=` query.
 #[tokio::test]
 async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> TestResult {
     let fx = Fixture::new()?;
@@ -1344,15 +1469,16 @@ async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> Tes
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "projectsReached": 0, "totalProjects": 2 })
+        json!({ "count": 0, "projectsReached": 0, "totalProjects": 2 })
     );
     let mut acme = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
     acme.retention.eligible_incidents = 3;
+    acme.retention.incident_days = 0; // Never
     fx.store.upsert_project(acme).await?;
     let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
         reply.json,
-        json!({ "projectsReached": 1, "totalProjects": 2 })
+        json!({ "count": 1, "projectsReached": 1, "totalProjects": 2 })
     );
     let mut other = fx
         .store
@@ -1360,12 +1486,22 @@ async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> Tes
         .await?
         .ok_or("no project")?;
     other.retention.eligible_alerts = 1;
+    other.retention.incident_days = 365;
     fx.store.upsert_project(other).await?;
     let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
         reply.json,
-        json!({ "projectsReached": 2, "totalProjects": 2 })
+        json!({ "count": 2, "projectsReached": 2, "totalProjects": 2 })
     );
+
+    // Node's exact query contract: ?kind=Incident&maximumInDays=90 reaches both (0=Never and 365>90).
+    let by_max = fx
+        .get(&format!("{uri}?kind=Incident&maximumInDays=90"))
+        .by_master()
+        .send()
+        .await?;
+    by_max.assert_ok();
+    assert_eq!(by_max.json, json!({ "count": 2 }));
     Ok(())
 }
 
@@ -1514,7 +1650,8 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "sent": true, "id": "d2" }));
+    assert_eq!(reply.json["took"], json!(true));
+    assert_eq!(reply.json["said"], Value::Null);
 
     let reply = fx
         .post(remove)
@@ -1523,14 +1660,16 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "removed": false, "id": "d9" }));
+    assert_eq!(reply.json["removed"], json!(false));
+    assert_eq!(reply.json["destinations"].as_array().map(Vec::len), Some(2));
     let reply = fx
         .post(remove)
         .by_master()
         .json(json!({ "id": "d1" }))
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "removed": true, "id": "d1" }));
+    assert_eq!(reply.json["removed"], json!(true));
+    assert_eq!(reply.json["destinations"].as_array().map(Vec::len), Some(1));
     assert_eq!(
         destinations(&fx).await?,
         vec![destination(
@@ -1542,8 +1681,8 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
     Ok(())
 }
 
-/// A master admin turns the server's products on and off: only true or
-/// false is taken, and the products as they now stand are answered.
+/// A master admin switches the server's products with Node's `{ product, isOn }`
+/// and `{ preset }` bodies, and reads back Node's `ServerProductsAnswer`.
 #[tokio::test]
 async fn a_master_admin_switches_the_servers_products() -> TestResult {
     let fx = Fixture::new()?;
@@ -1551,29 +1690,57 @@ async fn a_master_admin_switches_the_servers_products() -> TestResult {
     let reply = fx
         .post(uri)
         .by_master()
-        .json(json!({ "products": { "network": false, "kubernetes": "off", "ai": true } }))
+        .json(json!({ "product": "network", "isOn": false }))
         .send()
         .await?;
     reply.assert_ok();
-    let mut products = every_product_on();
-    products["network"] = json!(false);
-    products["ai"] = json!(true);
-    assert_eq!(reply.json, json!({ "products": products }));
-    assert_eq!(
-        serde_json::to_value(fx.store.get_global_config().await?.server_products)?,
-        products
-    );
-    let reply = fx.get(uri).by_master().send().await?;
-    assert_eq!(reply.json, json!({ "products": products }));
+    assert_eq!(reply.json["source"], json!("saved"));
+    assert_eq!(reply.json["switchedOff"], json!(["network"]));
+    assert_eq!(reply.json["off"]["network"], json!("switched-off"));
+    assert_eq!(reply.json["preset"], Value::Null);
+    assert_eq!(reply.json["changedAt"], json!("2026-01-01T00:00:00.000Z"));
 
-    for body in [json!({}), json!({ "products": ["network"] })] {
-        fx.post(uri)
-            .by_master()
-            .json(body)
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, "products object is required.");
-    }
+    let preset_reply = fx
+        .post(uri)
+        .by_master()
+        .json(json!({ "preset": "monitoring-and-status-pages" }))
+        .send()
+        .await?;
+    preset_reply.assert_ok();
+    assert_eq!(
+        preset_reply.json["preset"],
+        json!("monitoring-and-status-pages")
+    );
+    assert_eq!(preset_reply.json["off"]["logs"], json!("switched-off"));
+    assert!(preset_reply.json["off"].get("monitors").is_none());
+    assert_eq!(
+        preset_reply.json["shouldSuggestStoppingIngestion"],
+        json!(true)
+    );
+
+    let read_back = fx.get(uri).by_master().send().await?;
+    read_back.assert_ok();
+    assert_eq!(read_back.json, preset_reply.json);
+
+    // Core products cannot be switched off.
+    fx.post(uri)
+        .by_master()
+        .json(json!({ "product": "users", "isOn": false }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Users, Teams and Project Settings are always on: every project needs them to run itself.",
+        );
+    fx.post(uri)
+        .by_master()
+        .json(json!({ "preset": "not-a-preset" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Choose a preset: monitoring-and-status-pages, incident-response or everything.",
+        );
     Ok(())
 }
 

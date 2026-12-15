@@ -349,7 +349,7 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
         (
             Method::POST,
             format!("/api/project/{PROJ_ID}/resolved-record-retention/count").as_str(),
-            Some(json!({ "incidentDays": 30 })),
+            Some(json!({ "kind": "Incident", "retentionInDays": 30 })),
         ),
         (
             Method::GET,
@@ -382,12 +382,12 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
         (
             Method::POST,
             "/api/project-products/visibility",
-            Some(json!({ "visibleProducts": ["incidents", "alerts"] })),
+            Some(json!({ "hidden": ["logs"] })),
         ),
         (
             Method::POST,
             "/api/project-products/pins",
-            Some(json!({ "pinnedProducts": ["incidents"] })),
+            Some(json!({ "pinned": ["incidents"] })),
         ),
         (
             Method::POST,
@@ -431,37 +431,50 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
     .await?;
     assert!(st_deny.is_client_error());
 
+    let (st_bal, _) = send_req(
+        &fx.app,
+        Method::PUT,
+        format!("/api/project/{PROJ_ID}/adjust-balance").as_str(),
+        admin,
+        Some(json!({ "amountInUSD": 5, "balanceType": "SmsOrCall", "adjustmentType": "Add", "reason": "Smoke test credit" })),
+    )
+    .await?;
+    assert!(
+        st_bal.is_success(),
+        "expected 2xx for adjust-balance, got {st_bal}"
+    );
+
+    let (st_inv, _) = send_req(
+        &fx.app,
+        Method::GET,
+        format!("/api/project/{PROJ_ID}/admin-invoices").as_str(),
+        admin,
+        None,
+    )
+    .await?;
+    assert!(
+        st_inv.is_success(),
+        "expected 2xx for admin-invoices, got {st_inv}"
+    );
+
+    // Without a wired Stripe billing provider / customer, Stripe-backed billing mutation routes refuse cleanly (400).
     for (method, path, body) in [
         (
             Method::PUT,
-            format!("/api/project/{PROJ_ID}/change-plan").as_str(),
-            Some(json!({ "plan": "Scale", "isYearly": true })),
-        ),
-        (
-            Method::PUT,
             format!("/api/project/{PROJ_ID}/extend-trial").as_str(),
-            Some(json!({ "days": 14 })),
+            Some(json!({ "trialDays": 14 })),
         ),
         (
             Method::PUT,
             format!("/api/project/{PROJ_ID}/admin-change-plan").as_str(),
-            Some(json!({ "plan": "Enterprise" })),
-        ),
-        (
-            Method::PUT,
-            format!("/api/project/{PROJ_ID}/adjust-balance").as_str(),
-            Some(json!({ "amountInCents": 500 })),
-        ),
-        (
-            Method::GET,
-            format!("/api/project/{PROJ_ID}/admin-invoices").as_str(),
-            None,
+            Some(json!({ "planName": "Enterprise" })),
         ),
     ] {
         let (st, _) = send_req(&fx.app, method, path, admin, body).await?;
-        assert!(
-            st.is_success(),
-            "expected 2xx for admin route {path}, got {st}"
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "expected 400 without Stripe provider for admin route {path}, got {st}"
         );
     }
 

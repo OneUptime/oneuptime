@@ -94,7 +94,7 @@ pub fn format_usd_amount_text(cents: i64) -> String {
     let rem = abs % 100;
     if rem == 0 {
         format!("{sign}{whole}\u{00A0}USD")
-    } else if rem % 10 == 0 {
+    } else if rem.is_multiple_of(10) {
         format!("{sign}{whole}.{}\u{00A0}USD", rem / 10)
     } else {
         format!("{sign}{whole}.{rem:02}\u{00A0}USD")
@@ -121,7 +121,7 @@ pub fn billing_error_to_domain(err: BillingError) -> DomainError {
     }
 }
 
-fn data_object<'a>(payload: &'a Map<String, Value>) -> &'a Map<String, Value> {
+fn data_object(payload: &Map<String, Value>) -> &Map<String, Value> {
     payload
         .get("data")
         .and_then(Value::as_object)
@@ -849,7 +849,7 @@ pub(crate) async fn admin_invoices(
         .get_invoices(customer_id)
         .await
         .map_err(billing_error_to_domain)?;
-    invoices.sort_by(|a, b| b.invoice_date.cmp(&a.invoice_date));
+    invoices.sort_by_key(|a| std::cmp::Reverse(a.invoice_date));
 
     let formatted: Vec<Value> = invoices
         .into_iter()

@@ -1168,7 +1168,7 @@ impl ProjectStore for PgCoreStore {
             .map_err(failed)?
         };
         let is_at_least = rows_count > 10_000;
-        let capped = u64::try_from(rows_count.min(10_000).max(0)).unwrap_or(0);
+        let capped = u64::try_from(rows_count.clamp(0, 10_000)).unwrap_or(0);
         Ok((capped, is_at_least))
     }
 

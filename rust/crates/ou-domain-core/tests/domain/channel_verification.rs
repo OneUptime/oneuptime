@@ -791,3 +791,101 @@ async fn verify_answers_nothing_and_a_resend_answers_the_new_codes_status() -> T
     );
     Ok(())
 }
+
+/// Verifying an SMS number creates default notification rules and also verifies
+/// matching self-added UserCall numbers (`alsoVerifiedForCalls`), while leaving
+/// admin-added call numbers unverified (#13889).
+#[tokio::test]
+async fn verifying_sms_auto_verifies_matching_self_added_call_and_creates_default_rules(
+) -> TestResult {
+    let fx = Fixture::new()?;
+    let sms_id = "5e000000-0000-4000-8000-000000000011";
+    let self_call_id = "5e000000-0000-4000-8000-000000000012";
+    let admin_call_id = "5e000000-0000-4000-8000-000000000013";
+
+    let mut sms = live_row(&fx, VerificationChannelKind::Sms, sms_id, OWNER, CODE);
+    sms.address = "+1 (555) 123-0199".to_string();
+    fx.store.insert_notification_channel(sms);
+
+    let mut self_call = channel(VerificationChannelKind::Call, self_call_id, OWNER);
+    self_call.address = "+15551230199".to_string();
+    self_call.is_added_by_admin = false;
+    fx.store.insert_notification_channel(self_call);
+
+    let mut admin_call = channel(VerificationChannelKind::Call, admin_call_id, OWNER);
+    admin_call.address = "+15551230199".to_string();
+    admin_call.is_added_by_admin = true;
+    fx.store.insert_notification_channel(admin_call);
+
+    let reply = verify(&fx, VerificationChannelKind::Sms, sms_id, CODE).await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "alsoVerifiedForCalls": 1 }));
+
+    let verified_sms = row(&fx, VerificationChannelKind::Sms, sms_id).await?;
+    assert!(verified_sms.is_verified);
+    assert!(verified_sms.referenced_by_rules_count >= 2);
+
+    let verified_call = row(&fx, VerificationChannelKind::Call, self_call_id).await?;
+    assert!(verified_call.is_verified);
+    assert!(verified_call.referenced_by_rules_count >= 2);
+
+    let untouched_admin_call = row(&fx, VerificationChannelKind::Call, admin_call_id).await?;
+    assert!(!untouched_admin_call.is_verified);
+    Ok(())
+}
+
+/// `verification-status` reports `cannotSendReason` when SMS/calls are disabled
+/// on the project, balance is too low, or no Twilio account is configured, and
+/// `resend-verification-code` refuses with that reason before consuming cooldown (#13889).
+#[tokio::test]
+async fn verification_status_and_resend_report_cannot_send_reason() -> TestResult {
+    let fx = Fixture::new()?;
+    let sms_id = "5e000000-0000-4000-8000-000000000021";
+    fx.store
+        .insert_notification_channel(channel(VerificationChannelKind::Sms, sms_id, OWNER));
+
+    // 1. SMS turned off on project.
+    let mut project = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
+    project.enable_sms_notifications = false;
+    fx.store.upsert_project(project.clone()).await?;
+    let st = status(&fx, VerificationChannelKind::Sms, sms_id).await?;
+    st.assert_ok();
+    let reason = st.json["cannotSendReason"]
+        .as_str()
+        .ok_or("expected cannotSendReason")?;
+    assert!(reason.contains("SMS is off in this project"), "{reason}");
+    resend(&fx, VerificationChannelKind::Sms, sms_id)
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, reason);
+
+    // 2. Balance too low under billing.
+    project.enable_sms_notifications = true;
+    project.sms_or_call_balance_cents = 50;
+    fx.store.upsert_project(project.clone()).await?;
+    let st = status(&fx, VerificationChannelKind::Sms, sms_id).await?;
+    st.assert_ok();
+    let reason = st.json["cannotSendReason"]
+        .as_str()
+        .ok_or("expected low balance reason")?;
+    assert!(
+        reason.contains("This project's balance is too low to send SMS"),
+        "{reason}"
+    );
+
+    // 3. No Twilio account configured anywhere.
+    project.sms_or_call_balance_cents = 5000;
+    fx.store.upsert_project(project).await?;
+    let mut global = fx.store.get_global_config().await?;
+    global.twilio_configured = false;
+    fx.store.set_global_config(global).await?;
+    let st = status(&fx, VerificationChannelKind::Sms, sms_id).await?;
+    st.assert_ok();
+    let reason = st.json["cannotSendReason"]
+        .as_str()
+        .ok_or("expected no Twilio reason")?;
+    assert!(
+        reason.contains("No Twilio account is set up to send SMS"),
+        "{reason}"
+    );
+    Ok(())
+}

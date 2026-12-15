@@ -40,12 +40,13 @@ pub use state::{
     MonitorGroupRecord, MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore,
     MonitorTemplateChangeRecord, MonitorTemplateRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
-    NetworkSiteRecord, NotificationChannelRecord, OpenStackNoticeRecord, PacketCaptureRecord,
-    PasswordRehash, ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering,
-    ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig, ProjectStore, ProjectTelemetryLimits,
-    PushDeviceRecord, ResourceAiAgentRecord, ServerAlertDestination, SettingsStore, SslOrderer,
-    StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord,
-    UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
+    NetworkSiteRecord, NotificationChannelRecord, NotificationDeletionImpact,
+    OpenStackNoticeRecord, PacketCaptureRecord, PasswordRehash, ProbeNotifier, ProbeRecord,
+    ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig,
+    ProjectStore, ProjectTelemetryLimits, PushDeviceRecord, ResourceAiAgentRecord,
+    ServerAlertDestination, ServerEmailLogEntry, SettingsStore, SslOrderer, StoredFileRecord,
+    TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
+    UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
 };
 
 use axum::body::Bytes;

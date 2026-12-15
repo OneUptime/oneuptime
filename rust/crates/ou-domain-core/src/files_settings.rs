@@ -21,13 +21,20 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use ou_auth::HttpProtocol;
 use ou_base_api::HEADER_PROJECT_ID;
+use ou_config::EnvSource;
+use ou_db_pg::server_products::{
+    parse_server_products_settings, parse_server_products_starting_value, preset_of,
+    server_products_off, switchable_products, ProductKey, ServerProductsPreset,
+    ServerProductsSettings, SERVER_PRODUCTS_ENV_VAR, TELEMETRY_INGESTION_PRODUCTS,
+};
 use ou_db_pg::{plan_required_message, InteractionProps, PlanType, UserType};
 use ou_http_kit::verify_sha256_signature;
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -722,6 +729,69 @@ async fn global_config_vars(
     })))
 }
 
+/// Whether `user` has any local sign-in setting saved that SSO-only clearing
+/// counts and removes (Node's `hasLocalSignInSettings` in `LocalSignInClearing.ts`).
+fn user_has_saved_local_sign_in(u: &UserRecord) -> bool {
+    u.has_local_sign_in
+        || u.password_hash.is_some()
+        || u.reset_password_token_hash.is_some()
+        || u.enable_two_factor_auth
+        || !u.totp_authenticators.is_empty()
+        || !u.backup_code_hashes.is_empty()
+        || !u.webauthn_credentials.is_empty()
+}
+
+/// Builds one channel status entry matching Node's `ServerChannelStatus`.
+fn build_server_channel_status(
+    channel: &str,
+    configured: bool,
+    set_up_problem: Option<&str>,
+    health: Option<&Value>,
+) -> Value {
+    let entry = health
+        .and_then(|h| h.get(channel))
+        .and_then(Value::as_object);
+    let last_worked_at = entry
+        .and_then(|e| e.get("lastWorkedAt").or_else(|| e.get("lastSucceededAt")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let failing_since = entry
+        .and_then(|e| e.get("failingSince"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let last_failure = entry
+        .and_then(|e| e.get("lastFailure"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+    let (state, problem) = if !configured || set_up_problem.is_some() {
+        (
+            "not-set-up",
+            set_up_problem.or(match channel {
+                "email" => Some("Nothing is set up for email."),
+                "sms" => Some("Nothing is set up for SMS."),
+                "call" => Some("Nothing is set up for phone calls."),
+                "push" => Some("Push notifications are turned off on this server."),
+                _ => Some("Not set up."),
+            }),
+        )
+    } else if failing_since.is_some() {
+        ("failing", None)
+    } else if last_worked_at.is_some() {
+        ("working", None)
+    } else {
+        ("untested", None)
+    };
+    json!({
+        "channel": channel,
+        "state": state,
+        "hasWorked": last_worked_at.is_some(),
+        "lastWorkedAt": last_worked_at,
+        "failingSince": if state == "failing" { failing_since } else { None },
+        "lastFailure": if state == "failing" { last_failure } else { None },
+        "setUpProblem": problem,
+    })
+}
+
 async fn global_config_sending_status(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -730,7 +800,39 @@ async fn global_config_sending_status(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
+    let health = cfg.server_sending_health.as_ref();
+    let email = build_server_channel_status(
+        "email",
+        cfg.email_configured,
+        cfg.email_set_up_problem.as_deref(),
+        health,
+    );
+    let sms = build_server_channel_status(
+        "sms",
+        cfg.twilio_configured && cfg.sms_set_up_problem.is_none(),
+        cfg.sms_set_up_problem.as_deref(),
+        health,
+    );
+    let call = build_server_channel_status(
+        "call",
+        cfg.twilio_configured && cfg.call_set_up_problem.is_none(),
+        cfg.call_set_up_problem.as_deref(),
+        health,
+    );
+    let push = build_server_channel_status(
+        "push",
+        !cfg.disable_push_notifications,
+        if cfg.disable_push_notifications {
+            Some("Push notifications are turned off on this server.")
+        } else {
+            None
+        },
+        health,
+    );
     Ok(Json(json!({
+        "channels": [email, sms, call, push],
+        "globalProbes": Value::Null,
+        "health": Value::Null,
         "emailConfigured": cfg.email_configured,
         "twilioConfigured": cfg.twilio_configured,
     })))
@@ -740,38 +842,97 @@ async fn global_config_messaging_channel_status(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
+    let health = cfg.server_sending_health.as_ref();
+    let extended = ["whatsapp", "telegram"]
+        .into_iter()
+        .map(|ch| {
+            let entry = health.and_then(|h| h.get(ch)).and_then(Value::as_object);
+            let last_worked = entry
+                .and_then(|e| e.get("lastWorkedAt").or_else(|| e.get("lastSucceededAt")))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let failing_since = entry
+                .and_then(|e| e.get("failingSince"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let last_failure = entry
+                .and_then(|e| e.get("lastFailure"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let state_str = if failing_since.is_some() {
+                "failing"
+            } else if last_worked.is_some() {
+                "working"
+            } else {
+                "not-set-up"
+            };
+            json!({
+                "channel": ch,
+                "state": state_str,
+                "lastWorkedAt": last_worked,
+                "failingSince": failing_since,
+                "lastFailure": last_failure,
+                "credentialsCheckedAt": Value::Null,
+                "credentialsUnchecked": Value::Null,
+                "isCredentialsRefused": false,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(no_cache_json(json!({
+        "channels": extended,
         "email": cfg.email_configured,
         "sms": cfg.twilio_configured,
         "call": cfg.twilio_configured,
     })))
 }
 
+const SERVER_EMAIL_LOG_PAGE_SIZE: u32 = 25;
+const MAX_SERVER_EMAIL_LOG_SKIP: u32 = 100_000;
+
 async fn global_config_email_log(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     assert_master_admin(&props)?;
-    let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({ "logs": cfg.email_logs })))
+    let failed_only = qp.get("failedOnly").is_some_and(|v| v == "true");
+    let skip = qp
+        .get("skip")
+        .and_then(|v| v.parse::<u32>().ok())
+        .map(|n| n.min(MAX_SERVER_EMAIL_LOG_SKIP))
+        .unwrap_or(0);
+    let (entries, has_more) = state
+        .store
+        .list_server_email_logs(failed_only, skip, SERVER_EMAIL_LOG_PAGE_SIZE)
+        .await?;
+    let retention_in_days = if state.config.billing_enabled { 3 } else { 30 };
+    Ok(no_cache_json(json!({
+        "entries": entries,
+        "hasMore": has_more,
+        "retentionInDays": retention_in_days,
+    })))
 }
 
 async fn global_config_sessions_without_sso(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let users = state.store.list_users().await?;
-    let total: u32 = users.iter().map(|u| u.sessions_without_sso).sum();
-    Ok(Json(json!({ "sessionCount": total })))
+    // Node's `UserSessionService.countPeopleSignedInWithoutSso`: distinct people
+    // with at least one non-SSO session, master admins left out.
+    let people_count = users
+        .iter()
+        .filter(|u| !u.is_master_admin && u.sessions_without_sso > 0)
+        .count();
+    Ok(no_cache_json(json!({ "peopleCount": people_count })))
 }
 
 async fn global_config_end_sessions_without_sso(
@@ -797,22 +958,22 @@ async fn global_config_end_sessions_without_sso(
             state.store.upsert_user(u).await?;
         }
     }
-    Ok(Json(json!({ "endedSessionCount": ended })))
+    Ok(Json(json!({ "sessionsEnded": ended })))
 }
 
 async fn global_config_saved_sign_in_settings(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let users = state.store.list_users().await?;
-    let count = users
+    let people_count = users
         .iter()
-        .filter(|u| !u.is_master_admin && (u.has_local_sign_in || u.password_hash.is_some()))
+        .filter(|u| !u.is_master_admin && user_has_saved_local_sign_in(u))
         .count();
-    Ok(Json(json!({ "clearableUserCount": count })))
+    Ok(no_cache_json(json!({ "peopleCount": people_count })))
 }
 
 async fn global_config_clear_saved_sign_in_settings(
@@ -832,19 +993,235 @@ async fn global_config_clear_saved_sign_in_settings(
     let users = state.store.list_users().await?;
     let mut cleared = 0usize;
     for mut u in users {
-        if !u.is_master_admin && (u.has_local_sign_in || u.password_hash.is_some()) {
+        if !u.is_master_admin && user_has_saved_local_sign_in(&u) {
             u.has_local_sign_in = false;
             u.password_hash = None;
             u.password_salt = None;
+            u.reset_password_token_hash = None;
+            u.reset_password_expires_at_ms = None;
             u.enable_two_factor_auth = false;
             u.totp_authenticators.clear();
             u.backup_code_hashes.clear();
             u.webauthn_credentials.clear();
+            u.sessions_without_sso = 0;
             state.store.upsert_user(u).await?;
             cleared += 1;
         }
     }
-    Ok(Json(json!({ "clearedUserCount": cleared })))
+    Ok(Json(json!({ "peopleCleared": cleared })))
+}
+
+/// Allowed admin choice per setup checklist check ID (`SERVER_SETUP_CHECKS`).
+fn allowed_setup_choice(check_id: &str) -> Option<Option<&'static str>> {
+    match check_id {
+        "email"
+        | "https"
+        | "master-admin-two-factor"
+        | "outage-notifications"
+        | "global-runners"
+        | "browser-push"
+        | "slack-and-microsoft-teams"
+        | "ai-provider"
+        | "single-sign-on" => Some(None),
+        "signups" | "sms-and-calls" | "probes" | "update-checks" => Some(Some("skipped")),
+        "backups" => Some(Some("confirmed")),
+        _ => None,
+    }
+}
+
+/// Builds Node's `ServerSetupChecklistAnswer` (`{ checks, openRequired, isHiddenForReader }`)
+/// from the current `GlobalConfigState`, `CoreDomainConfig`, and reader user ID.
+async fn build_setup_checklist_answer(
+    state: &CoreDomainState,
+    reader_user_id: Option<&str>,
+) -> Result<Value, DomainError> {
+    let cfg = state.store.get_global_config().await?;
+    let raw_choices = cfg
+        .server_setup_choices_raw
+        .as_ref()
+        .and_then(Value::as_object);
+    let choice_entry = |id: &str| -> Option<Value> {
+        if let Some(entry) = raw_choices
+            .and_then(|o| o.get("choices"))
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(id))
+            .and_then(Value::as_object)
+        {
+            if let Some(kind) = entry.get("kind").and_then(Value::as_str) {
+                return Some(json!({
+                    "kind": kind,
+                    "at": entry.get("at").and_then(Value::as_str).unwrap_or("2026-01-01T00:00:00.000Z"),
+                    "byUserId": entry.get("byUserId").and_then(Value::as_str),
+                }));
+            }
+        }
+        cfg.setup_checklist_choices.get(id).map(|kind| {
+            json!({
+                "kind": kind,
+                "at": iso_millis(state.now_ms()).unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string()),
+                "byUserId": Value::Null,
+            })
+        })
+    };
+
+    let make_check = |id: &str,
+                      tier: &str,
+                      is_done: bool,
+                      status_override: Option<&str>,
+                      reason: Option<&str>,
+                      tests: Vec<&str>|
+     -> (Value, bool) {
+        let allowed = allowed_setup_choice(id).flatten();
+        let choice = choice_entry(id);
+        let choice_kind = choice
+            .as_ref()
+            .and_then(|c| c.get("kind"))
+            .and_then(Value::as_str);
+        let status = if let Some(ov) = status_override {
+            ov
+        } else if is_done {
+            "done"
+        } else {
+            choice_kind.unwrap_or("not-set-up")
+        };
+        let is_finished = matches!(status, "done" | "skipped" | "confirmed");
+        let row = json!({
+            "id": id,
+            "tier": tier,
+            "status": status,
+            "isFinished": is_finished,
+            "time": Value::Null,
+            "sentThrough": Value::Null,
+            "reason": if is_done { None } else { reason },
+            "channels": [],
+            "choice": choice,
+            "canChoose": if is_done { None } else { allowed },
+            "tests": tests,
+        });
+        (row, is_finished)
+    };
+
+    let email_done = cfg.email_configured && cfg.email_set_up_problem.is_none();
+    let https_done = state.config.http_protocol == HttpProtocol::Https;
+    let signups_done = cfg.disable_signup;
+    let sms_done = cfg.twilio_configured;
+    let outage_done = !cfg.server_alert_destinations.is_empty();
+    let push_done = !cfg.disable_push_notifications;
+
+    let mut checks = Vec::new();
+    let mut open_required = Vec::new();
+
+    for (id, tier, done, status_ov, reason, tests) in [
+        (
+            "email",
+            "required",
+            email_done,
+            if email_done { Some("untested") } else { None },
+            cfg.email_set_up_problem.as_deref(),
+            if email_done { vec!["email"] } else { vec![] },
+        ),
+        (
+            "https",
+            "required",
+            https_done,
+            None,
+            if https_done {
+                None
+            } else {
+                Some("HTTP_PROTOCOL is not set to https.")
+            },
+            vec![],
+        ),
+        ("signups", "required", signups_done, None, None, vec![]),
+        (
+            "sms-and-calls",
+            "recommended",
+            sms_done,
+            None,
+            cfg.sms_set_up_problem.as_deref(),
+            if sms_done {
+                vec!["sms", "call"]
+            } else {
+                vec![]
+            },
+        ),
+        ("probes", "recommended", false, None, None, vec![]),
+        ("backups", "recommended", false, None, None, vec![]),
+        ("update-checks", "recommended", false, None, None, vec![]),
+        (
+            "outage-notifications",
+            "recommended",
+            outage_done,
+            None,
+            None,
+            vec![],
+        ),
+        ("browser-push", "optional", push_done, None, None, vec![]),
+        (
+            "slack-and-microsoft-teams",
+            "optional",
+            false,
+            None,
+            None,
+            vec![],
+        ),
+        ("ai-provider", "optional", false, None, None, vec![]),
+        (
+            "single-sign-on",
+            "optional",
+            cfg.require_sso_for_login,
+            None,
+            None,
+            vec![],
+        ),
+    ] {
+        // Email configured & untested counts as done only once tested, or if
+        // serverSendingHealth records lastWorkedAt.
+        let email_worked = id == "email"
+            && email_done
+            && cfg
+                .server_sending_health
+                .as_ref()
+                .and_then(|h| h.get("email"))
+                .and_then(|e| e.get("lastWorkedAt").or_else(|| e.get("lastSucceededAt")))
+                .and_then(Value::as_str)
+                .is_some();
+        let effective_ov = if id == "email" && email_worked {
+            Some("done")
+        } else {
+            status_ov
+        };
+        let (row, is_finished) = make_check(id, tier, done, effective_ov, reason, tests);
+        if tier == "required" && !is_finished {
+            open_required.push(id.to_string());
+        }
+        checks.push(row);
+    }
+
+    let is_hidden_for_reader = match reader_user_id {
+        Some(uid) => {
+            raw_choices
+                .and_then(|o| o.get("hiddenBy"))
+                .and_then(Value::as_object)
+                .and_then(|m| m.get(uid))
+                .and_then(Value::as_object)
+                .and_then(|entry| entry.get("openRequired"))
+                .and_then(Value::as_array)
+                .is_some_and(|saved| {
+                    open_required
+                        .iter()
+                        .all(|req_id| saved.iter().any(|v| v.as_str() == Some(req_id.as_str())))
+                })
+                || cfg.setup_checklist_hidden
+        }
+        None => false,
+    };
+
+    Ok(json!({
+        "checks": checks,
+        "openRequired": open_required,
+        "isHiddenForReader": is_hidden_for_reader,
+    }))
 }
 
 async fn global_config_setup_checklist(
@@ -854,11 +1231,8 @@ async fn global_config_setup_checklist(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin_or_master_api_key(&props)?;
-    let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({
-        "hidden": cfg.setup_checklist_hidden,
-        "choices": cfg.setup_checklist_choices,
-    })))
+    let answer = build_setup_checklist_answer(&state, props.user_id.as_deref()).await?;
+    Ok(Json(answer))
 }
 
 async fn global_config_setup_checklist_choice(
@@ -870,20 +1244,72 @@ async fn global_config_setup_checklist_choice(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let step = payload
-        .get("step")
+    let check = payload
+        .get("check")
+        .or_else(|| payload.get("step"))
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DomainError::BadData("step is required.".to_string()))?;
-    let choice = payload
-        .get("choice")
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("choice is required.".to_string()))?;
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("Unknown setup checklist check.".to_string()))?;
+    let allowed = allowed_setup_choice(check)
+        .ok_or_else(|| DomainError::BadData("Unknown setup checklist check.".to_string()))?;
+    let choice_val = payload.get("choice");
+    let new_choice: Option<&str> = match choice_val {
+        Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            if allowed != Some(s.as_str()) {
+                return Err(DomainError::BadData(
+                    "This choice cannot be made for this check.".to_string(),
+                ));
+            }
+            Some(s.as_str())
+        }
+        _ => {
+            return Err(DomainError::BadData(
+                "This choice cannot be made for this check.".to_string(),
+            ));
+        }
+    };
+
     let mut cfg = state.store.get_global_config().await?;
-    cfg.setup_checklist_choices
-        .insert(step.to_string(), choice.to_string());
-    state.store.set_global_config(cfg.clone()).await?;
-    Ok(Json(json!({ "choices": cfg.setup_checklist_choices })))
+    let mut raw = cfg
+        .server_setup_choices_raw
+        .take()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut choices_obj = raw
+        .get("choices")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    match new_choice {
+        Some(kind) => {
+            cfg.setup_checklist_choices
+                .insert(check.to_string(), kind.to_string());
+            let at = iso_millis(state.now_ms())
+                .unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string());
+            choices_obj.insert(
+                check.to_string(),
+                json!({
+                    "kind": kind,
+                    "at": at,
+                    "byUserId": props.user_id,
+                }),
+            );
+        }
+        None => {
+            cfg.setup_checklist_choices.remove(check);
+            choices_obj.remove(check);
+        }
+    }
+    raw.insert("choices".to_string(), Value::Object(choices_obj));
+    if !raw.contains_key("hiddenBy") {
+        raw.insert("hiddenBy".to_string(), json!({}));
+    }
+    cfg.server_setup_choices_raw = Some(Value::Object(raw));
+    state.store.set_global_config(cfg).await?;
+    let answer = build_setup_checklist_answer(&state, props.user_id.as_deref()).await?;
+    Ok(Json(answer))
 }
 
 async fn global_config_setup_checklist_hide(
@@ -895,29 +1321,92 @@ async fn global_config_setup_checklist_hide(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
+    let user_id = props
+        .user_id
+        .clone()
+        .ok_or_else(|| DomainError::BadData("Sign in to hide the setup checklist.".to_string()))?;
     let hidden = payload
         .get("hidden")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let current = build_setup_checklist_answer(&state, Some(&user_id)).await?;
+    let open_required = current
+        .get("openRequired")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
     let mut cfg = state.store.get_global_config().await?;
+    let mut raw = cfg
+        .server_setup_choices_raw
+        .take()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut hidden_by = raw
+        .get("hiddenBy")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if hidden {
+        let at =
+            iso_millis(state.now_ms()).unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string());
+        hidden_by.insert(
+            user_id.clone(),
+            json!({
+                "at": at,
+                "openRequired": open_required,
+            }),
+        );
+    } else {
+        hidden_by.remove(&user_id);
+    }
     cfg.setup_checklist_hidden = hidden;
+    if !raw.contains_key("choices") {
+        raw.insert("choices".to_string(), json!({}));
+    }
+    raw.insert("hiddenBy".to_string(), Value::Object(hidden_by));
+    cfg.server_setup_choices_raw = Some(Value::Object(raw));
     state.store.set_global_config(cfg).await?;
-    Ok(Json(json!({ "hidden": hidden })))
+    let answer = build_setup_checklist_answer(&state, Some(&user_id)).await?;
+    Ok(Json(answer))
 }
 
 async fn global_config_retention_projects_reached(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     assert_master_admin(&props)?;
+    let kind = qp.get("kind").map(String::as_str);
+    let max_days = qp
+        .get("maximumInDays")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|d| *d > 0);
     let projects = state.store.list_projects().await?;
+    if let (Some(kind @ ("Incident" | "Alert")), Some(maximum_in_days)) = (kind, max_days) {
+        let count = projects
+            .iter()
+            .filter(|p| {
+                let days = if kind == "Incident" {
+                    p.retention.incident_days
+                } else {
+                    p.retention.alert_days
+                };
+                days == 0 || days > maximum_in_days
+            })
+            .count();
+        return Ok(no_cache_json(json!({ "count": count })));
+    }
+    if qp.contains_key("kind") || qp.contains_key("maximumInDays") {
+        return Err(DomainError::BadData(
+            "Say which maximum to count projects for: the kind (Incident or Alert) and a maximum in days, one of the retention choices.".to_string(),
+        ));
+    }
     let reached = projects
         .iter()
         .filter(|p| p.retention.eligible_incidents > 0 || p.retention.eligible_alerts > 0)
         .count();
-    Ok(Json(json!({
+    Ok(no_cache_json(json!({
+        "count": reached,
         "projectsReached": reached,
         "totalProjects": projects.len(),
     })))
@@ -1085,15 +1574,31 @@ fn mask_address(address: &str) -> String {
 /// anything else its masked address.
 fn destination_row(destination: &ServerAlertDestination) -> Value {
     let target = match destination.kind.as_str() {
-        "pagerDuty" => mask_address("https://events.pagerduty.com/v2/enqueue"),
-        "opsgenie" => mask_address("https://api.opsgenie.com/v2/alerts"),
+        "pagerDuty" => {
+            let url = if destination.region.as_deref() == Some("eu") {
+                "https://events.eu.pagerduty.com/v2/enqueue"
+            } else {
+                "https://events.pagerduty.com/v2/enqueue"
+            };
+            mask_address(url)
+        }
+        "opsgenie" => {
+            let url = if destination.region.as_deref() == Some("eu") {
+                "https://api.eu.opsgenie.com/v2/alerts"
+            } else {
+                "https://api.opsgenie.com/v2/alerts"
+            };
+            mask_address(url)
+        }
         "projectOnThisServer" => destination.target.clone(),
         _ => mask_address(&destination.target),
     };
     json!({
         "id": destination.id,
         "kind": destination.kind,
+        "name": destination.name,
         "target": target,
+        "addedAt": destination.added_at,
     })
 }
 
@@ -1122,24 +1627,85 @@ async fn global_config_add_alert_destination(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let kind = payload
+    let input = payload
+        .get("destination")
+        .and_then(Value::as_object)
+        .unwrap_or(&payload);
+    let kind = input
         .get("kind")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData("kind is required.".to_string()))?;
-    let target = payload
+    let target = input
         .get("target")
+        .or_else(|| match kind {
+            "projectOnThisServer" => input.get("projectId"),
+            "pagerDuty" | "opsgenie" => input.get("key"),
+            _ => input.get("url"),
+        })
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData("target is required.".to_string()))?;
+    let name = input
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let secret = input
+        .get("secret")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let key = input
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let region = input
+        .get("region")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| matches!(*s, "us" | "eu"))
+        .map(str::to_string);
+    let on_call_policy_id = input
+        .get("onCallPolicyId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let dest = ServerAlertDestination {
         id: Uuid::new_v4().to_string(),
         kind: kind.to_string(),
         target: target.to_string(),
+        name,
+        secret,
+        key,
+        region,
+        on_call_policy_id,
+        added_at: iso_millis(state.now_ms()),
     };
     let mut cfg = state.store.get_global_config().await?;
+    if cfg.server_alert_destinations.len() >= 10 {
+        return Err(DomainError::BadData(
+            "This server has 10 alert destinations already. Remove one to add another.".to_string(),
+        ));
+    }
     cfg.server_alert_destinations.push(dest.clone());
+    let rows: Vec<Value> = cfg
+        .server_alert_destinations
+        .iter()
+        .map(destination_row)
+        .collect();
     state.store.set_global_config(cfg).await?;
-    Ok(Json(json!({ "destination": destination_row(&dest) })))
+    Ok(Json(json!({
+        "destination": destination_row(&dest),
+        "destinations": rows,
+    })))
 }
 
 async fn global_config_remove_alert_destination(
@@ -1159,8 +1725,17 @@ async fn global_config_remove_alert_destination(
     let before = cfg.server_alert_destinations.len();
     cfg.server_alert_destinations.retain(|d| d.id != id);
     let removed = before != cfg.server_alert_destinations.len();
+    let rows: Vec<Value> = cfg
+        .server_alert_destinations
+        .iter()
+        .map(destination_row)
+        .collect();
     state.store.set_global_config(cfg).await?;
-    Ok(Json(json!({ "removed": removed, "id": id })))
+    Ok(Json(json!({
+        "removed": removed,
+        "id": id,
+        "destinations": rows,
+    })))
 }
 
 async fn global_config_test_alert_destination(
@@ -1182,7 +1757,82 @@ async fn global_config_test_alert_destination(
             "Server alert destination not found.".to_string(),
         ));
     }
-    Ok(Json(json!({ "sent": true, "id": id })))
+    Ok(Json(
+        json!({ "took": true, "said": Value::Null, "sent": true, "id": id }),
+    ))
+}
+
+/// Builds Node's `ServerProductsAnswer` JSON (`toServerProductsAnswerJSON`).
+fn build_server_products_answer(cfg: &crate::state::GlobalConfigState) -> Value {
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    let starting_text = env
+        .get_non_empty(SERVER_PRODUCTS_ENV_VAR)
+        .unwrap_or_default();
+    let starting = parse_server_products_starting_value(&starting_text);
+    let is_stopped = env
+        .get_non_empty("DISABLE_TELEMETRY_INGESTION")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+
+    let saved: Option<ServerProductsSettings> =
+        parse_server_products_settings(cfg.server_products_raw.as_ref()).or_else(|| {
+            let explicit_off: Vec<ProductKey> = switchable_products()
+                .filter(|p| cfg.server_products.get(p.as_str()) == Some(&false))
+                .collect();
+            if explicit_off.is_empty() {
+                None
+            } else {
+                Some(ServerProductsSettings {
+                    off: explicit_off,
+                    changed_at: None,
+                    changed_by_user_id: None,
+                })
+            }
+        });
+
+    let switched_off: Vec<ProductKey> = saved
+        .as_ref()
+        .map(|s| s.off.clone())
+        .unwrap_or_else(|| starting.off.clone());
+    let off = server_products_off(saved.as_ref(), &starting.off, is_stopped);
+    let should_suggest_stopping = !is_stopped
+        && TELEMETRY_INGESTION_PRODUCTS
+            .iter()
+            .all(|p| off.contains_key(p));
+
+    let mut off_json = Map::new();
+    for product in ProductKey::ALL {
+        if let Some(reason) = off.get(product) {
+            off_json.insert(
+                product.as_str().to_string(),
+                Value::String(reason.as_str().to_string()),
+            );
+        }
+    }
+    let switched_off_json: Vec<Value> = switched_off
+        .iter()
+        .map(|p| Value::String(p.as_str().to_string()))
+        .collect();
+    let preset_json = preset_of(&switched_off)
+        .map(|p| Value::String(p.as_str().to_string()))
+        .unwrap_or(Value::Null);
+    let source = if saved.is_some() {
+        "saved"
+    } else {
+        "starting-value"
+    };
+    let changed_at = saved.as_ref().and_then(|s| s.changed_at.clone());
+
+    json!({
+        "off": Value::Object(off_json),
+        "switchedOff": switched_off_json,
+        "preset": preset_json,
+        "source": source,
+        "startingValue": starting_text.trim(),
+        "startingValueUnknownNames": starting.unknown_names,
+        "isTelemetryIngestionStopped": is_stopped,
+        "shouldSuggestStoppingIngestion": should_suggest_stopping,
+        "changedAt": changed_at,
+    })
 }
 
 /// A master admin's, or the master API key's, as Node's
@@ -1195,7 +1845,7 @@ async fn global_config_get_server_products(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin_or_master_api_key(&props)?;
     let cfg = state.store.get_global_config().await?;
-    Ok(Json(json!({ "products": cfg.server_products })))
+    Ok(Json(build_server_products_answer(&cfg)))
 }
 
 async fn global_config_set_server_products(
@@ -1207,18 +1857,92 @@ async fn global_config_set_server_products(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
-    let products_obj = payload
-        .get("products")
-        .and_then(Value::as_object)
-        .ok_or_else(|| DomainError::BadData("products object is required.".to_string()))?;
     let mut cfg = state.store.get_global_config().await?;
-    for (k, v) in products_obj {
-        if let Some(flag) = v.as_bool() {
-            cfg.server_products.insert(k.clone(), flag);
+    let now_iso =
+        iso_millis(state.now_ms()).unwrap_or_else(|| "2026-01-01T00:00:00.000Z".to_string());
+
+    let new_off: Vec<ProductKey> = if let Some(preset_val) = payload.get("preset") {
+        let preset = preset_val
+            .as_str()
+            .and_then(ServerProductsPreset::parse)
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Choose a preset: monitoring-and-status-pages, incident-response or everything."
+                        .to_string(),
+                )
+            })?;
+        preset.off()
+    } else if payload.contains_key("product") || payload.contains_key("isOn") {
+        let product = payload
+            .get("product")
+            .and_then(Value::as_str)
+            .and_then(ProductKey::parse)
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Choose one of the products, by its key, such as logs or status-pages."
+                        .to_string(),
+                )
+            })?;
+        let is_on = payload
+            .get("isOn")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Say whether to switch the product on: isOn must be true or false.".to_string(),
+                )
+            })?;
+        if !product.is_switchable() {
+            return Err(DomainError::BadData(
+                "Users, Teams and Project Settings are always on: every project needs them to run itself.".to_string(),
+            ));
         }
+        let env = EnvSource::from_process_env().unwrap_or_default();
+        let starting = parse_server_products_starting_value(
+            &env.get_non_empty(SERVER_PRODUCTS_ENV_VAR)
+                .unwrap_or_default(),
+        );
+        let mut current_off = parse_server_products_settings(cfg.server_products_raw.as_ref())
+            .map(|s| s.off)
+            .unwrap_or_else(|| {
+                let from_map: Vec<ProductKey> = switchable_products()
+                    .filter(|p| cfg.server_products.get(p.as_str()) == Some(&false))
+                    .collect();
+                if from_map.is_empty() {
+                    starting.off
+                } else {
+                    from_map
+                }
+            });
+        if is_on {
+            current_off.retain(|p| *p != product);
+        } else if !current_off.contains(&product) {
+            current_off.push(product);
+        }
+        switchable_products()
+            .filter(|p| current_off.contains(p))
+            .collect()
+    } else {
+        return Err(DomainError::BadData(
+            "Choose a preset or a product to switch.".to_string(),
+        ));
+    };
+
+    let off_strings: Vec<Value> = new_off
+        .iter()
+        .map(|p| Value::String(p.as_str().to_string()))
+        .collect();
+    cfg.server_products_raw = Some(json!({
+        "off": off_strings,
+        "changedAt": now_iso,
+        "changedByUserId": props.user_id,
+    }));
+    let mut map = BTreeMap::new();
+    for p in switchable_products() {
+        map.insert(p.as_str().to_string(), !new_off.contains(&p));
     }
+    cfg.server_products = map;
     state.store.set_global_config(cfg.clone()).await?;
-    Ok(Json(json!({ "products": cfg.server_products })))
+    Ok(Json(build_server_products_answer(&cfg)))
 }
 
 /// The server's master API key as a master admin reads it (Node's
