@@ -1,13 +1,15 @@
 //! Shared domain models, trait-based storage/provider interfaces, and
 //! complete in-memory reference implementations for `ou-domain-platform`.
 
+use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExecutor};
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
 use crate::status_page_subscribers::LiveSubscriberNotifier;
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
-use ou_config::{ConfigWarning, EnvSource};
+use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
+use ou_db_ch::ClickHouseConfig;
 use ou_db_pg::server_products::{
     off_product_of_record_table, parse_server_products_starting_value, product_off_message,
     server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
@@ -188,6 +190,8 @@ pub struct PlatformConfig {
     pub process_liveness_error: RwLock<Option<String>>,
     /// Deterministic clock override for tests (`None` uses `Utc::now()`).
     pub now_override: RwLock<Option<DateTime<Utc>>>,
+    /// Optional ClickHouse client configuration (`for_server` populates this from env).
+    pub clickhouse: Option<ClickHouseConfig>,
 }
 
 impl Default for PlatformConfig {
@@ -212,6 +216,7 @@ impl Default for PlatformConfig {
             graceful_shutdown: AtomicBool::new(false),
             process_liveness_error: RwLock::new(None),
             now_override: RwLock::new(None),
+            clickhouse: None,
         }
     }
 }
@@ -273,8 +278,17 @@ impl PlatformConfig {
                 warnings,
             )),
             client_ip: ClientIpResolver::from_env(env),
+            clickhouse: Some(clickhouse_config_from_settings(
+                &DatastoreConfig::from_env(env).clickhouse,
+            )),
             ..Self::default()
         }
+    }
+
+    /// Attaches a ClickHouse client configuration (for tests or server wiring).
+    pub fn with_clickhouse(mut self, clickhouse: ClickHouseConfig) -> Self {
+        self.clickhouse = Some(clickhouse);
+        self
     }
 
     /// Returns the current wall clock or deterministic test override.
@@ -1266,7 +1280,7 @@ pub struct SecurityBlocklistFeedRecord {
 }
 
 /// Stored Data Source record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataSourceRecord {
     /// Data source UUID.
@@ -1275,10 +1289,34 @@ pub struct DataSourceRecord {
     pub project_id: String,
     /// Name.
     pub name: String,
-    /// Connector type (e.g., `"Prometheus"`, `"Loki"`, `"ClickHouse"`, `"Postgres"`).
+    /// Connector type (e.g., `"Prometheus"`, `"Loki"`, `"ClickHouse"`, `"PostgreSQL"`).
     pub data_source_type: String,
-    /// Connection endpoint URL.
+    /// Connection endpoint URL (HTTP sources, or `host:port` fallback for DB sources).
     pub endpoint: String,
+    /// Database host (PostgreSQL, MySQL, SQL Server, ClickHouse).
+    #[serde(default)]
+    pub database_host: Option<String>,
+    /// Database port.
+    #[serde(default)]
+    pub database_port: Option<u16>,
+    /// Database name.
+    #[serde(default)]
+    pub database_name: Option<String>,
+    /// Username (database or HTTP basic auth).
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Decrypted password (database or HTTP basic auth; never serialize to API responses).
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Decrypted API Bearer token (never serialize to API responses).
+    #[serde(default)]
+    pub api_token: Option<String>,
+    /// Decrypted custom HTTP headers (never serialize to API responses).
+    #[serde(default)]
+    pub custom_headers: BTreeMap<String, String>,
+    /// Additional per-connector options JSON (`sslEnabled`, `elasticsearchIndex`, etc.).
+    #[serde(default)]
+    pub additional_options: Option<Value>,
 }
 
 /// Stored Dashboard record.
@@ -1299,14 +1337,68 @@ pub struct DashboardRecord {
     pub is_public: bool,
     /// Whether archived.
     pub is_archived: bool,
-    /// Optional master password.
-    pub master_password: Option<String>,
+    /// Optional master password hash and salt (when `enableMasterPassword` is true).
+    pub master_password: Option<HashedSecret>,
     /// Stored PromQL widget queries (`widgetId` -> PromQL expression).
     pub stored_promql_queries: BTreeMap<String, String>,
     /// Widget config JSON.
     pub view_config: Value,
     /// Asset bytes (favicon, logo, dark-theme-logo).
     pub assets: BTreeMap<String, Vec<u8>>,
+}
+
+/// Verifies a presented master password against `stored` using the current
+/// encryption secret (or `previous_encryption_secret` during rotation),
+/// matching Node's `DatabaseService.verifyHashedColumnValue`.
+///
+/// - Returns `None` when the password does not match.
+/// - Returns `Some(None)` when valid under the current secret and already at
+///   current scrypt parameters (`!ou_crypto::password_needs_upgrade`).
+/// - Returns `Some(Some(upgraded))` when valid AND the hash was verified under
+///   `previous_encryption_secret` OR `ou_crypto::password_needs_upgrade` is true,
+///   providing a freshly salted current-scrypt `HashedSecret` to persist.
+pub fn verify_and_upgrade_master_password(
+    supplied: &str,
+    stored: &HashedSecret,
+    config: &PlatformConfig,
+) -> Option<Option<HashedSecret>> {
+    if supplied.is_empty() || stored.hash.is_empty() {
+        return None;
+    }
+    let valid_current = ou_crypto::verify_password(
+        supplied,
+        &stored.hash,
+        stored.salt.as_deref(),
+        &config.encryption_secret,
+    )
+    .unwrap_or(false);
+
+    let valid_previous = !valid_current
+        && config
+            .previous_encryption_secret
+            .as_deref()
+            .filter(|prev| !prev.is_empty() && *prev != config.encryption_secret)
+            .is_some_and(|prev| {
+                ou_crypto::verify_password(supplied, &stored.hash, stored.salt.as_deref(), prev)
+                    .unwrap_or(false)
+            });
+
+    if !valid_current && !valid_previous {
+        return None;
+    }
+
+    if valid_previous || ou_crypto::password_needs_upgrade(&stored.hash) {
+        let new_salt = ou_crypto::generate_password_salt();
+        match ou_crypto::hash_password(supplied, &new_salt, &config.encryption_secret) {
+            Ok(new_hash) if !new_hash.is_empty() => Some(Some(HashedSecret {
+                hash: new_hash,
+                salt: Some(new_salt),
+            })),
+            _ => Some(None),
+        }
+    } else {
+        Some(None)
+    }
 }
 
 // ============================================================================
@@ -1620,6 +1712,8 @@ pub struct DataSourceQueryResult {
 /// Validated query input passed to `DataSourceExecutor::execute_query`.
 #[derive(Debug, Clone)]
 pub struct DataSourceQueryRequest<'a> {
+    /// Owning project UUID (scopes built-in project metrics PromQL queries).
+    pub project_id: &'a str,
     /// Target external data source (`None` for built-in project metrics).
     pub source: Option<&'a DataSourceRecord>,
     /// Query text (already validated `1..=100_000` chars).
@@ -2020,6 +2114,24 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<DataSourceRecord>>;
     /// Looks up a dashboard by UUID or custom domain.
     async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>>;
+    /// Upgrades a status page's stored master-password hash and salt after
+    /// verification under a rotated secret or legacy hash format.
+    async fn update_status_page_master_password(
+        &self,
+        _status_page_id: &str,
+        _secret: HashedSecret,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
+    /// Upgrades a dashboard's stored master-password hash and salt after
+    /// verification under a rotated secret or legacy hash format.
+    async fn update_dashboard_master_password(
+        &self,
+        _dashboard_id: &str,
+        _secret: HashedSecret,
+    ) -> StoreResult<()> {
+        Ok(())
+    }
 
     // -- Calendar Feeds (.ics) ----------------------------------------------
     /// Looks up a calendar feed by `(kind, token_hash)` matching current or previous hash.
@@ -3000,6 +3112,28 @@ impl PlatformStore for InMemoryPlatformStore {
             .cloned())
     }
 
+    async fn update_status_page_master_password(
+        &self,
+        status_page_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        if let Some(page) = self.status_pages.write().get_mut(status_page_id) {
+            page.master_password = Some(secret);
+        }
+        Ok(())
+    }
+
+    async fn update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        if let Some(dash) = self.dashboards.write().get_mut(dashboard_id) {
+            dash.master_password = Some(secret);
+        }
+        Ok(())
+    }
+
     async fn find_calendar_feed_by_token_hash(
         &self,
         kind: CalendarFeedKind,
@@ -3517,6 +3651,8 @@ impl PlatformDomainState {
         let not_served = Arc::new(NotServed::from_env(env));
         let is_billing_enabled = config.is_billing_enabled;
         let host = config.host.clone();
+        let data_source_executor =
+            Arc::new(LiveDataSourceExecutor::from_config_and_env(&config, env));
         let notifier = Arc::new(LiveSubscriberNotifier::from_env(
             store.pg_pool().cloned(),
             env,
@@ -3526,7 +3662,7 @@ impl PlatformDomainState {
         let state = Self::with_components(
             config,
             store.clone(),
-            not_served.clone(),
+            data_source_executor,
             not_served.clone(),
             not_served.clone(),
             not_served,
@@ -3558,6 +3694,12 @@ impl PlatformDomainState {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
         state
+    }
+
+    /// Overrides the data source executor (for tests or custom connector setups).
+    pub fn with_data_source_executor(mut self, executor: Arc<dyn DataSourceExecutor>) -> Self {
+        self.data_source_executor = executor;
+        self
     }
 
     /// Counts the forms', calendar feeds' and public dashboards' rate limits

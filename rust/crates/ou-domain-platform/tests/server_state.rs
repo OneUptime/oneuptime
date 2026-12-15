@@ -512,9 +512,9 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
     Ok(())
 }
 
-/// A data source, a project's metrics and another tool's records are not
-/// read by this server yet: each is refused, and nothing made up is
-/// answered in their place.
+/// Data sources run through `LiveDataSourceExecutor` on `for_server` (enforcing
+/// SSRF egress guard and ClickHouse config rather than returning "not served"),
+/// while tool imports remain refused via `NotServed` until ported (#14136).
 #[tokio::test]
 async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResult {
     let project_id = Uuid::new_v4().to_string();
@@ -525,11 +525,14 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         project_id: project_id.clone(),
         name: "Prometheus".to_string(),
         data_source_type: "Prometheus".to_string(),
-        endpoint: "https://prometheus.example.test".to_string(),
+        endpoint: "http://127.0.0.1:9090".to_string(),
+        ..DataSourceRecord::default()
     };
     store.seed_data_source(source.clone());
     let router = common::router(server(Arc::clone(&store), &EnvSource::new()));
 
+    // `for_server` mounts `LiveDataSourceExecutor`: loopback target is blocked by
+    // the egress guard rather than answering "not served".
     let tested = send_json(
         &router,
         Method::POST,
@@ -539,22 +542,18 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
     )
     .await?;
     assert_eq!(tested.status, StatusCode::OK);
-    assert_eq!(
-        tested.json()?,
-        json!({
-            "ok": false,
-            "message": "Connecting to a data source is not served by this OneUptime server yet.",
-        })
+    let tested_body = tested.json()?;
+    assert_eq!(tested_body["ok"], false);
+    assert!(
+        tested_body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("egress guard"),
+        "{tested_body}"
     );
-    for (data_source_id, refusal) in [
-        (
-            json!("project-metrics"),
-            "Querying a project's metrics is not served by this OneUptime server yet.",
-        ),
-        (
-            json!(source.id),
-            "Querying a data source is not served by this OneUptime server yet.",
-        ),
+    for (data_source_id, expected_substring) in [
+        (json!("project-metrics"), "ClickHouse"),
+        (json!(source.id), "egress guard"),
     ] {
         let answer = send_json(
             &router,
@@ -570,7 +569,11 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         )
         .await?;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{data_source_id}");
-        assert_eq!(answer.json()?["message"], refusal, "{data_source_id}");
+        let msg = answer.json()?["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(msg.contains(expected_substring), "{data_source_id}: {msg}");
     }
 
     let refused = "Importing from other tools is not served by this OneUptime server yet.";
@@ -599,10 +602,19 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         .await;
     assert_eq!(importing.err().as_deref(), Some(refused));
 
-    // Asked directly, the executor refuses as the routes show.
+    // Asked directly, `NotServed` still refuses as before.
     let now = Utc::now();
+    assert_eq!(
+        NotServed::default()
+            .test_connection(&source)
+            .await
+            .err()
+            .as_deref(),
+        Some("Connecting to a data source is not served by this OneUptime server yet.")
+    );
     let query = NotServed::default()
         .execute_query(DataSourceQueryRequest {
+            project_id: &project_id,
             source: Some(&source),
             query: "up",
             result_kind: "TimeSeries",

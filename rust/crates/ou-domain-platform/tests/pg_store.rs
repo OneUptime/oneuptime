@@ -2172,22 +2172,26 @@ async fn pg_data_sources_and_dashboards_with_promql_and_assets() -> TestResult {
             ]
         }
     });
+    let expected_secret = common::hashed("secret-pass");
     sqlx::query(
         r#"INSERT INTO "Dashboard" (
                "_id", "projectId", "name", "slug", "description", "dashboardViewConfig",
-               "isPublicDashboard", "isArchived", "enableMasterPassword", "masterPassword",
+               "isPublicDashboard", "isArchived", "enableMasterPassword",
+               "masterPassword", "masterPasswordSalt",
                "faviconFileId", "logoFileId", "darkThemeLogoFileId",
                "version", "createdByActorType", "createdAt", "updatedAt"
            ) VALUES (
                $1, $2, 'Edge Metrics', $3, 'Live traffic', $4,
-               true, false, true, 'secret-pass',
-               $5, $6, $7, 1, 'System', now(), now()
+               true, false, true, $5, $6,
+               $7, $8, $9, 1, 'System', now(), now()
            )"#,
     )
     .bind(dash_id)
     .bind(project)
     .bind(format!("dash-{}", dash_id.simple()))
     .bind(&view_config)
+    .bind(&expected_secret.hash)
+    .bind(&expected_secret.salt)
     .bind(favicon_id)
     .bind(logo_id)
     .bind(dark_logo_id)
@@ -2230,7 +2234,7 @@ async fn pg_data_sources_and_dashboards_with_promql_and_assets() -> TestResult {
         .ok_or("dash by domain")?;
     assert_eq!(by_id, by_domain);
     assert_eq!(by_id.custom_domain.as_deref(), Some("metrics.example.test"));
-    assert_eq!(by_id.master_password.as_deref(), Some("secret-pass"));
+    assert_eq!(by_id.master_password.as_ref(), Some(&expected_secret));
     assert_eq!(
         by_id.assets.get("favicon").map(Vec::as_slice),
         Some(b"ICO".as_slice())

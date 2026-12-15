@@ -1,11 +1,12 @@
 //! PostgreSQL persistence for Data Sources, Dashboards, Calendar Feeds & On-Call Shifts,
 //! Short Links, and Tool Import Runs.
 
+use crate::live_data_source::decrypt_custom_headers;
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord,
-    ShortLinkRecord, StoreResult, ToolImportOutcomeCounts, ToolImportProgress, ToolImportRunRecord,
-    ToolImportRunStatus, ToolImportSource,
+    HashedSecret, ShortLinkRecord, StoreResult, ToolImportOutcomeCounts, ToolImportProgress,
+    ToolImportRunRecord, ToolImportRunStatus, ToolImportSource,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
@@ -36,7 +37,9 @@ impl PgPlatformStore {
         };
         let Some(row) = sqlx::query(
             r#"SELECT "_id", "projectId", "name", "dataSourceType",
-                      "url", "databaseHost", "databasePort"
+                      "url", "databaseHost", "databasePort", "databaseName",
+                      "username", "password", "apiToken",
+                      "customHeaders", "additionalOptions"
                FROM "DataSource"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
@@ -52,6 +55,21 @@ impl PgPlatformStore {
         let url: Option<String> = row.try_get("url").map_err(failed)?;
         let db_host: Option<String> = row.try_get("databaseHost").map_err(failed)?;
         let db_port: Option<i32> = row.try_get("databasePort").map_err(failed)?;
+        let db_name: Option<String> = row.try_get("databaseName").map_err(failed)?;
+        let username: Option<String> = row.try_get("username").map_err(failed)?;
+        let password = row
+            .try_get::<Option<String>, _>("password")
+            .map_err(failed)?
+            .map(|s| self.decrypted(s))
+            .filter(|s| !s.is_empty());
+        let api_token = row
+            .try_get::<Option<String>, _>("apiToken")
+            .map_err(failed)?
+            .map(|s| self.decrypted(s))
+            .filter(|s| !s.is_empty());
+        let custom_headers_raw: Option<Value> = row.try_get("customHeaders").map_err(failed)?;
+        let custom_headers = decrypt_custom_headers(custom_headers_raw, |s| self.decrypted(s));
+        let additional_options: Option<Value> = row.try_get("additionalOptions").map_err(failed)?;
 
         let endpoint = match url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(u) => u.to_string(),
@@ -70,6 +88,14 @@ impl PgPlatformStore {
             name: row.try_get("name").map_err(failed)?,
             data_source_type: row.try_get("dataSourceType").map_err(failed)?,
             endpoint,
+            database_host: db_host.filter(|s| !s.trim().is_empty()),
+            database_port: db_port.and_then(|p| u16::try_from(p).ok()),
+            database_name: db_name.filter(|s| !s.trim().is_empty()),
+            username: username.filter(|s| !s.is_empty()),
+            password,
+            api_token,
+            custom_headers,
+            additional_options,
         }))
     }
 }
@@ -288,7 +314,7 @@ impl PgPlatformStore {
             let found = sqlx::query(
                 r#"SELECT "_id", "projectId", "name", "description",
                           "dashboardViewConfig", "isPublicDashboard", "isArchived",
-                          "enableMasterPassword", "masterPassword",
+                          "enableMasterPassword", "masterPassword", "masterPasswordSalt",
                           "faviconFileId", "logoFileId", "darkThemeLogoFileId"
                    FROM "Dashboard"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -308,7 +334,7 @@ impl PgPlatformStore {
             let found = sqlx::query(
                 r#"SELECT d."_id", d."projectId", d."name", d."description",
                           d."dashboardViewConfig", d."isPublicDashboard", d."isArchived",
-                          d."enableMasterPassword", d."masterPassword",
+                          d."enableMasterPassword", d."masterPassword", d."masterPasswordSalt",
                           d."faviconFileId", d."logoFileId", d."darkThemeLogoFileId"
                    FROM "Dashboard" d
                    WHERE d."deletedAt" IS NULL
@@ -377,10 +403,18 @@ impl PgPlatformStore {
         }
 
         let enabled_pw: bool = row.try_get("enableMasterPassword").map_err(failed)?;
+        let master_password_salt = row
+            .try_get::<Option<String>, _>("masterPasswordSalt")
+            .map_err(failed)?
+            .filter(|s| !s.is_empty());
         let master_password = row
             .try_get::<Option<String>, _>("masterPassword")
             .map_err(failed)?
-            .filter(|p| enabled_pw && !p.is_empty());
+            .filter(|p| enabled_pw && !p.is_empty())
+            .map(|hash| HashedSecret {
+                hash,
+                salt: master_password_salt,
+            });
 
         let view_config: Value = row.try_get("dashboardViewConfig").map_err(failed)?;
         let stored_promql_queries = extract_stored_promql_queries(&view_config);
@@ -401,6 +435,30 @@ impl PgPlatformStore {
             view_config,
             assets,
         }))
+    }
+
+    pub(crate) async fn pg_update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        let Some(dash_uuid) = id_of(dashboard_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "Dashboard"
+               SET "masterPassword" = $2,
+                   "masterPasswordSalt" = $3,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(dash_uuid)
+        .bind(secret.hash)
+        .bind(secret.salt)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
     }
 }
 

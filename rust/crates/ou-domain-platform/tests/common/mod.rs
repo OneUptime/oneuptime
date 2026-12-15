@@ -646,6 +646,28 @@ impl PlatformStore for ScriptedStore {
         self.inner.find_dashboard(id_or_domain).await
     }
 
+    async fn update_status_page_master_password(
+        &self,
+        status_page_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        self.gate("update_status_page_master_password")?;
+        self.inner
+            .update_status_page_master_password(status_page_id, secret)
+            .await
+    }
+
+    async fn update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        self.gate("update_dashboard_master_password")?;
+        self.inner
+            .update_dashboard_master_password(dashboard_id, secret)
+            .await
+    }
+
     async fn find_calendar_feed_by_token_hash(
         &self,
         kind: CalendarFeedKind,

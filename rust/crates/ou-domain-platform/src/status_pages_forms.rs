@@ -7,9 +7,10 @@
 use crate::file_response::attachment_response;
 use crate::request_transport::is_https_request;
 use crate::state::{
-    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, FormFollowUpDetail,
-    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, PlatformConfig,
-    PlatformDomainState, StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StoredFile,
+    verify_and_upgrade_master_password, ActiveFormPrivateUserSession, AttachmentHolder,
+    AttachmentOwner, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord,
+    FormSecuritySettings, PlatformConfig, PlatformDomainState, StatusPageContent,
+    StatusPageDomainRecord, StatusPageRecord, StoredFile,
 };
 use crate::status_page_content;
 use crate::status_page_subscribers;
@@ -1330,19 +1331,25 @@ async fn status_page_master_password(
         )
     })?;
     // `verifyHashedColumnValue`: the password against its hash and salt,
-    // under the installation's encryption secret or the one before it. A
-    // hash that cannot be checked (a salted one whose salt is gone) matches
-    // nothing.
-    let is_valid = ou_crypto::verify_password_with_rotation(
-        supplied,
-        &stored.hash,
-        stored.salt.as_deref(),
-        &state.config.encryption_secret,
-        state.config.previous_encryption_secret.as_deref(),
-    )
-    .unwrap_or(false);
-    if !is_valid {
+    // under the installation's encryption secret or the one before it. If it
+    // matched under `previous_encryption_secret` or uses legacy/non-default
+    // hash parameters (`password_needs_upgrade`), rehash and persist in-place.
+    let Some(maybe_upgraded) = verify_and_upgrade_master_password(supplied, stored, &state.config)
+    else {
         return Err(PlatformError::BadData(MASTER_PASSWORD_INVALID.to_string()));
+    };
+    if let Some(upgraded) = maybe_upgraded {
+        if let Err(err) = state
+            .store
+            .update_status_page_master_password(&page.id, upgraded)
+            .await
+        {
+            tracing::warn!(
+                status_page_id = %page.id,
+                error = %err,
+                "Failed to persist upgraded status page master password hash."
+            );
+        }
     }
     let claims = MasterPasswordClaims {
         status_page_id: page.id.clone(),

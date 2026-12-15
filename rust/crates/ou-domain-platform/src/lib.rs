@@ -21,6 +21,7 @@ pub mod dashboards_integrations;
 pub mod data_observability;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
+pub mod live_data_source;
 pub mod node_rows;
 pub mod not_served;
 mod pg_content;

@@ -2602,7 +2602,6 @@ dependencies = [
  "ou-workers",
  "parking_lot",
  "rand 0.8.8",
- "reqwest",
  "serde",
  "serde_json",
  "sha2",

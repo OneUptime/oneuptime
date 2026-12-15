@@ -10,7 +10,7 @@ workspace = true
 [features]
 # The runs of a test over each store, in memory and on PostgreSQL
 # (`ou_domain_platform::testing`).
-testing = ["ou-db-pg/testing", "dep:ou-testkit"]
+testing = ["ou-db-pg/testing", "ou-db-ch/testing", "dep:ou-testkit"]
 
 [dependencies]
 async-trait.workspace = true
@@ -43,7 +43,6 @@ ou-wire.workspace = true
 ou-workers = { version = "18.7.0", path = "../ou-workers" }
 parking_lot.workspace = true
 rand.workspace = true
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

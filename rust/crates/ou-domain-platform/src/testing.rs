@@ -11,7 +11,7 @@ use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
     ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
     CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
-    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
+    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings, HashedSecret,
     InMemoryPlatformStore, PlatformConfig, PlatformStore, PlaybookRunStatus,
     ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
     SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
@@ -1580,6 +1580,44 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.find_dashboard(id_or_domain).await,
             None => self.memory.find_dashboard(id_or_domain).await,
+        }
+    }
+
+    async fn update_status_page_master_password(
+        &self,
+        status_page_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .update_status_page_master_password(status_page_id, secret)
+                    .await
+            }
+            None => {
+                self.memory
+                    .update_status_page_master_password(status_page_id, secret)
+                    .await
+            }
+        }
+    }
+
+    async fn update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .update_dashboard_master_password(dashboard_id, secret)
+                    .await
+            }
+            None => {
+                self.memory
+                    .update_dashboard_master_password(dashboard_id, secret)
+                    .await
+            }
         }
     }
 

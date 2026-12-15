@@ -21,6 +21,7 @@ use crate::state::{
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_db_ch::ClickHouseClient;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -34,23 +35,40 @@ pub const SYSTEM_ACTOR: &str = "System";
 pub const STORE_UNAVAILABLE_MESSAGE: &str =
     "OneUptime could not reach its database. Please try again in a moment.";
 
-/// The platform's store over PostgreSQL.
+/// The platform's store over PostgreSQL (and optional ClickHouse for SLO history).
 #[derive(Debug, Clone)]
 pub struct PgPlatformStore {
     pool: PgPool,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
+    ch_client: Option<ClickHouseClient>,
 }
 
 impl PgPlatformStore {
     /// A store over `pool`, reading and writing encrypted columns with the
     /// installation's encryption secret (and the one before it, to read).
     pub fn new(pool: PgPool, config: &PlatformConfig) -> Self {
+        let ch_client = config
+            .clickhouse
+            .as_ref()
+            .and_then(|cfg| ClickHouseClient::new(cfg.clone()).ok());
         Self {
             pool,
             encryption_secret: config.encryption_secret.clone(),
             previous_encryption_secret: config.previous_encryption_secret.clone(),
+            ch_client,
         }
+    }
+
+    /// Attaches a ClickHouse client for reading `SloHistory` event buckets.
+    pub fn with_clickhouse(mut self, client: ClickHouseClient) -> Self {
+        self.ch_client = Some(client);
+        self
+    }
+
+    /// The optional ClickHouse client used for `SloHistory` reads.
+    pub fn clickhouse(&self) -> Option<&ClickHouseClient> {
+        self.ch_client.as_ref()
     }
 
     /// The pool the store reads and writes through.
@@ -960,6 +978,39 @@ impl PlatformStore for PgPlatformStore {
 
     async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
         self.pg_find_dashboard(id_or_domain).await
+    }
+
+    async fn update_status_page_master_password(
+        &self,
+        status_page_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        let Some(page_uuid) = id_of(status_page_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "masterPassword" = $2,
+                   "masterPasswordSalt" = $3,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page_uuid)
+        .bind(secret.hash)
+        .bind(secret.salt)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn update_dashboard_master_password(
+        &self,
+        dashboard_id: &str,
+        secret: HashedSecret,
+    ) -> StoreResult<()> {
+        self.pg_update_dashboard_master_password(dashboard_id, secret)
+            .await
     }
 
     async fn find_calendar_feed_by_token_hash(

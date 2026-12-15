@@ -3,7 +3,10 @@
 //! `MattermostAPI`, `VideoCallConnectionAPI`, `VideoCallOAuthAPI` (Zoom, Google Meet,
 //! Microsoft Teams), and `TopologyAPI` & telemetry dependency/status/receiving-gaps/rule-run routes.
 
-use crate::state::{DashboardRecord, DataSourceQueryRequest, PlatformDomainState};
+use crate::state::{
+    verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest,
+    PlatformDomainState,
+};
 use crate::status_pages_forms::{
     llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
 };
@@ -19,7 +22,6 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
-use ou_crypto::timing_safe_equal;
 use ou_db_pg::server_products::ProductKey;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde_json::{json, Value};
@@ -596,6 +598,7 @@ async fn dashboard_promql_query(
     let result = state
         .data_source_executor
         .execute_query(DataSourceQueryRequest {
+            project_id: &dash.project_id,
             source: None,
             query: stored_query,
             result_kind: "TimeSeries",
@@ -634,14 +637,28 @@ async fn dashboard_master_password(
         .await?
         .filter(|d| !d.is_archived)
         .ok_or_else(|| PlatformError::NotFound("Dashboard not found".to_string()))?;
-    let expected = dash.master_password.as_deref().ok_or_else(|| {
+    let stored = dash.master_password.as_ref().ok_or_else(|| {
         PlatformError::BadData("Master password is not enabled on this dashboard.".to_string())
     })?;
     let supplied = body.get("password").and_then(Value::as_str).unwrap_or("");
-    if !timing_safe_equal(supplied, expected) {
+    let Some(maybe_upgraded) = verify_and_upgrade_master_password(supplied, stored, &state.config)
+    else {
         return Err(PlatformError::NotAuthenticated(
             "Invalid master password.".to_string(),
         ));
+    };
+    if let Some(upgraded) = maybe_upgraded {
+        if let Err(err) = state
+            .store
+            .update_dashboard_master_password(&dash.id, upgraded)
+            .await
+        {
+            tracing::warn!(
+                dashboard_id = %dash.id,
+                error = %err,
+                "Failed to persist upgraded dashboard master password hash."
+            );
+        }
     }
     Ok(Json(
         json!({ "authenticated": true, "dashboardId": dash.id }),

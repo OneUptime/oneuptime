@@ -1763,7 +1763,7 @@ async fn data_source_query(
 
     let data_source_id = body.get("dataSourceId").and_then(Value::as_str);
     let source = match data_source_id {
-        None | Some("") | Some("project-metrics") => None,
+        None | Some("") | Some("project-metrics") | Some("oneuptime-metrics") => None,
         Some(id) => Some(
             state
                 .store
@@ -1776,6 +1776,7 @@ async fn data_source_query(
     let result = state
         .data_source_executor
         .execute_query(DataSourceQueryRequest {
+            project_id: &project_id,
             source: source.as_ref(),
             query,
             result_kind,
