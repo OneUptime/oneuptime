@@ -110,7 +110,10 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             "MonitorProbe",
             Arc::new(monitor_probe::MonitorProbeHooks::new(deps.cache.clone())),
         ),
-        ("UserTotpAuth", Arc::new(user_totp_auth::UserTotpAuthHooks)),
+        (
+            "UserTotpAuth",
+            Arc::new(user_totp_auth::UserTotpAuthHooks::new(deps.cache.clone())),
+        ),
         (
             "BackupSetting",
             Arc::new(backup_setting::BackupSettingHooks),
@@ -143,6 +146,14 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             Arc::new(resource_defaults::ScheduledMaintenanceHooks::new(
                 deps.postgres.clone(),
             )),
+        ),
+        (
+            "ServiceLevelObjective",
+            Arc::new(resource_defaults::ServiceLevelObjectiveHooks),
+        ),
+        (
+            "MonitorSecret",
+            Arc::new(resource_defaults::MonitorSecretHooks),
         ),
         ("Probe", Arc::new(resource_defaults::ProbeHooks)),
         (
@@ -258,7 +269,9 @@ mod tests {
             // Resource default / identity hooks
             "Domain",
             "Monitor",
+            "MonitorSecret",
             "ScheduledMaintenance",
+            "ServiceLevelObjective",
             "Probe",
             "TelemetryIngestionKey",
             "OnCallDutyPolicyScheduleLayer",

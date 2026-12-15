@@ -104,9 +104,9 @@ impl From<DbError> for DomainError {
     fn from(err: DbError) -> Self {
         match err {
             DbError::BadData(m) => Self::BadData(m),
-            DbError::NameTaken { message, .. } | DbError::ValueTaken { message, .. } => {
-                Self::BadData(message)
-            }
+            DbError::ReauthenticationRequired { message, .. }
+            | DbError::NameTaken { message, .. }
+            | DbError::ValueTaken { message, .. } => Self::BadData(message),
             DbError::NotAuthenticated(m) => Self::NotAuthenticated(m),
             DbError::Forbidden(m) => Self::Forbidden(m),
             DbError::NotFound(m) => Self::NotFound(m),

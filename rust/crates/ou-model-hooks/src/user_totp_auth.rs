@@ -1,19 +1,22 @@
 //! Hooks for `UserTotpAuth` (Node's `UserTotpAuthService`).
 //!
-//! - On create: requires `props.user_id` for non-root, stamps `userId`, looks up `User.email`,
-//!   generates a random 20-byte base32 `twoFactorSecret` and `otpauth://totp/...` `twoFactorOtpUrl`,
-//!   and forces `isVerified = false`.
+//! - On create: requires `props.user_id` and recent reauthentication (`OwnSignIn`) for non-root,
+//!   stamps `userId`, looks up `User.email`, generates a random 20-byte base32 `twoFactorSecret`
+//!   and `otpauth://totp/...` `twoFactorOtpUrl`, and forces `isVerified = false`.
 //! - On read: strips `twoFactorSecret` for every non-root caller, and strips `twoFactorOtpUrl`
 //!   when `isVerified == true`, for API-key callers, or when viewing another user's row.
 //! - On update: rejects non-root direct writes to `twoFactorSecret`, `twoFactorOtpUrl`,
-//!   `isVerified`, `userId`, and `user`; clears `twoFactorOtpUrl` whenever `isVerified` is set
-//!   to `true`.
+//!   `isVerified`, `userId`, and `user`; requires recent reauthentication (`AdminChange`) for
+//!   non-root master admins; clears `twoFactorOtpUrl` whenever `isVerified` is set to `true`.
 //! - On delete: prevents non-root callers from deleting a user's last verified second-factor
 //!   method when `User.enableTwoFactorAuth` is on or when the user is a master admin and
-//!   `GlobalConfig.requireTwoFactorAuthForMasterAdmins` is enabled.
+//!   `GlobalConfig.requireTwoFactorAuthForMasterAdmins` is enabled, and requires recent
+//!   reauthentication (`OwnSignIn`) whenever any deleted row is verified.
 
+use crate::deps::HookCache;
 use crate::js;
 use async_trait::async_trait;
+use chrono::Utc;
 use data_encoding::BASE32_NOPAD;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
@@ -24,6 +27,7 @@ use ou_schema_ir::find_pg_table;
 use rand::RngCore;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::sync::Arc;
 use url::form_urlencoded;
 
 const PROTECTED_UPDATE_COLUMNS: &[&str] = &[
@@ -34,6 +38,51 @@ const PROTECTED_UPDATE_COLUMNS: &[&str] = &[
     "user",
 ];
 
+/// Cache key prefix matching `ou-domain-core::reauthentication` (`CONFIRMED_KEY_PREFIX`).
+const REAUTHENTICATION_CONFIRMED_KEY_PREFIX: &str = "reauthentication:confirmed:";
+
+/// How long a confirmation holds (`REAUTHENTICATION_WINDOW_IN_MINUTES = 10`).
+const REAUTHENTICATION_WINDOW_MS: i64 = 10 * 60 * 1000;
+
+/// Returned when the confirmation cache cannot be reached (`REAUTHENTICATION_MESSAGES.unavailable`).
+const REAUTHENTICATION_UNAVAILABLE_MESSAGE: &str =
+    "We could not confirm it's you right now. Try again in a minute.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReauthenticationPurpose {
+    OwnSignIn,
+    AdminChange,
+}
+
+impl ReauthenticationPurpose {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::OwnSignIn => "OwnSignIn",
+            Self::AdminChange => "AdminChange",
+        }
+    }
+
+    const fn required_message(self) -> &'static str {
+        match self {
+            Self::OwnSignIn => {
+                "Confirm it's you before you change how you sign in, then try again."
+            }
+            Self::AdminChange => "Confirm it's you before you make this change, then try again.",
+        }
+    }
+
+    const fn not_from_a_session_message(self) -> &'static str {
+        match self {
+            Self::OwnSignIn => {
+                "How you sign in can only be changed from a session you signed in to, after you confirm it's you."
+            }
+            Self::AdminChange => {
+                "This change can only be made from a session you signed in to, after you confirm it's you. An API key cannot make it."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TotpFindCarry {
     added_user_id: bool,
@@ -41,8 +90,94 @@ struct TotpFindCarry {
 }
 
 /// Model hooks for `UserTotpAuth`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct UserTotpAuthHooks;
+#[derive(Clone, Default)]
+pub struct UserTotpAuthHooks {
+    cache: Option<Arc<dyn HookCache>>,
+}
+
+impl std::fmt::Debug for UserTotpAuthHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserTotpAuthHooks")
+            .field("cache", &self.cache.is_some())
+            .finish()
+    }
+}
+
+impl UserTotpAuthHooks {
+    /// Creates `UserTotpAuthHooks` backed by an optional shared `cache` for
+    /// reauthentication confirmation checks (`reauthentication:confirmed:<sessionId>`).
+    pub fn new(cache: Option<Arc<dyn HookCache>>) -> Self {
+        Self { cache }
+    }
+
+    async fn assert_reauthenticated(
+        &self,
+        props: &InteractionProps,
+        purpose: ReauthenticationPurpose,
+    ) -> Result<(), DbError> {
+        if props.is_root {
+            return Ok(());
+        }
+        let user_id = props
+            .user_id
+            .as_deref()
+            .map(js::trim)
+            .filter(|s| !s.is_empty());
+        let session_id = props
+            .session_id
+            .as_deref()
+            .map(js::trim)
+            .filter(|s| !s.is_empty());
+        let (Some(user_id), Some(session_id)) = (user_id, session_id) else {
+            return Err(DbError::BadData(
+                purpose.not_from_a_session_message().to_string(),
+            ));
+        };
+        let Some(cache) = self.cache.as_deref() else {
+            return Err(DbError::ReauthenticationRequired {
+                message: purpose.required_message().to_string(),
+                purpose: purpose.as_str().to_string(),
+            });
+        };
+        let key = format!(
+            "{REAUTHENTICATION_CONFIRMED_KEY_PREFIX}{}",
+            session_id.to_ascii_lowercase()
+        );
+        let raw = cache.get(&key).await.map_err(|_| {
+            DbError::ServiceUnavailable(REAUTHENTICATION_UNAVAILABLE_MESSAGE.to_string())
+        })?;
+        let now_ms = Utc::now().timestamp_millis();
+        if raw
+            .as_deref()
+            .is_some_and(|val| is_confirmation_valid(val, user_id, now_ms))
+        {
+            return Ok(());
+        }
+        Err(DbError::ReauthenticationRequired {
+            message: purpose.required_message().to_string(),
+            purpose: purpose.as_str().to_string(),
+        })
+    }
+}
+
+/// Checks whether a cached reauthentication JSON payload (`{"userId","confirmedAt"}`)
+/// belongs to `user_id` (case-insensitively) and is still within the 10-minute window.
+fn is_confirmation_valid(raw: &str, user_id: &str, now_ms: i64) -> bool {
+    let Ok(kept) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    let Some(kept_user_id) = kept.get("userId").and_then(Value::as_str) else {
+        return false;
+    };
+    if !kept_user_id.trim().eq_ignore_ascii_case(user_id.trim()) {
+        return false;
+    }
+    let confirmed_at = kept.get("confirmedAt").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_f64().filter(|n| n.is_finite()).map(|n| n as i64))
+    });
+    confirmed_at.is_some_and(|at| at.saturating_add(REAUTHENTICATION_WINDOW_MS) > now_ms)
+}
 
 fn root_no_hooks() -> InteractionProps {
     let mut props = InteractionProps::root();
@@ -162,6 +297,8 @@ impl ModelHooks for UserTotpAuthHooks {
                     "User ID is required to create an authenticator app.".to_string(),
                 ));
             };
+            self.assert_reauthenticated(&create_by.props, ReauthenticationPurpose::OwnSignIn)
+                .await?;
             create_by.data.remove("user");
             uid
         };
@@ -321,6 +458,10 @@ impl ModelHooks for UserTotpAuthHooks {
                     ));
                 }
             }
+            if update_by.props.is_master_admin {
+                self.assert_reauthenticated(&update_by.props, ReauthenticationPurpose::AdminChange)
+                    .await?;
+            }
         }
         Ok(OnUpdate::new(update_by))
     }
@@ -357,11 +498,13 @@ impl ModelHooks for UserTotpAuthHooks {
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
             .await?;
 
+        let mut any_verified = false;
         let mut verified_removed_by_user: HashMap<String, u64> = HashMap::new();
         for row in &rows {
             if row.get("isVerified") != Some(&Value::Bool(true)) {
                 continue;
             }
+            any_verified = true;
             if let Some(uid) = row
                 .get("userId")
                 .and_then(Value::as_str)
@@ -371,77 +514,223 @@ impl ModelHooks for UserTotpAuthHooks {
             }
         }
 
-        if verified_removed_by_user.is_empty() {
+        if !any_verified {
             return Ok(OnDelete::new(delete_by));
         }
 
-        let Some(user_table) = find_pg_table("User") else {
-            return Ok(OnDelete::new(delete_by));
-        };
-        let mut master_admin_2fa_required_cache: Option<bool> = None;
+        if let Some(user_table) = find_pg_table("User") {
+            let mut master_admin_2fa_required_cache: Option<bool> = None;
 
-        for (user_id, verified_removed) in verified_removed_by_user {
-            let mut user_query = Map::new();
-            user_query.insert("_id".to_string(), Value::String(user_id.clone()));
-            let user_select = Map::from_iter([
-                ("_id".to_string(), Value::Bool(true)),
-                ("enableTwoFactorAuth".to_string(), Value::Bool(true)),
-                ("isMasterAdmin".to_string(), Value::Bool(true)),
-            ]);
-            let users = ctx
-                .service
-                .find_by(
-                    user_table,
-                    user_query,
-                    Some(&user_select),
-                    None,
-                    0,
-                    1,
-                    &root_no_hooks(),
-                    false,
-                )
-                .await?;
-            let Some(user) = users.rows.first() else {
-                continue;
-            };
+            for (user_id, verified_removed) in verified_removed_by_user {
+                let mut user_query = Map::new();
+                user_query.insert("_id".to_string(), Value::String(user_id.clone()));
+                let user_select = Map::from_iter([
+                    ("_id".to_string(), Value::Bool(true)),
+                    ("enableTwoFactorAuth".to_string(), Value::Bool(true)),
+                    ("isMasterAdmin".to_string(), Value::Bool(true)),
+                ]);
+                let users = ctx
+                    .service
+                    .find_by(
+                        user_table,
+                        user_query,
+                        Some(&user_select),
+                        None,
+                        0,
+                        1,
+                        &root_no_hooks(),
+                        false,
+                    )
+                    .await?;
+                let Some(user) = users.rows.first() else {
+                    continue;
+                };
 
-            let user_enabled = user
-                .get("enableTwoFactorAuth")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let is_master_admin = user
-                .get("isMasterAdmin")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+                let user_enabled = user
+                    .get("enableTwoFactorAuth")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let is_master_admin = user
+                    .get("isMasterAdmin")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
 
-            let requires_2fa = if user_enabled {
-                true
-            } else if is_master_admin {
-                match master_admin_2fa_required_cache {
-                    Some(v) => v,
-                    None => {
-                        let v = is_master_admin_two_factor_required(ctx).await?;
-                        master_admin_2fa_required_cache = Some(v);
-                        v
+                let requires_2fa = if user_enabled {
+                    true
+                } else if is_master_admin {
+                    match master_admin_2fa_required_cache {
+                        Some(v) => v,
+                        None => {
+                            let v = is_master_admin_two_factor_required(ctx).await?;
+                            master_admin_2fa_required_cache = Some(v);
+                            v
+                        }
                     }
+                } else {
+                    false
+                };
+
+                if !requires_2fa {
+                    continue;
                 }
-            } else {
-                false
-            };
 
-            if !requires_2fa {
-                continue;
-            }
-
-            let total_verified = count_verified_two_factor_methods(ctx, &user_id).await?;
-            if total_verified.saturating_sub(verified_removed) < 1 {
-                return Err(DbError::BadData(
-                    "You cannot delete your last verified two-factor authentication method while two-factor authentication is enabled."
-                        .to_string(),
-                ));
+                let total_verified = count_verified_two_factor_methods(ctx, &user_id).await?;
+                if total_verified.saturating_sub(verified_removed) < 1 {
+                    return Err(DbError::BadData(
+                        "You cannot delete your last verified two-factor authentication method while two-factor authentication is enabled."
+                            .to_string(),
+                    ));
+                }
             }
         }
+
+        self.assert_reauthenticated(&delete_by.props, ReauthenticationPurpose::OwnSignIn)
+            .await?;
 
         Ok(OnDelete::new(delete_by))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+    use serde_json::json;
+    use std::time::Duration;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn confirmation_validity_checks_user_and_window() {
+        let now = 1_700_000_000_000_i64;
+        let fresh = json!({ "userId": "User-ABC", "confirmedAt": now - 10_000 }).to_string();
+        assert!(is_confirmation_valid(&fresh, "user-abc", now));
+        assert!(!is_confirmation_valid(&fresh, "other-user", now));
+
+        // Exactly at expiry (confirmedAt + 600_000 == now) is no longer valid.
+        let at_edge = json!({
+            "userId": "user-abc",
+            "confirmedAt": now - REAUTHENTICATION_WINDOW_MS,
+        })
+        .to_string();
+        assert!(!is_confirmation_valid(&at_edge, "user-abc", now));
+
+        // 1ms before expiry is still valid.
+        let just_before = json!({
+            "userId": "user-abc",
+            "confirmedAt": now - REAUTHENTICATION_WINDOW_MS + 1,
+        })
+        .to_string();
+        assert!(is_confirmation_valid(&just_before, "user-abc", now));
+
+        // Malformed JSON or missing fields fail closed.
+        assert!(!is_confirmation_valid("not-json", "user-abc", now));
+        assert!(!is_confirmation_valid(
+            &json!({ "userId": "user-abc" }).to_string(),
+            "user-abc",
+            now
+        ));
+    }
+
+    #[tokio::test]
+    async fn assert_reauthenticated_enforces_session_cache_and_purpose() -> TestResult {
+        let cache: Arc<dyn HookCache> = Arc::new(LocalCacheBackend::new(64));
+        let hooks = UserTotpAuthHooks::new(Some(Arc::clone(&cache)));
+
+        // Root always bypasses reauthentication.
+        hooks
+            .assert_reauthenticated(
+                &InteractionProps::root(),
+                ReauthenticationPurpose::OwnSignIn,
+            )
+            .await?;
+
+        // Caller without a session_id is refused with BadData.
+        let no_session = InteractionProps::for_user("user-1", None::<String>);
+        assert_eq!(
+            hooks
+                .assert_reauthenticated(&no_session, ReauthenticationPurpose::OwnSignIn)
+                .await,
+            Err(DbError::BadData(
+                ReauthenticationPurpose::OwnSignIn
+                    .not_from_a_session_message()
+                    .to_string()
+            ))
+        );
+        assert_eq!(
+            hooks
+                .assert_reauthenticated(&no_session, ReauthenticationPurpose::AdminChange)
+                .await,
+            Err(DbError::BadData(
+                ReauthenticationPurpose::AdminChange
+                    .not_from_a_session_message()
+                    .to_string()
+            ))
+        );
+
+        // Caller with session_id but no cache entry gets ReauthenticationRequired.
+        let mut with_session = InteractionProps::for_user("User-1", None::<String>);
+        with_session.session_id = Some("Session-XYZ".to_string());
+        assert_eq!(
+            hooks
+                .assert_reauthenticated(&with_session, ReauthenticationPurpose::OwnSignIn)
+                .await,
+            Err(DbError::ReauthenticationRequired {
+                message: "Confirm it's you before you change how you sign in, then try again."
+                    .to_string(),
+                purpose: "OwnSignIn".to_string(),
+            })
+        );
+        assert_eq!(
+            hooks
+                .assert_reauthenticated(&with_session, ReauthenticationPurpose::AdminChange)
+                .await,
+            Err(DbError::ReauthenticationRequired {
+                message: "Confirm it's you before you make this change, then try again."
+                    .to_string(),
+                purpose: "AdminChange".to_string(),
+            })
+        );
+
+        // Seed confirmation under lowercased session key; matches case-insensitively.
+        let payload = json!({
+            "userId": "user-1",
+            "confirmedAt": Utc::now().timestamp_millis(),
+        })
+        .to_string();
+        cache
+            .set(
+                "reauthentication:confirmed:session-xyz",
+                payload,
+                Duration::from_secs(600),
+            )
+            .await?;
+        hooks
+            .assert_reauthenticated(&with_session, ReauthenticationPurpose::OwnSignIn)
+            .await?;
+        hooks
+            .assert_reauthenticated(&with_session, ReauthenticationPurpose::AdminChange)
+            .await?;
+
+        // Different user sharing the same session key is refused.
+        let mut other_user = InteractionProps::for_user("user-2", None::<String>);
+        other_user.session_id = Some("session-xyz".to_string());
+        assert!(matches!(
+            hooks
+                .assert_reauthenticated(&other_user, ReauthenticationPurpose::OwnSignIn)
+                .await,
+            Err(DbError::ReauthenticationRequired { purpose, .. }) if purpose == "OwnSignIn"
+        ));
+
+        // Without a cache, fails closed with ReauthenticationRequired.
+        let no_cache_hooks = UserTotpAuthHooks::new(None);
+        assert!(matches!(
+            no_cache_hooks
+                .assert_reauthenticated(&with_session, ReauthenticationPurpose::OwnSignIn)
+                .await,
+            Err(DbError::ReauthenticationRequired { purpose, .. }) if purpose == "OwnSignIn"
+        ));
+
+        Ok(())
     }
 }

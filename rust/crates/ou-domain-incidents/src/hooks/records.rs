@@ -1,9 +1,9 @@
 //! The hooks of incidents' and alerts' own records and of their state timelines
 //! (`IncidentService`, `AlertService`, `IncidentStateTimelineService`,
-//! `AlertStateTimelineService`): what a new incident or alert is given before it is written -
-//! its project's starting state and its number among it - the first row of its state timeline
-//! once it is, the owners and roles its create hands over, and the state each row its timeline
-//! gains moves it to.
+//! `AlertStateTimelineService`, `ScheduledMaintenanceStateTimelineService`): what a new incident
+//! or alert is given before it is written - its project's starting state and its number among it -
+//! the first row of its state timeline once it is, the owners and roles its create hands over, and
+//! the state each row its timeline gains (or loses on delete) moves it to.
 //!
 //! What Node's services also start on these writes, and Rust has no engine for yet - privacy,
 //! owner, label and on-call rules, the on-call policies' pages, the AI first responder,
@@ -23,13 +23,17 @@ use crate::record_locks::{RecordLockGuard, RecordLocks};
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
 };
-use crate::state_timeline::{NumberPrefixUtil, StateMoveState, StateMoveUtil};
+use crate::state_timeline::{
+    only_state_delete_message, NumberPrefixUtil, StateMoveState, StateMoveUtil,
+};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::relation_id::{is_present, read as read_id, read_consistent, stamp};
+use ou_db_pg::relation_id::{
+    is_present, read as read_id, read_consistent, read_into_id_column, stamp,
+};
 use ou_db_pg::{
-    CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
-    OnCreate, PgHookRegistry, PgRow, PostgresErrorTranslator,
+    CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
+    ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgRow, PostgresErrorTranslator,
 };
 use ou_model_hooks::js;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
@@ -58,6 +62,10 @@ pub(super) fn register(
             Arc::new(TimelineHooks { record }),
         )?;
     }
+    registry.register(
+        "ScheduledMaintenanceStateTimeline",
+        Arc::new(ScheduledMaintenanceStateTimelineHooks),
+    )?;
     Ok(())
 }
 
@@ -215,6 +223,7 @@ const SUBSCRIBERS_SKIPPED_ON_CREATE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident.";
 const SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident state change.";
+const SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE: &str = "Notifications skipped as subscribers are not to be notified for this scheduled maintenance state change.";
 
 /// How long the owners' "Created" notification is held at most, as Node's log line says it
 /// (`CreatedNotificationHold.HELD_FOR_AT_MOST_MINUTES`).
@@ -1927,9 +1936,9 @@ fn move_state(id: &str, state: Option<&PgRow>) -> StateMoveState {
 
 /// The state a timeline row moves to (`StateMoveCheck.assertTimelineRowAllowed`): read with
 /// its name and place only when places are compared - from another state that has one.
-async fn moved_to(
+async fn moved_to_state(
     ctx: HookContext<'_>,
-    names: &Names,
+    state_table: &str,
     from: Option<&StateMoveState>,
     state_id: &str,
 ) -> Result<StateMoveState, DbError> {
@@ -1940,7 +1949,7 @@ async fn moved_to(
     if compares_places {
         let query = object([("_id", json!(state_id))]);
         let select = columns(&["order", "name"]);
-        let states = find_rows(ctx, names.state_table, query, select, None, 1).await?;
+        let states = find_rows(ctx, state_table, query, select, None, 1).await?;
         state = states.into_iter().next();
     }
     Ok(move_state(state_id, state.as_ref()))
@@ -2017,7 +2026,7 @@ impl ModelHooks for TimelineHooks {
             let state = row.get(state_relation).and_then(Value::as_object);
             move_state(&id_of(row, state_column), state)
         });
-        let to = moved_to(ctx, names, from.as_ref(), &state_id).await?;
+        let to = moved_to_state(ctx, names.state_table, from.as_ref(), &state_id).await?;
         let next = after.as_ref().map(|row| id_of(row, state_column));
         let refusal =
             StateMoveUtil::get_move_refusal(names.kind, from.as_ref(), &to, next.as_deref(), false);
@@ -2093,6 +2102,365 @@ impl ModelHooks for TimelineHooks {
         }
         drop(held);
         Ok(created)
+    }
+}
+
+/// What a scheduled maintenance timeline row's delete carries from `on_before_delete` to
+/// `on_delete_success`: the event it belonged to and any preceding row whose `endsAt` must
+/// be re-stitched once the row is deleted.
+#[derive(Debug)]
+struct ScheduledMaintenanceTimelineDelete {
+    scheduled_maintenance_id: String,
+    before_id: Option<Uuid>,
+    before_ends_at: Option<Value>,
+}
+
+/// A row of a scheduled maintenance event's state timeline
+/// (`ScheduledMaintenanceStateTimelineService`): enforces forward-only state transitions,
+/// stitches neighbor `endsAt`/`startsAt`, keeps `ScheduledMaintenance.currentScheduledMaintenanceStateId`
+/// synchronized on create and delete, and refuses deleting the sole remaining state row.
+#[derive(Debug, Clone, Copy, Default)]
+struct ScheduledMaintenanceStateTimelineHooks;
+
+#[async_trait]
+impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let data = &mut create_by.data;
+        let Some(scheduled_maintenance_id) = data.get("scheduledMaintenanceId").and_then(read_id)
+        else {
+            return refuse("scheduledMaintenanceId is null");
+        };
+        let Some(state_id) = read_into_id_column(
+            data,
+            &["scheduledMaintenanceStateId", "scheduledMaintenanceState"],
+            "Scheduled Maintenance State",
+        )?
+        else {
+            return refuse("scheduledMaintenanceStateId is null");
+        };
+
+        let held = STATE_CHANGES
+            .lock(format!(
+                "ScheduledMaintenanceStateTimeline.create {}",
+                scheduled_maintenance_id.to_lowercase()
+            ))
+            .await;
+
+        let starts_at = timeline_starts_at(data.get("startsAt"));
+        data.insert("startsAt".to_string(), starts_at.clone());
+
+        let neighbour = |operator: &str| {
+            object([
+                ("scheduledMaintenanceId", json!(scheduled_maintenance_id)),
+                ("startsAt", json!({"_type": operator, "value": starts_at})),
+            ])
+        };
+        let mut select_before =
+            columns(&["_id", "scheduledMaintenanceStateId", "startsAt", "endsAt"]);
+        select_before.insert(
+            "scheduledMaintenanceState".to_string(),
+            json!({"_id": true, "order": true, "name": true}),
+        );
+        let before = find_rows(
+            ctx,
+            "ScheduledMaintenanceStateTimeline",
+            neighbour("LessThanOrEqual"),
+            select_before,
+            Some(("startsAt", "DESC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next();
+        let after = find_rows(
+            ctx,
+            "ScheduledMaintenanceStateTimeline",
+            neighbour("GreaterThan"),
+            columns(&["_id", "scheduledMaintenanceStateId", "startsAt", "endsAt"]),
+            Some(("startsAt", "ASC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next();
+
+        if before.is_none() {
+            data.insert("isOwnerNotified".to_string(), json!(true));
+        }
+
+        let from = before.as_ref().map(|row| {
+            let state = row
+                .get("scheduledMaintenanceState")
+                .and_then(Value::as_object);
+            move_state(&id_of(row, "scheduledMaintenanceStateId"), state)
+        });
+        let to = moved_to_state(ctx, "ScheduledMaintenanceState", from.as_ref(), &state_id).await?;
+        let next = after
+            .as_ref()
+            .map(|row| id_of(row, "scheduledMaintenanceStateId"));
+        let refusal = StateMoveUtil::get_move_refusal(
+            StateTimelineRecordKind::ScheduledMaintenance,
+            from.as_ref(),
+            &to,
+            next.as_deref(),
+            false,
+        );
+        if let Some(refusal) = refusal {
+            return refuse(refusal);
+        }
+
+        let ends_at = after
+            .as_ref()
+            .and_then(|row| row.get("startsAt"))
+            .filter(|at| !js::is_falsy(Some(at)));
+        if let Some(ends_at) = ends_at {
+            data.insert("endsAt".to_string(), ends_at.clone());
+        }
+
+        decide_subscribers(
+            data,
+            "shouldStatusPageSubscribersBeNotified",
+            "subscriberNotificationStatus",
+            SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE,
+        );
+
+        let carried = TimelineCreate {
+            before,
+            after,
+            _held: held,
+        };
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(carried),
+        ))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let held = on_create.carry_forward.take::<TimelineCreate>();
+        let timelines = table("ScheduledMaintenanceStateTimeline")?;
+        let root = InteractionProps::root();
+        let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
+        let by_id = |row: &PgRow| object([("_id", json!(id_of(row, "_id")))]);
+
+        if let Some(TimelineCreate {
+            before: Some(before),
+            after,
+            ..
+        }) = &held
+        {
+            let ends = object([("endsAt", value_of("startsAt"))]);
+            ctx.service
+                .update_one_by(timelines, by_id(before), ends, &root)
+                .await?;
+            if let Some(after) = after {
+                let starts = object([("startsAt", value_of("endsAt"))]);
+                ctx.service
+                    .update_one_by(timelines, by_id(after), starts, &root)
+                    .await?;
+            }
+        }
+
+        if !is_set(&created, "endsAt") {
+            let record = object([("_id", json!(id_of(&created, "scheduledMaintenanceId")))]);
+            let state = object([(
+                "currentScheduledMaintenanceStateId",
+                json!(id_of(&created, "scheduledMaintenanceStateId")),
+            )]);
+            let props = follow_on_props(&on_create.create_by.props);
+            ctx.service
+                .update_one_by(table("ScheduledMaintenance")?, record, state, &props)
+                .await?;
+        }
+
+        drop(held);
+        Ok(created)
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        // OneUptime's own deletes by query (retention purges, cleanups) move no
+        // neighbour unless they name one entry by its id (`Service.getOneRowIdNamedBy`).
+        if delete_by.props.is_root && delete_by.query.get("_id").and_then(read_id).is_none() {
+            return Ok(OnDelete::new(delete_by));
+        }
+
+        let select = columns(&["scheduledMaintenanceId", "startsAt", "endsAt"]);
+        let to_be_deleted = ctx
+            .service
+            .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
+            .await?;
+
+        if to_be_deleted.writes_more {
+            return Ok(OnDelete::new(delete_by));
+        }
+
+        let Some(row) = to_be_deleted.row else {
+            return Ok(OnDelete::new(delete_by));
+        };
+
+        let scheduled_maintenance_id = id_of(&row, "scheduledMaintenanceId");
+        if scheduled_maintenance_id.is_empty() {
+            return Ok(OnDelete::new(delete_by));
+        }
+
+        let count = ctx
+            .service
+            .count_by(
+                ctx.table,
+                object([("scheduledMaintenanceId", json!(&scheduled_maintenance_id))]),
+                None,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?
+            .count;
+
+        if count == 1 {
+            return refuse(only_state_delete_message(
+                StateTimelineRecordKind::ScheduledMaintenance,
+            ));
+        }
+
+        let row_id = id_of(&row, "_id");
+        let (before_id, before_ends_at) = if let Some(starts_at) =
+            row.get("startsAt").filter(|v| !v.is_null())
+        {
+            let before_query = object([
+                ("_id", json!({"_type": "NotEqual", "value": &row_id})),
+                ("scheduledMaintenanceId", json!(&scheduled_maintenance_id)),
+                (
+                    "startsAt",
+                    json!({"_type": "LessThanOrEqual", "value": starts_at}),
+                ),
+            ]);
+            let before = find_rows(
+                ctx,
+                "ScheduledMaintenanceStateTimeline",
+                before_query,
+                columns(&["_id", "scheduledMaintenanceStateId", "startsAt", "endsAt"]),
+                Some(("startsAt", "DESC")),
+                1,
+            )
+            .await?
+            .into_iter()
+            .next();
+
+            let after_query = object([
+                ("_id", json!({"_type": "NotEqual", "value": &row_id})),
+                ("scheduledMaintenanceId", json!(&scheduled_maintenance_id)),
+                (
+                    "startsAt",
+                    json!({"_type": "GreaterThan", "value": starts_at}),
+                ),
+            ]);
+            let after = find_rows(
+                ctx,
+                "ScheduledMaintenanceStateTimeline",
+                after_query,
+                columns(&["_id", "scheduledMaintenanceStateId", "startsAt", "endsAt"]),
+                Some(("startsAt", "ASC")),
+                1,
+            )
+            .await?
+            .into_iter()
+            .next();
+
+            if let Some(before_row) = before {
+                let bid = Uuid::parse_str(&id_of(&before_row, "_id")).ok();
+                let new_ends_at = match &after {
+                    None => row.get("endsAt").cloned().unwrap_or(Value::Null),
+                    Some(after_row) => after_row.get("startsAt").cloned().unwrap_or(Value::Null),
+                };
+                (bid, Some(new_ends_at))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(ScheduledMaintenanceTimelineDelete {
+                scheduled_maintenance_id,
+                before_id,
+                before_ends_at,
+            }),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if deleted_ids.is_empty() {
+            return Ok(());
+        }
+        let Some(carry) = on_delete
+            .carry_forward
+            .take::<ScheduledMaintenanceTimelineDelete>()
+        else {
+            return Ok(());
+        };
+
+        if let (Some(before_id), Some(new_ends_at)) = (carry.before_id, carry.before_ends_at) {
+            let mut root_no_hooks = InteractionProps::root();
+            root_no_hooks.ignore_hooks = true;
+            ctx.service
+                .update_one_by_id(
+                    ctx.table,
+                    before_id,
+                    object([("endsAt", new_ends_at)]),
+                    None,
+                    &root_no_hooks,
+                )
+                .await?;
+        }
+
+        let latest = find_rows(
+            ctx,
+            "ScheduledMaintenanceStateTimeline",
+            object([(
+                "scheduledMaintenanceId",
+                json!(&carry.scheduled_maintenance_id),
+            )]),
+            columns(&["_id", "scheduledMaintenanceStateId"]),
+            Some(("startsAt", "DESC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next();
+
+        if let Some(latest_row) = latest {
+            let latest_state_id = id_of(&latest_row, "scheduledMaintenanceStateId");
+            if !latest_state_id.is_empty() {
+                ctx.service
+                    .update_one_by(
+                        table("ScheduledMaintenance")?,
+                        object([("_id", json!(&carry.scheduled_maintenance_id))]),
+                        object([("currentScheduledMaintenanceStateId", json!(latest_state_id))]),
+                        &InteractionProps::root(),
+                    )
+                    .await?;
+            }
+        }
+
+        Ok(())
     }
 }
 

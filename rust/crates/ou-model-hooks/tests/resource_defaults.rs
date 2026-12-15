@@ -5,13 +5,15 @@
 //! `WorkspaceNotificationRule`), `TeamMember` email resolution, and 16-digit
 //! `numeric`/`decimal` round-trip precision.
 
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
+    CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig,
     SqlxPgExecutor, UpdateBy, UserPermission,
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -568,6 +570,896 @@ async fn resource_defaults_and_numeric_precision_round_trip() -> TestResult {
         .ok_or("updated workflow")?;
     assert_eq!(updated_wf["runAs"], json!("CustomRole"));
     assert_eq!(updated_wf["runAsCustomRoleId"], json!(role_other_id));
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitor_probes_slo_monitor_secret_tik_and_sm_timeline_hooks() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::new().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..Default::default()
+        },
+    );
+    let root = InteractionProps::root();
+
+    let project_table = find_table("Project").ok_or("Project table")?;
+    let project = svc
+        .create(
+            project_table,
+            obj(json!({ "name": "Hooks Parity Project" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_id = project["_id"].as_str().ok_or("project _id")?.to_string();
+
+    let other_project = svc
+        .create(
+            project_table,
+            obj(json!({ "name": "Other Tenant Project" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let other_project_id = other_project["_id"]
+        .as_str()
+        .ok_or("other_project _id")?
+        .to_string();
+
+    let status_table = find_table("MonitorStatus").ok_or("MonitorStatus table")?;
+    let op_status = svc
+        .create(
+            status_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Operational",
+                "color": "#2ab57d",
+                "priority": 1,
+                "isOperationalState": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let op_status_id = op_status["_id"].as_str().ok_or("op _id")?.to_string();
+    let degraded_status = svc
+        .create(
+            status_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Degraded",
+                "color": "#f59e0b",
+                "priority": 2,
+                "isOperationalState": false,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let degraded_status_id = degraded_status["_id"]
+        .as_str()
+        .ok_or("degraded _id")?
+        .to_string();
+    let offline_status = svc
+        .create(
+            status_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Offline",
+                "color": "#ef4444",
+                "priority": 3,
+                "isOperationalState": false,
+                "isOfflineState": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let offline_status_id = offline_status["_id"]
+        .as_str()
+        .ok_or("offline _id")?
+        .to_string();
+
+    // -----------------------------------------------------------------------
+    // 1. MonitorHooks::on_create_success — probe attachment
+    // -----------------------------------------------------------------------
+    let probe_table = find_table("Probe").ok_or("Probe table")?;
+    let active_global = svc
+        .create(
+            probe_table,
+            obj(json!({
+                "name": "Global Active",
+                "isGlobalProbe": true,
+                "shouldAutoEnableProbeOnNewMonitors": true,
+                "connectionStatus": "Connected",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let active_global_id = active_global["_id"]
+        .as_str()
+        .ok_or("active global _id")?
+        .to_string();
+
+    let gone_ts = (Utc::now() - ChronoDuration::hours(48)).to_rfc3339();
+    let _gone_global = svc
+        .create(
+            probe_table,
+            obj(json!({
+                "name": "Global Gone",
+                "isGlobalProbe": true,
+                "shouldAutoEnableProbeOnNewMonitors": true,
+                "connectionStatus": "Disconnected",
+                "lastAlive": gone_ts,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+
+    let project_probe = svc
+        .create(
+            probe_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Project Probe",
+                "isGlobalProbe": false,
+                "shouldAutoEnableProbeOnNewMonitors": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_probe_id = project_probe["_id"]
+        .as_str()
+        .ok_or("project probe _id")?
+        .to_string();
+
+    let other_probe = svc
+        .create(
+            probe_table,
+            obj(json!({
+                "projectId": other_project_id,
+                "name": "Other Tenant Probe",
+                "isGlobalProbe": false,
+                "shouldAutoEnableProbeOnNewMonitors": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let other_probe_id = other_probe["_id"]
+        .as_str()
+        .ok_or("other probe _id")?
+        .to_string();
+
+    let monitor_table = find_table("Monitor").ok_or("Monitor table")?;
+    let mp_table = find_table("MonitorProbe").ok_or("MonitorProbe table")?;
+
+    let attached_probe_ids = |monitor_id: String| {
+        let svc = &svc;
+        let root = &root;
+        async move {
+            let rows = svc
+                .find_by(
+                    mp_table,
+                    obj(json!({ "monitorId": monitor_id }))?,
+                    Some(&obj(json!({ "probeId": true, "isEnabled": true }))?),
+                    None,
+                    0,
+                    100,
+                    root,
+                    false,
+                )
+                .await?
+                .rows;
+            let ids: HashSet<String> = rows
+                .into_iter()
+                .filter_map(|r| r.get("probeId").and_then(Value::as_str).map(str::to_string))
+                .collect();
+            Ok::<HashSet<String>, Box<dyn std::error::Error>>(ids)
+        }
+    };
+
+    // Default probe attachment skips gone global probe and other project's probe.
+    let mon_default = svc
+        .create(
+            monitor_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Website Default Probes",
+                "monitorType": "Website",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let mon_default_id = mon_default["_id"]
+        .as_str()
+        .ok_or("mon_default _id")?
+        .to_string();
+    let expected_default: HashSet<String> =
+        HashSet::from([active_global_id.clone(), project_probe_id.clone()]);
+    assert_eq!(
+        attached_probe_ids(mon_default_id.clone()).await?,
+        expected_default
+    );
+
+    // Explicit empty miscDataProps.probes = [] attaches NO probes.
+    let mut empty_probes_create = CreateBy::new(
+        obj(json!({
+            "projectId": project_id,
+            "name": "Website No Probes",
+            "monitorType": "Website",
+        }))?,
+        root.clone(),
+    );
+    empty_probes_create
+        .misc_data_props
+        .insert("probes".to_string(), json!([]));
+    let mon_empty = svc
+        .create_with(monitor_table, empty_probes_create)
+        .await?
+        .record;
+    let mon_empty_id = mon_empty["_id"]
+        .as_str()
+        .ok_or("mon_empty _id")?
+        .to_string();
+    assert!(attached_probe_ids(mon_empty_id).await?.is_empty());
+
+    // Explicit miscDataProps.probes keeps global + own project probes, drops other project probe.
+    let mut selected_create = CreateBy::new(
+        obj(json!({
+            "projectId": project_id,
+            "name": "Website Selected Probes",
+            "monitorType": "Website",
+        }))?,
+        root.clone(),
+    );
+    selected_create.misc_data_props.insert(
+        "probes".to_string(),
+        json!([
+            active_global_id,
+            { "value": project_probe_id },
+            other_probe_id,
+            active_global_id
+        ]),
+    );
+    let mon_selected = svc
+        .create_with(monitor_table, selected_create)
+        .await?
+        .record;
+    let mon_selected_id = mon_selected["_id"]
+        .as_str()
+        .ok_or("mon_selected _id")?
+        .to_string();
+    assert_eq!(attached_probe_ids(mon_selected_id).await?, expected_default);
+
+    // Non-probable monitor attaches no probes.
+    let mon_manual = svc
+        .create(
+            monitor_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Manual Monitor",
+                "monitorType": "Manual",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let mon_manual_id = mon_manual["_id"]
+        .as_str()
+        .ok_or("mon_manual _id")?
+        .to_string();
+    assert!(attached_probe_ids(mon_manual_id).await?.is_empty());
+
+    // Project opt-out skips global probes on default attachment.
+    svc.update_one_by_id(
+        project_table,
+        Uuid::parse_str(&project_id)?,
+        obj(json!({ "doNotAddGlobalProbesByDefaultOnNewMonitors": true }))?,
+        None,
+        &root,
+    )
+    .await?;
+    let mon_no_global = svc
+        .create(
+            monitor_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Website Project Probes Only",
+                "monitorType": "Website",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let mon_no_global_id = mon_no_global["_id"]
+        .as_str()
+        .ok_or("mon_no_global _id")?
+        .to_string();
+    assert_eq!(
+        attached_probe_ids(mon_no_global_id).await?,
+        HashSet::from([project_probe_id.clone()])
+    );
+
+    // -----------------------------------------------------------------------
+    // 2. ScheduledMaintenanceHooks::on_create_success — initial timeline row
+    // -----------------------------------------------------------------------
+    let sm_state_table =
+        find_table("ScheduledMaintenanceState").ok_or("ScheduledMaintenanceState table")?;
+    let sched_state = svc
+        .create(
+            sm_state_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Scheduled",
+                "color": "#000000",
+                "order": 1,
+                "isScheduledState": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let sched_state_id = sched_state["_id"]
+        .as_str()
+        .ok_or("sched_state _id")?
+        .to_string();
+
+    let sm_table = find_table("ScheduledMaintenance").ok_or("ScheduledMaintenance table")?;
+    let sm_tl_table = find_table("ScheduledMaintenanceStateTimeline")
+        .ok_or("ScheduledMaintenanceStateTimeline table")?;
+
+    let sm_notify = svc
+        .create(
+            sm_table,
+            obj(json!({
+                "projectId": project_id,
+                "title": "Planned Upgrade",
+                "startsAt": "2026-12-20T00:00:00Z",
+                "endsAt": "2026-12-20T01:00:00Z",
+                "shouldStatusPageSubscribersBeNotifiedOnEventCreated": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let sm_notify_id = sm_notify["_id"]
+        .as_str()
+        .ok_or("sm_notify _id")?
+        .to_string();
+    let tl_rows = svc
+        .find_by(
+            sm_tl_table,
+            obj(json!({ "scheduledMaintenanceId": sm_notify_id }))?,
+            Some(&obj(json!({
+                "scheduledMaintenanceStateId": true,
+                "isOwnerNotified": true,
+                "shouldStatusPageSubscribersBeNotified": true,
+                "subscriberNotificationStatus": true,
+                "startsAt": true,
+            }))?),
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?
+        .rows;
+    assert_eq!(tl_rows.len(), 1);
+    assert_eq!(
+        tl_rows[0]["scheduledMaintenanceStateId"],
+        json!(sched_state_id)
+    );
+    assert_eq!(tl_rows[0]["isOwnerNotified"], json!(true));
+    assert_eq!(
+        tl_rows[0]["shouldStatusPageSubscribersBeNotified"],
+        json!(true)
+    );
+    assert_eq!(tl_rows[0]["subscriberNotificationStatus"], json!("Success"));
+    assert!(tl_rows[0].get("startsAt").is_some_and(|v| !v.is_null()));
+
+    // -----------------------------------------------------------------------
+    // 3. ServiceLevelObjectiveHooks — defaults, coercion, nextEvaluationAt, 3 rules
+    // -----------------------------------------------------------------------
+    let sev_table = find_table("AlertSeverity").ok_or("AlertSeverity table")?;
+    svc.create(
+        sev_table,
+        obj(json!({
+            "projectId": project_id,
+            "name": "Archived P0",
+            "color": "#000000",
+            "order": 1,
+            "isArchived": true,
+        }))?,
+        &root,
+        Vec::new(),
+    )
+    .await?;
+    let sev_high = svc
+        .create(
+            sev_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Critical",
+                "color": "#ef4444",
+                "order": 2,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let sev_high_id = sev_high["_id"].as_str().ok_or("sev_high _id")?.to_string();
+    let sev_low = svc
+        .create(
+            sev_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Warning",
+                "color": "#eab308",
+                "order": 4,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let sev_low_id = sev_low["_id"].as_str().ok_or("sev_low _id")?.to_string();
+
+    let policy_table = find_table("OnCallDutyPolicy").ok_or("OnCallDutyPolicy table")?;
+    let policy = svc
+        .create(
+            policy_table,
+            obj(json!({ "projectId": project_id, "name": "Primary Pager" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let policy_id = policy["_id"].as_str().ok_or("policy _id")?.to_string();
+
+    let slo_table = find_table("ServiceLevelObjective").ok_or("ServiceLevelObjective table")?;
+    let bad_slo = svc
+        .create(
+            slo_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Impossible SLO",
+                "targetPercentage": 100,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await;
+    assert!(matches!(bad_slo, Err(DbError::BadData(_))));
+
+    let mut slo_create = CreateBy::new(
+        obj(json!({
+            "projectId": project_id,
+            "name": "API Availability",
+            "targetPercentage": "99.9",
+            "windowType": "Rolling",
+            "windowDays": "30",
+            "atRiskThresholdPercentage": "25",
+        }))?,
+        root.clone(),
+    );
+    slo_create
+        .misc_data_props
+        .insert("onCallDutyPolicies".to_string(), json!([policy_id]));
+    let slo = svc.create_with(slo_table, slo_create).await?.record;
+    let slo_id = slo["_id"].as_str().ok_or("slo _id")?.to_string();
+
+    // Reload SLO to verify nextEvaluationAt and defaulted downtimeMonitorStatuses.
+    let reloaded_slo = svc
+        .find_by(
+            slo_table,
+            obj(json!({ "_id": slo_id }))?,
+            Some(&obj(json!({
+                "nextEvaluationAt": true,
+                "downtimeMonitorStatuses": { "_id": true },
+            }))?),
+            None,
+            0,
+            1,
+            &root,
+            false,
+        )
+        .await?
+        .rows
+        .into_iter()
+        .next()
+        .ok_or("reloaded slo")?;
+    assert!(reloaded_slo
+        .get("nextEvaluationAt")
+        .is_some_and(|v| !v.is_null()));
+    let downtime_ids: HashSet<String> = reloaded_slo
+        .get("downtimeMonitorStatuses")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.get("_id").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        downtime_ids,
+        HashSet::from([degraded_status_id, offline_status_id])
+    );
+    assert!(!downtime_ids.contains(&op_status_id));
+
+    let rule_table = find_table("ServiceLevelObjectiveBurnRateRule")
+        .ok_or("ServiceLevelObjectiveBurnRateRule table")?;
+    let seeded_rules = svc
+        .find_by(
+            rule_table,
+            obj(json!({ "serviceLevelObjectiveId": slo_id }))?,
+            Some(&obj(json!({
+                "name": true,
+                "burnRateThreshold": true,
+                "longWindowInMinutes": true,
+                "shortWindowInMinutes": true,
+                "refireSuppressionMinutes": true,
+                "alertSeverityId": true,
+                "onCallDutyPolicies": { "_id": true },
+            }))?),
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?
+        .rows;
+    assert_eq!(seeded_rules.len(), 3);
+
+    let find_rule = |name: &str| {
+        seeded_rules
+            .iter()
+            .find(|r| r.get("name").and_then(Value::as_str) == Some(name))
+            .ok_or_else(|| format!("missing rule {name}"))
+    };
+    let fast = find_rule("Fast burn")?;
+    assert_eq!(
+        fast.get("burnRateThreshold").and_then(Value::as_f64),
+        Some(14.4)
+    );
+    assert_eq!(fast["longWindowInMinutes"], json!(60));
+    assert_eq!(fast["shortWindowInMinutes"], json!(5));
+    assert!(fast
+        .get("refireSuppressionMinutes")
+        .is_none_or(Value::is_null));
+    assert_eq!(fast["alertSeverityId"], json!(sev_high_id));
+    assert_eq!(
+        fast.get("onCallDutyPolicies")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+
+    let slow = find_rule("Slow burn")?;
+    assert_eq!(
+        slow.get("burnRateThreshold").and_then(Value::as_f64),
+        Some(6.0)
+    );
+    assert_eq!(slow["longWindowInMinutes"], json!(360));
+    assert_eq!(slow["shortWindowInMinutes"], json!(30));
+    assert_eq!(slow["alertSeverityId"], json!(sev_high_id));
+    assert_eq!(
+        slow.get("onCallDutyPolicies")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+
+    let leak = find_rule("Slow leak")?;
+    assert_eq!(
+        leak.get("burnRateThreshold").and_then(Value::as_f64),
+        Some(1.0)
+    );
+    assert_eq!(leak["longWindowInMinutes"], json!(4320));
+    assert_eq!(leak["shortWindowInMinutes"], json!(360));
+    assert_eq!(leak["refireSuppressionMinutes"], json!(1440));
+    assert_eq!(leak["alertSeverityId"], json!(sev_low_id));
+    assert_eq!(
+        leak.get("onCallDutyPolicies")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(0)
+    );
+
+    // -----------------------------------------------------------------------
+    // 4. MonitorSecretHooks — monitorAccess validation & M2M clearing
+    // -----------------------------------------------------------------------
+    let label_table = find_table("Label").ok_or("Label table")?;
+    let label = svc
+        .create(
+            label_table,
+            obj(json!({ "projectId": project_id, "name": "Prod", "color": "#000000" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let label_id = label["_id"].as_str().ok_or("label _id")?.to_string();
+
+    let secret_table = find_table("MonitorSecret").ok_or("MonitorSecret table")?;
+    let bad_access = svc
+        .create(
+            secret_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Bad Access Secret",
+                "secretValue": "shh",
+                "monitorAccess": "Invalid Mode",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        bad_access.err(),
+        Some(DbError::BadData(
+            "Monitor access must be one of: All Monitors, Specific Monitors, Monitors With Labels."
+                .to_string()
+        ))
+    );
+
+    let secret = svc
+        .create(
+            secret_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "API Token",
+                "secretValue": "s3cr3t",
+                "monitors": [mon_default_id],
+                "labels": [label_id],
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let secret_id = secret["_id"].as_str().ok_or("secret _id")?.to_string();
+    assert_eq!(secret["monitorAccess"], json!("Specific Monitors"));
+
+    let load_secret_lists = |sid: String| {
+        let svc = &svc;
+        let root = &root;
+        async move {
+            let row = svc
+                .find_by(
+                    secret_table,
+                    obj(json!({ "_id": sid }))?,
+                    Some(&obj(json!({
+                        "monitorAccess": true,
+                        "monitors": { "_id": true },
+                        "labels": { "_id": true },
+                    }))?),
+                    None,
+                    0,
+                    1,
+                    root,
+                    false,
+                )
+                .await?
+                .rows
+                .into_iter()
+                .next()
+                .ok_or("secret row")?;
+            let m_len = row
+                .get("monitors")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let l_len = row
+                .get("labels")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            Ok::<(usize, usize), Box<dyn std::error::Error>>((m_len, l_len))
+        }
+    };
+    // Create defaulted to Specific Monitors -> kept monitors, dropped labels.
+    assert_eq!(load_secret_lists(secret_id.clone()).await?, (1, 0));
+
+    // Switch to Monitors With Labels -> clears monitors join rows and attaches label.
+    svc.update_one_by_id(
+        secret_table,
+        Uuid::parse_str(&secret_id)?,
+        obj(json!({
+            "monitorAccess": "Monitors With Labels",
+            "labels": [label_id],
+        }))?,
+        None,
+        &root,
+    )
+    .await?;
+    assert_eq!(load_secret_lists(secret_id.clone()).await?, (0, 1));
+
+    // Switch to All Monitors -> clears both join tables.
+    svc.update_one_by_id(
+        secret_table,
+        Uuid::parse_str(&secret_id)?,
+        obj(json!({ "monitorAccess": "All Monitors" }))?,
+        None,
+        &root,
+    )
+    .await?;
+    assert_eq!(load_secret_lists(secret_id).await?, (0, 0));
+
+    // -----------------------------------------------------------------------
+    // 5. TelemetryIngestionKeyHooks::on_before_update
+    // -----------------------------------------------------------------------
+    let tik_table = find_table("TelemetryIngestionKey").ok_or("TelemetryIngestionKey table")?;
+    let browser_key = svc
+        .create(
+            tik_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Browser Key",
+                "keyType": "Browser",
+                "allowedOrigins": [" HTTPS://App.Example.COM/ "],
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let browser_key_id = Uuid::parse_str(browser_key["_id"].as_str().ok_or("browser key _id")?)?;
+    assert_eq!(
+        browser_key["allowedOrigins"],
+        json!(["https://app.example.com"])
+    );
+
+    let mobile_key = svc
+        .create(
+            tik_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Mobile Key",
+                "keyType": "Mobile",
+                "pinnedServiceName": "  checkout-ios  ",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let mobile_key_id = Uuid::parse_str(mobile_key["_id"].as_str().ok_or("mobile key _id")?)?;
+    assert_eq!(mobile_key["pinnedServiceName"], json!("checkout-ios"));
+
+    let server_key = svc
+        .create(
+            tik_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Server Key",
+                "requestsPerMinuteLimit": 500,
+                "pinnedServiceName": "api-svc",
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let server_key_id = Uuid::parse_str(server_key["_id"].as_str().ok_or("server key _id")?)?;
+
+    // Changing keyType is rejected.
+    assert!(matches!(
+        svc.update_one_by_id(
+            tik_table,
+            browser_key_id,
+            obj(json!({ "keyType": "Server" }))?,
+            None,
+            &root,
+        )
+        .await,
+        Err(DbError::BadData(_))
+    ));
+
+    // Emptying a Browser key's allowedOrigins is rejected.
+    assert!(matches!(
+        svc.update_one_by_id(
+            tik_table,
+            browser_key_id,
+            obj(json!({ "allowedOrigins": [] }))?,
+            None,
+            &root,
+        )
+        .await,
+        Err(DbError::BadData(_))
+    ));
+
+    // Unpinning a Mobile key is rejected.
+    assert!(matches!(
+        svc.update_one_by_id(
+            tik_table,
+            mobile_key_id,
+            obj(json!({ "pinnedServiceName": "   " }))?,
+            None,
+            &root,
+        )
+        .await,
+        Err(DbError::BadData(_))
+    ));
+
+    // Coercing "" -> null on requestsPerMinuteLimit / expiresAt / pinnedServiceName on Server key.
+    svc.update_one_by_id(
+        tik_table,
+        server_key_id,
+        obj(json!({
+            "requestsPerMinuteLimit": "",
+            "expiresAt": "",
+            "pinnedServiceName": "  ",
+        }))?,
+        None,
+        &root,
+    )
+    .await?;
+    let updated_server = svc
+        .find_one_by_id(tik_table, server_key_id, None, &root)
+        .await?
+        .ok_or("reloaded server key")?;
+    assert!(updated_server
+        .get("requestsPerMinuteLimit")
+        .is_none_or(Value::is_null));
+    assert!(updated_server.get("expiresAt").is_none_or(Value::is_null));
+    assert!(updated_server
+        .get("pinnedServiceName")
+        .is_none_or(Value::is_null));
+
+    // Past expiresAt and invalid requestsPerMinuteLimit are rejected.
+    assert!(matches!(
+        svc.update_one_by_id(
+            tik_table,
+            server_key_id,
+            obj(json!({ "expiresAt": "2020-01-01T00:00:00Z" }))?,
+            None,
+            &root,
+        )
+        .await,
+        Err(DbError::BadData(_))
+    ));
+    assert!(matches!(
+        svc.update_one_by_id(
+            tik_table,
+            server_key_id,
+            obj(json!({ "requestsPerMinuteLimit": 0 }))?,
+            None,
+            &root,
+        )
+        .await,
+        Err(DbError::BadData(_))
+    ));
 
     Ok(())
 }

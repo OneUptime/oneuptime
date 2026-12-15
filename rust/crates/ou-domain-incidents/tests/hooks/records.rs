@@ -7,9 +7,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, PermissionScope,
-    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
+    PermissionScope, PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::{
     register_model_hooks, unreadable_status_pages_message, IncidentsHookDeps,
@@ -1475,5 +1475,258 @@ async fn incident_create_alert_links_validation_and_ack_carry_over() -> TestResu
         Some("Acknowledged because Incident INC-40 was declared from this alert."),
         "expected declaration cause on AlertStateTimeline"
     );
+    Ok(())
+}
+
+/// `ScheduledMaintenanceStateTimelineHooks`: forward-only transitions, neighbor stitching,
+/// `ScheduledMaintenance.currentScheduledMaintenanceStateId` updates, skipped subscriber
+/// notification status, sole-row delete refusal, and delete re-stitching + state restoration.
+#[tokio::test]
+async fn scheduled_maintenance_state_timeline_transitions_stitching_and_deletes() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    let svc = service(&pool)?;
+    let ada = member(USER_A);
+
+    let sm_scheduled = "d1d1d1d1-0001-4000-8000-000000000001";
+    let sm_ongoing = "d1d1d1d1-0002-4000-8000-000000000002";
+    let sm_ended = "d1d1d1d1-0003-4000-8000-000000000003";
+    let sm_event = "d2d2d2d2-0001-4000-8000-000000000001";
+
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenanceState"
+           ("_id", "version", "projectId", "name", "slug", "color", "order", "isScheduledState", "isOngoingState", "isEndedState")
+           VALUES
+           ($1::uuid, 1, $4::uuid, 'Scheduled', 'scheduled', '#000000', 1, true, false, false),
+           ($2::uuid, 1, $4::uuid, 'Ongoing', 'ongoing', '#f59e0b', 2, false, true, false),
+           ($3::uuid, 1, $4::uuid, 'Ended', 'ended', '#22c55e', 3, false, false, true)"#,
+    )
+    .bind(sm_scheduled)
+    .bind(sm_ongoing)
+    .bind(sm_ended)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"INSERT INTO "ScheduledMaintenance"
+           ("_id", "version", "projectId", "title", "slug", "startsAt", "endsAt", "currentScheduledMaintenanceStateId")
+           VALUES
+           ($1::uuid, 1, $2::uuid, 'Database Migration', 'database-migration', '2026-12-20T00:00:00Z', '2026-12-20T02:00:00Z', $3::uuid)"#,
+    )
+    .bind(sm_event)
+    .bind(PROJECT)
+    .bind(sm_scheduled)
+    .execute(&pool)
+    .await?;
+
+    let tl_table = find_table("ScheduledMaintenanceStateTimeline")
+        .ok_or("ScheduledMaintenanceStateTimeline table")?;
+
+    let t1 = "2026-12-20T00:00:00.000Z";
+    let t2 = "2026-12-20T00:30:00.000Z";
+    let t3 = "2026-12-20T01:00:00.000Z";
+    let t4 = "2026-12-20T02:00:00.000Z";
+
+    // 1. First row: sets isOwnerNotified = true and Skipped status when notify = false.
+    let first = create(
+        &svc,
+        "ScheduledMaintenanceStateTimeline",
+        json!({
+            "projectId": PROJECT,
+            "scheduledMaintenanceId": sm_event,
+            "scheduledMaintenanceStateId": sm_scheduled,
+            "startsAt": t1,
+            "shouldStatusPageSubscribersBeNotified": false,
+        }),
+        &ada,
+    )
+    .await?;
+    let first_id = Uuid::parse_str(&id(&first))?;
+    assert_eq!(first["isOwnerNotified"], json!(true));
+    assert_eq!(first["subscriberNotificationStatus"], json!("Skipped"));
+    assert_eq!(
+        first["subscriberNotificationStatusMessage"],
+        json!(
+            "Notifications skipped as subscribers are not to be notified for this scheduled maintenance state change."
+        )
+    );
+
+    // 2. Deleting the sole remaining state row is refused.
+    let sole_del = svc
+        .delete_by(tl_table, DeleteBy::by_id(first_id, ada.clone()))
+        .await;
+    assert_eq!(
+        sole_del.err(),
+        Some(DbError::BadData(
+            "The event's only state can't be deleted: a maintenance event always has a state. To change it, add a new state."
+                .to_string()
+        ))
+    );
+
+    // 3. Repeating the same state is refused.
+    let same_state = create(
+        &svc,
+        "ScheduledMaintenanceStateTimeline",
+        json!({
+            "projectId": PROJECT,
+            "scheduledMaintenanceId": sm_event,
+            "scheduledMaintenanceStateId": sm_scheduled,
+            "startsAt": t2,
+        }),
+        &ada,
+    )
+    .await;
+    assert_eq!(
+        refusal(same_state),
+        "Scheduled Maintenance state cannot be same as previous state."
+    );
+
+    // 4. Transition to Ended at T3 stitches first.endsAt = T3 and updates event's current state.
+    let ended = create(
+        &svc,
+        "ScheduledMaintenanceStateTimeline",
+        json!({
+            "projectId": PROJECT,
+            "scheduledMaintenanceId": sm_event,
+            "scheduledMaintenanceStateId": sm_ended,
+            "startsAt": t3,
+        }),
+        &ada,
+    )
+    .await?;
+    let ended_id = Uuid::parse_str(&id(&ended))?;
+    assert_eq!(
+        column(
+            &pool,
+            "ScheduledMaintenance",
+            "currentScheduledMaintenanceStateId",
+            sm_event
+        )
+        .await?
+        .as_deref(),
+        Some(sm_ended)
+    );
+
+    // 5. Backward transition from Ended -> Ongoing at T4 > T3 is refused.
+    let backward = create(
+        &svc,
+        "ScheduledMaintenanceStateTimeline",
+        json!({
+            "projectId": PROJECT,
+            "scheduledMaintenanceId": sm_event,
+            "scheduledMaintenanceStateId": sm_ongoing,
+            "startsAt": t4,
+        }),
+        &ada,
+    )
+    .await;
+    assert_eq!(
+        refusal(backward),
+        "Scheduled Maintenance cannot transition to Ongoing state from Ended state because Ongoing is before Ended in the order of scheduled maintenance states."
+    );
+
+    // 6. Backdated middle insert (Ongoing at T2) stitches first.endsAt = T2, ongoing.endsAt = T3,
+    //    and leaves ScheduledMaintenance.currentScheduledMaintenanceStateId at Ended.
+    let ongoing = create(
+        &svc,
+        "ScheduledMaintenanceStateTimeline",
+        json!({
+            "projectId": PROJECT,
+            "scheduledMaintenanceId": sm_event,
+            "scheduledMaintenanceState": { "_id": sm_ongoing },
+            "startsAt": t2,
+        }),
+        &ada,
+    )
+    .await?;
+    let ongoing_id = Uuid::parse_str(&id(&ongoing))?;
+    assert_eq!(
+        ongoing["endsAt"].as_str().map(at).transpose()?,
+        Some(at(t3)?)
+    );
+
+    let load_timeline = || {
+        let pool = &pool;
+        async move {
+            sqlx::query_as::<_, (String, DateTime<Utc>, Option<DateTime<Utc>>)>(
+                r#"SELECT "scheduledMaintenanceStateId"::text, "startsAt", "endsAt"
+                   FROM "ScheduledMaintenanceStateTimeline"
+                   WHERE "scheduledMaintenanceId" = $1::uuid AND "deletedAt" IS NULL
+                   ORDER BY "startsAt""#,
+            )
+            .bind(sm_event)
+            .fetch_all(pool)
+            .await
+        }
+    };
+
+    assert_eq!(
+        load_timeline().await?,
+        vec![
+            (sm_scheduled.to_string(), at(t1)?, Some(at(t2)?)),
+            (sm_ongoing.to_string(), at(t2)?, Some(at(t3)?)),
+            (sm_ended.to_string(), at(t3)?, None),
+        ]
+    );
+    assert_eq!(
+        column(
+            &pool,
+            "ScheduledMaintenance",
+            "currentScheduledMaintenanceStateId",
+            sm_event
+        )
+        .await?
+        .as_deref(),
+        Some(sm_ended)
+    );
+
+    // 7. Deleting the middle row (Ongoing) re-stitches first.endsAt = T3; Ended remains current.
+    assert_eq!(
+        svc.delete_by(tl_table, DeleteBy::by_id(ongoing_id, ada.clone()))
+            .await?,
+        1
+    );
+    assert_eq!(
+        load_timeline().await?,
+        vec![
+            (sm_scheduled.to_string(), at(t1)?, Some(at(t3)?)),
+            (sm_ended.to_string(), at(t3)?, None),
+        ]
+    );
+    assert_eq!(
+        column(
+            &pool,
+            "ScheduledMaintenance",
+            "currentScheduledMaintenanceStateId",
+            sm_event
+        )
+        .await?
+        .as_deref(),
+        Some(sm_ended)
+    );
+
+    // 8. Deleting the latest row (Ended) clears first.endsAt to NULL and restores current state
+    //    to Scheduled.
+    assert_eq!(
+        svc.delete_by(tl_table, DeleteBy::by_id(ended_id, ada))
+            .await?,
+        1
+    );
+    assert_eq!(
+        load_timeline().await?,
+        vec![(sm_scheduled.to_string(), at(t1)?, None)]
+    );
+    assert_eq!(
+        column(
+            &pool,
+            "ScheduledMaintenance",
+            "currentScheduledMaintenanceStateId",
+            sm_event
+        )
+        .await?
+        .as_deref(),
+        Some(sm_scheduled)
+    );
+
     Ok(())
 }
