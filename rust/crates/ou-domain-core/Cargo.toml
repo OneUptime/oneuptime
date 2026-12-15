@@ -25,6 +25,7 @@ ou-billing.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
+ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 ou-notifications = { version = "18.7.0", path = "../ou-notifications" }
@@ -49,6 +50,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -202,6 +202,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         status: "Up".to_string(),
         latency_ms: 1.5,
         neighbor_device_ids: Vec::new(),
+        ..Default::default()
     });
     store.insert_discovered_device(NetworkDiscoveredDeviceRecord {
         id: DISC_1.to_string(),
@@ -224,6 +225,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         project_id: PROJ_ID.to_string(),
         host_id: HOST_1.to_string(),
         lines: vec!["systemd started".to_string(), "nginx ready".to_string()],
+        ..Default::default()
     });
     store.insert_openstack_notice(OpenStackNoticeRecord {
         id: "os-1".to_string(),

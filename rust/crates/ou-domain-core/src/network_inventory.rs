@@ -4,6 +4,13 @@
 //! Docker Swarm, Proxmox, VMware, Ceph, Storage Array, XCP-ng & IoT Device inventory summaries;
 //! `CloudResourceAPI`, `CloudConnectionAPI`, and `ResourceAiAccessAPI`.
 
+use crate::network_parity::{
+    has_appliance_reported_in_7d, host_log_file_name, parse_delete_empty_site_ids,
+    query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
+    rank_and_filter_usage_appliances, redact_naming_preview_items,
+    refile_appliance_traffic_in_clickhouse, validate_appliance_serial, TrafficUsageApplianceRow,
+    DELETE_EMPTY_SITES_REFUSED_MESSAGE, NETWORK_SITE_DELETE_PERMISSIONS,
+};
 use crate::state::{CoreDomainState, NetworkDiscoveryImportRecord, ResourceAiAgentRecord};
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -243,7 +250,10 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             "/host/of-cloud-resource/{cloudResourceId}",
             post(host_of_cloud_resource),
         )
-        .route("/host-log-session/{id}/lines", get(host_log_session_lines))
+        .route(
+            "/host-log-session/{id}/lines",
+            get(host_log_session_lines).post(host_log_session_lines),
+        )
         // KubernetesResourceAPI & KubernetesClusterAiAccessAPI
         .route(
             "/kubernetes-resource/inventory-summary/{clusterId}",
@@ -811,12 +821,8 @@ async fn network_device_latency_matrix(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let devices = state.store.list_network_devices(&project_id).await?;
-    let rows: Vec<Value> = devices
-        .into_iter()
-        .map(|d| json!({ "deviceId": d.id, "name": d.name, "latencyMs": d.latency_ms }))
-        .collect();
-    Ok(Json(json!({ "matrix": rows })))
+    let matrix = state.store.get_network_latency_matrix(&project_id).await?;
+    Ok(Json(matrix))
 }
 
 async fn network_device_summary(
@@ -972,18 +978,14 @@ async fn network_site_empty_sites(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let sites = state.store.list_network_sites(&project_id).await?;
-    let devices = state.store.list_network_devices(&project_id).await?;
-    let occupied: HashSet<String> = devices
+    let empty: Vec<Value> = state
+        .store
+        .list_empty_network_sites(&project_id)
+        .await?
         .into_iter()
-        .filter_map(|d| d.site_id.map(|s| s.to_ascii_lowercase()))
+        .map(|(id, name)| json!({ "id": id, "name": name }))
         .collect();
-    let empty: Vec<Value> = sites
-        .into_iter()
-        .filter(|s| !occupied.contains(&s.id.to_ascii_lowercase()))
-        .map(|s| json!({ "id": s.id, "name": s.name }))
-        .collect();
-    Ok(Json(json!({ "emptySites": empty })))
+    Ok(Json(json!({ "sites": empty })))
 }
 
 async fn network_site_delete_empty_sites(
@@ -992,27 +994,24 @@ async fn network_site_delete_empty_sites(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let site_ids: Vec<String> = payload
-        .get("siteIds")
-        .and_then(Value::as_array)
-        .ok_or_else(|| DomainError::BadData("siteIds array is required.".to_string()))?
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .collect();
-    let devices = state.store.list_network_devices(&project_id).await?;
-    let occupied: HashSet<String> = devices
-        .into_iter()
-        .filter_map(|d| d.site_id.map(|s| s.to_ascii_lowercase()))
-        .collect();
-    let mut deleted = 0usize;
-    for sid in site_ids {
-        if !occupied.contains(&sid) && state.store.delete_network_site(&project_id, &sid).await? {
-            deleted += 1;
-        }
-    }
-    Ok(Json(json!({ "deletedCount": deleted })))
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        NETWORK_SITE_DELETE_PERMISSIONS,
+        DELETE_EMPTY_SITES_REFUSED_MESSAGE,
+    )?;
+    let site_ids = parse_delete_empty_site_ids(&payload)?;
+    let asked = site_ids.len();
+    let deleted = state
+        .store
+        .delete_empty_network_sites(&project_id, &site_ids)
+        .await?;
+    Ok(Json(json!({
+        "deletedCount": deleted,
+        "keptCount": asked.saturating_sub(deleted),
+    })))
 }
 
 async fn network_discovery_scan_run(
@@ -1154,7 +1153,7 @@ async fn discovery_import_active(
         .list_discovery_imports(&project_id)
         .await?
         .into_iter()
-        .filter(|j| j.status == "Running")
+        .filter(is_import_active)
         .filter(|j| {
             if j.scan_id.is_some() {
                 can_see_scans
@@ -1204,27 +1203,37 @@ async fn discovery_import_retry(
 ) -> Result<Json<Value>, DomainError> {
     let iid = parse_uuid(&import_id, "Invalid importId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
-    let mut job = state
+    let earlier = state
         .store
         .get_discovery_import(&iid)
         .await?
         .filter(|j| j.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("Discovery import not found.".to_string()))?;
-    if is_import_active(&job) {
+    if is_import_active(&earlier) {
         return Err(DomainError::BadData(
             "This import is still running. Its failed hosts can be tried again once it finishes."
                 .to_string(),
         ));
     }
-    if job.is_of_devices {
+    if earlier.is_of_devices {
         assert_can_read_devices(&props)?;
     } else {
         assert_can_create_devices(&props)?;
     }
-    job.status = "Running".to_string();
-    job.retry_count = job.retry_count.saturating_add(1);
-    state.store.upsert_discovery_import(job.clone()).await?;
-    Ok(Json(json!({ "import": job })))
+    let retried = NetworkDiscoveryImportRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_id,
+        scan_id: earlier.scan_id,
+        is_of_devices: earlier.is_of_devices,
+        status: "Queued".to_string(),
+        imported_count: 0,
+        retry_count: earlier.retry_count.saturating_add(1),
+        retry_of_import_id: Some(earlier.id),
+        resume_count: 0,
+        created_at_ms: state.now_ms(),
+    };
+    state.store.upsert_discovery_import(retried.clone()).await?;
+    Ok(Json(json!({ "import": retried })))
 }
 
 async fn network_naming_op(
@@ -1247,6 +1256,54 @@ async fn network_naming_op(
         .and_then(Value::as_str)
         .unwrap_or("{hostname}");
     let devices = state.store.list_network_devices(&project_id).await?;
+    if matches!(action, "preview-scan" | "preview-discovered-devices") {
+        let can_read_rules = check_table_level_permissions(
+            &NETWORK_DEVICE_NAMING_RULE,
+            &props,
+            DatabaseRequestType::Read,
+        )
+        .is_ok();
+        let has_custom_rule = payload
+            .get("template")
+            .and_then(Value::as_str)
+            .is_some_and(|t| !t.trim().is_empty() && t.trim() != "{hostname}");
+        let rule_id = payload
+            .get("ruleId")
+            .and_then(Value::as_str)
+            .unwrap_or("template-rule");
+        let rule_name = payload
+            .get("ruleName")
+            .and_then(Value::as_str)
+            .unwrap_or("Naming Rule");
+        let items: Vec<Value> = devices
+            .iter()
+            .map(|d| {
+                let proposed = template.replace("{hostname}", &d.name);
+                let mut item = Map::new();
+                item.insert("key".to_string(), Value::String(d.id.clone()));
+                item.insert("discoveredName".to_string(), Value::String(d.name.clone()));
+                item.insert(
+                    "outcome".to_string(),
+                    Value::String(if proposed != d.name {
+                        "renamed".to_string()
+                    } else {
+                        "unchanged".to_string()
+                    }),
+                );
+                item.insert("name".to_string(), Value::String(proposed));
+                if has_custom_rule {
+                    item.insert("ruleId".to_string(), Value::String(rule_id.to_string()));
+                    item.insert("ruleName".to_string(), Value::String(rule_name.to_string()));
+                }
+                Value::Object(item)
+            })
+            .collect();
+        let redacted = redact_naming_preview_items(items, can_read_rules);
+        return Ok(Json(json!({
+            "hasRules": has_custom_rule,
+            "items": redacted,
+        })));
+    }
     let changes: Vec<Value> = devices
         .iter()
         .map(|d| {
@@ -1468,9 +1525,85 @@ async fn traffic_usage_appliances(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let appliances = state.store.list_linked_appliances(&project_id).await?;
-    Ok(Json(json!({ "appliances": appliances })))
+    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, false).await?;
+    let target_device_id = payload
+        .get("networkDeviceId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| parse_uuid(s, "Invalid networkDeviceId."))
+        .transpose()?;
+    let search = payload.get("search").and_then(Value::as_str);
+
+    let mut devices = state.store.list_network_devices(&project_id).await?;
+    // Backfill serial_number from linked_appliances map for in-memory fixtures.
+    let linked_raw = state.store.list_linked_appliances(&project_id).await?;
+    for entry in &linked_raw {
+        if let (Some(app_id), Some(dev_id)) = (
+            entry.get("applianceId").and_then(Value::as_str),
+            entry.get("networkDeviceId").and_then(Value::as_str),
+        ) {
+            if let Some(dev) = devices
+                .iter_mut()
+                .find(|d| d.id.eq_ignore_ascii_case(dev_id))
+            {
+                if dev.serial_number.is_none() {
+                    dev.serial_number = Some(app_id.to_ascii_uppercase());
+                }
+            }
+        }
+    }
+
+    let target_device = target_device_id
+        .as_deref()
+        .and_then(|tid| devices.iter().find(|d| d.id.eq_ignore_ascii_case(tid)));
+
+    let rows = if let Some(ch) = state.clickhouse.as_ref() {
+        let conn_names = state
+            .store
+            .list_controller_connection_names(&project_id)
+            .await?;
+        let mut ch_rows =
+            query_usage_appliances_from_clickhouse(ch, &project_id, state.now_ms()).await?;
+        for row in &mut ch_rows {
+            if let Some(cid) = &row.connection_id {
+                if let Some(cname) = conn_names.get(&cid.to_ascii_lowercase()) {
+                    row.connection_name = cname.clone();
+                }
+            }
+        }
+        ch_rows
+    } else {
+        linked_raw
+            .into_iter()
+            .filter_map(|entry| {
+                let serial = entry
+                    .get("applianceId")
+                    .and_then(Value::as_str)?
+                    .trim()
+                    .to_ascii_uppercase();
+                if serial.is_empty() {
+                    return None;
+                }
+                Some(TrafficUsageApplianceRow {
+                    serial,
+                    name: String::new(),
+                    controller_network_id: String::new(),
+                    controller_network_name: String::new(),
+                    connection_id: None,
+                    connection_name: String::new(),
+                    last_seen_at: String::new(),
+                    octets: 0,
+                })
+            })
+            .collect()
+    };
+
+    Ok(Json(rank_and_filter_usage_appliances(
+        rows,
+        &devices,
+        target_device,
+        search,
+    )))
 }
 
 async fn traffic_link_appliance(
@@ -1479,12 +1612,8 @@ async fn traffic_link_appliance(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let appliance_id = payload
-        .get("applianceId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DomainError::BadData("applianceId is required.".to_string()))?;
+    let (project_id, props, payload) =
+        auth_project_request(&state, &headers, qp, &body, true).await?;
     let device_id = parse_uuid(
         payload
             .get("networkDeviceId")
@@ -1492,19 +1621,90 @@ async fn traffic_link_appliance(
             .ok_or_else(|| DomainError::BadData("networkDeviceId is required.".to_string()))?,
         "Invalid networkDeviceId.",
     )?;
-    state
+    let raw_serial = payload
+        .get("deviceSerial")
+        .or_else(|| payload.get("applianceId"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let serial = validate_appliance_serial(raw_serial)?;
+
+    let mut device = state
         .store
         .get_network_device(&project_id, &device_id)
         .await?
         .ok_or_else(|| DomainError::NotFound("Network device not found".to_string()))?;
+
+    // Check if target device already holds a different serial number.
+    if let Some(existing) = device.serial_number.as_deref() {
+        if !existing.trim().is_empty() && !existing.trim().eq_ignore_ascii_case(&serial) {
+            return Err(DomainError::BadData(
+                "This network device is already linked to another appliance serial number. Unlink it first."
+                    .to_string(),
+            ));
+        }
+    }
+
+    // Check if another device in the project already holds this serial number.
+    let all_devices = state.store.list_network_devices(&project_id).await?;
+    let linked_raw = state.store.list_linked_appliances(&project_id).await?;
+    let conflicting_device = all_devices.iter().find(|d| {
+        !d.id.eq_ignore_ascii_case(&device_id)
+            && (d
+                .serial_number
+                .as_deref()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case(&serial))
+                || linked_raw.iter().any(|e| {
+                    e.get("applianceId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|a| a.eq_ignore_ascii_case(&serial))
+                        && e.get("networkDeviceId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|did| did.eq_ignore_ascii_case(&d.id))
+                }))
+    });
+    if let Some(conflict) = conflicting_device {
+        let can_read_devices =
+            check_table_level_permissions(&NETWORK_DEVICE, &props, DatabaseRequestType::Read)
+                .is_ok();
+        let msg = if can_read_devices && !conflict.name.is_empty() {
+            format!(
+                "Appliance {serial} is already linked to network device \"{}\". Unlink it there first.",
+                conflict.name
+            )
+        } else {
+            format!(
+                "Appliance {serial} is already linked to another network device in this project."
+            )
+        };
+        return Err(DomainError::BadData(msg));
+    }
+
+    // When ClickHouse is attached, verify the appliance reported traffic in the last 7 days.
+    if let Some(ch) = state.clickhouse.as_ref() {
+        if !has_appliance_reported_in_7d(ch, &project_id, &serial, state.now_ms()).await? {
+            return Err(DomainError::BadData(format!(
+                "Appliance {serial} has not reported traffic in the last 7 days."
+            )));
+        }
+    }
+
+    device.serial_number = Some(serial.clone());
+    state.store.upsert_network_device(device).await?;
     state
         .store
-        .set_linked_appliance(&project_id, appliance_id, Some(device_id.clone()))
+        .set_linked_appliance(&project_id, &serial, Some(device_id.clone()))
         .await?;
+
+    let is_refiled = if let Some(ch) = state.clickhouse.as_ref() {
+        refile_appliance_traffic_in_clickhouse(ch, &project_id, &serial, &device_id, state.now_ms())
+            .await
+    } else {
+        true
+    };
+
     Ok(Json(json!({
-        "linked": true,
-        "applianceId": appliance_id,
-        "networkDeviceId": device_id,
+        "deviceSerial": serial,
+        "isRefiled": is_refiled,
     })))
 }
 
@@ -1515,18 +1715,60 @@ async fn traffic_unlink_appliance(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let appliance_id = payload
-        .get("applianceId")
-        .and_then(Value::as_str)
+    let device_id = parse_uuid(
+        payload
+            .get("networkDeviceId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DomainError::BadData("networkDeviceId is required.".to_string()))?,
+        "Invalid networkDeviceId.",
+    )?;
+    let mut device = state
+        .store
+        .get_network_device(&project_id, &device_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Network device not found".to_string()))?;
+
+    let serial = device
+        .serial_number
+        .clone()
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DomainError::BadData("applianceId is required.".to_string()))?;
+        .or_else(|| {
+            payload
+                .get("deviceSerial")
+                .or_else(|| payload.get("applianceId"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_uppercase())
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| {
+            DomainError::BadData("This network device is not linked to an appliance.".to_string())
+        })?;
+    let serial = validate_appliance_serial(&serial)?;
+
+    device.serial_number = None;
+    state.store.upsert_network_device(device).await?;
     state
         .store
-        .set_linked_appliance(&project_id, appliance_id, None)
+        .set_linked_appliance(&project_id, &serial, None)
         .await?;
-    Ok(Json(
-        json!({ "unlinked": true, "applianceId": appliance_id }),
-    ))
+
+    let is_refiled = if let Some(ch) = state.clickhouse.as_ref() {
+        refile_appliance_traffic_in_clickhouse(
+            ch,
+            &project_id,
+            &serial,
+            &project_id,
+            state.now_ms(),
+        )
+        .await
+    } else {
+        true
+    };
+
+    Ok(Json(json!({
+        "deviceSerial": serial,
+        "isRefiled": is_refiled,
+    })))
 }
 
 /// A body flag read as Node's `readBooleanFlag` (`NetworkRuleRun.ts`) reads
@@ -1646,15 +1888,14 @@ async fn host_needs_attention(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let hosts: Vec<Value> = state
+    let (hosts, is_truncated) = state
         .store
-        .list_hosts(&project_id)
-        .await?
-        .into_iter()
-        .filter(|h| h.needs_attention)
-        .map(|h| json!({ "id": h.id, "hostname": h.hostname, "reason": h.attention_reason }))
-        .collect();
-    Ok(Json(json!({ "hosts": hosts, "count": hosts.len() })))
+        .list_hosts_needing_attention(&project_id)
+        .await?;
+    Ok(Json(json!({
+        "hosts": hosts,
+        "isTruncated": is_truncated,
+    })))
 }
 
 async fn host_cloud_machine(
@@ -1666,15 +1907,16 @@ async fn host_cloud_machine(
 ) -> Result<Json<Value>, DomainError> {
     let hid = parse_uuid(&id, "Invalid host ID.")?;
     let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    let host = state
+    let _host = state
         .store
         .get_host(&project_id, &hid)
         .await?
         .ok_or_else(|| DomainError::NotFound("Host not found.".to_string()))?;
-    Ok(Json(json!({
-        "hostId": host.id,
-        "cloudResourceId": host.cloud_resource_id,
-    })))
+    let machine = state
+        .store
+        .get_host_cloud_machine(&project_id, &hid)
+        .await?;
+    Ok(Json(json!({ "machine": machine })))
 }
 
 async fn host_try_collector_config_again(
@@ -1724,15 +1966,9 @@ async fn host_of_cloud_resource(
     let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
     let host = state
         .store
-        .list_hosts(&project_id)
-        .await?
-        .into_iter()
-        .find(|h| {
-            h.cloud_resource_id
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(&crid))
-        });
-    Ok(Json(json!({ "cloudResourceId": crid, "host": host })))
+        .get_host_of_cloud_resource(&project_id, &crid)
+        .await?;
+    Ok(Json(json!({ "host": host })))
 }
 
 async fn host_log_session_lines(
@@ -1749,10 +1985,45 @@ async fn host_log_session_lines(
         .get_host_log_session(&project_id, &sid)
         .await?
         .ok_or_else(|| DomainError::NotFound("Host log session not found.".to_string()))?;
+    if let Some(ch) = state.clickhouse.as_ref() {
+        let Some(started_ms) = session.started_at_ms else {
+            return Err(DomainError::BadData(
+                "This host log session has not started yet.".to_string(),
+            ));
+        };
+        let host_ident = session
+            .host_identifier
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "This host log session is missing its host identifier.".to_string(),
+                )
+            })?;
+        let asked_ms = session.created_at_ms.unwrap_or(started_ms);
+        let over_ms = session.ended_at_ms.unwrap_or_else(|| state.now_ms());
+        let res = query_host_log_session_lines_from_clickhouse(
+            ch,
+            &project_id,
+            &session.id,
+            host_ident,
+            asked_ms,
+            over_ms,
+        )
+        .await?;
+        return Ok(Json(res));
+    }
+    let host_ident = session
+        .host_identifier
+        .as_deref()
+        .unwrap_or(&session.host_id);
+    let content = session.lines.join("\n");
     Ok(Json(json!({
-        "sessionId": session.id,
-        "hostId": session.host_id,
-        "lines": session.lines,
+        "fileName": host_log_file_name(host_ident, &session.id),
+        "content": content,
+        "lineCount": session.lines.len(),
+        "isTruncated": false,
     })))
 }
 

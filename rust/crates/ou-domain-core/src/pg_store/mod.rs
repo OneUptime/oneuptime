@@ -27,6 +27,7 @@ use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend, ValkeyCacheBackend};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{AccessChangeAnnouncer, AuditEmitter, RehashOnUse};
 use parking_lot::Mutex;
 use sqlx::postgres::PgRow;
@@ -92,6 +93,8 @@ pub struct PgCoreStore {
     atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
     /// Optional raw Valkey backend for Redis HASH reads (`#14074`).
     valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// Optional ClickHouse client for log sessions & Meraki appliance traffic (`#14156`, `#14157`).
+    clickhouse: Option<Arc<ClickHouseClient>>,
     /// Fallback in-process store for GitHub connect states when no shared
     /// cache is configured (unit tests).
     github_connect_states: Arc<Mutex<HashMap<String, GitHubConnectStateRecord>>>,
@@ -118,6 +121,7 @@ impl PgCoreStore {
             cache: None,
             atomic_cache: None,
             valkey: None,
+            clickhouse: None,
             github_connect_states: Arc::default(),
         }
     }
@@ -199,6 +203,13 @@ impl PgCoreStore {
     #[must_use]
     pub fn with_audit_emitter(mut self, emitter: Arc<dyn AuditEmitter>) -> Self {
         self.audit = Some(emitter);
+        self
+    }
+
+    /// Attaches a ClickHouse client for log session & Meraki appliance queries.
+    #[must_use]
+    pub fn with_clickhouse(mut self, clickhouse: Arc<ClickHouseClient>) -> Self {
+        self.clickhouse = Some(clickhouse);
         self
     }
 

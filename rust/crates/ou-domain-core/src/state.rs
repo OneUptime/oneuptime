@@ -19,6 +19,7 @@ use ou_cache::{
     AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend,
 };
 use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{InteractionProps, PlanType};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
@@ -1840,7 +1841,7 @@ pub struct NetworkSiteRecord {
 }
 
 /// Network device record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkDeviceRecord {
     /// Device UUID.
@@ -1859,6 +1860,9 @@ pub struct NetworkDeviceRecord {
     pub latency_ms: f64,
     /// Connected neighbor device IDs for topology.
     pub neighbor_device_ids: Vec<String>,
+    /// Linked Meraki/controller appliance serial number (`serialNumber`, `#14157`).
+    #[serde(default)]
+    pub serial_number: Option<String>,
 }
 
 /// Discovered network device record.
@@ -1880,7 +1884,7 @@ pub struct NetworkDiscoveredDeviceRecord {
 }
 
 /// Network discovery import job.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkDiscoveryImportRecord {
     /// Import job UUID.
@@ -1896,12 +1900,18 @@ pub struct NetworkDiscoveryImportRecord {
     /// routes answer.
     #[serde(default, skip_serializing)]
     pub is_of_devices: bool,
-    /// Status (`Running`, `Completed`, `Stopped`).
+    /// Status (`Queued`, `Running`, `Completed`, `Stopped`, `Failed`).
     pub status: String,
     /// Imported device count.
     pub imported_count: u32,
     /// Retry counter.
     pub retry_count: u32,
+    /// Earlier import ID when this row is a retry (`retryOfImportId`, `#14156`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of_import_id: Option<String>,
+    /// Number of times this import was resumed (`resumeCount`, `#14156`).
+    #[serde(default)]
+    pub resume_count: u32,
     /// When the import was started (epoch ms): a scan's latest import is
     /// the one started last.
     pub created_at_ms: i64,
@@ -1926,7 +1936,7 @@ pub struct HostRecord {
 }
 
 /// Host log session lines.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostLogSessionRecord {
     /// Session UUID.
@@ -1935,7 +1945,19 @@ pub struct HostLogSessionRecord {
     pub project_id: String,
     /// Host UUID.
     pub host_id: String,
-    /// Log lines.
+    /// Host identifier (`Host.hostIdentifier`) used to query ClickHouse `LogItemV3`.
+    #[serde(default)]
+    pub host_identifier: Option<String>,
+    /// When log collection started (`startedAt`, epoch ms).
+    #[serde(default)]
+    pub started_at_ms: Option<i64>,
+    /// When log collection ended (`endedAt` or `endsAt`, epoch ms).
+    #[serde(default)]
+    pub ended_at_ms: Option<i64>,
+    /// Session creation timestamp (`createdAt`, epoch ms).
+    #[serde(default)]
+    pub created_at_ms: Option<i64>,
+    /// In-memory log lines fallback for unit tests without ClickHouse.
     pub lines: Vec<String>,
 }
 
@@ -3361,12 +3383,129 @@ pub trait NetworkInventoryStore: Send + Sync {
         project_id: &str,
     ) -> Result<Vec<NetworkSiteRecord>, DomainError>;
     /// Deletes a network site of a project by ID: `false` when the project
-    /// has no such site (another project's site is never deleted).
+    /// has no such site or the site is in use (another project's site is never deleted).
     async fn delete_network_site(
         &self,
         project_id: &str,
         site_id: &str,
     ) -> Result<bool, DomainError>;
+    /// Lists unused network sites `(id, name)` sorted by `name ASC` across all 7
+    /// `NetworkSiteUsage` tables (`#14160`).
+    async fn list_empty_network_sites(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<(String, String)>, DomainError> {
+        let sites = self.list_network_sites(project_id).await?;
+        let devices = self.list_network_devices(project_id).await?;
+        let mut occupied: HashSet<String> = devices
+            .into_iter()
+            .filter_map(|d| d.site_id.map(|s| s.to_ascii_lowercase()))
+            .collect();
+        for s in &sites {
+            if let Some(pid) = &s.parent_site_id {
+                occupied.insert(pid.to_ascii_lowercase());
+            }
+            if s.active_maintenance_windows > 0 {
+                occupied.insert(s.id.to_ascii_lowercase());
+            }
+        }
+        let mut empty: Vec<(String, String)> = sites
+            .into_iter()
+            .filter(|s| !occupied.contains(&s.id.to_ascii_lowercase()))
+            .map(|s| (s.id, s.name))
+            .collect();
+        empty.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(empty)
+    }
+    /// Soft-deletes unused network sites among `site_ids` after checking all 7
+    /// `NetworkSiteUsage` tables, returning how many were deleted (`#14160`).
+    async fn delete_empty_network_sites(
+        &self,
+        project_id: &str,
+        site_ids: &[String],
+    ) -> Result<usize, DomainError> {
+        let empty: HashSet<String> = self
+            .list_empty_network_sites(project_id)
+            .await?
+            .into_iter()
+            .map(|(id, _)| id.to_ascii_lowercase())
+            .collect();
+        let mut deleted = 0usize;
+        for sid in site_ids {
+            if empty.contains(&sid.to_ascii_lowercase())
+                && self.delete_network_site(project_id, sid).await?
+            {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+    /// Computes Node's probe-to-monitor latency matrix from `MonitorProbe.lastMonitoringLog` (`#14156`).
+    async fn get_network_latency_matrix(&self, project_id: &str) -> Result<Value, DomainError> {
+        let devices = self.list_network_devices(project_id).await?;
+        let monitors: Vec<Value> = devices
+            .iter()
+            .map(|d| json!({ "id": d.id, "name": d.name, "latencyMs": d.latency_ms }))
+            .collect();
+        Ok(json!({
+            "monitors": monitors,
+            "probes": [],
+            "cells": [],
+        }))
+    }
+    /// Maps `NetworkControllerConnection._id` -> `name` for `project_id` (`#14157`).
+    async fn list_controller_connection_names(
+        &self,
+        _project_id: &str,
+    ) -> Result<HashMap<String, String>, DomainError> {
+        Ok(HashMap::new())
+    }
+    /// Matches a host to its 1-to-1 `CloudResource` VM (`#14156`).
+    async fn get_host_cloud_machine(
+        &self,
+        project_id: &str,
+        host_id: &str,
+    ) -> Result<Option<Value>, DomainError> {
+        let Some(host) = self.get_host(project_id, host_id).await? else {
+            return Ok(None);
+        };
+        Ok(host
+            .cloud_resource_id
+            .map(|cid| json!({ "_id": cid, "cloudResourceId": cid })))
+    }
+    /// Matches a `CloudResource` VM to its 1-to-1 `Host` (`#14156`).
+    async fn get_host_of_cloud_resource(
+        &self,
+        project_id: &str,
+        cloud_resource_id: &str,
+    ) -> Result<Option<Value>, DomainError> {
+        let host = self.list_hosts(project_id).await?.into_iter().find(|h| {
+            h.cloud_resource_id
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(cloud_resource_id))
+        });
+        Ok(host.map(|h| {
+            json!({
+                "id": h.id,
+                "hostname": h.hostname,
+                "cloudResourceId": h.cloud_resource_id,
+            })
+        }))
+    }
+    /// Evaluates hosts needing attention across Node's 10 health conditions (`#14156`).
+    async fn list_hosts_needing_attention(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<Value>, bool), DomainError> {
+        let hosts: Vec<Value> = self
+            .list_hosts(project_id)
+            .await?
+            .into_iter()
+            .filter(|h| h.needs_attention)
+            .map(|h| json!({ "id": h.id, "hostname": h.hostname, "reason": h.attention_reason }))
+            .collect();
+        Ok((hosts, false))
+    }
     /// Lists discovered devices in a project.
     async fn list_discovered_devices(
         &self,
@@ -6027,6 +6166,8 @@ pub struct CoreDomainState {
     pub atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
     /// Optional raw Valkey backend for Redis HASH telemetry reads (`#14074`).
     pub valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// Optional ClickHouse client for log sessions & Meraki appliance traffic (`#14156`, `#14157`).
+    pub clickhouse: Option<Arc<ClickHouseClient>>,
     /// GitHub App OAuth & API credentials (`GITHUB_APP_*`).
     pub github_app: GitHubAppConfig,
     /// Starting value of `SERVER_PRODUCTS` environment variable.
@@ -6184,6 +6325,7 @@ impl CoreDomainState {
             cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>),
             valkey: None,
+            clickhouse: None,
             github_app: GitHubAppConfig {
                 app_id: Some("10001".to_string()),
                 app_name: Some("OneUptime".to_string()),
@@ -6253,6 +6395,7 @@ impl CoreDomainState {
         let probe_notifier: Arc<dyn ProbeNotifier> = Arc::new(
             crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
+        let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
         Self {
             config,
             auth,
@@ -6272,6 +6415,7 @@ impl CoreDomainState {
             cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
             valkey: None,
+            clickhouse,
             github_app,
             server_products_env,
             disable_telemetry_ingestion,
@@ -6293,6 +6437,13 @@ impl CoreDomainState {
         self.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
         self.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
         self.valkey = Some(valkey);
+        self
+    }
+
+    /// Attaches a `ClickHouseClient` for host log session & Meraki traffic queries (`#14156`, `#14157`).
+    #[must_use]
+    pub fn with_clickhouse(mut self, clickhouse: Arc<ClickHouseClient>) -> Self {
+        self.clickhouse = Some(clickhouse);
         self
     }
 

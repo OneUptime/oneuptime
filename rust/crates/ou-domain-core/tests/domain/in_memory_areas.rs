@@ -43,6 +43,63 @@ impl NetworkInventoryStore for TwinStore {
         self.memory().delete_network_site(project_id, site_id).await
     }
 
+    async fn list_empty_network_sites(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<(String, String)>, DomainError> {
+        self.memory().list_empty_network_sites(project_id).await
+    }
+
+    async fn delete_empty_network_sites(
+        &self,
+        project_id: &str,
+        site_ids: &[String],
+    ) -> Result<usize, DomainError> {
+        self.memory()
+            .delete_empty_network_sites(project_id, site_ids)
+            .await
+    }
+
+    async fn get_network_latency_matrix(&self, project_id: &str) -> Result<Value, DomainError> {
+        self.memory().get_network_latency_matrix(project_id).await
+    }
+
+    async fn list_controller_connection_names(
+        &self,
+        project_id: &str,
+    ) -> Result<std::collections::HashMap<String, String>, DomainError> {
+        self.memory()
+            .list_controller_connection_names(project_id)
+            .await
+    }
+
+    async fn get_host_cloud_machine(
+        &self,
+        project_id: &str,
+        host_id: &str,
+    ) -> Result<Option<Value>, DomainError> {
+        self.memory()
+            .get_host_cloud_machine(project_id, host_id)
+            .await
+    }
+
+    async fn get_host_of_cloud_resource(
+        &self,
+        project_id: &str,
+        cloud_resource_id: &str,
+    ) -> Result<Option<Value>, DomainError> {
+        self.memory()
+            .get_host_of_cloud_resource(project_id, cloud_resource_id)
+            .await
+    }
+
+    async fn list_hosts_needing_attention(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<Value>, bool), DomainError> {
+        self.memory().list_hosts_needing_attention(project_id).await
+    }
+
     async fn list_discovered_devices(
         &self,
         project_id: &str,

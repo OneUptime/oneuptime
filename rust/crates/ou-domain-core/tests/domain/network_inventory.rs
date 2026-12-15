@@ -85,6 +85,7 @@ fn device(id: &str, project: &str, name: &str, ip: &str) -> NetworkDeviceRecord 
         status: "Up".to_string(),
         latency_ms: 0.5,
         neighbor_device_ids: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -211,6 +212,7 @@ fn import(id: &str, project: &str, status: &str) -> NetworkDiscoveryImportRecord
         imported_count: 3,
         retry_count: 0,
         created_at_ms: SEEDED_AT,
+        ..Default::default()
     }
 }
 
@@ -261,6 +263,7 @@ fn seed_hosts(fx: &Fixture) {
             project_id: project.to_string(),
             host_id: host_id.to_string(),
             lines: vec!["collector started".to_string(), "disk at 95%".to_string()],
+            ..Default::default()
         });
     }
 }
@@ -1136,14 +1139,17 @@ async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResu
         .by_member()
         .send()
         .await?;
+    matrix.assert_ok();
     assert_eq!(
-        by("deviceId", &matrix.json["matrix"]),
+        by("id", &matrix.json["monitors"]),
         [
-            json!({ "deviceId": DEVICE_CORE, "name": "core-sw-1", "latencyMs": 1.5 }),
-            json!({ "deviceId": DEVICE_EDGE, "name": "edge-rtr-1", "latencyMs": 12.25 }),
-            json!({ "deviceId": DEVICE_LOBBY, "name": "ap-lobby", "latencyMs": 3.75 }),
+            json!({ "id": DEVICE_CORE, "name": "core-sw-1", "latencyMs": 1.5 }),
+            json!({ "id": DEVICE_EDGE, "name": "edge-rtr-1", "latencyMs": 12.25 }),
+            json!({ "id": DEVICE_LOBBY, "name": "ap-lobby", "latencyMs": 3.75 }),
         ]
     );
+    assert_eq!(matrix.json["probes"], json!([]));
+    assert_eq!(matrix.json["cells"], json!([]));
 
     let summary = fx
         .post("/api/network-device/summary")
@@ -1170,7 +1176,7 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
         ),
         (
             "/api/network-device/latency-matrix",
-            json!({ "matrix": [] }),
+            json!({ "monitors": [], "probes": [], "cells": [] }),
         ),
         (
             "/api/network-device/summary",
@@ -1185,7 +1191,7 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
             json!({ "siteCount": 0, "deviceCount": 0 }),
         ),
         ("/api/network-site/device-counts", json!({ "counts": {} })),
-        ("/api/network-site/empty-sites", json!({ "emptySites": [] })),
+        ("/api/network-site/empty-sites", json!({ "sites": [] })),
         ("/api/network-site/map", json!({ "sites": [] })),
     ] {
         let reply = fx.post(uri).by_owner().send().await?;
@@ -1362,14 +1368,14 @@ async fn the_empty_sites_are_the_ones_no_device_is_in() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "emptySites": [{ "id": SITE_CLOSET, "name": "Empty Closet" }] })
+        json!({ "sites": [{ "id": SITE_CLOSET, "name": "Empty Closet" }] })
     );
     Ok(())
 }
 
-/// Deleting empty sites deletes the ones named that no device is in, and
-/// counts them; a site a device is in is kept, and an entry that is no
-/// site's id is passed over.
+/// Deleting empty sites deletes the ones named that are unused, counts both
+/// deleted and kept sites, and refuses missing/empty/non-UUID `siteIds` as
+/// Node's `NetworkEmptySitesAPI` does (`#14160`).
 #[tokio::test]
 async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
     let fx = Fixture::new()?;
@@ -1377,22 +1383,26 @@ async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
     let reply = fx
         .post("/api/network-site/delete-empty-sites")
         .by_owner()
-        .json(
-            json!({ "siteIds": [format!(" {} ", SITE_CLOSET.to_uppercase()), SITE_HQ, 7, "nope"] }),
-        )
+        .json(json!({ "siteIds": [format!(" {} ", SITE_CLOSET.to_uppercase()), SITE_HQ] }))
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "deletedCount": 1 }));
+    assert_eq!(reply.json, json!({ "deletedCount": 1, "keptCount": 1 }));
     assert_eq!(site_ids(&fx, PROJECT).await?, [SITE_HQ, SITE_BRANCH]);
 
-    for body in [json!({}), json!({ "siteIds": SITE_HQ })] {
+    for body in [
+        json!({}),
+        json!({ "siteIds": SITE_HQ }),
+        json!({ "siteIds": [] }),
+        json!({ "siteIds": [7] }),
+        json!({ "siteIds": ["nope"] }),
+    ] {
         fx.post("/api/network-site/delete-empty-sites")
             .by_owner()
             .json(body)
             .send()
             .await?
-            .assert_error(StatusCode::BAD_REQUEST, "siteIds array is required.");
+            .assert_error(StatusCode::BAD_REQUEST, "Pick the empty sites to delete.");
     }
     Ok(())
 }
@@ -1426,7 +1436,7 @@ async fn deleting_empty_sites_never_reaches_another_projects_site() -> TestResul
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "deletedCount": 1 }));
+    assert_eq!(reply.json, json!({ "deletedCount": 1, "keptCount": 2 }));
     assert_eq!(
         site_ids(&fx, OTHER_PROJECT).await?,
         [SITE_ELSEWHERE, OTHER_CLOSET]
@@ -1448,6 +1458,7 @@ fn import_json(id: &str, status: &str, retry_count: u32) -> Value {
         "status": status,
         "importedCount": 3,
         "retryCount": retry_count,
+        "resumeCount": 0,
         "createdAtMs": SEEDED_AT,
     })
 }
@@ -1574,7 +1585,8 @@ async fn stopping_an_import_marks_it_stopped() -> TestResult {
     Ok(())
 }
 
-/// Retrying a finished import runs it again and counts the retry.
+/// Retrying a finished import creates a NEW `Queued` import row pointing to
+/// the earlier import via `retryOfImportId` while leaving the original row untouched.
 #[tokio::test]
 async fn retrying_a_finished_import_runs_it_again() -> TestResult {
     let fx = Fixture::new()?;
@@ -1587,12 +1599,25 @@ async fn retrying_a_finished_import_runs_it_again() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
+    let created = &reply.json["import"];
+    let new_id = created["id"].as_str().ok_or("no new import id")?;
+    assert_ne!(new_id, IMPORT_DONE);
+    assert_eq!(created["projectId"], PROJECT);
+    assert_eq!(created["scanId"], SCAN);
+    assert_eq!(created["status"], "Queued");
+    assert_eq!(created["retryOfImportId"], IMPORT_DONE);
+    assert_eq!(created["retryCount"], 1);
+    assert_eq!(created["resumeCount"], 0);
+    let stored_original = stored_import(&fx, IMPORT_DONE).await?;
+    assert_eq!(stored_original.status, "Completed");
+    let stored_retry = stored_import(&fx, new_id).await?;
     assert_eq!(
-        reply.json,
-        json!({ "import": import_json(IMPORT_DONE, "Running", 1) })
+        (
+            stored_retry.status.as_str(),
+            stored_retry.retry_of_import_id.as_deref()
+        ),
+        ("Queued", Some(IMPORT_DONE))
     );
-    let stored = stored_import(&fx, IMPORT_DONE).await?;
-    assert_eq!((stored.status.as_str(), stored.retry_count), ("Running", 1));
     fx.post(&format!(
         "/api/network-device-discovery-import/import/{IMPORT_ELSEWHERE}/retry"
     ))
@@ -1647,6 +1672,7 @@ async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
                 "status": "Running",
                 "importedCount": 0,
                 "retryCount": 0,
+                "resumeCount": 0,
                 "createdAtMs": at,
             } })
         );
@@ -1696,10 +1722,11 @@ async fn an_import_that_has_not_finished_is_not_retried() -> TestResult {
     .assert_ok();
     let reply = fx.post(&retry(IMPORT_RUNNING)).by_owner().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "import": import_json(IMPORT_RUNNING, "Running", 1) })
-    );
+    let created = &reply.json["import"];
+    assert_ne!(created["id"].as_str(), Some(IMPORT_RUNNING));
+    assert_eq!(created["status"], "Queued");
+    assert_eq!(created["retryOfImportId"], IMPORT_RUNNING);
+    assert_eq!(created["retryCount"], 1);
     Ok(())
 }
 
@@ -1732,13 +1759,14 @@ async fn device_names(fx: &Fixture, project: &str) -> Res<Vec<String>> {
     Ok(names)
 }
 
-/// A preview or a plan shows each device's name before and after the
-/// template - its own name when none is given - and renames nothing.
+/// A preview shows `{ hasRules, items }` (redacting `ruleId`/`ruleName` when
+/// the caller lacks `NetworkDeviceNamingRule` Read) and `plan` shows each
+/// device's name before and after the template without renaming anything.
 #[tokio::test]
 async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    for route in ["preview-scan", "preview-discovered-devices", "plan"] {
+    for route in ["preview-scan", "preview-discovered-devices"] {
         let reply = fx
             .post(&format!("/api/network-device-naming/{route}"))
             .by_member()
@@ -1746,21 +1774,68 @@ async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json["action"], route);
-        assert_eq!(
-            by("deviceId", &reply.json["changes"]),
-            renamed("acme-{hostname}")
-        );
+        assert_eq!(reply.json["hasRules"], true);
+        let items = by("key", &reply.json["items"]);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["discoveredName"], "core-sw-1");
+        assert_eq!(items[0]["name"], "acme-core-sw-1");
+        assert_eq!(items[0]["outcome"], "renamed");
+        assert_eq!(items[0]["ruleName"], "Naming Rule");
+
+        // A caller who can read discovery scans / discovered devices but NOT
+        // naming rules gets proposed names with `ruleId` and `ruleName` redacted (`#13942`).
+        let perm = if route == "preview-scan" {
+            "ReadNetworkDeviceDiscoveryScan"
+        } else {
+            "ReadNetworkEndpoint"
+        };
+        fx.make_member(&[perm]);
+        let redacted_reply = fx
+            .post(&format!("/api/network-device-naming/{route}"))
+            .by_member()
+            .json(json!({ "template": "acme-{hostname}" }))
+            .send()
+            .await?;
+        redacted_reply.assert_ok();
+        let redacted_items = by("key", &redacted_reply.json["items"]);
+        assert_eq!(redacted_items[0]["name"], "acme-core-sw-1");
+        assert!(redacted_items[0].get("ruleId").is_none());
+        assert!(redacted_items[0].get("ruleName").is_none());
+        fx.make_member(&["ProjectMember"]);
+
         let plain = fx
             .post(&format!("/api/network-device-naming/{route}"))
             .by_member()
             .send()
             .await?;
-        assert_eq!(
-            by("deviceId", &plain.json["changes"]),
-            renamed("{hostname}")
-        );
+        plain.assert_ok();
+        assert_eq!(plain.json["hasRules"], false);
+        let plain_items = by("key", &plain.json["items"]);
+        assert_eq!(plain_items[0]["name"], "core-sw-1");
+        assert_eq!(plain_items[0]["outcome"], "unchanged");
     }
+
+    let plan = fx
+        .post("/api/network-device-naming/plan")
+        .by_member()
+        .json(json!({ "template": "acme-{hostname}" }))
+        .send()
+        .await?;
+    plan.assert_ok();
+    assert_eq!(plan.json["action"], "plan");
+    assert_eq!(
+        by("deviceId", &plan.json["changes"]),
+        renamed("acme-{hostname}")
+    );
+    let plain_plan = fx
+        .post("/api/network-device-naming/plan")
+        .by_member()
+        .send()
+        .await?;
+    assert_eq!(
+        by("deviceId", &plain_plan.json["changes"]),
+        renamed("{hostname}")
+    );
     assert_eq!(
         device_names(&fx, PROJECT).await?,
         ["ap-lobby", "core-sw-1", "edge-rtr-1"]
@@ -2162,16 +2237,22 @@ async fn the_linked_appliances_are_the_projects_own() -> TestResult {
             .set_linked_appliance(project, appliance, Some(linked.to_string()))
             .await?;
     }
-    let expected = [
-        json!({ "applianceId": "q2xx-0001", "networkDeviceId": DEVICE_CORE }),
-        json!({ "applianceId": "q2xx-0002", "networkDeviceId": DEVICE_EDGE }),
-    ];
     let appliances = fx
         .post("/api/network-traffic/usage-appliances")
         .by_member()
         .send()
         .await?;
-    assert_eq!(by("applianceId", &appliances.json["appliances"]), expected);
+    appliances.assert_ok();
+    let serials: Vec<String> = by("serial", &appliances.json["appliances"])
+        .into_iter()
+        .filter_map(|v| v["serial"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        serials,
+        vec!["Q2XX-0001".to_string(), "Q2XX-0002".to_string()]
+    );
+    assert_eq!(appliances.json["total"], 2);
+    assert_eq!(appliances.json["matching"], 2);
     Ok(())
 }
 
@@ -2190,7 +2271,7 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
     link.assert_ok();
     assert_eq!(
         link.json,
-        json!({ "linked": true, "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE })
+        json!({ "deviceSerial": "Q2XX-0001", "isRefiled": true })
     );
     assert_eq!(
         fx.store.list_linked_appliances(PROJECT).await?,
@@ -2199,38 +2280,47 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
     let unlink = fx
         .post("/api/network-traffic/unlink-appliance")
         .by_owner()
-        .json(json!({ "applianceId": "q2xx-0001" }))
+        .json(json!({ "networkDeviceId": DEVICE_CORE }))
         .send()
         .await?;
     unlink.assert_ok();
     assert_eq!(
         unlink.json,
-        json!({ "unlinked": true, "applianceId": "q2xx-0001" })
+        json!({ "deviceSerial": "Q2XX-0001", "isRefiled": true })
     );
     assert!(fx.store.list_linked_appliances(PROJECT).await?.is_empty());
 
     for (route, body, message) in [
-        ("link-appliance", json!({}), "applianceId is required."),
+        ("link-appliance", json!({}), "networkDeviceId is required."),
         (
             "link-appliance",
-            json!({ "applianceId": "  " }),
-            "applianceId is required.",
-        ),
-        (
-            "link-appliance",
-            json!({ "applianceId": "Q2XX-0001" }),
+            json!({ "deviceSerial": "Q2XX-0001" }),
             "networkDeviceId is required.",
         ),
         (
             "link-appliance",
-            json!({ "applianceId": "Q2XX-0001", "networkDeviceId": "x" }),
+            json!({ "deviceSerial": "Q2XX-0001", "networkDeviceId": "x" }),
             "Invalid networkDeviceId.",
         ),
-        ("unlink-appliance", json!({}), "applianceId is required."),
+        (
+            "link-appliance",
+            json!({ "deviceSerial": "  ", "networkDeviceId": DEVICE_CORE }),
+            "deviceSerial is not a serial number",
+        ),
+        (
+            "link-appliance",
+            json!({ "deviceSerial": "bad serial!", "networkDeviceId": DEVICE_CORE }),
+            "deviceSerial is not a serial number",
+        ),
         (
             "unlink-appliance",
-            json!({ "applianceId": "" }),
-            "applianceId is required.",
+            json!({}),
+            "networkDeviceId is required.",
+        ),
+        (
+            "unlink-appliance",
+            json!({ "networkDeviceId": "x" }),
+            "Invalid networkDeviceId.",
         ),
     ] {
         fx.post(&format!("/api/network-traffic/{route}"))
@@ -2374,7 +2464,7 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
         reply.json,
         json!({
             "hosts": [{ "id": HOST_WEB, "hostname": "web-1", "reason": "Disk 95% full" }],
-            "count": 1,
+            "isTruncated": false,
         })
     );
     Ok(())
@@ -2386,17 +2476,17 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
 async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
     let fx = Fixture::new()?;
     seed_hosts(&fx);
-    for (id, machine) in [(HOST_WEB, json!(VM)), (HOST_DB, Value::Null)] {
+    for (id, machine) in [
+        (HOST_WEB, json!({ "_id": VM, "cloudResourceId": VM })),
+        (HOST_DB, Value::Null),
+    ] {
         let reply = fx
             .post(&format!("/api/host/{}/cloud-machine", id.to_uppercase()))
             .by_member()
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "hostId": id, "cloudResourceId": machine })
-        );
+        assert_eq!(reply.json, json!({ "machine": machine }));
     }
     fx.post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
         .by_owner()
@@ -2453,13 +2543,10 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "cloudResourceId": VM, "host": {
+        json!({ "host": {
             "id": HOST_WEB,
-            "projectId": PROJECT,
             "hostname": "web-1",
             "cloudResourceId": VM,
-            "needsAttention": true,
-            "attentionReason": "Disk 95% full",
         } })
     );
     let none = fx
@@ -2467,10 +2554,7 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
         .by_member()
         .send()
         .await?;
-    assert_eq!(
-        none.json,
-        json!({ "cloudResourceId": VM_ELSEWHERE, "host": null })
-    );
+    assert_eq!(none.json, json!({ "host": null }));
     Ok(())
 }
 
@@ -2486,7 +2570,12 @@ async fn a_host_log_sessions_lines_are_read_in_its_own_project() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "sessionId": HOST_LOG, "hostId": HOST_WEB, "lines": ["collector started", "disk at 95%"] })
+        json!({
+            "fileName": format!("{HOST_WEB}-logs-{}.log", &HOST_LOG[..8]),
+            "content": "collector started\ndisk at 95%",
+            "lineCount": 2,
+            "isTruncated": false,
+        })
     );
     fx.get(&format!("/api/host-log-session/{HOST_LOG_ELSEWHERE}/lines"))
         .by_owner()

@@ -12,6 +12,7 @@ pub mod infra_jobs;
 pub mod monitors_parity;
 pub mod monitors_probes;
 pub mod network_inventory;
+pub mod network_parity;
 pub mod not_served;
 pub mod pg_store;
 pub mod probe_valkey;

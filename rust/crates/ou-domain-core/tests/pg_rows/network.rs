@@ -451,6 +451,7 @@ fn device(
         status: status.to_string(),
         latency_ms: 4.5,
         neighbor_device_ids: neighbors.iter().map(|n| n.to_string()).collect(),
+        ..Default::default()
     }
 }
 
@@ -1008,6 +1009,7 @@ fn import(
         imported_count: imported,
         retry_count: 2,
         created_at_ms: JANUARY_FIFTH_MS,
+        ..Default::default()
     }
 }
 
