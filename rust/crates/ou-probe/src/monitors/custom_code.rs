@@ -1168,10 +1168,16 @@ impl EvalContext {
                                     "getTotpCode requires a secret name string".into(),
                                 )
                             })?;
+                        let waited_before = self.totp.waited_in_ms();
                         let code = self
                             .totp
-                            .issue_now(secret_name)
+                            .issue(secret_name)
+                            .await
                             .map_err(|e| SandboxError::Runtime(e.to_string()))?;
+                        let waited_delta = self.totp.waited_in_ms().saturating_sub(waited_before);
+                        if waited_delta > 0 {
+                            self.deadline += Duration::from_millis(waited_delta);
+                        }
                         return Ok(Value::String(code));
                     }
                     ("axios", "get" | "delete" | "head") => {
@@ -1488,7 +1494,9 @@ fn approx_value_bytes(v: &Value) -> usize {
 /// an exact, TOTP-redacted `CustomCodeMonitorResponse`.
 pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonitorResponse {
     let mut totp = TotpCodeIssuer::new(options.totp_secrets.clone());
-    let script = match totp.fill_now(&options.script) {
+    // Filled before the clock starts so waiting for an expiring TOTP period is not
+    // charged against script execution time (`waitedBeforeRunInMs`).
+    let script = match totp.fill(&options.script).await {
         Ok(s) => s,
         Err(e) => {
             return CustomCodeMonitorResponse {
@@ -1502,6 +1510,7 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
             };
         }
     };
+    let waited_before_run_ms = totp.waited_in_ms();
 
     let start = Instant::now();
     let ast = match tokenize(&script).and_then(|toks| Parser::new(toks).parse_program()) {
@@ -1534,11 +1543,20 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
     };
 
     // The evaluator checks the deadline itself; the outer timeout only catches an
-    // await that overruns it, and reports it as the same `Timeout`.
-    let run_res = tokio::time::timeout(options.timeout, ctx.exec_block(&ast))
+    // await that overruns it, and reports it as the same `Timeout`. Give extra headroom
+    // for TOTP rollover waits inside `oneuptime.getTotpCode` (bounded by TOTP_MINIMUM_VALIDITY_IN_MS * 3).
+    let outer_timeout = if ctx.totp.has_secrets() {
+        options
+            .timeout
+            .saturating_add(Duration::from_millis(crate::monitors::totp::TOTP_MINIMUM_VALIDITY_IN_MS * 3))
+    } else {
+        options.timeout
+    };
+    let run_res = tokio::time::timeout(outer_timeout, ctx.exec_block(&ast))
         .await
         .unwrap_or(Err(SandboxError::Timeout));
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let waited_during_run_ms = ctx.totp.waited_in_ms().saturating_sub(waited_before_run_ms);
+    let elapsed_ms = (start.elapsed().as_secs_f64() * 1000.0 - waited_during_run_ms as f64).max(0.0);
 
     let (result, script_error) = match run_res {
         Ok(val) | Err(SandboxError::Return(val)) => (Some(val), None),

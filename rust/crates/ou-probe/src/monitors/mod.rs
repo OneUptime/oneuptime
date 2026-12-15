@@ -151,7 +151,8 @@ impl MonitorExecutor {
                 config.browser_runner_key.as_deref(),
                 config.browser_runner_key_file.as_deref(),
             ))
-            .with_screenshot_bytes_per_check(config.synthetic_max_screenshot_bytes_per_check),
+            .with_screenshot_bytes_per_check(config.synthetic_max_screenshot_bytes_per_check)
+            .with_runner_concurrency_discovery(true),
             path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
             rdap_base_url: DEFAULT_RDAP_BASE_URL.to_string(),
             resolv_conf_path: PathBuf::from(RESOLV_CONF_PATH),
@@ -162,6 +163,19 @@ impl MonitorExecutor {
             ping_program: PingProgram::default(),
             icmp: IcmpCapability::default(),
         }
+    }
+
+    /// Queries the browser runner's `/healthz` endpoint (if configured) to cap synthetic
+    /// concurrency to `min(PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY, runner_concurrency)`.
+    pub async fn sync_browser_runner_concurrency(&self) -> Option<usize> {
+        self.browser_runner.sync_runner_concurrency().await
+    }
+
+    /// Overrides the synthetic retry delay (used by tests for fast retry verification).
+    #[cfg(test)]
+    pub(crate) fn with_synthetic_retry_delay(mut self, delay: Duration) -> Self {
+        self.browser_runner = self.browser_runner.with_retry_delay(delay);
+        self
     }
 
     /// Decides whether this probe pings its Ping and IP monitors or connects to their port 80
@@ -1030,14 +1044,22 @@ impl MonitorExecutor {
                             .collect()
                     })
                     .unwrap_or_default();
+                let retry_count_on_error = step
+                    .get("retryCountOnError")
+                    .and_then(Value::as_f64)
+                    .filter(|n| n.is_finite() && *n >= 0.0)
+                    .map_or(0u32, |n| {
+                        (n.floor() as u32).min(crate::monitors::synthetic::MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR)
+                    });
                 let syn_results = self
                     .browser_runner
-                    .run_synthetic_monitor(
+                    .run_synthetic_monitor_with_retries(
                         script,
                         &browsers,
                         &screens,
                         self.synthetic_timeout,
                         &totp_secrets,
+                        retry_count_on_error,
                     )
                     .await;
                 let all_ok = syn_results.iter().all(|r| r.script_error.is_none());
@@ -3220,6 +3242,65 @@ mod tests {
             .ok_or("missing synthetic response")?;
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].result, Some(json!({ "ok": true })));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn synthetic_step_reads_retry_count_on_error_and_retries_failing_script() -> TestResult {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_ref = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/run",
+            post(move || {
+                let attempts = Arc::clone(&attempts_ref);
+                async move {
+                    let n = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        Json(json!({
+                            "scriptError": "flaky element not found",
+                            "logMessages": [],
+                            "capturedMetrics": [],
+                            "executionTimeInMS": 12.0
+                        }))
+                    } else {
+                        Json(json!({
+                            "result": { "recovered": true },
+                            "logMessages": [],
+                            "capturedMetrics": [],
+                            "executionTimeInMS": 15.0
+                        }))
+                    }
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let runner_url = format!("http://{addr}");
+        let exec = executor_with(&[("PROBE_BROWSER_RUNNER_URL", runner_url.as_str())])?
+            .with_synthetic_retry_delay(Duration::from_millis(1));
+        let res = run_step(
+            &exec,
+            "Synthetic Monitor",
+            json!({
+                "customCode": "return 1;",
+                "browserTypes": ["Chromium"],
+                "screenSizeTypes": ["Desktop"],
+                "retryCountOnError": 2
+            }),
+        )
+        .await?;
+        assert_eq!(res.is_online, Some(true), "{}", res.failure_cause);
+        let runs = res
+            .synthetic_monitor_response
+            .ok_or("missing synthetic response")?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].total_attempts, Some(2));
+        let history = runs[0].retry_attempts.as_ref().ok_or("missing retry_attempts")?;
+        assert_eq!(history.len(), 2);
+        assert_eq!(
+            history[0].script_error.as_deref(),
+            Some("flaky element not found")
+        );
+        assert_eq!(history[1].script_error, None);
         Ok(())
     }
 

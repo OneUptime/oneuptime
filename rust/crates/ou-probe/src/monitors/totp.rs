@@ -12,7 +12,46 @@ use serde_json::Value;
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::time::Duration;
 use thiserror::Error;
+
+/// Minimum remaining validity (in milliseconds) required before issuing a TOTP code
+/// (`TOTP_MINIMUM_VALIDITY_IN_MS` in `TotpSecret.ts`).
+pub const TOTP_MINIMUM_VALIDITY_IN_MS: u64 = 5_000;
+
+/// Maximum number of wait cycles when waiting for a fresh TOTP period (`MAX_WAITS`).
+const MAX_TOTP_WAITS: usize = 3;
+
+/// Minimum validity (in ms) a TOTP code must have left when issued: 5 seconds, or
+/// one third of the period when that is shorter (`getTotpMinimumValidityInMs`).
+pub const fn totp_minimum_validity_ms(period_secs: u64) -> u64 {
+    let third = period_secs.saturating_mul(1_000) / 3;
+    if third < TOTP_MINIMUM_VALIDITY_IN_MS {
+        third
+    } else {
+        TOTP_MINIMUM_VALIDITY_IN_MS
+    }
+}
+
+/// How long to wait (in ms) at `at_ms` (Unix epoch ms) before the TOTP code for
+/// `period_secs` has at least its minimum validity left (`getTotpWaitInMs`).
+pub const fn totp_wait_ms(period_secs: u64, at_ms: u64) -> u64 {
+    if period_secs == 0 {
+        return 0;
+    }
+    let period_ms = period_secs.saturating_mul(1_000);
+    let remaining_ms = period_ms - (at_ms % period_ms);
+    if remaining_ms < totp_minimum_validity_ms(period_secs) {
+        remaining_ms
+    } else {
+        0
+    }
+}
+
+fn utc_now_ms() -> u64 {
+    u64::try_from(Utc::now().timestamp_millis().max(0)).unwrap_or(0)
+}
 
 /// Supported HMAC algorithms for RFC 6238 TOTP secrets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +185,7 @@ fn dynamic_truncate(digest: &[u8]) -> u32 {
 pub struct TotpCodeIssuer {
     secrets: BTreeMap<String, TotpSecretSpec>,
     issued_codes: Vec<String>,
+    waited_in_ms: u64,
 }
 
 impl std::fmt::Debug for TotpCodeIssuer {
@@ -153,6 +193,7 @@ impl std::fmt::Debug for TotpCodeIssuer {
         f.debug_struct("TotpCodeIssuer")
             .field("secrets", &self.secrets)
             .field("issued_codes", &"[REDACTED]")
+            .field("waited_in_ms", &self.waited_in_ms)
             .finish()
     }
 }
@@ -163,12 +204,72 @@ impl TotpCodeIssuer {
         Self {
             secrets,
             issued_codes: Vec::new(),
+            waited_in_ms: 0,
         }
     }
 
     /// Returns `true` if any TOTP secrets are configured.
     pub fn has_secrets(&self) -> bool {
         !self.secrets.is_empty()
+    }
+
+    /// Cumulative milliseconds spent waiting for expiring TOTP periods to roll over
+    /// (`TotpCodeIssuer.getWaitedInMs`). Excluded from monitor execution time.
+    pub const fn waited_in_ms(&self) -> u64 {
+        self.waited_in_ms
+    }
+
+    /// Returns the deduplicated list of configured secret names referenced by
+    /// `{{monitorSecrets.NAME}}` placeholders across `inputs`.
+    pub fn referenced_secret_names(&self, inputs: &[&str]) -> Vec<String> {
+        if !self.has_secrets() {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        for name in self.secrets.keys() {
+            let token = format!("{{{{monitorSecrets.{name}}}}}");
+            if inputs.iter().any(|input| input.contains(&token)) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
+    /// Waits (up to `MAX_TOTP_WAITS` cycles) until every secret in `names` has at least
+    /// its minimum validity remaining, returning the target timestamp in Unix milliseconds
+    /// (`TotpCodeIssuer.getMoment`).
+    pub async fn wait_for_fresh_moment_with<C, F, Fut>(
+        &mut self,
+        names: &[String],
+        mut now_ms: C,
+        mut sleep_fn: F,
+    ) -> Result<u64, TotpError>
+    where
+        C: FnMut() -> u64,
+        F: FnMut(Duration) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        for name in names {
+            if !self.secrets.contains_key(name) {
+                return Err(TotpError::UnknownSecret(name.clone()));
+            }
+        }
+        let mut moment = now_ms();
+        for _ in 0..MAX_TOTP_WAITS {
+            let mut wait_ms = 0u64;
+            for name in names {
+                if let Some(spec) = self.secrets.get(name) {
+                    wait_ms = wait_ms.max(totp_wait_ms(spec.period, moment));
+                }
+            }
+            if wait_ms == 0 {
+                break;
+            }
+            sleep_fn(Duration::from_millis(wait_ms)).await;
+            self.waited_in_ms = self.waited_in_ms.saturating_add(wait_ms);
+            moment = now_ms().max(moment.saturating_add(wait_ms));
+        }
+        Ok(moment)
     }
 
     /// Generates and records a code for `name` at `unix_timestamp_secs`.
@@ -184,10 +285,37 @@ impl TotpCodeIssuer {
         Ok(code)
     }
 
-    /// Generates and records a code for `name` using current UTC time.
+    /// Generates and records a code for `name` using current UTC time without waiting.
     pub fn issue_now(&mut self, name: &str) -> Result<String, TotpError> {
         let now = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
         self.issue_at(name, now)
+    }
+
+    /// Waits if the current code for `name` has less than its minimum validity left,
+    /// then generates and records a fresh code using injectable clock and sleep functions.
+    pub async fn issue_with_clock<C, F, Fut>(
+        &mut self,
+        name: &str,
+        now_ms: C,
+        sleep_fn: F,
+    ) -> Result<String, TotpError>
+    where
+        C: FnMut() -> u64,
+        F: FnMut(Duration) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let names = vec![name.to_string()];
+        let moment = self
+            .wait_for_fresh_moment_with(&names, now_ms, sleep_fn)
+            .await?;
+        self.issue_at(name, moment / 1_000)
+    }
+
+    /// Waits if the current code for `name` is about to expire, then generates and records
+    /// a fresh code using the UTC clock and `tokio::time::sleep`.
+    pub async fn issue(&mut self, name: &str) -> Result<String, TotpError> {
+        self.issue_with_clock(name, utc_now_ms, tokio::time::sleep)
+            .await
     }
 
     /// Replaces all `{{monitorSecrets.NAME}}` placeholders in `input` with freshly
@@ -208,10 +336,71 @@ impl TotpCodeIssuer {
         Ok(out)
     }
 
-    /// Replaces all `{{monitorSecrets.NAME}}` placeholders using the current UTC clock.
+    /// Replaces all `{{monitorSecrets.NAME}}` placeholders using the current UTC clock
+    /// without waiting for expiring periods.
     pub fn fill_now(&mut self, input: &str) -> Result<String, TotpError> {
         let now = u64::try_from(Utc::now().timestamp().max(0)).unwrap_or(0);
         self.fill_at(input, now)
+    }
+
+    /// Waits if any referenced TOTP secret in `inputs` has less than its minimum validity
+    /// left, then fills all `{{monitorSecrets.NAME}}` placeholders across `inputs` at one
+    /// consistent timestamp using injectable clock and sleep functions.
+    pub async fn fill_many_with_clock<C, F, Fut>(
+        &mut self,
+        inputs: &[&str],
+        now_ms: C,
+        sleep_fn: F,
+    ) -> Result<Vec<String>, TotpError>
+    where
+        C: FnMut() -> u64,
+        F: FnMut(Duration) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let names = self.referenced_secret_names(inputs);
+        if names.is_empty() {
+            return Ok(inputs.iter().map(|s| (*s).to_string()).collect());
+        }
+        let moment = self
+            .wait_for_fresh_moment_with(&names, now_ms, sleep_fn)
+            .await?;
+        let moment_secs = moment / 1_000;
+        let mut filled = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            filled.push(self.fill_at(input, moment_secs)?);
+        }
+        Ok(filled)
+    }
+
+    /// Waits if any referenced TOTP secret in `input` is about to expire, then fills all
+    /// `{{monitorSecrets.NAME}}` placeholders using injectable clock and sleep functions.
+    pub async fn fill_with_clock<C, F, Fut>(
+        &mut self,
+        input: &str,
+        now_ms: C,
+        sleep_fn: F,
+    ) -> Result<String, TotpError>
+    where
+        C: FnMut() -> u64,
+        F: FnMut(Duration) -> Fut,
+        Fut: Future<Output = ()>,
+    {
+        let mut results = self.fill_many_with_clock(&[input], now_ms, sleep_fn).await?;
+        Ok(results.pop().unwrap_or_default())
+    }
+
+    /// Waits if any referenced TOTP secret in `inputs` is about to expire, then fills all
+    /// placeholders across `inputs` at one consistent moment using the UTC clock.
+    pub async fn fill_many(&mut self, inputs: &[&str]) -> Result<Vec<String>, TotpError> {
+        self.fill_many_with_clock(inputs, utc_now_ms, tokio::time::sleep)
+            .await
+    }
+
+    /// Waits if any referenced TOTP secret in `input` is about to expire, then fills all
+    /// placeholders using the UTC clock.
+    pub async fn fill(&mut self, input: &str) -> Result<String, TotpError> {
+        self.fill_with_clock(input, utc_now_ms, tokio::time::sleep)
+            .await
     }
 
     /// Masks every issued TOTP code in `text` with asterisks of matching length.
@@ -267,6 +456,7 @@ pub fn expand_dynamic_placeholders(input: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::cell::{Cell, RefCell};
 
     #[test]
     fn rfc_6238_test_vectors_sha1_sha256_sha512() -> Result<(), Box<dyn std::error::Error>> {
@@ -446,6 +636,84 @@ mod tests {
         assert!(issuer_dbg.contains("[REDACTED]"));
         assert!(!issuer_dbg.contains("JBSWY3DPEHPK3PXP"));
         assert!(!issuer_dbg.contains(&code));
+        Ok(())
+    }
+
+    #[test]
+    fn minimum_validity_and_wait_match_node_totp_secret() {
+        // 30s period -> min(5000, 10000) = 5000ms
+        assert_eq!(totp_minimum_validity_ms(30), 5_000);
+        // 9s period -> min(5000, 3000) = 3000ms
+        assert_eq!(totp_minimum_validity_ms(9), 3_000);
+        // 60s period -> 5000ms
+        assert_eq!(totp_minimum_validity_ms(60), 5_000);
+
+        // At 25_000ms of a 30_000ms period -> 5_000ms remaining -> no wait.
+        assert_eq!(totp_wait_ms(30, 25_000), 0);
+        // At 25_001ms -> 4_999ms remaining (< 5_000ms) -> waits 4_999ms for next period.
+        assert_eq!(totp_wait_ms(30, 25_001), 4_999);
+        // At 29_900ms -> 100ms remaining -> waits 100ms.
+        assert_eq!(totp_wait_ms(30, 29_900), 100);
+        // At 30_000ms (start of new period) -> 30_000ms remaining -> no wait.
+        assert_eq!(totp_wait_ms(30, 30_000), 0);
+        // Short period (9s, min validity 3000ms): at 6_001ms -> 2_999ms left -> waits 2_999ms.
+        assert_eq!(totp_wait_ms(9, 6_001), 2_999);
+        assert_eq!(totp_wait_ms(9, 6_000), 0);
+    }
+
+    #[tokio::test]
+    async fn issuer_waits_for_next_period_when_code_is_near_expiry(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let spec = TotpSecretSpec {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            algorithm: TotpAlgorithm::Sha1,
+            digits: 6,
+            period: 30,
+        };
+        let mut issuer = TotpCodeIssuer::new(BTreeMap::from([("MFA".to_string(), spec.clone())]));
+
+        // Start clock at 28_500ms (1_500ms left in period 0, below 5_000ms minimum validity).
+        let clock = Cell::new(28_500u64);
+        let slept = RefCell::new(Vec::<u64>::new());
+        let filled = issuer
+            .fill_with_clock(
+                "code={{monitorSecrets.MFA}}",
+                || clock.get(),
+                |dur| {
+                    let ms = u64::try_from(dur.as_millis()).unwrap_or(0);
+                    slept.borrow_mut().push(ms);
+                    clock.set(clock.get() + ms);
+                    async {}
+                },
+            )
+            .await?;
+
+        assert_eq!(*slept.borrow(), vec![1_500]);
+        assert_eq!(issuer.waited_in_ms(), 1_500);
+        // Code issued must be for period 1 (at 30s), NOT the expiring period 0 (at 28s).
+        let period0_code = generate_totp_code(&spec, 28)?;
+        let period1_code = generate_totp_code(&spec, 30)?;
+        assert_ne!(period0_code, period1_code);
+        assert_eq!(filled, format!("code={period1_code}"));
+
+        // When plenty of time remains (31_000ms -> 29_000ms left), no wait occurs.
+        let mut issuer2 = TotpCodeIssuer::new(BTreeMap::from([("MFA".to_string(), spec)]));
+        let slept2 = RefCell::new(Vec::<u64>::new());
+        let code2 = issuer2
+            .issue_with_clock(
+                "MFA",
+                || 31_000u64,
+                |dur| {
+                    slept2
+                        .borrow_mut()
+                        .push(u64::try_from(dur.as_millis()).unwrap_or(0));
+                    async {}
+                },
+            )
+            .await?;
+        assert!(slept2.borrow().is_empty());
+        assert_eq!(issuer2.waited_in_ms(), 0);
+        assert_eq!(code2, period1_code);
         Ok(())
     }
 }

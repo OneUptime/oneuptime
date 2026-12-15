@@ -184,11 +184,14 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
 
     loop {
         let attempted_at = Utc::now();
+        let waited_before_ms = totp.waited_in_ms();
         let attempt_start = Instant::now();
         // The attempt's timeout, or what is left of its check's time budget when that is less.
         let timeout = cap_attempt_timeout(config.timeout, Duration::ZERO);
         let outcome = run_single_http_attempt(config, timeout, &mut totp).await;
-        let elapsed_ms = attempt_start.elapsed().as_secs_f64() * 1000.0;
+        let waited_delta_ms = totp.waited_in_ms().saturating_sub(waited_before_ms);
+        let elapsed_ms =
+            (attempt_start.elapsed().as_secs_f64() * 1000.0 - waited_delta_ms as f64).max(0.0);
         let received_at = Utc::now();
 
         match outcome {
@@ -248,9 +251,16 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
     }
 }
 
-fn expand_and_fill_totp(input: &str, totp: &mut TotpCodeIssuer) -> Result<String, AttemptFailure> {
-    let expanded = expand_dynamic_placeholders(input);
-    totp.fill_now(&expanded).map_err(|e| AttemptFailure {
+async fn expand_and_fill_totp_batch(
+    inputs: &[String],
+    totp: &mut TotpCodeIssuer,
+) -> Result<Vec<String>, AttemptFailure> {
+    let expanded: Vec<String> = inputs
+        .iter()
+        .map(|s| expand_dynamic_placeholders(s))
+        .collect();
+    let refs: Vec<&str> = expanded.iter().map(String::as_str).collect();
+    totp.fill_many(&refs).await.map_err(|e| AttemptFailure {
         phase: RequestFailedPhase::Unknown,
         error_code: Some("TOTP_ERROR".to_string()),
         failure_cause: e.to_string(),
@@ -272,11 +282,34 @@ async fn run_single_http_attempt(
     timeout: Duration,
     totp: &mut TotpCodeIssuer,
 ) -> Result<HttpMonitorOutcome, AttemptFailure> {
-    let expanded_url = expand_and_fill_totp(&config.url, totp)?;
+    let header_pairs: Vec<(String, String)> = config
+        .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let raw_body: Option<(bool, String)> = match &config.body {
+        ApiRequestBody::None => None,
+        ApiRequestBody::Text(t) => Some((false, t.clone())),
+        ApiRequestBody::Json(val) => Some((true, val.to_string())),
+    };
+
+    // Wait once for fresh TOTP validity across URL, headers, and body together so
+    // every field in this attempt receives codes from the same fresh period.
+    let mut to_fill = Vec::with_capacity(1 + header_pairs.len() + usize::from(raw_body.is_some()));
+    to_fill.push(config.url.clone());
+    for (_, v) in &header_pairs {
+        to_fill.push(v.clone());
+    }
+    if let Some((_, ref body_str)) = raw_body {
+        to_fill.push(body_str.clone());
+    }
+    let mut filled = expand_and_fill_totp_batch(&to_fill, totp).await?;
+    let mut filled_iter = filled.drain(..);
+    let expanded_url = filled_iter.next().unwrap_or_default();
 
     let mut req_headers = HeaderMap::new();
-    for (k, v) in &config.headers {
-        let val_filled = expand_and_fill_totp(v, totp)?;
+    for (k, _) in &header_pairs {
+        let val_filled = filled_iter.next().unwrap_or_default();
         if let (Ok(hn), Ok(hv)) = (
             HeaderName::from_bytes(k.as_bytes()),
             HeaderValue::from_str(&val_filled),
@@ -285,20 +318,17 @@ async fn run_single_http_attempt(
         }
     }
 
-    let body_bytes: Option<Bytes> = match &config.body {
-        ApiRequestBody::None => None,
-        ApiRequestBody::Text(t) => Some(Bytes::from(expand_and_fill_totp(t, totp)?.into_bytes())),
-        ApiRequestBody::Json(val) => {
-            // `Value`'s Display is its compact JSON encoding.
-            let raw = val.to_string();
-            let filled = expand_and_fill_totp(&raw, totp)?;
-            if !req_headers.contains_key(header::CONTENT_TYPE) {
+    let body_bytes: Option<Bytes> = match raw_body {
+        None => None,
+        Some((is_json, _)) => {
+            let body_filled = filled_iter.next().unwrap_or_default();
+            if is_json && !req_headers.contains_key(header::CONTENT_TYPE) {
                 req_headers.insert(
                     header::CONTENT_TYPE,
                     HeaderValue::from_static("application/json"),
                 );
             }
-            Some(Bytes::from(filled.into_bytes()))
+            Some(Bytes::from(body_filled.into_bytes()))
         }
     };
 
