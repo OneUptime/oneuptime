@@ -329,13 +329,12 @@ async fn a_record_is_written_and_read_back_as_node_writes_and_reads_it() -> Test
         .get(&id.to_string())
         .is_some_and(|i| !i.is_owned_by_caller));
 
-    // A soft delete hides the row and keeps it; a hard delete removes it and its links.
-    assert_eq!(
-        service
-            .delete_one_by_id(services, payments, false, &root)
-            .await?,
-        1
-    );
+    // A soft-deleted row (deletedAt set) is hidden by default and visible with include_deleted;
+    // delete_one_by_id removes rows outright (matching Node's DatabaseService._deleteBy).
+    sqlx::query(r#"UPDATE "Service" SET "deletedAt" = NOW() WHERE _id = $1"#)
+        .bind(payments)
+        .execute(&pool)
+        .await?;
     assert!(service
         .find_one_by_id(services, payments, None, &root)
         .await?
@@ -349,7 +348,13 @@ async fn a_record_is_written_and_read_back_as_node_writes_and_reads_it() -> Test
         .await?;
     assert_eq!(kept.count, 2);
     assert_eq!(
-        service.delete_one_by_id(services, id, true, &root).await?,
+        service
+            .delete_one_by_id(services, payments, true, &root)
+            .await?,
+        1
+    );
+    assert_eq!(
+        service.delete_one_by_id(services, id, false, &root).await?,
         1
     );
     let gone: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM \"Service\" WHERE _id = $1")

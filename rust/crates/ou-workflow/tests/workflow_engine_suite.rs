@@ -656,9 +656,12 @@ async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> Test
     let lease = Duration::from_secs(30);
     let claimed = jobs
         .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
-        .await?;
-    let claimed = claimed.map(|claimed| (claimed.payload, claimed.max_attempts));
-    assert_eq!(claimed, Some((serde_json::to_value(&job.request)?, 1)));
+        .await?
+        .ok_or("expected queued workflow job")?;
+    assert_eq!(claimed.max_attempts, 1);
+    assert_eq!(claimed.payload["jobName"], "Workflow:Run");
+    assert_eq!(claimed.payload["isScheduledRun"], false);
+    assert_eq!(claimed.payload["data"], serde_json::to_value(&job.request)?);
     let next = jobs
         .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
         .await?;

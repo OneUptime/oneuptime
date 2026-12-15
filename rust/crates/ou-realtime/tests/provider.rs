@@ -392,6 +392,41 @@ impl World {
         Ok(incident_id.to_string())
     }
 
+    /// Marks an incident soft-deleted (`deletedAt = now`) so `include_deleted` reads can still see it.
+    async fn soft_delete_incident(
+        &self,
+        incident_id: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let id = Uuid::parse_str(incident_id)?;
+        match &self.rows {
+            Rows::Memory(executor) => {
+                let table = find_table("Incident").ok_or("Incident is a model")?;
+                let mut existing = self
+                    .sources
+                    .service
+                    .find_one_by_id(table, id, None, &InteractionProps::root())
+                    .await?
+                    .ok_or("incident should exist")?;
+                existing.insert(
+                    "deletedAt".to_string(),
+                    json!(chrono::Utc::now().to_rfc3339()),
+                );
+                self.sources
+                    .service
+                    .delete_one_by_id(table, id, false, &InteractionProps::root())
+                    .await?;
+                executor.seed_row("Incident", existing);
+            }
+            Rows::Postgres(pool) => {
+                sqlx::query(r#"UPDATE "Incident" SET "deletedAt" = NOW() WHERE "_id" = $1"#)
+                    .bind(id)
+                    .execute(pool)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     /// A person with an account, signed in once.
     async fn person(&self, is_master_admin: bool) -> Result<Person, Box<dyn std::error::Error>> {
         let user_id = Uuid::new_v4().to_string();
@@ -1130,18 +1165,7 @@ async fn a_delete_is_told_to_whoever_read_the_record(world: &World) -> TestResul
         .reader(&person, false, &project)
         .await?
         .ok_or("a member reads their project")?;
-    let table = find_table("Incident").ok_or("Incident is a model")?;
-    let deleted = world
-        .sources
-        .service
-        .delete_one_by_id(
-            table,
-            Uuid::parse_str(&incident)?,
-            false,
-            &InteractionProps::root(),
-        )
-        .await?;
-    assert_eq!(deleted, 1);
+    world.soft_delete_incident(&incident).await?;
 
     let ids = [incident.clone()];
     let after = world

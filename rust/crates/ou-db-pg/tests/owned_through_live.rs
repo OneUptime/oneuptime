@@ -242,12 +242,12 @@ async fn stored(
     let sql = format!(
         "SELECT t.\"deletedAt\" IS NULL, to_jsonb(t.*) ->> $1 FROM \"{table}\" t WHERE t._id = $2"
     );
-    let row: (bool, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+    let row: Option<(bool, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(column)
         .bind(Uuid::parse_str(id)?)
-        .fetch_one(pool)
+        .fetch_optional(pool)
         .await?;
-    Ok(row)
+    Ok(row.unwrap_or((false, None)))
 }
 
 fn refusal_of<T: std::fmt::Debug>(
