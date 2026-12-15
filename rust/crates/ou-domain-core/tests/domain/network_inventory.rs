@@ -252,14 +252,15 @@ fn seed_hosts(fx: &Fixture) {
     for record in [web, host(HOST_DB, PROJECT, "db-1"), other] {
         fx.store.insert_host(record);
     }
-    for (id, project, host_id) in [
-        (HOST_LOG, PROJECT, HOST_WEB),
-        (HOST_LOG_ELSEWHERE, OTHER_PROJECT, HOST_ELSEWHERE),
+    for (id, project, host_id, host_name) in [
+        (HOST_LOG, PROJECT, HOST_WEB, "web-1"),
+        (HOST_LOG_ELSEWHERE, OTHER_PROJECT, HOST_ELSEWHERE, "other-1"),
     ] {
         fx.store.insert_host_log_session(HostLogSessionRecord {
             id: id.to_string(),
             project_id: project.to_string(),
             host_id: host_id.to_string(),
+            host_identifier: Some(host_name.to_string()),
             lines: vec!["collector started".to_string(), "disk at 95%".to_string()],
             ..Default::default()
         });
@@ -312,6 +313,9 @@ async fn seed_everything(fx: &Fixture) -> TestResult {
     seed_hosts(fx);
     seed_notices(fx);
     seed_clouds(fx);
+    fx.store
+        .set_cloud_resource_metrics(PROJECT, VM, Vec::new())
+        .await?;
     Ok(())
 }
 
@@ -2227,6 +2231,7 @@ async fn the_traffic_read_from_clickhouse_is_not_answered_here() -> TestResult {
 #[tokio::test]
 async fn the_linked_appliances_are_the_projects_own() -> TestResult {
     let fx = Fixture::new()?;
+    seed_network(&fx);
     for (project, appliance, linked) in [
         (PROJECT, "Q2XX-0001", DEVICE_CORE),
         (PROJECT, "Q2XX-0002", DEVICE_EDGE),
@@ -2274,7 +2279,7 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
     );
     assert_eq!(
         fx.store.list_linked_appliances(PROJECT).await?,
-        [json!({ "applianceId": "q2xx-0001", "networkDeviceId": DEVICE_CORE })]
+        [json!({ "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE })]
     );
     let unlink = fx
         .post("/api/network-traffic/unlink-appliance")
@@ -2570,7 +2575,7 @@ async fn a_host_log_sessions_lines_are_read_in_its_own_project() -> TestResult {
     assert_eq!(
         reply.json,
         json!({
-            "fileName": format!("{HOST_WEB}-logs-{}.log", &HOST_LOG[..8]),
+            "fileName": format!("web-1-logs-{}.log", &HOST_LOG[..8]),
             "content": "collector started\ndisk at 95%",
             "lineCount": 2,
             "isTruncated": false,
@@ -3338,7 +3343,10 @@ async fn streaming_is_turned_on_and_off_on_the_projects_own_connection() -> Test
 async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
     let fx = Fixture::new()?;
     fx.store
-        .set_cloud_resource_metrics(OTHER_PROJECT, VM, vec!["DiskReadOps".to_string()])
+        .set_cloud_resource_metrics(PROJECT, VM, Vec::new())
+        .await?;
+    fx.store
+        .set_cloud_resource_metrics(OTHER_PROJECT, VM_ELSEWHERE, vec!["DiskReadOps".to_string()])
         .await?;
     let metrics_uri =
         |action: &str| format!("/api/cloud-connection/resource-metrics/{VM}/{action}");
@@ -3439,7 +3447,7 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
 
     assert_eq!(
         fx.store
-            .get_cloud_resource_metrics(OTHER_PROJECT, VM)
+            .get_cloud_resource_metrics(OTHER_PROJECT, VM_ELSEWHERE)
             .await?,
         ["DiskReadOps"]
     );

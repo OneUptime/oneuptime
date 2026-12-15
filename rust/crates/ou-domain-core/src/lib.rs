@@ -10,6 +10,7 @@ pub mod files_settings;
 pub mod github;
 pub mod hooks;
 pub mod infra_jobs;
+pub mod live_clients;
 pub mod monitors_parity;
 pub mod monitors_probes;
 pub mod network_inventory;
@@ -34,6 +35,7 @@ pub use github::{
     LiveGitHubClient, ParsedGitHubCommand, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
 };
 pub use infra_jobs::register_executors;
+pub use live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;
 pub use reauthentication::{

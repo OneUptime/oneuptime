@@ -5,7 +5,6 @@
 mod channel_verification;
 mod errors_and_guards;
 mod files_settings;
-mod in_memory_areas;
 mod monitors_probes;
 mod network_inventory;
 mod projects;

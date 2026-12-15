@@ -111,6 +111,31 @@ const WRITTEN_TABLES: &[&str] = &[
     "MonitorTemplateLabel",
     "MonitorTemplateChange",
     "NetworkDeviceAutoImportRule",
+    "NetworkDeviceNamingRuleSite",
+    "NetworkDeviceNamingRule",
+    "NetworkSiteAssignmentRule",
+    "NetworkSiteLink",
+    "NetworkControllerConnection",
+    "KubernetesAiAgent",
+    "KubernetesCluster",
+    "ResourceAiAgent",
+    "CloudResourceLabel",
+    "CloudResource",
+    "CloudConnection",
+    "OpenStackProjectNotice",
+    "OpenStackCloud",
+    "HostLogSession",
+    "Host",
+    "NetworkDeviceDiscoveryImport",
+    "NetworkDeviceDiscoveryScan",
+    "NetworkTopologySuppression",
+    "NetworkEndpoint",
+    "NetworkDeviceLink",
+    "NetworkDevice",
+    "ScheduledMaintenanceNetworkSite",
+    "ScheduledMaintenance",
+    "ScheduledMaintenanceState",
+    "NetworkSite",
     "PacketCapture",
     "MonitorGroup",
     "Monitor",
@@ -174,6 +199,7 @@ enum Seed {
     Monitors(monitors::MonitorSeed),
     Channels(channels::ChannelSeed),
     Settings(settings::SettingsSeed),
+    Network(network::NetworkSeed),
 }
 
 impl Seed {
@@ -188,6 +214,7 @@ impl Seed {
             Self::Monitors(seed) => seed.rank(),
             Self::Channels(seed) => seed.rank(),
             Self::Settings(seed) => seed.rank(),
+            Self::Network(seed) => seed.rank(),
         }
     }
 }
@@ -202,6 +229,7 @@ struct Written {
     monitors: monitors::MonitorsWritten,
     channels: channels::ChannelsWritten,
     settings: settings::SettingsWritten,
+    network: network::NetworkWritten,
 }
 
 struct Postgres {
@@ -274,6 +302,7 @@ impl TwinStore {
             }
             Seed::Monitors(seed) => seed.note(&mut written.monitors),
             Seed::Settings(seed) => seed.note(&mut written.settings),
+            Seed::Network(seed) => seed.note(&mut written.network),
             Seed::ApiKey(_) | Seed::Team(_) | Seed::Channels(_) => {}
         }
         postgres.pending.lock().push(seed);
@@ -616,6 +645,7 @@ fn seed_memory(memory: &InMemoryCoreStore, seed: Seed) {
         Seed::Monitors(seed) => seed.into_memory(memory),
         Seed::Channels(seed) => seed.into_memory(memory),
         Seed::Settings(seed) => seed.into_memory(memory),
+        Seed::Network(seed) => seed.into_memory(memory),
     }
 }
 
@@ -653,6 +683,7 @@ async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainErro
         Seed::Monitors(seed) => seed.into_postgres(store).await,
         Seed::Channels(seed) => seed.into_postgres(store, &encryption_secret()).await,
         Seed::Settings(seed) => seed.into_postgres(store).await,
+        Seed::Network(seed) => seed.into_postgres(store).await,
     }
 }
 
@@ -1432,6 +1463,10 @@ mod channels;
 /// Monitors, probes and packet captures on PostgreSQL.
 #[path = "twin_monitors.rs"]
 mod monitors;
+/// Network inventory, hosts, OpenStack, cloud connections and AI agents on
+/// PostgreSQL.
+#[path = "twin_network.rs"]
+mod network;
 /// Stored files, custom fields and domains on PostgreSQL.
 #[path = "twin_settings.rs"]
 mod settings;

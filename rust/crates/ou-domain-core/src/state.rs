@@ -8,6 +8,7 @@ use crate::cloud_parity::{
 };
 use crate::custom_domains::{normalize_dns_name, LiveDnsChecker, LiveDomainVerifier};
 use crate::github::LiveGitHubClient;
+use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 use crate::not_served::NotServed;
 use crate::reauthentication::{
     CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationStore,
@@ -3772,6 +3773,10 @@ pub trait NetworkInventoryStore: Send + Sync {
         self.set_cloud_resource_metrics(project_id, resource_id, names)
             .await
     }
+    /// Returns the underlying PostgreSQL pool when this store is backed by Postgres.
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
     /// Fetches a Resource AI Agent record.
     async fn get_resource_ai_agent(
         &self,
@@ -6081,7 +6086,7 @@ impl NetworkInventoryStore for InMemoryCoreStore {
             .filter(|((p, _), _)| p == &pid)
             .map(|((_, app_id), dev_id)| {
                 json!({
-                    "applianceId": app_id,
+                    "applianceId": app_id.to_ascii_uppercase(),
                     "networkDeviceId": dev_id,
                 })
             })
@@ -6693,6 +6698,17 @@ impl CoreDomainState {
             crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
         let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
+        let (controller_prober, cloud_client): (
+            Arc<dyn ControllerProber>,
+            Arc<dyn CloudConnectionClient>,
+        ) = if let Some(pool) = store.pg_pool() {
+            (
+                Arc::new(LiveControllerProber::new(pool.clone())),
+                Arc::new(LiveCloudConnectionClient::new(pool.clone())),
+            )
+        } else {
+            (not_served.clone(), not_served.clone())
+        };
         Self {
             config,
             auth,
@@ -6701,12 +6717,12 @@ impl CoreDomainState {
             domain_verifier: Arc::new(LiveDomainVerifier::new()),
             dns_checker: Arc::new(LiveDnsChecker::new()),
             ssl_orderer: not_served.clone(),
-            ai_converter: not_served.clone(),
+            ai_converter: not_served,
             probe_notifier,
             github_client,
             account_mailer: Arc::new(UndeliveredAccountMailer),
-            controller_prober: not_served.clone(),
-            cloud_client: not_served,
+            controller_prober,
+            cloud_client,
             billing_provider: None,
             subscription_plans,
             cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),

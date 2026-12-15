@@ -2063,6 +2063,10 @@ impl NetworkInventoryStore for PgCoreStore {
         tx.commit().await.map_err(failed)
     }
 
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        Some(self.pool())
+    }
+
     async fn get_resource_ai_agent(
         &self,
         project_id: &str,
