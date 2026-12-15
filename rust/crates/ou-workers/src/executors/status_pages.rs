@@ -296,7 +296,8 @@ impl Resolve for CalendarPinnedDns {
                 Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!("DNS resolution rejected unexpected host: {req}"),
-                )) as Box<dyn std::error::Error + Send + Sync>)
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>)
             }
         })
     }
@@ -475,9 +476,10 @@ fn parse_ics_events(raw: &str) -> Result<(Vec<ParsedCalendarEvent>, bool), Strin
     Ok((events, has_more))
 }
 
-async fn fetch_external_calendar_ics(raw_url: &str) -> Result<(String, u16), (String, Option<i32>)> {
-    let parsed = Url::parse(raw_url)
-        .map_err(|_| ("Invalid calendar URL.".to_string(), None))?;
+async fn fetch_external_calendar_ics(
+    raw_url: &str,
+) -> Result<(String, u16), (String, Option<i32>)> {
+    let parsed = Url::parse(raw_url).map_err(|_| ("Invalid calendar URL.".to_string(), None))?;
     let host = parsed
         .host_str()
         .ok_or_else(|| ("Calendar URL has no host.".to_string(), None))?
@@ -528,11 +530,12 @@ async fn fetch_external_calendar_ics(raw_url: &str) -> Result<(String, u16), (St
     }
 
     let mut buf = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|err| (format!("Failed reading calendar body: {err}"), Some(i32::from(status))))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        (
+            format!("Failed reading calendar body: {err}"),
+            Some(i32::from(status)),
+        )
+    })? {
         if buf.len().saturating_add(chunk.len()) > MAX_EXTERNAL_CALENDAR_BYTES {
             return Err((
                 "Calendar feed exceeds 2 MiB size limit.".to_string(),

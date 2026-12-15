@@ -24,8 +24,9 @@ use ou_ee::server::{
     init_outcome, is_billing_enabled, OneUptimeEnterprise, ENTERPRISE_ROUTERS,
     ENTERPRISE_SERVER_MODULE_NAME, SERVER_MODULE_SENTINEL,
 };
+use ou_ee::workers::enterprise_job_catalog;
 use ou_ee::{FaultIsolatedReport, ENTERPRISE_AREAS};
-use ou_workers::catalog::{enterprise_job_catalog, DomainExecutorRegistry};
+use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
@@ -251,6 +252,8 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
         Arc::new(LocalCacheBackend::new(64)),
     );
     module.register_worker_jobs(&mut executors, &deps, &parts.env, &parts.datastores);
+    assert_eq!(enterprise_job_catalog().len(), 21);
+    assert_eq!(executors.extra_jobs().len(), 21);
     for spec in enterprise_job_catalog() {
         assert!(
             executors.runs(spec),

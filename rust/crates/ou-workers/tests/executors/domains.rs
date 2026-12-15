@@ -1208,12 +1208,11 @@ async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallba
     assert!(pub_internal_note.contains(r"DB \*Outage\*"));
     assert!(pub_internal_note.contains("#42"));
 
-    let private_public_notes: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1"#,
-    )
-    .bind(private_inc)
-    .fetch_one(&pool)
-    .await?;
+    let private_public_notes: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1"#)
+            .bind(private_inc)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(private_public_notes, 0);
     let private_pub_ts: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
         r#"SELECT "lastPublicNoteReminderSentAt" FROM "IncidentSla" WHERE _id = $1"#,
@@ -1364,7 +1363,10 @@ async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallba
     )
     .bind(project_id)
     .bind(private_inc)
-    .bind(json!([user_id.to_string(), private_other_user_id.to_string()]))
+    .bind(json!([
+        user_id.to_string(),
+        private_other_user_id.to_string()
+    ]))
     .bind(Uuid::new_v4())
     .fetch_one(&pool)
     .await?;
@@ -1469,12 +1471,11 @@ async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallba
         .records_processed,
         1
     );
-    let next_rem: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
-        r#"SELECT "nextReminderNotificationAt" FROM "Incident" WHERE _id = $1"#,
-    )
-    .bind(public_inc)
-    .fetch_one(&pool)
-    .await?;
+    let next_rem: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "nextReminderNotificationAt" FROM "Incident" WHERE _id = $1"#)
+            .bind(public_inc)
+            .fetch_one(&pool)
+            .await?;
     assert!(
         next_rem.is_some_and(|t| t > now + ChronoDuration::minutes(50)),
         "recurring reminder rule must schedule nextReminderNotificationAt ~60m ahead"
@@ -1717,15 +1718,16 @@ async fn llm_log_retention_honors_cloud_30d_and_self_hosted_run_log_retention() 
     let count_keep: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog""#)
         .fetch_one(&pool)
         .await?;
-    assert_eq!(count_keep, 3, "NULL runLogRetentionInDays keeps all LlmLog rows");
+    assert_eq!(
+        count_keep, 3,
+        "NULL runLogRetentionInDays keeps all LlmLog rows"
+    );
 
     // 2. Self-hosted with runLogRetentionInDays = 30 -> clamped to min 90d! Deletes 120d row, keeps 45d & 5d.
-    sqlx::query(
-        r#"UPDATE "GlobalConfig" SET "runLogRetentionInDays" = 30 WHERE _id = $1"#,
-    )
-    .bind(Uuid::nil())
-    .execute(&pool)
-    .await?;
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "runLogRetentionInDays" = 30 WHERE _id = $1"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
     run_job(
         &self_hosted_deps,
         "HardDelete:HardDeleteOlderItemsInDatabase",
@@ -1737,7 +1739,10 @@ async fn llm_log_retention_honors_cloud_30d_and_self_hosted_run_log_retention() 
             .fetch_all(&pool)
             .await?;
     assert!(!remaining_ids.contains(&very_old));
-    assert!(remaining_ids.contains(&mid_old), "45d row must survive 90d min clamp");
+    assert!(
+        remaining_ids.contains(&mid_old),
+        "45d row must survive 90d min clamp"
+    );
     assert!(remaining_ids.contains(&fresh));
 
     // 3. Cloud (billing_enabled = true) -> fixed 30d window! Deletes 45d row, keeps 5d row.
@@ -1747,10 +1752,9 @@ async fn llm_log_retention_honors_cloud_30d_and_self_hosted_run_log_retention() 
         JobDeadline::none(),
     )
     .await?;
-    let cloud_remaining: Vec<Uuid> =
-        sqlx::query_scalar(r#"SELECT _id FROM "LlmLog""#)
-            .fetch_all(&pool)
-            .await?;
+    let cloud_remaining: Vec<Uuid> = sqlx::query_scalar(r#"SELECT _id FROM "LlmLog""#)
+        .fetch_all(&pool)
+        .await?;
     assert_eq!(cloud_remaining, vec![fresh]);
     Ok(())
 }

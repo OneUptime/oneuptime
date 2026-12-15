@@ -1,7 +1,7 @@
-//! Enterprise Edition background worker job executors (`#13706`).
+//! Enterprise Edition background worker job catalog and executors (`#13706`, `#13991`).
 //!
-//! Registers real PostgreSQL / ClickHouse / Valkey / Stripe executors for all
-//! **21** Enterprise worker jobs in `ou_workers::catalog::enterprise_job_catalog()`.
+//! Owns all **21** Enterprise worker job specifications (`ENTERPRISE_JOBS`) and
+//! registers real PostgreSQL / ClickHouse / Valkey / Stripe executors for each.
 
 use crate::billing::{BillingProvider, BillingService};
 use crate::license::LicenseProvider;
@@ -24,9 +24,10 @@ use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_workers::catalog::{
-    enterprise_job_catalog, DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec,
+    DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobKind, JobSpec,
 };
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::queues::QueueName;
 use sqlx::PgPool;
 use std::fmt;
 use std::sync::Arc;
@@ -479,11 +480,289 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
     }
 }
 
-/// Registers all **21** Enterprise Edition worker jobs into `executors`.
+/// Exact count of Enterprise worker jobs (19 scheduled + 2 billing one-offs).
+pub const ENTERPRISE_TOTAL_JOB_COUNT: usize = 21;
+
+/// Complete Enterprise Edition worker job catalog (owned strictly under `ee/`, #13991).
+pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
+    JobSpec {
+        name: "ActiveMonitoring:ReportUsage",
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "AuditLog:EndSessionsThatRanOut",
+        domain: JobDomain::EnterpriseAudit,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/5 * * * *",
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "AuditLogExport:ExportAuditLogs",
+        domain: JobDomain::EnterpriseAudit,
+        kind: JobKind::ScheduledCron {
+            schedule: "* * * * *",
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "Backup:RunBackups",
+        domain: JobDomain::EnterpriseBackup,
+        kind: JobKind::ScheduledCron {
+            schedule: "* * * * *",
+            dev_schedule: None,
+            run_on_startup: true,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "EnterpriseLicense:ReconcileInstanceUsage",
+        domain: JobDomain::EnterpriseLicense,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 * * * *",
+            dev_schedule: Some("*/5 * * * *"),
+            run_on_startup: true,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "EnterpriseLicense:ReportUserCount",
+        domain: JobDomain::EnterpriseLicense,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 8 * * *",
+            dev_schedule: Some("*/5 * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "EnterpriseLicense:SendCustomerLicenseEmails",
+        domain: JobDomain::EnterpriseLicense,
+        kind: JobKind::ScheduledCron {
+            schedule: "* * * * *",
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "EnterpriseLicense:SendLicenseNotificationEmails",
+        domain: JobDomain::EnterpriseLicense,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 8 * * *",
+            dev_schedule: Some("*/5 * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "EnterpriseMarketplace:ReportUsage",
+        domain: JobDomain::EnterpriseMarketplace,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/15 * * * *",
+            dev_schedule: None,
+            run_on_startup: true,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "InstanceHealth:EvaluatePostgresHealth",
+        domain: JobDomain::EnterpriseHealth,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/5 * * * *",
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 900000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "InstanceHealth:EvaluateRedisHealth",
+        domain: JobDomain::EnterpriseHealth,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/5 * * * *",
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 900000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "Marketplace:ReportUsage",
+        domain: JobDomain::EnterpriseMarketplace,
+        kind: JobKind::ScheduledCron {
+            schedule: "1 * * * *",
+            dev_schedule: Some("*/5 * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 3000000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "Marketplace:SyncPurchases",
+        domain: JobDomain::EnterpriseMarketplace,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 8 * * *",
+            dev_schedule: Some("*/15 * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 7200000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "Marketplace:VercelBilling",
+        domain: JobDomain::EnterpriseMarketplace,
+        kind: JobKind::ScheduledCron {
+            schedule: "15 * * * *",
+            dev_schedule: Some("*/5 * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 2400000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "MeteredPlan:ReportTelemetryMeteredPlan",
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 * * * *",
+            dev_schedule: Some("*/5 * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "OnCallDutyPolicy:AddCustomChannelToEveryonesRules",
+        domain: JobDomain::EnterpriseNotifications,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/5 * * * *",
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "PaymentProvider:CheckSubscriptionStatus",
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 * * * *",
+            dev_schedule: Some("*/5 * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "PaymentProvider:PopulatePlanNameInProject",
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 0 * * 0",
+            dev_schedule: None,
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::ScheduledCron {
+            schedule: "0 8 * * *",
+            dev_schedule: Some("* * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "PaymentProvider:UpdateTeamMembersIfNull",
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::ScheduledCron {
+            schedule: "*/15 * * * *",
+            dev_schedule: Some("* * * * *"),
+            run_on_startup: false,
+        },
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
+        name: "TeamMember:SyncSubscriptionSeats",
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+];
+
+/// Returns all **21** Enterprise Edition worker job descriptors (19 scheduled + 2 billing one-offs).
+pub fn enterprise_job_catalog() -> &'static [JobSpec] {
+    &ENTERPRISE_JOBS
+}
+
+/// Registers all **21** Enterprise Edition worker job specs and executors into `executors`.
 pub fn register_enterprise_worker_jobs(
     executors: &mut DomainExecutorRegistry,
     ctx: Arc<EnterpriseJobContext>,
 ) {
+    executors.register_extra_jobs(enterprise_job_catalog());
     let executor: Arc<dyn DomainJobExecutor> = Arc::new(EnterpriseJobExecutor::new(ctx));
     for spec in enterprise_job_catalog() {
         executors.register_job(spec.name, Arc::clone(&executor));

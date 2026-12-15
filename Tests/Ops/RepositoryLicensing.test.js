@@ -1450,3 +1450,80 @@ describe("README and its translations", () => {
     ).not.toMatch(HUNDRED_PERCENT_OPEN_SOURCE);
   });
 });
+
+describe("Rust Cargo.toml licensing and Community/Enterprise boundary", () => {
+  const rustManifests = findFiles(path.join(REPO_ROOT, "rust"), (name) => {
+    return name === "Cargo.toml";
+  });
+  const eeRustDir = path.join(REPO_ROOT, "ee", "Rust");
+  const eeRustManifests = fs.existsSync(eeRustDir)
+    ? findFiles(eeRustDir, (name) => {
+        return name === "Cargo.toml";
+      })
+    : [];
+
+  test("rust/Cargo.toml workspace declares Apache-2.0 and every crate under rust/ inherits it", () => {
+    const workspace = read("rust/Cargo.toml");
+    expect(workspace).toMatch(/^license\s*=\s*"Apache-2\.0"/m);
+
+    const memberManifests = rustManifests
+      .map(relative)
+      .filter((file) => file !== "rust/Cargo.toml")
+      .sort();
+    expect(memberManifests.length).toBeGreaterThan(20);
+
+    for (const file of memberManifests) {
+      const content = read(file);
+      const hasApacheLicense =
+        /^license\.workspace\s*=\s*true/m.test(content) ||
+        /^license\s*=\s*"Apache-2\.0"/m.test(content);
+      expect({ file, hasApacheLicense }).toEqual({
+        file,
+        hasApacheLicense: true,
+      });
+      expect(content).not.toMatch(/^license-file\s*=/m);
+    }
+  });
+
+  test("every crate under ee/Rust/ points at ee/LICENSE and is never published or marked Apache-2.0", () => {
+    if (eeRustManifests.length === 0) {
+      return;
+    }
+
+    const memberManifests = eeRustManifests
+      .map(relative)
+      .filter((file) => file !== "ee/Rust/Cargo.toml")
+      .sort();
+    expect(memberManifests).toEqual([
+      "ee/Rust/oneuptime-enterprise/Cargo.toml",
+      "ee/Rust/ou-ee/Cargo.toml",
+    ]);
+
+    for (const file of memberManifests) {
+      const content = read(file);
+      expect(content).toMatch(/^license-file\s*=\s*"\.\.\/\.\.\/LICENSE"/m);
+      expect(content).toMatch(/^publish\s*=\s*false/m);
+      expect(content).not.toMatch(/^license\s*=\s*"Apache-2\.0"/m);
+    }
+  });
+
+  test("no file under rust/ defines the Enterprise worker job catalog (owned strictly by ee/Rust/ou-ee)", () => {
+    const rustSources = findFiles(path.join(REPO_ROOT, "rust"), (name) => {
+      return name.endsWith(".rs");
+    });
+
+    const leaks = [];
+    for (const file of rustSources) {
+      const rel = relative(file);
+      const text = fs.readFileSync(file, "utf8");
+      if (
+        /\bstatic\s+ENTERPRISE_JOBS\b/.test(text) ||
+        /\bfn\s+enterprise_job_catalog\b/.test(text)
+      ) {
+        leaks.push(rel);
+      }
+    }
+
+    expect(leaks).toEqual([]);
+  });
+});

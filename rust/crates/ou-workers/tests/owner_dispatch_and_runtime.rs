@@ -6,9 +6,9 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_jobs::{EnqueueJob, NackOutcome};
 use ou_workers::catalog::{
-    all_jobs, core_job_catalog, enterprise_job_catalog, find_job_spec, jobs_in_domain,
-    DomainJobExecutor, JobDomain, JobKind, CORE_JOB_COUNT, ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES,
-    ENTERPRISE_SCHEDULED_JOB_COUNT, ENTERPRISE_TOTAL_JOB_COUNT,
+    all_jobs, core_job_catalog, find_job_spec, jobs_in_domain, DomainJobExecutor, JobDomain,
+    JobKind, JobSpec, CORE_JOB_COUNT, ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES,
+    ENTERPRISE_SCHEDULED_JOB_COUNT,
 };
 use ou_workers::cron::{
     CronExpression, InMemoryServerAlertsCheckStore, CRITICAL_CRON_JOB_NAMES,
@@ -40,21 +40,24 @@ use std::time::Duration;
 use tower::ServiceExt;
 
 #[test]
-fn complete_catalog_inventory_invariants_351_core_plus_enterprise() -> Result<(), String> {
+fn complete_catalog_inventory_invariants_351_core_jobs_without_ee_specs() -> Result<(), String> {
     let core = core_job_catalog();
-    let ee = enterprise_job_catalog();
 
     assert_eq!(core.len(), CORE_JOB_COUNT);
     assert_eq!(CORE_JOB_COUNT, 351);
-    assert_eq!(ee.len(), ENTERPRISE_TOTAL_JOB_COUNT);
     assert_eq!(ENTERPRISE_SCHEDULED_JOB_COUNT, 19);
     assert_eq!(ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES.len(), 19);
     assert_eq!(all_jobs(false).len(), 351);
-    assert_eq!(all_jobs(true).len(), 351 + 21);
+    assert_eq!(all_jobs(true).len(), 351);
 
-    // Zero duplicate names across core + EE
+    // Zero duplicate names and zero Enterprise specs in the Community core catalog (#13991).
     let mut seen_names = BTreeSet::new();
-    for spec in all_jobs(true) {
+    for spec in all_jobs(false) {
+        assert!(
+            !spec.is_enterprise,
+            "Community catalog must not hold Enterprise spec {}",
+            spec.name
+        );
         assert!(
             seen_names.insert(spec.name),
             "duplicate job name in catalog: {}",
@@ -141,24 +144,18 @@ fn complete_catalog_inventory_invariants_351_core_plus_enterprise() -> Result<()
         .collect();
     assert_eq!(basic_jobs, vec!["ServerAlerts:Standby"]);
 
-    // Enterprise feature gate hides EE jobs when ee_enabled=false and exposes all 21 when true
+    // Enterprise specs live under ee/Rust/ou-ee (#13991), never in Community's core catalog.
     assert!(find_job_spec("Backup:RunBackups", false).is_none());
-    assert!(find_job_spec("Backup:RunBackups", true).is_some());
+    assert!(find_job_spec("Backup:RunBackups", true).is_none());
     assert!(!jobs_in_domain(JobDomain::SecurityCases, false).is_empty());
     assert!(jobs_in_domain(JobDomain::EnterpriseBilling, false).is_empty());
-    assert_eq!(jobs_in_domain(JobDomain::EnterpriseBilling, true).len(), 7);
+    assert!(jobs_in_domain(JobDomain::EnterpriseBilling, true).is_empty());
 
-    // Every one of the 19 scheduled EE job names is present in enterprise_job_catalog
-    let ee_scheduled: BTreeSet<&str> = ee
-        .iter()
-        .filter(|s| matches!(s.kind, JobKind::ScheduledCron { .. }))
-        .map(|s| s.name)
-        .collect();
-    assert_eq!(ee_scheduled.len(), 19);
+    // None of the 19 scheduled EE placeholder job names collide with the core catalog.
     for name in ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES {
         assert!(
-            ee_scheduled.contains(name),
-            "missing scheduled EE job {name}"
+            !seen_names.contains(name),
+            "EE job {name} unexpectedly exists in Community catalog"
         );
     }
 
@@ -827,7 +824,16 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     assert!(runtime.basic_cron().run_now("ServerAlerts:Standby").await);
     runtime.basic_cron().shutdown_all();
 
-    // 8. Enterprise-enabled WorkerRuntime::in_memory smoke check + getters + PgQueueBackend error paths
+    // 8. Enterprise-enabled WorkerRuntime::in_memory smoke check with injected extra specs
+    static EXTRA_TEST_SPECS: [JobSpec; 1] = [JobSpec {
+        name: "TestEnterprise:SampleJob",
+        domain: JobDomain::EnterpriseAudit,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 60_000,
+        allow_overlap: false,
+        is_enterprise: true,
+    }];
     let ee_env = EnvSource::from_pairs([
         ("ONEUPTIME_EDITION", "enterprise"),
         ("APP_ROLE", "critical-worker"),
@@ -835,9 +841,10 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     let ee_rt = WorkerRuntime::in_memory(WorkerConfig::from_env(&ee_env));
     assert!(ee_rt.config().ee_enabled);
     assert_eq!(ee_rt.dictionary().handler_count(), 0);
-    let (_ee_exec, ee_reg) = WorkerRuntime::default_in_memory_executors();
+    let (_ee_exec, mut ee_reg) = WorkerRuntime::default_in_memory_executors();
+    ee_reg.register_extra_jobs(&EXTRA_TEST_SPECS);
     let ee_init = ee_rt.init_catalog(ee_reg).await?;
-    assert_eq!(ee_init.catalog.catalog_jobs_registered, 372);
+    assert_eq!(ee_init.catalog.catalog_jobs_registered, 352);
     assert_eq!(ee_init.catalog.enterprise_placeholders, 0);
     // critical-worker only schedules the 20 WorkerCritical crons!
     assert_eq!(ee_rt.dictionary().active_schedules().len(), 20);

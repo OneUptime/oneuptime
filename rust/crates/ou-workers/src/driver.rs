@@ -579,12 +579,7 @@ impl WorkerRuntime {
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
                     let place = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
-                    running.spawn(Arc::clone(&self).run_raw_job(
-                        binding,
-                        claimed,
-                        lease,
-                        place,
-                    ));
+                    running.spawn(Arc::clone(&self).run_raw_job(binding, claimed, lease, place));
                 }
                 Ok(None) => {
                     wait_for_work(&wake, look_again, &mut stop).await;
@@ -617,11 +612,8 @@ impl WorkerRuntime {
         let job_id = claimed.id;
         let renew_every = (lease / 2).max(SHORTEST_LOOK_AGAIN);
         let mut renewals = tokio::time::interval_at(Instant::now() + renew_every, renew_every);
-        let job = self.process_claimed_job_with_fallback(
-            queue,
-            claimed,
-            Some(binding.default_job_name),
-        );
+        let job =
+            self.process_claimed_job_with_fallback(queue, claimed, Some(binding.default_job_name));
         tokio::pin!(job);
         let ended: Result<JobProcessOutcome, WorkerError> = loop {
             tokio::select! {

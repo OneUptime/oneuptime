@@ -832,7 +832,10 @@ async fn read_server_log_retention(pool: &sqlx::PgPool) -> ServerLogRetentionLen
         return ServerLogRetentionLengths::default();
     };
     ServerLogRetentionLengths {
-        notification_logs_days: clamp_log_retention_days(notif, MIN_NOTIFICATION_LOG_RETENTION_DAYS),
+        notification_logs_days: clamp_log_retention_days(
+            notif,
+            MIN_NOTIFICATION_LOG_RETENTION_DAYS,
+        ),
         run_logs_days: clamp_log_retention_days(run, MIN_RUN_LOG_RETENTION_DAYS),
         ai_history_days: clamp_log_retention_days(ai, MIN_AI_HISTORY_RETENTION_DAYS),
         monitor_status_history_days: clamp_log_retention_days(

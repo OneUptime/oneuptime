@@ -979,6 +979,8 @@ describe(".dockerignore", () => {
     ["ee/**/keys/", "any keys/ directory under ee/"],
     ["ee/build", "local ee build output"],
     ["ee/Tests", "ee's tests (the image does not need them)"],
+    ["rust/target", "local Rust Community build output"],
+    ["ee/Rust/target", "local Rust Enterprise build output"],
     ["**/node_modules", "host node_modules, including ee/node_modules"],
   ])("excludes %s: %s", (pattern) => {
     expect(entries).toContain(pattern);

@@ -1,15 +1,15 @@
-//! Complete typed OneUptime worker job catalog (351 Core + 21 Enterprise jobs)
+//! Complete typed Community Edition OneUptime worker job catalog (351 Core jobs)
 //! and trait-based domain executor adapter registry.
 //!
-//! Covers every Wave A & Wave B domain across `packages/App/FeatureSet/Workers/Jobs/**`
-//! and `ee/Server/**`:
+//! Covers every Wave A & Wave B domain across `packages/App/FeatureSet/Workers/Jobs/**`:
 //! - All **351** core jobs (20 `WorkerCritical`, 19 `WorkerNotifications`, 65 owner-dispatched
 //!   + 1 `OwnerNotifications:Dispatch`, 1 `BasicCron` `ServerAlerts:Standby`, plus all other
 //!     scheduled crons and one-off `JobDictionary` handlers; **0** `allowOverlap = true`).
-//! - All **21** Enterprise jobs (the 19 scheduled `ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES` +
-//!   2 EE billing one-offs) cleanly gated behind `ee_enabled: bool`. When `ee_enabled == false`,
-//!   Community Edition registers no-op placeholder handlers for the 19 scheduled EE job names
-//!   (`EnterpriseLoader.registerMissingJobPlaceholders` parity) so legacy schedules never fail.
+//! - Enterprise Edition job specifications live exclusively in `ee/Rust/ou-ee` and are
+//!   injected at boot via [`DomainExecutorRegistry::register_extra_jobs`]. When
+//!   `ee_enabled == false`, Community Edition registers no-op placeholder handlers for the
+//!   19 scheduled Enterprise job names (`EnterpriseLoader.registerMissingJobPlaceholders`
+//!   parity) so legacy schedules never fail.
 
 use crate::cron::{
     cron_time, CronOptions, CronRegistrationOutcome, HandlerError, JobDictionary, WorkerJobContext,
@@ -33,9 +33,6 @@ pub const CORE_JOB_COUNT: usize = 351;
 
 /// Exact count of scheduled Enterprise-owned job names (`ENTERPRISE_OWNED_JOB_NAMES`).
 pub const ENTERPRISE_SCHEDULED_JOB_COUNT: usize = 19;
-
-/// Exact count of total Enterprise worker jobs (19 scheduled + 2 billing one-offs).
-pub const ENTERPRISE_TOTAL_JOB_COUNT: usize = 21;
 
 /// Exact 19 scheduled Enterprise-owned job names (`App/Utils/EnterpriseLoader.ts`).
 pub const ENTERPRISE_OWNED_SCHEDULED_JOB_NAMES: [&str; 19] = [
@@ -316,39 +313,22 @@ pub fn core_job_catalog() -> &'static [JobSpec] {
     &catalog_data::CORE_JOBS
 }
 
-/// Returns all **21** Enterprise Edition worker job descriptors (19 scheduled + 2 billing one-offs).
-pub fn enterprise_job_catalog() -> &'static [JobSpec] {
-    &catalog_data::ENTERPRISE_JOBS
+/// Returns all core jobs in the Community catalog (`351` jobs). Enterprise jobs
+/// are owned by `ee/Rust/ou-ee` and attached via
+/// [`DomainExecutorRegistry::register_extra_jobs`].
+pub fn all_jobs(_ee_enabled: bool) -> Vec<&'static JobSpec> {
+    core_job_catalog().iter().collect()
 }
 
-/// Returns all jobs active for the selected edition (`351` core when `!ee_enabled`,
-/// `351 + 21 = 372` when `ee_enabled`).
-pub fn all_jobs(ee_enabled: bool) -> Vec<&'static JobSpec> {
-    let mut jobs: Vec<&'static JobSpec> = core_job_catalog().iter().collect();
-    if ee_enabled {
-        jobs.extend(enterprise_job_catalog().iter());
-    }
-    jobs
+/// Looks up a core job specification by exact name.
+pub fn find_job_spec(name: &str, _ee_enabled: bool) -> Option<&'static JobSpec> {
+    core_job_catalog().iter().find(|s| s.name == name)
 }
 
-/// Looks up a job specification by exact name.
-pub fn find_job_spec(name: &str, ee_enabled: bool) -> Option<&'static JobSpec> {
+/// Returns all core jobs belonging to `domain`.
+pub fn jobs_in_domain(domain: JobDomain, _ee_enabled: bool) -> Vec<&'static JobSpec> {
     core_job_catalog()
         .iter()
-        .find(|s| s.name == name)
-        .or_else(|| {
-            if ee_enabled {
-                enterprise_job_catalog().iter().find(|s| s.name == name)
-            } else {
-                None
-            }
-        })
-}
-
-/// Returns all jobs belonging to `domain` for the active edition.
-pub fn jobs_in_domain(domain: JobDomain, ee_enabled: bool) -> Vec<&'static JobSpec> {
-    all_jobs(ee_enabled)
-        .into_iter()
         .filter(|s| s.domain == domain)
         .collect()
 }
@@ -509,6 +489,9 @@ pub struct DomainExecutorRegistry {
     default_runs: bool,
     by_domain: HashMap<JobDomain, Arc<dyn DomainJobExecutor>>,
     by_job: HashMap<String, Arc<dyn DomainJobExecutor>>,
+    /// Additional catalog specs injected outside Community core (for example, Enterprise
+    /// Edition jobs from `ee/Rust/ou-ee`, #13991).
+    extra_specs: Vec<&'static JobSpec>,
 }
 
 impl fmt::Debug for DomainExecutorRegistry {
@@ -516,6 +499,7 @@ impl fmt::Debug for DomainExecutorRegistry {
         f.debug_struct("DomainExecutorRegistry")
             .field("domain_overrides", &self.by_domain.len())
             .field("job_overrides", &self.by_job.len())
+            .field("extra_specs", &self.extra_specs.len())
             .finish()
     }
 }
@@ -529,6 +513,7 @@ impl DomainExecutorRegistry {
             default_runs: true,
             by_domain: HashMap::new(),
             by_job: HashMap::new(),
+            extra_specs: Vec::new(),
         }
     }
 
@@ -542,7 +527,27 @@ impl DomainExecutorRegistry {
             default_runs: false,
             by_domain: HashMap::new(),
             by_job: HashMap::new(),
+            extra_specs: Vec::new(),
         }
+    }
+
+    /// Appends additional job descriptors (e.g. Enterprise Edition jobs registered by
+    /// `ee/Rust/ou-ee`) to the catalog registered by [`register_catalog`].
+    pub fn register_extra_jobs(&mut self, specs: &'static [JobSpec]) {
+        for spec in specs {
+            if !self
+                .extra_specs
+                .iter()
+                .any(|existing| existing.name == spec.name)
+            {
+                self.extra_specs.push(spec);
+            }
+        }
+    }
+
+    /// Returns any extra catalog specs attached via [`Self::register_extra_jobs`].
+    pub fn extra_jobs(&self) -> &[&'static JobSpec] {
+        &self.extra_specs
     }
 
     /// A production server's registry with real Rust executors registered for
@@ -708,7 +713,18 @@ pub fn register_catalog(
         unported: Vec::new(),
     };
 
-    for spec in all_jobs(ee_enabled) {
+    let specs: Vec<&'static JobSpec> = core_job_catalog()
+        .iter()
+        .chain(
+            executors
+                .extra_jobs()
+                .iter()
+                .copied()
+                .filter(|spec| ee_enabled || !spec.is_enterprise),
+        )
+        .collect();
+
+    for spec in specs {
         if !executors.runs(spec) {
             summary.unported.push(UnportedJob {
                 job_name: spec.name,

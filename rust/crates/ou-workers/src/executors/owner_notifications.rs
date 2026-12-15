@@ -702,7 +702,11 @@ async fn send_incident_created_owner_emails(
             .try_get::<Option<DateTime<Utc>>, _>("declaredAt")
             .ok()
             .flatten()
-            .or_else(|| row.try_get::<Option<DateTime<Utc>>, _>("createdAt").ok().flatten())
+            .or_else(|| {
+                row.try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                    .ok()
+                    .flatten()
+            })
             .unwrap_or(now);
 
         let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
@@ -737,9 +741,15 @@ async fn send_incident_created_owner_emails(
                 "incidentNumber".to_string(),
                 Value::String(number_label.clone()),
             );
-            vars.insert("projectName".to_string(), Value::String(project_name.clone()));
+            vars.insert(
+                "projectName".to_string(),
+                Value::String(project_name.clone()),
+            );
             vars.insert("preheader".to_string(), Value::String(subject.clone()));
-            vars.insert("currentState".to_string(), Value::String(state_name.clone()));
+            vars.insert(
+                "currentState".to_string(),
+                Value::String(state_name.clone()),
+            );
             vars.insert(
                 "currentStateColor".to_string(),
                 Value::String(state_color.clone()),
@@ -752,12 +762,18 @@ async fn send_incident_created_owner_emails(
                 "resourcesAffected".to_string(),
                 Value::String("None".to_string()),
             );
-            vars.insert("declaredBy".to_string(), Value::String("OneUptime".to_string()));
+            vars.insert(
+                "declaredBy".to_string(),
+                Value::String("OneUptime".to_string()),
+            );
             vars.insert(
                 "declaredAt".to_string(),
                 Value::String(declared_at.to_rfc3339()),
             );
-            vars.insert("incidentSeverity".to_string(), Value::String(sev_name.clone()));
+            vars.insert(
+                "incidentSeverity".to_string(),
+                Value::String(sev_name.clone()),
+            );
             vars.insert(
                 "incidentSeverityColor".to_string(),
                 Value::String(sev_color.clone()),
@@ -946,13 +962,9 @@ async fn send_alert_created_owner_emails(
             continue;
         }
 
-        let paged = owners_reached_by_on_call_page(
-            &deps.pool,
-            project_id,
-            "triggeredByAlertId",
-            alert_id,
-        )
-        .await;
+        let paged =
+            owners_reached_by_on_call_page(&deps.pool, project_id, "triggeredByAlertId", alert_id)
+                .await;
         let recipients: Vec<Uuid> = owners.into_iter().filter(|u| !paged.contains(u)).collect();
         if recipients.is_empty() {
             continue;
@@ -1045,10 +1057,19 @@ async fn send_alert_created_owner_emails(
 
             let mut vars = Map::new();
             vars.insert("alertTitle".to_string(), Value::String(title.clone()));
-            vars.insert("alertNumber".to_string(), Value::String(number_label.clone()));
-            vars.insert("projectName".to_string(), Value::String(project_name.clone()));
+            vars.insert(
+                "alertNumber".to_string(),
+                Value::String(number_label.clone()),
+            );
+            vars.insert(
+                "projectName".to_string(),
+                Value::String(project_name.clone()),
+            );
             vars.insert("preheader".to_string(), Value::String(subject.clone()));
-            vars.insert("currentState".to_string(), Value::String(state_name.clone()));
+            vars.insert(
+                "currentState".to_string(),
+                Value::String(state_name.clone()),
+            );
             vars.insert(
                 "currentStateColor".to_string(),
                 Value::String(state_color.clone()),
@@ -1065,7 +1086,10 @@ async fn send_alert_created_owner_emails(
                     monitor_name.clone()
                 }),
             );
-            vars.insert("declaredBy".to_string(), Value::String("OneUptime".to_string()));
+            vars.insert(
+                "declaredBy".to_string(),
+                Value::String("OneUptime".to_string()),
+            );
             vars.insert(
                 "declaredAt".to_string(),
                 Value::String(created_at.to_rfc3339()),
@@ -1083,12 +1107,18 @@ async fn send_alert_created_owner_emails(
                 "severityBadgeText".to_string(),
                 Value::String(sev_name.clone()),
             );
-            vars.insert("severityColor".to_string(), Value::String(sev_color.clone()));
+            vars.insert(
+                "severityColor".to_string(),
+                Value::String(sev_color.clone()),
+            );
             vars.insert(
                 "severityTextColor".to_string(),
                 Value::String("#ffffff".to_string()),
             );
-            vars.insert("monitorName".to_string(), Value::String(monitor_name.clone()));
+            vars.insert(
+                "monitorName".to_string(),
+                Value::String(monitor_name.clone()),
+            );
             vars.insert("rootCause".to_string(), Value::String(root_cause.clone()));
             vars.insert(
                 "alertDescription".to_string(),
@@ -1098,7 +1128,10 @@ async fn send_alert_created_owner_emails(
                 "remediationNotes".to_string(),
                 Value::String(remediation.clone()),
             );
-            vars.insert("alertViewLink".to_string(), Value::String(view_link.clone()));
+            vars.insert(
+                "alertViewLink".to_string(),
+                Value::String(view_link.clone()),
+            );
             if !is_project_owners {
                 vars.insert("isOwner".to_string(), Value::String("true".to_string()));
             }
@@ -1260,8 +1293,12 @@ async fn send_incident_owner_added_emails(
                 body: None,
                 language: None,
             },
-            sms_message: format!("OneUptime: You were added as owner of incident {number_label} ({title})."),
-            call_message: format!("You have been added as an owner of incident {number_label}, {title}."),
+            sms_message: format!(
+                "OneUptime: You were added as owner of incident {number_label} ({title})."
+            ),
+            call_message: format!(
+                "You have been added as an owner of incident {number_label}, {title}."
+            ),
             push_title: subject,
             push_body: title,
             push_url: Some(view_link),
@@ -1360,8 +1397,12 @@ async fn send_incident_owner_added_emails(
                     body: None,
                     language: None,
                 },
-                sms_message: format!("OneUptime: Your team was added as owner of incident {number_label} ({title})."),
-                call_message: format!("Your team was added as owner of incident {number_label}, {title}."),
+                sms_message: format!(
+                    "OneUptime: Your team was added as owner of incident {number_label} ({title})."
+                ),
+                call_message: format!(
+                    "Your team was added as owner of incident {number_label}, {title}."
+                ),
                 push_title: subject.clone(),
                 push_body: title.clone(),
                 push_url: Some(view_link.clone()),
@@ -1440,8 +1481,14 @@ async fn send_alert_owner_added_emails(
         let subject = format!("[Alert {number_label}] - You have been added as an owner");
         let mut vars = Map::new();
         vars.insert("alertTitle".to_string(), Value::String(title.clone()));
-        vars.insert("alertNumber".to_string(), Value::String(number_label.clone()));
-        vars.insert("alertViewLink".to_string(), Value::String(view_link.clone()));
+        vars.insert(
+            "alertNumber".to_string(),
+            Value::String(number_label.clone()),
+        );
+        vars.insert(
+            "alertViewLink".to_string(),
+            Value::String(view_link.clone()),
+        );
         let req = SendUserNotificationRequest {
             project_id,
             user_id,
@@ -1455,8 +1502,12 @@ async fn send_alert_owner_added_emails(
                 body: None,
                 language: None,
             },
-            sms_message: format!("OneUptime: You were added as owner of alert {number_label} ({title})."),
-            call_message: format!("You have been added as an owner of alert {number_label}, {title}."),
+            sms_message: format!(
+                "OneUptime: You were added as owner of alert {number_label} ({title})."
+            ),
+            call_message: format!(
+                "You have been added as an owner of alert {number_label}, {title}."
+            ),
             push_title: subject,
             push_body: title,
             push_url: Some(view_link),
@@ -1533,8 +1584,14 @@ async fn send_alert_owner_added_emails(
         for uid in members {
             let mut vars = Map::new();
             vars.insert("alertTitle".to_string(), Value::String(title.clone()));
-            vars.insert("alertNumber".to_string(), Value::String(number_label.clone()));
-            vars.insert("alertViewLink".to_string(), Value::String(view_link.clone()));
+            vars.insert(
+                "alertNumber".to_string(),
+                Value::String(number_label.clone()),
+            );
+            vars.insert(
+                "alertViewLink".to_string(),
+                Value::String(view_link.clone()),
+            );
             let req = SendUserNotificationRequest {
                 project_id,
                 user_id: uid,
@@ -1548,8 +1605,12 @@ async fn send_alert_owner_added_emails(
                     body: None,
                     language: None,
                 },
-                sms_message: format!("OneUptime: Your team was added as owner of alert {number_label} ({title})."),
-                call_message: format!("Your team was added as owner of alert {number_label}, {title}."),
+                sms_message: format!(
+                    "OneUptime: Your team was added as owner of alert {number_label} ({title})."
+                ),
+                call_message: format!(
+                    "Your team was added as owner of alert {number_label}, {title}."
+                ),
                 push_title: subject.clone(),
                 push_body: title.clone(),
                 push_url: Some(view_link.clone()),
@@ -1633,9 +1694,9 @@ async fn send_incident_unresolved_reminders(
 
         let should_stop = !enable_reminders
             || is_resolved
-            || rule_row
-                .as_ref()
-                .is_some_and(|(_, stop)| stop.eq_ignore_ascii_case("Acknowledged") && is_acknowledged);
+            || rule_row.as_ref().is_some_and(|(_, stop)| {
+                stop.eq_ignore_ascii_case("Acknowledged") && is_acknowledged
+            });
 
         let next_reminder_at = if should_stop {
             None
@@ -1725,7 +1786,11 @@ async fn send_incident_unresolved_reminders(
             .try_get::<Option<DateTime<Utc>>, _>("declaredAt")
             .ok()
             .flatten()
-            .or_else(|| row.try_get::<Option<DateTime<Utc>>, _>("createdAt").ok().flatten())
+            .or_else(|| {
+                row.try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                    .ok()
+                    .flatten()
+            })
             .unwrap_or(now);
         let open_duration = format_open_duration((now - declared_at).num_seconds());
         let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
@@ -1742,7 +1807,10 @@ async fn send_incident_unresolved_reminders(
                 "incidentDescription".to_string(),
                 Value::String(description.clone()),
             );
-            vars.insert("currentState".to_string(), Value::String(state_name.clone()));
+            vars.insert(
+                "currentState".to_string(),
+                Value::String(state_name.clone()),
+            );
             vars.insert(
                 "currentStateColor".to_string(),
                 Value::String(state_color.clone()),
@@ -1751,7 +1819,10 @@ async fn send_incident_unresolved_reminders(
                 "currentStateTextColor".to_string(),
                 Value::String("#ffffff".to_string()),
             );
-            vars.insert("incidentSeverity".to_string(), Value::String(sev_name.clone()));
+            vars.insert(
+                "incidentSeverity".to_string(),
+                Value::String(sev_name.clone()),
+            );
             vars.insert(
                 "incidentSeverityColor".to_string(),
                 Value::String(sev_color.clone()),
@@ -1768,7 +1839,10 @@ async fn send_incident_unresolved_reminders(
                 "declaredAt".to_string(),
                 Value::String(declared_at.to_rfc3339()),
             );
-            vars.insert("openDuration".to_string(), Value::String(open_duration.clone()));
+            vars.insert(
+                "openDuration".to_string(),
+                Value::String(open_duration.clone()),
+            );
             vars.insert(
                 "incidentViewLink".to_string(),
                 Value::String(view_link.clone()),
@@ -1893,9 +1967,9 @@ async fn send_alert_unresolved_reminders(
 
         let should_stop = !enable_reminders
             || is_resolved
-            || rule_row
-                .as_ref()
-                .is_some_and(|(_, stop)| stop.eq_ignore_ascii_case("Acknowledged") && is_acknowledged);
+            || rule_row.as_ref().is_some_and(|(_, stop)| {
+                stop.eq_ignore_ascii_case("Acknowledged") && is_acknowledged
+            });
 
         let next_reminder_at = if should_stop {
             None
@@ -1998,12 +2072,18 @@ async fn send_alert_unresolved_reminders(
         for &uid in &owners {
             let mut vars = Map::new();
             vars.insert("alertTitle".to_string(), Value::String(title.clone()));
-            vars.insert("alertNumber".to_string(), Value::String(number_label.clone()));
+            vars.insert(
+                "alertNumber".to_string(),
+                Value::String(number_label.clone()),
+            );
             vars.insert(
                 "alertDescription".to_string(),
                 Value::String(description.clone()),
             );
-            vars.insert("currentState".to_string(), Value::String(state_name.clone()));
+            vars.insert(
+                "currentState".to_string(),
+                Value::String(state_name.clone()),
+            );
             vars.insert(
                 "currentStateColor".to_string(),
                 Value::String(state_color.clone()),
@@ -2029,8 +2109,14 @@ async fn send_alert_unresolved_reminders(
                 "createdAt".to_string(),
                 Value::String(created_at.to_rfc3339()),
             );
-            vars.insert("openDuration".to_string(), Value::String(open_duration.clone()));
-            vars.insert("alertViewLink".to_string(), Value::String(view_link.clone()));
+            vars.insert(
+                "openDuration".to_string(),
+                Value::String(open_duration.clone()),
+            );
+            vars.insert(
+                "alertViewLink".to_string(),
+                Value::String(view_link.clone()),
+            );
             if !is_project_owners {
                 vars.insert("isOwner".to_string(), Value::String("true".to_string()));
             }
@@ -2224,12 +2310,17 @@ async fn send_scheduled_maintenance_unresolved_reminders(
             .try_get::<Option<DateTime<Utc>>, _>("startsAt")
             .ok()
             .flatten()
-            .or_else(|| row.try_get::<Option<DateTime<Utc>>, _>("createdAt").ok().flatten())
+            .or_else(|| {
+                row.try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                    .ok()
+                    .flatten()
+            })
             .unwrap_or(now);
         let open_duration = format_open_duration((now - opened_at).num_seconds());
         let view_link =
             format!("{base_url}/dashboard/{project_id}/scheduled-maintenance-events/{sm_id}");
-        let subject = format!("[Reminder] Scheduled Maintenance {number_label} ({title}) is still open");
+        let subject =
+            format!("[Reminder] Scheduled Maintenance {number_label} ({title}) is still open");
 
         for &uid in &owners {
             let mut vars = Map::new();
@@ -2245,7 +2336,10 @@ async fn send_scheduled_maintenance_unresolved_reminders(
                 "scheduledMaintenanceDescription".to_string(),
                 Value::String(description.clone()),
             );
-            vars.insert("currentState".to_string(), Value::String(state_name.clone()));
+            vars.insert(
+                "currentState".to_string(),
+                Value::String(state_name.clone()),
+            );
             vars.insert(
                 "currentStateColor".to_string(),
                 Value::String(state_color.clone()),
@@ -2262,7 +2356,10 @@ async fn send_scheduled_maintenance_unresolved_reminders(
                 "openedAt".to_string(),
                 Value::String(opened_at.to_rfc3339()),
             );
-            vars.insert("openDuration".to_string(), Value::String(open_duration.clone()));
+            vars.insert(
+                "openDuration".to_string(),
+                Value::String(open_duration.clone()),
+            );
             vars.insert(
                 "scheduledMaintenanceViewLink".to_string(),
                 Value::String(view_link.clone()),

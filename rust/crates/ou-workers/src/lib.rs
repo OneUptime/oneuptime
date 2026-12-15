@@ -72,7 +72,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
 }
 
 use crate::catalog::{
-    all_jobs, register_catalog, CatalogRegistrationSummary, DomainExecutorRegistry,
+    core_job_catalog, register_catalog, CatalogRegistrationSummary, DomainExecutorRegistry,
     DomainJobExecutor, InMemoryDomainExecutor, JobExecutionResult, JobKind, JobSpec, UnportedJob,
 };
 use crate::cron::{
@@ -1466,8 +1466,15 @@ impl WorkerRuntime {
 
         // OwnerNotifications:Dispatch runs on the single-SQL dispatcher while
         // an owner job runs here, and queues only those that do.
-        let owner_jobs: BTreeSet<&'static str> = all_jobs(self.config.ee_enabled)
-            .into_iter()
+        let owner_jobs: BTreeSet<&'static str> = core_job_catalog()
+            .iter()
+            .chain(
+                executors
+                    .extra_jobs()
+                    .iter()
+                    .copied()
+                    .filter(|spec| self.config.ee_enabled || !spec.is_enterprise),
+            )
             .filter(|spec| spec.kind == JobKind::OwnerDispatched && executors.runs(spec))
             .map(|spec| spec.name)
             .collect();

@@ -1437,34 +1437,34 @@ async fn check_sla_breaches(
                     incident_number.map_or_else(|| "#".to_string(), |n| format!("#{n}"))
                 });
 
-            let (next_status, breach_kind, breached_deadline) =
-                if let Some(res_dl) = resolution_deadline.filter(|dl| *dl < now) {
-                    ("Resolution Breached", Some("resolution"), Some(res_dl))
-                } else if responded_at.is_none() && response_deadline.is_some_and(|dl| dl < now) {
-                    ("Response Breached", Some("response"), response_deadline)
-                } else if current_status == "On Track" {
-                    let threshold = f64::from(at_risk_pct.clamp(1, 100)) / 100.0;
-                    let exceeds = |dl: Option<DateTime<Utc>>| -> bool {
-                        match (started_at, dl) {
-                            (Some(start), Some(dl)) => {
-                                let total_secs = (dl - start).num_seconds();
-                                let elapsed_secs = (now - start).num_seconds();
-                                total_secs > 0
-                                    && (elapsed_secs as f64 / total_secs as f64) >= threshold
-                            }
-                            _ => false,
+            let (next_status, breach_kind, breached_deadline) = if let Some(res_dl) =
+                resolution_deadline.filter(|dl| *dl < now)
+            {
+                ("Resolution Breached", Some("resolution"), Some(res_dl))
+            } else if responded_at.is_none() && response_deadline.is_some_and(|dl| dl < now) {
+                ("Response Breached", Some("response"), response_deadline)
+            } else if current_status == "On Track" {
+                let threshold = f64::from(at_risk_pct.clamp(1, 100)) / 100.0;
+                let exceeds = |dl: Option<DateTime<Utc>>| -> bool {
+                    match (started_at, dl) {
+                        (Some(start), Some(dl)) => {
+                            let total_secs = (dl - start).num_seconds();
+                            let elapsed_secs = (now - start).num_seconds();
+                            total_secs > 0 && (elapsed_secs as f64 / total_secs as f64) >= threshold
                         }
-                    };
-                    let is_at_risk = (responded_at.is_none() && exceeds(response_deadline))
-                        || exceeds(resolution_deadline);
-                    if is_at_risk {
-                        ("At Risk", None, None)
-                    } else {
-                        continue;
+                        _ => false,
                     }
+                };
+                let is_at_risk = (responded_at.is_none() && exceeds(response_deadline))
+                    || exceeds(resolution_deadline);
+                if is_at_risk {
+                    ("At Risk", None, None)
                 } else {
                     continue;
-                };
+                }
+            } else {
+                continue;
+            };
 
             let is_breach = breach_kind.is_some();
             let updated = sqlx::query(
@@ -1650,7 +1650,23 @@ fn escape_markdown_inline(input: &str) -> String {
     for ch in input.chars() {
         if matches!(
             ch,
-            '\\' | '`' | '*' | '_' | '{' | '}' | '[' | ']' | '(' | ')' | '#' | '+' | '-' | '.' | '!' | '|' | '>' | '~'
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '{'
+                | '}'
+                | '['
+                | ']'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '-'
+                | '.'
+                | '!'
+                | '|'
+                | '>'
+                | '~'
         ) {
             out.push('\\');
         }
@@ -1790,7 +1806,9 @@ async fn send_sla_note_reminders(
             }
             let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
             let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
-            let status: String = row.try_get("status").unwrap_or_else(|_| "On Track".to_string());
+            let status: String = row
+                .try_get("status")
+                .unwrap_or_else(|_| "On Track".to_string());
             let sla_started_at: DateTime<Utc> = row.try_get("slaStartedAt").unwrap_or(now);
             let response_deadline: Option<DateTime<Utc>> =
                 row.try_get("responseDeadline").ok().flatten();
@@ -1912,7 +1930,9 @@ async fn send_sla_note_reminders(
             }
             let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
             let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
-            let status: String = row.try_get("status").unwrap_or_else(|_| "On Track".to_string());
+            let status: String = row
+                .try_get("status")
+                .unwrap_or_else(|_| "On Track".to_string());
             let sla_started_at: DateTime<Utc> = row.try_get("slaStartedAt").unwrap_or(now);
             let response_deadline: Option<DateTime<Utc>> =
                 row.try_get("responseDeadline").ok().flatten();
@@ -2202,7 +2222,8 @@ async fn deliver_postmortem_mention_notifications(
 
     let excerpt = clip_excerpt(raw_excerpt, POSTMORTEM_EXCERPT_MAX_CHARS);
     let base_url = deps.public_base_url();
-    let postmortem_url = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}/postmortem");
+    let postmortem_url =
+        format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}/postmortem");
     let subject = format!("{author_name} mentioned you in the postmortem of {incident_name}");
     let body_msg = if excerpt.is_empty() {
         format!("{author_name} mentioned you in the postmortem of {incident_name}. View it at {postmortem_url}")
@@ -2212,18 +2233,18 @@ async fn deliver_postmortem_mention_notifications(
 
     let notif_service = UserNotificationService::from_executor_deps(deps);
     for uid in recipients {
-        let _ = UserNotificationService::ensure_postmortem_mention_setting(
-            &deps.pool,
-            project_id,
-            uid,
-        )
-        .await;
+        let _ =
+            UserNotificationService::ensure_postmortem_mention_setting(&deps.pool, project_id, uid)
+                .await;
 
         let mut vars = Map::new();
         vars.insert("subject".to_string(), Value::String(subject.clone()));
         vars.insert("message".to_string(), Value::String(body_msg.clone()));
         vars.insert("body".to_string(), Value::String(body_msg.clone()));
-        vars.insert("ctaText".to_string(), Value::String("View Postmortem".to_string()));
+        vars.insert(
+            "ctaText".to_string(),
+            Value::String("View Postmortem".to_string()),
+        );
         vars.insert("ctaUrl".to_string(), Value::String(postmortem_url.clone()));
 
         let req = SendUserNotificationRequest {
@@ -2283,10 +2304,14 @@ async fn settle_postmortem_documents(
         return Ok(0);
     }
     let now = Utc::now();
-    let write_back_before =
-        now - ChronoDuration::milliseconds(i64::try_from(POSTMORTEM_WRITE_BACK_MAX_WAIT_MS).unwrap_or(20_000));
-    let idle_before =
-        now - ChronoDuration::milliseconds(i64::try_from(POSTMORTEM_EDITING_SESSION_IDLE_MS).unwrap_or(120_000));
+    let write_back_before = now
+        - ChronoDuration::milliseconds(
+            i64::try_from(POSTMORTEM_WRITE_BACK_MAX_WAIT_MS).unwrap_or(20_000),
+        );
+    let idle_before = now
+        - ChronoDuration::milliseconds(
+            i64::try_from(POSTMORTEM_EDITING_SESSION_IDLE_MS).unwrap_or(120_000),
+        );
     let dashboard_url = format!("{}/dashboard", deps.public_base_url());
     let store = PgPostmortemDocumentStore::new(deps.pool.clone())
         .with_dashboard_url(dashboard_url)
