@@ -476,12 +476,12 @@ master admin turned off ClickHouse's disk notification.
   `ou_cron_leases`). Running Node workers and Rust workers at the same time
   executes due scheduled jobs twice (including emails, pages, and
   notifications), and jobs left queued in BullMQ when Node workers stop are
-  not picked up by Rust workers. On Docker Compose, stop the existing
-  containers, wait for active BullMQ jobs to finish draining, and start the
-  new Rust image. On Kubernetes with Helm, set
-  `deployment.worker.strategy.type: Recreate` (or scale the worker Deployment
-  to `0` while draining BullMQ in Valkey) before rolling out the Rust worker
-  image. Rust workers also inspect Valkey at startup and log a warning if
+  not picked up by Rust workers. On Docker Compose, let the existing Node
+  workers finish draining active BullMQ jobs before stopping them, then start
+  the new Rust image. On Kubernetes with Helm, let the existing Node workers
+  finish draining BullMQ in Valkey before scaling them to `0` or rolling out
+  the Rust worker image with `deployment.worker.strategy.type: Recreate`.
+  Rust workers also inspect Valkey at startup and log a warning if
   leftover BullMQ jobs remain.
 - **From the release after 18.4.0, ClickHouse's disk tells the master admins
   when it is filling, on every self-hosted server, existing ones too.** Its

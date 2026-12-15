@@ -34,12 +34,20 @@ use ou_db_ch::{
     apply_clickhouse_baseline, plan_clickhouse_baseline, ClickHouseBaseline, ClickHouseClient,
     ClickHouseConfig, ClusterTarget,
 };
+use ou_db_pg::baseline::{
+    apply_bridge_migrations, decide, decide_with_bridge, inspect_database,
+    pending_bridge_migrations,
+};
+use ou_db_pg::migration_lock::{acquire_advisory_lock, release_advisory_lock};
 use ou_db_pg::{
-    plan_schema_migrations, run_schema_migrations_then, Baseline, BaselineStep, MigrationOptions,
-    SchemaMigrationReport, SqlMigration,
+    plan_schema_migrations, run_schema_migrations_then, run_schema_migrations_with,
+    validate_online_ddl, AdvisoryLockPolicy, Baseline, BaselineStep, BeforeApplying, DatabaseState,
+    MigrationOptions, PgError, SchemaMigrationPlan, SchemaMigrationReport, SqlMigration,
+    SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
 };
 use ou_http_kit::process_extra_certificates_pem;
 use ou_jobs::PgJobQueue;
+use ou_runtime::ShutdownSignal;
 use ou_setup::change_event::record_schema_migrations_ran;
 use ou_setup::clickhouse_sync::record_clickhouse_schema_sync;
 use ou_setup::data_migrations::{
@@ -58,16 +66,79 @@ use ou_setup::startup::{
 };
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// Where the upgrade guide is.
 pub const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrading";
 
+/// Default wait for pending PostgreSQL schema migrations when
+/// `RUN_DATABASE_MIGRATIONS_ON_BOOT=false` (15 minutes, matching Node's
+/// `PostgresMigrationWaitTimeoutMs`).
+pub const DEFAULT_DATABASE_MIGRATION_WAIT_TIMEOUT_MS: u64 = 15 * 60 * 1000;
+
+/// How often a non-migrating server checks PostgreSQL for pending schema
+/// migrations (`SchemaMigrationWait.ts`: 5 s).
+pub const SCHEMA_WAIT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often a non-migrating server repeats its waiting log line
+/// (`SchemaMigrationWait.ts`: 60 s).
+pub const SCHEMA_WAIT_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How many pending migrations a wait message names at most (`MIGRATIONS_NAMED`).
+const WAIT_MIGRATIONS_NAMED: usize = 5;
+
 /// The tasks of ClickHouse's distributed DDL queue that are not finished
 /// (`warnOnUnfinishedDistributedDdl`).
 const UNFINISHED_DISTRIBUTED_DDL: &str = "SELECT entry, host, status FROM system.distributed_ddl_queue WHERE status != 'Finished' ORDER BY entry ASC LIMIT 200";
+
+/// Timing policy for [`wait_for_schema_readiness_with`] (matching Node's
+/// `SchemaMigrationWaitPolicy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaWaitPolicy {
+    /// Total time to wait before giving up (`Duration::ZERO` skips waiting).
+    pub timeout: Duration,
+    /// Pause between consecutive PostgreSQL schema checks.
+    pub poll_interval: Duration,
+    /// Minimum interval between repeated waiting log lines.
+    pub log_interval: Duration,
+}
+
+/// Why waiting for schema readiness on a non-migrating pod stopped (`#14395`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SchemaWaitError {
+    /// `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` elapsed before the schema reached head.
+    TimedOut(String),
+    /// Shutdown arrived while waiting.
+    Cancelled,
+}
+
+/// Why `ENCRYPTION_SECRET` verification at boot failed (`#14395`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyCheckBootError {
+    /// PostgreSQL could not be reached yet; retryable.
+    Transient(String),
+    /// Stored key check does not match `ENCRYPTION_SECRET`; fail fast.
+    Mismatch(String),
+}
+
+/// Reads `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` as Node's
+/// `PostgresMigrationWaitTimeoutMs` reads it (`0` = start without waiting).
+pub fn database_migration_wait_timeout(env: &EnvSource) -> Duration {
+    let mut warnings = Vec::new();
+    let ms = env.parse_int(
+        "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
+        900_000,
+        Some(0),
+        None,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = warning.key.as_str(), "{}", warning.message);
+    }
+    Duration::from_millis(u64::try_from(ms).unwrap_or(DEFAULT_DATABASE_MIGRATION_WAIT_TIMEOUT_MS))
+}
 
 /// How `oneuptime migrate` was asked to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,20 +408,51 @@ async fn migrate(run: &Run<'_>) -> Result<Value, String> {
 
     // The PostgreSQL schema. With the Enterprise Edition's backups set up, a
     // backup is taken first, in the run's turn, as the Node release takes it
-    // (PreUpgradeBackup, #12908).
+    // (PreUpgradeBackup, #12908). An 18.7.0 database missing the 2 post-18.7.0
+    // TypeORM migrations is bridged idempotently before the baseline check (#14395).
     recorder.use_pool(pool).await;
     recorder.enter_phase(RunPhase::PostgresSchema).await;
     let effects = SystemEffects::default();
     let take_backup = before_applying(pool, run.backup, &effects, Some(recorder));
-    let postgres = run_schema_migrations_then(
+    let mut migration_options = MigrationOptions::default();
+    let configured_wait = database_migration_wait_timeout(run.env);
+    if !configured_wait.is_zero() {
+        migration_options.lock_policy.wait_timeout = configured_wait;
+    }
+    let (bridged, backup_taken) = apply_pending_bridge_migrations(
         pool,
         &prepared.baseline,
         run.schema_migrations,
-        MigrationOptions::default(),
+        migration_options.lock_policy,
         &take_backup,
     )
     .await
     .map_err(say)?;
+    let mut postgres = if backup_taken {
+        run_schema_migrations_with(
+            pool,
+            &prepared.baseline,
+            run.schema_migrations,
+            migration_options,
+        )
+        .await
+        .map_err(say)?
+    } else {
+        run_schema_migrations_then(
+            pool,
+            &prepared.baseline,
+            run.schema_migrations,
+            migration_options,
+            &take_backup,
+        )
+        .await
+        .map_err(say)?
+    };
+    if !bridged.is_empty() {
+        let mut all_applied = bridged;
+        all_applied.extend(postgres.applied);
+        postgres.applied = all_applied;
+    }
     PgJobQueue::new(pool.clone())
         .ensure_schema()
         .await
@@ -438,7 +540,7 @@ async fn plan(run: &Run<'_>) -> Result<Value, String> {
     let prepared = Prepared::read(run)?;
     let pool = run.pool;
     let setup = run.setup;
-    let postgres = plan_schema_migrations(pool, &prepared.baseline, run.schema_migrations)
+    let postgres = plan_with_bridge(pool, &prepared.baseline, run.schema_migrations)
         .await
         .map_err(say)?;
     // A new database holds nothing the steps after the schema read yet.
@@ -492,6 +594,335 @@ fn schema_migrations_that_ran(
         &[]
     };
     baseline.iter().chain(&postgres.applied).cloned().collect()
+}
+
+async fn applied_rust_migrations(conn: &mut PgConnection) -> Result<BTreeSet<String>, PgError> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.ou_schema_migrations') IS NOT NULL")
+            .fetch_one(&mut *conn)
+            .await?;
+    if !exists {
+        return Ok(BTreeSet::new());
+    }
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name::text FROM public.ou_schema_migrations")
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(names.into_iter().collect())
+}
+
+async fn apply_pending_bridge_migrations(
+    pool: &PgPool,
+    baseline: &Baseline,
+    schema_migrations: &[SqlMigration],
+    lock_policy: AdvisoryLockPolicy,
+    before_applying: BeforeApplying<'_, '_>,
+) -> Result<(Vec<String>, bool), PgError> {
+    {
+        let mut conn = pool.acquire().await?;
+        let state = inspect_database(&mut conn).await?;
+        if pending_bridge_migrations(&state, baseline).is_empty() {
+            return Ok((Vec::new(), false));
+        }
+    }
+
+    let mut lock_conn = pool.acquire().await?.detach();
+    acquire_advisory_lock(
+        &mut lock_conn,
+        SCHEMA_MIGRATION_ADVISORY_LOCK_ID,
+        lock_policy,
+    )
+    .await?;
+
+    let result = async {
+        let state = inspect_database(&mut lock_conn).await?;
+        let pending_bridge = pending_bridge_migrations(&state, baseline);
+        if pending_bridge.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        let applied_rust = applied_rust_migrations(&mut lock_conn).await?;
+        let all_pending: Vec<String> = pending_bridge
+            .iter()
+            .map(|bridge| bridge.name.to_string())
+            .chain(
+                schema_migrations
+                    .iter()
+                    .filter(|migration| !applied_rust.contains(&migration.name))
+                    .map(|migration| migration.name.clone()),
+            )
+            .collect();
+        before_applying(all_pending)
+            .await
+            .map_err(PgError::BeforeApplying)?;
+        let applied = apply_bridge_migrations(&mut lock_conn, baseline).await?;
+        Ok((applied, true))
+    }
+    .await;
+
+    release_advisory_lock(&mut lock_conn, SCHEMA_MIGRATION_ADVISORY_LOCK_ID).await;
+    let _ = lock_conn.close().await;
+    result
+}
+
+async fn plan_with_bridge(
+    pool: &PgPool,
+    baseline: &Baseline,
+    migrations: &[SqlMigration],
+) -> Result<SchemaMigrationPlan, PgError> {
+    let mut conn = pool.acquire().await?;
+    let state = inspect_database(&mut conn).await?;
+    let pending_bridge = pending_bridge_migrations(&state, baseline);
+    if pending_bridge.is_empty() {
+        drop(conn);
+        return plan_schema_migrations(pool, baseline, migrations).await;
+    }
+    let mut seen = BTreeSet::new();
+    let mut last = i64::MIN;
+    for migration in migrations {
+        if !seen.insert(migration.name.as_str()) || migration.timestamp < last {
+            return Err(PgError::InvalidMigrationList(format!(
+                "{} is named twice or out of timestamp order",
+                migration.name
+            )));
+        }
+        last = migration.timestamp;
+        let violations = validate_online_ddl(&migration.sql);
+        if !violations.is_empty() {
+            return Err(PgError::OnlineDdlViolation {
+                migration: migration.name.clone(),
+                violations,
+            });
+        }
+    }
+    let (step, bridges) = decide_with_bridge(&state, baseline)?;
+    let applied = applied_rust_migrations(&mut conn).await?;
+    let pending: Vec<String> = bridges
+        .into_iter()
+        .map(|bridge| bridge.name.to_string())
+        .chain(
+            migrations
+                .iter()
+                .filter(|migration| !applied.contains(&migration.name))
+                .map(|migration| migration.name.clone()),
+        )
+        .collect();
+    Ok(SchemaMigrationPlan {
+        baseline: step,
+        pending,
+    })
+}
+
+fn describe_pending_names(names: &[&str]) -> String {
+    let shown: Vec<&str> = names.iter().take(WAIT_MIGRATIONS_NAMED).copied().collect();
+    if names.len() > WAIT_MIGRATIONS_NAMED {
+        format!(
+            "{} (and {} more)",
+            shown.join(", "),
+            names.len() - WAIT_MIGRATIONS_NAMED
+        )
+    } else {
+        shown.join(", ")
+    }
+}
+
+async fn check_schema_readiness_once(
+    pool: &PgPool,
+    baseline: &Baseline,
+    rust_migrations: &[SqlMigration],
+) -> Result<(), String> {
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|err| format!("could not connect to PostgreSQL: {err}"))?;
+    let state = inspect_database(&mut conn).await.map_err(say)?;
+    match &state {
+        DatabaseState::Empty => {
+            return Err("database is empty (schema baseline has not been applied yet)".to_string());
+        }
+        DatabaseState::Interrupted { next_statement, .. } => {
+            return Err(format!(
+                "schema baseline application is still in progress (at statement {next_statement})"
+            ));
+        }
+        DatabaseState::Foreign { relations } => {
+            return Err(format!(
+                "database is not a OneUptime database (tables: {relations:?})"
+            ));
+        }
+        DatabaseState::Migrated { .. } => {}
+    }
+    match decide(&state, baseline) {
+        Ok(BaselineStep::AlreadyApplied { .. }) => {}
+        Ok(BaselineStep::Apply { .. }) => {
+            return Err("schema baseline has not been applied yet".to_string());
+        }
+        Err(PgError::BehindBaseline {
+            missing,
+            first_missing,
+        }) => {
+            return Err(format!(
+                "{missing} baseline schema migration(s) pending, first {first_missing}"
+            ));
+        }
+        Err(PgError::DataMigrationsBehind { missing }) => {
+            return Err(format!(
+                "{} baseline data migration(s) pending, first {}",
+                missing.len(),
+                missing.first().map_or("unknown", String::as_str)
+            ));
+        }
+        Err(err) => return Err(err.to_string()),
+    }
+    if !rust_migrations.is_empty() {
+        let applied = applied_rust_migrations(&mut conn).await.map_err(say)?;
+        let pending: Vec<&str> = rust_migrations
+            .iter()
+            .filter(|migration| !applied.contains(&migration.name))
+            .map(|migration| migration.name.as_str())
+            .collect();
+        if !pending.is_empty() {
+            return Err(format!(
+                "{} schema migration(s) pending: {}",
+                pending.len(),
+                describe_pending_names(&pending)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Waits until PostgreSQL has reached this release's schema baseline and
+/// `rust_schema_migrations()` (for non-migrating pods with
+/// `RUN_DATABASE_MIGRATIONS_ON_BOOT=false`), bounded by
+/// `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` (`#14395`).
+pub async fn wait_for_schema_readiness(
+    env: &EnvSource,
+    shutdown: ShutdownSignal,
+) -> Result<String, SchemaWaitError> {
+    let config = DatastoreConfig::from_env(env);
+    let timeout = database_migration_wait_timeout(env);
+    let baseline =
+        Baseline::embedded().map_err(|err| SchemaWaitError::TimedOut(err.to_string()))?;
+    let migrations = rust_schema_migrations();
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(
+            config.postgres.connect_timeout_ms.clamp(1_000, 10_000),
+        ))
+        .connect_lazy_with(postgres_options(&config.postgres));
+    let outcome = wait_for_schema_readiness_with(
+        &pool,
+        baseline,
+        &migrations,
+        SchemaWaitPolicy {
+            timeout,
+            poll_interval: SCHEMA_WAIT_POLL_INTERVAL,
+            log_interval: SCHEMA_WAIT_LOG_INTERVAL,
+        },
+        shutdown,
+    )
+    .await;
+    pool.close().await;
+    outcome
+}
+
+/// [`wait_for_schema_readiness`] with caller-supplied pool, migrations, and timings.
+pub async fn wait_for_schema_readiness_with(
+    pool: &PgPool,
+    baseline: &Baseline,
+    rust_migrations: &[SqlMigration],
+    policy: SchemaWaitPolicy,
+    shutdown: ShutdownSignal,
+) -> Result<String, SchemaWaitError> {
+    if policy.timeout.is_zero() {
+        return match check_schema_readiness_once(pool, baseline, rust_migrations).await {
+            Ok(()) => Ok("database schema is current".to_string()),
+            Err(reason) => {
+                tracing::warn!(
+                    "{reason}. DATABASE_MIGRATION_WAIT_TIMEOUT_MS is 0, so this process starts anyway, on the schema it found; what needs a missing migration fails until it is applied."
+                );
+                Ok(format!(
+                    "skipped schema migration wait (DATABASE_MIGRATION_WAIT_TIMEOUT_MS=0): {reason}"
+                ))
+            }
+        };
+    }
+
+    let started = tokio::time::Instant::now();
+    let mut logged_at: Option<tokio::time::Instant> = None;
+    let poll = policy.poll_interval.max(Duration::from_millis(10));
+
+    loop {
+        match check_schema_readiness_once(pool, baseline, rust_migrations).await {
+            Ok(()) => {
+                if logged_at.is_some() {
+                    tracing::info!(
+                        waited_s = started.elapsed().as_secs(),
+                        "The schema migrations this code needs are applied."
+                    );
+                }
+                return Ok("database schema is current".to_string());
+            }
+            Err(reason) => {
+                let waited = started.elapsed();
+                if waited >= policy.timeout {
+                    let message = format!(
+                        "Gave up after {} s waiting for database schema migrations to be applied: {reason}. \
+                         This process does not apply schema migrations (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), \
+                         and it does not start on a schema older than its code. Whatever applies them - in the \
+                         Helm chart, the migrate Job - has not finished: check its log. \
+                         DATABASE_MIGRATION_WAIT_TIMEOUT_MS sets how long this waits (0: start without waiting).",
+                        waited.as_secs()
+                    );
+                    tracing::error!("{message}");
+                    return Err(SchemaWaitError::TimedOut(message));
+                }
+                if logged_at.is_none_or(|at| at.elapsed() >= policy.log_interval) {
+                    tracing::info!(
+                        waited_s = waited.as_secs(),
+                        timeout_s = policy.timeout.as_secs(),
+                        reason = %reason,
+                        "Waiting for database schema migrations to be applied before marking ready (RUN_DATABASE_MIGRATIONS_ON_BOOT=false)."
+                    );
+                    logged_at = Some(tokio::time::Instant::now());
+                }
+                let sleep_for = poll.min(policy.timeout.saturating_sub(waited));
+                tokio::select! {
+                    () = tokio::time::sleep(sleep_for) => {}
+                    () = shutdown.clone().wait() => return Err(SchemaWaitError::Cancelled),
+                }
+            }
+        }
+    }
+}
+
+/// Checks `ENCRYPTION_SECRET` against `InstanceEncryptionKeyCheck` during
+/// server boot (including on non-migrating Helm pods where `oneuptime migrate`
+/// does not run, `#14395`).
+pub async fn check_encryption_key_at_boot(env: &EnvSource) -> Result<String, KeyCheckBootError> {
+    let config = DatastoreConfig::from_env(env);
+    let setup = SetupConfig::from_env(env);
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_millis(
+            config.postgres.connect_timeout_ms.max(1),
+        ))
+        .connect_with(postgres_options(&config.postgres))
+        .await
+        .map_err(|err| {
+            KeyCheckBootError::Transient(format!(
+                "could not connect to PostgreSQL to verify ENCRYPTION_SECRET: {err}"
+            ))
+        })?;
+    let outcome = check_at_boot(&pool, &setup.encryption, setup.install_kind, false).await;
+    pool.close().await;
+    match outcome {
+        Ok(report) => Ok(format!(
+            "ENCRYPTION_SECRET verified ({:?})",
+            report.result.verdict
+        )),
+        Err(message) => Err(KeyCheckBootError::Mismatch(message)),
+    }
 }
 
 /// The Valkey the server's sign-ups take their locks on (`REDIS_*` or
@@ -1591,5 +2022,246 @@ mod tests {
                 migration.name
             );
         }
+    }
+
+    #[test]
+    fn database_migration_wait_timeout_parses_env_and_defaults_to_15_minutes() {
+        assert_eq!(
+            database_migration_wait_timeout(&EnvSource::new()),
+            Duration::from_millis(DEFAULT_DATABASE_MIGRATION_WAIT_TIMEOUT_MS)
+        );
+        assert_eq!(
+            database_migration_wait_timeout(&EnvSource::from_pairs([(
+                "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
+                "0"
+            )])),
+            Duration::ZERO
+        );
+        assert_eq!(
+            database_migration_wait_timeout(&EnvSource::from_pairs([(
+                "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
+                "45000"
+            )])),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            database_migration_wait_timeout(&EnvSource::from_pairs([(
+                "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
+                "not-a-number"
+            )])),
+            Duration::from_millis(DEFAULT_DATABASE_MIGRATION_WAIT_TIMEOUT_MS)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_18_7_0_database_upgrades_cleanly_through_bridge_migrations() -> TestResult {
+        ou_testkit::trace_everything();
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let pool = pg.connect().await?;
+
+        // Shape the database identically to a released OneUptime 18.7.0 install:
+        // roll back the 2 post-18.7.0 TypeORM migrations and remove the deferred
+        // background worker `:Swept` data migration marker.
+        for stmt in [
+            r#"ALTER TABLE public."EnterpriseLicenseActivity" DROP CONSTRAINT IF EXISTS "FK_f05342f8ee8f9746b8ce5cd542d""#,
+            r#"ALTER TABLE public."EnterpriseLicenseAccessLink" DROP CONSTRAINT IF EXISTS "FK_09235788742ff0c9c16ea6df72f""#,
+            r#"ALTER TABLE public."EnterpriseLicense" DROP COLUMN IF EXISTS "customerNotifiedExpiresAt""#,
+            r#"ALTER TABLE public."EnterpriseLicense" DROP COLUMN IF EXISTS "isLicenseEmailPending""#,
+            r#"ALTER TABLE public."EnterpriseLicense" DROP COLUMN IF EXISTS "otherContactEmails""#,
+            r#"DROP TABLE IF EXISTS public."EnterpriseLicenseActivity""#,
+            r#"DROP TABLE IF EXISTS public."EnterpriseLicenseAccessLink""#,
+            r#"ALTER TABLE public."IncidentPostmortemDocument" DROP COLUMN IF EXISTS "mentionedByUserIds""#,
+            r#"DELETE FROM public.migrations WHERE name IN ('AddPostmortemMentionedByUserIds1809352000000', 'AddEnterpriseLicenseCustomerAccess1809353779000')"#,
+            r#"DELETE FROM public."DataMigrations" WHERE name = 'MergeBackExceptionsSplitByFailedLookups:Swept'"#,
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt))
+                .execute(&pool)
+                .await?;
+        }
+
+        // Non-migrating pod refuses to mark ready while those 2 migrations are absent.
+        let shutdown = ou_runtime::ShutdownController::new();
+        let wait_before = wait_for_schema_readiness_with(
+            &pool,
+            Baseline::embedded()?,
+            &[],
+            SchemaWaitPolicy {
+                timeout: Duration::from_millis(60),
+                poll_interval: Duration::from_millis(15),
+                log_interval: Duration::from_secs(60),
+            },
+            shutdown.subscribe(),
+        )
+        .await;
+        assert!(matches!(
+            wait_before,
+            Err(SchemaWaitError::TimedOut(ref msg))
+                if msg.contains("AddPostmortemMentionedByUserIds1809352000000")
+        ));
+
+        let env = test_env(&pg, &ch, &[("APP_VERSION", "18.8.0")])?;
+
+        // Dry run succeeds and plans both post-18.7.0 migrations.
+        let planned: Value = serde_json::from_str(&run_migrate(&env, DRY).await?)?;
+        assert_eq!(planned["postgres"]["baseline"]["kind"], "alreadyApplied");
+        assert_eq!(
+            planned["postgres"]["pending"],
+            json!([
+                "AddPostmortemMentionedByUserIds1809352000000",
+                "AddEnterpriseLicenseCustomerAccess1809353779000"
+            ])
+        );
+
+        // Wet run upgrades cleanly, creates the tables/columns, and records them in `migrations`.
+        let report: Value = serde_json::from_str(&run_migrate(&env, WET).await?)?;
+        assert_eq!(report["postgres"]["existingDatabase"], true);
+        assert_eq!(
+            report["postgres"]["applied"],
+            json!([
+                "AddPostmortemMentionedByUserIds1809352000000",
+                "AddEnterpriseLicenseCustomerAccess1809353779000"
+            ])
+        );
+        assert_eq!(report["records"]["schemaMigrationsRan"], true);
+
+        let has_col: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'IncidentPostmortemDocument' AND column_name = 'mentionedByUserIds')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(has_col);
+        let has_link_table: bool = sqlx::query_scalar(
+            "SELECT to_regclass('public.\"EnterpriseLicenseAccessLink\"') IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(has_link_table);
+        let has_activity_table: bool = sqlx::query_scalar(
+            "SELECT to_regclass('public.\"EnterpriseLicenseActivity\"') IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert!(has_activity_table);
+
+        // Non-migrating pod now sees the schema as current immediately.
+        let wait_after = wait_for_schema_readiness_with(
+            &pool,
+            Baseline::embedded()?,
+            &[],
+            SchemaWaitPolicy {
+                timeout: Duration::from_secs(5),
+                poll_interval: Duration::from_millis(20),
+                log_interval: Duration::from_secs(60),
+            },
+            shutdown.subscribe(),
+        )
+        .await;
+        assert!(wait_after.is_ok(), "{wait_after:?}");
+
+        // Second run is a no-op.
+        let again: Value = serde_json::from_str(&run_migrate(&env, WET).await?)?;
+        assert_eq!(again["postgres"]["applied"], json!([]));
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wait_for_schema_readiness_waits_for_rust_migrations_and_honors_zero_timeout(
+    ) -> TestResult {
+        ou_testkit::trace_everything();
+        let pg = ou_testkit::or_skip!(ou_db_pg::testing::fresh_database().await?);
+        let pool = pg.connect().await?;
+        let pending_migration = SqlMigration {
+            timestamp: 1_900_000_000_123,
+            name: "WaitTestMigration1900000000123".to_string(),
+            sql: "SELECT 1".to_string(),
+            non_transactional: false,
+        };
+        let shutdown = ou_runtime::ShutdownController::new();
+
+        // Zero timeout skips waiting (warns and returns Ok).
+        let skipped = wait_for_schema_readiness_with(
+            &pool,
+            Baseline::embedded()?,
+            std::slice::from_ref(&pending_migration),
+            SchemaWaitPolicy {
+                timeout: Duration::ZERO,
+                poll_interval: Duration::from_millis(10),
+                log_interval: Duration::from_secs(60),
+            },
+            shutdown.subscribe(),
+        )
+        .await;
+        assert!(skipped.is_ok(), "{skipped:?}");
+
+        // Non-zero timeout fails when migration never appears.
+        let timed_out = wait_for_schema_readiness_with(
+            &pool,
+            Baseline::embedded()?,
+            std::slice::from_ref(&pending_migration),
+            SchemaWaitPolicy {
+                timeout: Duration::from_millis(60),
+                poll_interval: Duration::from_millis(15),
+                log_interval: Duration::from_secs(60),
+            },
+            shutdown.subscribe(),
+        )
+        .await;
+        assert!(matches!(
+            timed_out,
+            Err(SchemaWaitError::TimedOut(ref msg))
+                if msg.contains("WaitTestMigration1900000000123")
+        ));
+
+        // When migrate job applies the migration while waiting, the pod unblocks.
+        let pool_bg = pool.clone();
+        let mig_bg = pending_migration.clone();
+        let applier = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            ou_db_pg::run_schema_migrations(&pool_bg, &[mig_bg]).await
+        });
+        let unblocked = wait_for_schema_readiness_with(
+            &pool,
+            Baseline::embedded()?,
+            &[pending_migration],
+            SchemaWaitPolicy {
+                timeout: Duration::from_secs(5),
+                poll_interval: Duration::from_millis(20),
+                log_interval: Duration::from_secs(60),
+            },
+            shutdown.subscribe(),
+        )
+        .await;
+        applier.await??;
+        assert!(unblocked.is_ok(), "{unblocked:?}");
+        pool.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn check_encryption_key_at_boot_refuses_mismatched_key() -> TestResult {
+        ou_testkit::trace_everything();
+        let (pg, ch) = ou_testkit::or_skip!(services(true).await?);
+        let good = test_env(&pg, &ch, &[("ENCRYPTION_SECRET", "boot-key-one")])?;
+        assert!(check_encryption_key_at_boot(&good).await.is_ok());
+
+        let bad = test_env(&pg, &ch, &[("ENCRYPTION_SECRET", "boot-key-two")])?;
+        let refused = check_encryption_key_at_boot(&bad).await;
+        assert!(matches!(
+            refused,
+            Err(KeyCheckBootError::Mismatch(ref msg))
+                if msg.starts_with(ou_setup::key_check::ENCRYPTION_SECRET_MISMATCH_PROBLEM)
+        ));
+
+        let allowed = test_env(
+            &pg,
+            &ch,
+            &[
+                ("ENCRYPTION_SECRET", "boot-key-two"),
+                ("ALLOW_ENCRYPTION_SECRET_MISMATCH", "true"),
+            ],
+        )?;
+        assert!(check_encryption_key_at_boot(&allowed).await.is_ok());
+        Ok(())
     }
 }

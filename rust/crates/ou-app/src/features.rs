@@ -78,11 +78,12 @@ use ou_security::{
 };
 use ou_telemetry::{OtlpIngestService, ProductionOtlpRuntime};
 use ou_workers::{
-    build_metrics_router, PgQueueBackend, QueueBacklogProvider, WorkerConfig, WorkerQueueBacklog,
-    WorkerRuntime,
+    build_metrics_router, PgQueueBackend, QueueBacklogProvider, WorkerConfig, WorkerError,
+    WorkerQueueBacklog, WorkerRunReport, WorkerRuntime,
 };
 use serde_json::{json, Value};
-use tokio::sync::{watch, OnceCell};
+use tokio::sync::{watch, Mutex, OnceCell};
+use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
 use crate::assets::VendorAssets;
@@ -159,6 +160,43 @@ pub struct Composition {
     pub started: Started,
 }
 
+/// Reserve kept from the overall shutdown budget for flushing OTLP WAL batches
+/// to ClickHouse after queue workers finish draining (`#14396`).
+const OTLP_FLUSH_RESERVE: Duration = Duration::from_secs(5);
+
+/// Outcome of draining background worker and OTLP tasks during graceful shutdown (`#14396`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackgroundDrainReport {
+    /// Whether a worker driver task was present and awaited.
+    pub workers_awaited: bool,
+    /// Whether the worker driver finished within the shutdown budget.
+    pub workers_finished: bool,
+    /// Jobs still running when the worker drain budget expired.
+    pub workers_unfinished: Vec<String>,
+    /// Whether OTLP background tasks (WAL flusher and shedder refresher) were present.
+    pub otlp_awaited: bool,
+    /// Whether every OTLP background task finished flushing within the shutdown budget.
+    pub otlp_finished: bool,
+}
+
+/// Background task handles that must drain before the process exits (`#14396`).
+#[derive(Debug, Default)]
+struct BackgroundHandles {
+    worker_driver: Option<JoinHandle<Result<WorkerRunReport, WorkerError>>>,
+    otlp_shutdown: Option<watch::Sender<bool>>,
+    otlp_tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for BackgroundHandles {
+    fn drop(&mut self) {
+        // If dropped without an explicit `drain_background_tasks` call (e.g. in
+        // tests), signal OTLP tasks to flush and exit rather than leaking.
+        if let Some(tx) = self.otlp_shutdown.take() {
+            let _ = tx.send(true);
+        }
+    }
+}
+
 /// What the boot's tries started, kept across them: a try that fails after
 /// one of these started does not start it again, as Node's boot is one try.
 #[derive(Debug, Clone, Default)]
@@ -179,6 +217,8 @@ pub struct Started {
     /// The production OTLP HTTP/gRPC runtime, with background WAL flusher
     /// and queue-shedder refresher running; `None` without Telemetry or Valkey.
     otlp: OnceCell<Option<Arc<ProductionOtlpRuntime>>>,
+    /// Retained background worker driver and OTLP flusher handles drained on shutdown (`#14396`).
+    background: Arc<Mutex<BackgroundHandles>>,
 }
 
 impl Composition {
@@ -253,9 +293,9 @@ impl Composition {
             .workers
             .get_or_try_init(|| async {
                 if self.config.enabled_features.contains(&FeatureSet::Workers) {
-                    workers::start_with_auth(self, auth.clone())
-                        .await
-                        .map(|jobs| Some(jobs.runtime))
+                    let jobs = workers::start_with_auth(self, auth.clone()).await?;
+                    self.started.background.lock().await.worker_driver = Some(jobs.driver);
+                    Ok::<_, String>(Some(jobs.runtime))
                 } else {
                     Ok(None)
                 }
@@ -320,13 +360,11 @@ impl Composition {
                         &signing_key,
                     )?);
                     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-                    let gate = self.gate.clone();
-                    tokio::spawn(async move {
-                        workers::shutting_down(gate).await;
-                        let _ = shutdown_tx.send(true);
-                    });
-                    let _handles = runtime
+                    let handles = runtime
                         .spawn_background_tasks(self.datastores.clickhouse.clone(), shutdown_rx);
+                    let mut bg = self.started.background.lock().await;
+                    bg.otlp_shutdown = Some(shutdown_tx);
+                    bg.otlp_tasks = handles;
                     Ok::<_, String>(Some(runtime))
                 } else {
                     Ok(None)
@@ -361,6 +399,12 @@ impl Composition {
             .and_then(|slot| slot.as_ref())
             .map(|runtime| Arc::clone(&runtime.service))
     }
+
+    /// Awaits the worker driver and flushes OTLP telemetry WAL tasks within
+    /// `budget` after `self.gate.begin_shutdown()` has been called (`#14396`).
+    pub async fn drain_background_tasks(&self, budget: Duration) -> BackgroundDrainReport {
+        drain_handles(&self.started.background, budget).await
+    }
 }
 
 /// The feature sets' routes, once the boot has mounted them.
@@ -368,6 +412,7 @@ impl Composition {
 pub struct Routes {
     mounted: watch::Sender<Option<(Router, Arc<FeatureMounts>)>>,
     otlp_service: watch::Sender<Option<Arc<OtlpIngestService>>>,
+    background: Arc<Mutex<BackgroundHandles>>,
 }
 
 impl Default for Routes {
@@ -375,13 +420,15 @@ impl Default for Routes {
         Self {
             mounted: watch::Sender::new(None),
             otlp_service: watch::Sender::new(None),
+            background: Arc::new(Mutex::new(BackgroundHandles::default())),
         }
     }
 }
 
 impl Routes {
     /// The boot step that mounts `composition`'s feature sets here.
-    pub fn step(&self, composition: Composition) -> BootStep {
+    pub fn step(&self, mut composition: Composition) -> BootStep {
+        composition.started.background = Arc::clone(&self.background);
         let routes = self.clone();
         let composition = Arc::new(composition);
         BootStep::new("the token signing key and the routes", move || {
@@ -402,6 +449,12 @@ impl Routes {
                 Ok(report)
             }
         })
+    }
+
+    /// Awaits the background worker driver (allowing in-flight jobs to finish)
+    /// and then signals and awaits OTLP WAL flushing within `budget` (`#14396`).
+    pub async fn drain_background_tasks(&self, budget: Duration) -> BackgroundDrainReport {
+        drain_handles(&self.background, budget).await
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted.
@@ -450,6 +503,109 @@ impl Routes {
             .fallback(forward.clone())
             .method_not_allowed_fallback(forward)
     }
+}
+
+/// A router that forwards every request to `active` once installed, or to
+/// `fallback` while the server is still connecting its datastores (`#14395`).
+pub fn swappable_router(fallback: Router, active: watch::Receiver<Option<Router>>) -> Router {
+    let forward = move |request: Request| {
+        let target = active.borrow().clone().unwrap_or_else(|| fallback.clone());
+        async move {
+            match target.oneshot(request).await {
+                Ok(response) => response,
+                Err(never) => match never {},
+            }
+        }
+    };
+    Router::new()
+        .fallback(forward.clone())
+        .method_not_allowed_fallback(forward)
+}
+
+async fn drain_handles(
+    background: &Mutex<BackgroundHandles>,
+    budget: Duration,
+) -> BackgroundDrainReport {
+    let mut report = BackgroundDrainReport::default();
+    let (worker_driver, otlp_shutdown, otlp_tasks) = {
+        let mut bg = background.lock().await;
+        (
+            bg.worker_driver.take(),
+            bg.otlp_shutdown.take(),
+            std::mem::take(&mut bg.otlp_tasks),
+        )
+    };
+    let deadline = tokio::time::Instant::now() + budget;
+
+    if let Some(mut driver) = worker_driver {
+        report.workers_awaited = true;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let has_otlp = otlp_shutdown.is_some() || !otlp_tasks.is_empty();
+        let worker_budget = if has_otlp {
+            let reserve = OTLP_FLUSH_RESERVE.min(remaining / 2);
+            remaining.saturating_sub(reserve)
+        } else {
+            remaining
+        };
+        match tokio::time::timeout(worker_budget, &mut driver).await {
+            Ok(Ok(Ok(run_report))) => {
+                report.workers_finished = true;
+                report.workers_unfinished = run_report.unfinished;
+                tracing::info!(
+                    jobs_taken = run_report.jobs_taken,
+                    runs_queued = run_report.runs_queued,
+                    unfinished = report.workers_unfinished.len(),
+                    "graceful shutdown: background worker driver drained"
+                );
+            }
+            Ok(Ok(Err(err))) => {
+                report.workers_finished = true;
+                tracing::warn!(%err, "graceful shutdown: background worker driver ended with error");
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(%err, "graceful shutdown: background worker driver task failed");
+            }
+            Err(_) => {
+                tracing::warn!(
+                    budget_ms = u64::try_from(worker_budget.as_millis()).unwrap_or(u64::MAX),
+                    "graceful shutdown: background worker driver exceeded drain budget; aborting"
+                );
+                driver.abort();
+                let _ = driver.await;
+            }
+        }
+    }
+
+    if otlp_shutdown.is_some() || !otlp_tasks.is_empty() {
+        report.otlp_awaited = true;
+        if let Some(tx) = otlp_shutdown {
+            let _ = tx.send(true);
+        }
+        let mut all_finished = true;
+        for mut task in otlp_tasks {
+            match tokio::time::timeout_at(deadline, &mut task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    all_finished = false;
+                    tracing::warn!(%err, "graceful shutdown: OTLP background task failed");
+                }
+                Err(_) => {
+                    all_finished = false;
+                    tracing::warn!(
+                        "graceful shutdown: OTLP background task did not finish flushing within budget; aborting"
+                    );
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
+        }
+        report.otlp_finished = all_finished;
+        if all_finished {
+            tracing::info!("graceful shutdown: OTLP telemetry WAL flusher and shedder stopped");
+        }
+    }
+
+    report
 }
 
 /// A router a feature set mounted.
@@ -1751,4 +1907,140 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         "runbook:",
     );
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use http_body_util::BodyExt;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn drain_background_tasks_awaits_workers_then_flushes_otlp() {
+        let routes = Routes::default();
+        let order = Arc::new(AtomicUsize::new(0));
+        let worker_done = Arc::new(AtomicBool::new(false));
+        let otlp_flushed = Arc::new(AtomicBool::new(false));
+
+        let order_w = Arc::clone(&order);
+        let worker_done_w = Arc::clone(&worker_done);
+        let worker_handle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            worker_done_w.store(true, Ordering::SeqCst);
+            let _ = order_w.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+            Ok(WorkerRunReport {
+                jobs_taken: 3,
+                runs_queued: 1,
+                ..WorkerRunReport::default()
+            })
+        });
+
+        let (otlp_tx, mut otlp_rx) = watch::channel(false);
+        let order_o = Arc::clone(&order);
+        let otlp_flushed_o = Arc::clone(&otlp_flushed);
+        let otlp_handle = tokio::spawn(async move {
+            while !*otlp_rx.borrow() {
+                if otlp_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            // OTLP flush is signaled only after worker driver finished draining.
+            assert_eq!(order_o.load(Ordering::SeqCst), 1);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            otlp_flushed_o.store(true, Ordering::SeqCst);
+        });
+
+        {
+            let mut bg = routes.background.lock().await;
+            bg.worker_driver = Some(worker_handle);
+            bg.otlp_shutdown = Some(otlp_tx);
+            bg.otlp_tasks = vec![otlp_handle];
+        }
+
+        let report = routes.drain_background_tasks(Duration::from_secs(2)).await;
+        assert!(worker_done.load(Ordering::SeqCst));
+        assert!(otlp_flushed.load(Ordering::SeqCst));
+        assert_eq!(
+            report,
+            BackgroundDrainReport {
+                workers_awaited: true,
+                workers_finished: true,
+                workers_unfinished: Vec::new(),
+                otlp_awaited: true,
+                otlp_finished: true,
+            }
+        );
+
+        // Second drain is a fast no-op.
+        assert_eq!(
+            routes.drain_background_tasks(Duration::from_secs(1)).await,
+            BackgroundDrainReport::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn drain_background_tasks_aborts_hung_worker_and_still_flushes_otlp() {
+        let routes = Routes::default();
+        let otlp_flushed = Arc::new(AtomicBool::new(false));
+
+        let hung_worker = tokio::spawn(async move {
+            std::future::pending::<()>().await;
+            Ok(WorkerRunReport::default())
+        });
+
+        let (otlp_tx, mut otlp_rx) = watch::channel(false);
+        let otlp_flushed_o = Arc::clone(&otlp_flushed);
+        let otlp_handle = tokio::spawn(async move {
+            let _ = otlp_rx.wait_for(|v| *v).await;
+            otlp_flushed_o.store(true, Ordering::SeqCst);
+        });
+
+        {
+            let mut bg = routes.background.lock().await;
+            bg.worker_driver = Some(hung_worker);
+            bg.otlp_shutdown = Some(otlp_tx);
+            bg.otlp_tasks = vec![otlp_handle];
+        }
+
+        let report = routes
+            .drain_background_tasks(Duration::from_millis(160))
+            .await;
+        assert!(otlp_flushed.load(Ordering::SeqCst));
+        assert!(report.workers_awaited);
+        assert!(!report.workers_finished);
+        assert!(report.otlp_awaited);
+        assert!(report.otlp_finished);
+    }
+
+    #[tokio::test]
+    async fn swappable_router_switches_from_fallback_to_active(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fallback = Router::new().route(
+            "/probe",
+            get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "booting") }),
+        );
+        let active_app = Router::new().route("/probe", get(|| async { (StatusCode::OK, "ready") }));
+        let (tx, rx) = watch::channel(None);
+        let router = swappable_router(fallback, rx);
+
+        let before = router
+            .clone()
+            .oneshot(Request::builder().uri("/probe").body(Body::empty())?)
+            .await?;
+        assert_eq!(before.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let before_body = before.into_body().collect().await?.to_bytes();
+        assert_eq!(&before_body[..], b"booting");
+
+        tx.send_replace(Some(active_app));
+
+        let after = router
+            .oneshot(Request::builder().uri("/probe").body(Body::empty())?)
+            .await?;
+        assert_eq!(after.status(), StatusCode::OK);
+        let after_body = after.into_body().collect().await?.to_bytes();
+        assert_eq!(&after_body[..], b"ready");
+        Ok(())
+    }
 }

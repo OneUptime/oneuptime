@@ -40,6 +40,12 @@ const MIGRATIONS_FOLDER =
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations";
 const RUST_MIGRATIONS_TSV =
   "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv";
+const RUST_MIGRATIONS_FOLDER = "rust/crates/ou-db-pg/migrations";
+const RUST_SQL_MIGRATION_FILE = /^(\d{13})-.+\.sql$/;
+const MIGRATION_TIMESTAMP = /^(\d{13})-/;
+const SYNTHETIC_TSV_ENTRY = /^(\d{13})-(.+)\.sql$/;
+const SQL_CONTRACT_MARKER =
+  /\bcontract:\s*unused since\s+v?(\d+\.\d+\.\d+)\b/gi;
 
 // As Scripts/Install/BackupDumps.sh names a dump: db-2026-12-04T0215Z-v18.3.0.backup.
 const DATED_BACKUP =
@@ -73,7 +79,121 @@ const migrationContract = () => {
   }
 };
 
-// The schema migrations a commit has, as paths (or Rust baseline TSV names), or null when git cannot list them.
+// The 13-digit timestamp prefix of a migration file path, or null.
+const timestampOf = (file) => {
+  const match = MIGRATION_TIMESTAMP.exec(
+    path.posix.basename(String(file || "")),
+  );
+
+  return match ? match[1] : null;
+};
+
+// Strips SQL line/block comments (collecting them for contract markers) while
+// preserving quoted identifiers and string literals.
+const scanSql = (source) => {
+  const text = String(source || "");
+  const comments = [];
+  let sql = "";
+  let index = 0;
+
+  while (index < text.length) {
+    const ch = text[index];
+    const next = text[index + 1];
+
+    if (ch === "-" && next === "-") {
+      const end = text.indexOf("\n", index + 2);
+      const stop = end === -1 ? text.length : end;
+
+      comments.push(text.slice(index + 2, stop));
+      sql += "\n";
+      index = stop === text.length ? stop : stop + 1;
+    } else if (ch === "/" && next === "*") {
+      let depth = 1;
+      let pos = index + 2;
+
+      while (pos < text.length && depth > 0) {
+        if (text[pos] === "/" && text[pos + 1] === "*") {
+          depth += 1;
+          pos += 2;
+        } else if (text[pos] === "*" && text[pos + 1] === "/") {
+          depth -= 1;
+          pos += 2;
+        } else {
+          pos += 1;
+        }
+      }
+
+      comments.push(text.slice(index + 2, Math.max(index + 2, pos - 2)));
+      sql += " ";
+      index = pos;
+    } else if (ch === "'" || ch === '"') {
+      const quote = ch;
+
+      sql += ch;
+      index += 1;
+      while (index < text.length) {
+        const current = text[index];
+
+        sql += current;
+        index += 1;
+        if (current === quote) {
+          if (text[index] === quote) {
+            sql += text[index];
+            index += 1;
+          } else {
+            break;
+          }
+        }
+      }
+    } else {
+      sql += ch;
+      index += 1;
+    }
+  }
+
+  return { sql: sql, comments: comments };
+};
+
+// Why OneUptime `version` cannot run on the schema a raw `.sql` migration
+// leaves, or null when it can (mirroring MigrationContract.whyItBreaks for SQL).
+const whySqlBreaks = (source, version, contract) => {
+  const scanned = scanSql(source);
+  const releases = [];
+
+  for (const comment of scanned.comments) {
+    let match;
+
+    SQL_CONTRACT_MARKER.lastIndex = 0;
+    while ((match = SQL_CONTRACT_MARKER.exec(comment)) !== null) {
+      if (releases.indexOf(match[1]) === -1) {
+        releases.push(match[1]);
+      }
+    }
+  }
+
+  if (releases.length > 0) {
+    releases.sort(contract.compareVersions);
+    const marker = releases[releases.length - 1];
+
+    return contract.compareVersions(version, marker) < 0
+      ? `it drops what OneUptime has not used since ${marker}, and ${version} is older`
+      : null;
+  }
+
+  const up = contract.statementsOf([scanned.sql]);
+  const changes = contract.contractChangesOf({
+    up: up,
+    down: [],
+    marker: null,
+    markerProblem: null,
+  });
+
+  return changes.length > 0 ? `it ${changes[0].says}` : null;
+};
+
+// The schema migrations a commit has, as paths (Node `.ts` files, or Rust
+// baseline TSV entries paired with `rust/crates/ou-db-pg/migrations/*.sql`),
+// or null when git cannot list them.
 const migrationsAt = (runGit, cwd, ref, contract) => {
   const migrationFile = (contract || migrationContract()).MIGRATION_FILE;
   const listed = runGit(
@@ -96,19 +216,70 @@ const migrationsAt = (runGit, cwd, ref, contract) => {
     }
   }
 
-  const tsv = runGit(["show", `${ref}:${RUST_MIGRATIONS_TSV}`], { cwd: cwd });
+  const sqlByTimestamp = new Map();
+  const listedSql = runGit(
+    ["ls-tree", "--name-only", ref, "--", `${RUST_MIGRATIONS_FOLDER}/`],
+    { cwd: cwd },
+  );
+  const rustSqlFiles = [];
 
-  if (!succeeded(tsv)) {
-    return null;
+  if (succeeded(listedSql)) {
+    const lines = String(listedSql.stdout || "")
+      .split("\n")
+      .map((line) => {
+        return line.trim();
+      })
+      .filter((line) => {
+        return RUST_SQL_MIGRATION_FILE.test(path.posix.basename(line));
+      });
+
+    for (const file of lines) {
+      const ts = timestampOf(file);
+
+      rustSqlFiles.push(file);
+      if (ts) {
+        if (!sqlByTimestamp.has(ts)) {
+          sqlByTimestamp.set(ts, []);
+        }
+
+        sqlByTimestamp.get(ts).push(file);
+      }
+    }
   }
 
-  const entries = String(tsv.stdout || "")
-    .split(/\r?\n/)
-    .map((line) => {
+  const tsv = runGit(["show", `${ref}:${RUST_MIGRATIONS_TSV}`], { cwd: cwd });
+  const entries = [];
+  const usedSql = new Set();
+
+  if (succeeded(tsv)) {
+    for (const line of String(tsv.stdout || "").split(/\r?\n/)) {
       const match = /^(\d{13})\t(\S+)/.exec(line.trim());
-      return match ? `${match[1]}-${match[2]}.sql` : null;
-    })
-    .filter(Boolean);
+
+      if (!match) {
+        continue;
+      }
+
+      const ts = match[1];
+      const name = match[2];
+      const candidates = sqlByTimestamp.get(ts) || [];
+      const realSql = candidates.find((candidate) => {
+        return !usedSql.has(candidate);
+      });
+
+      if (realSql) {
+        usedSql.add(realSql);
+        entries.push(realSql);
+      } else {
+        entries.push(`${ts}-${name}.sql`);
+      }
+    }
+  }
+
+  for (const file of rustSqlFiles) {
+    if (!usedSql.has(file)) {
+      entries.push(file);
+    }
+  }
 
   return entries.length > 0 ? entries : null;
 };
@@ -162,21 +333,113 @@ const checkGoingBack = (options) => {
     };
   }
 
-  const known = new Set(
-    older.map((file) => {
-      return path.posix.basename(file);
-    }),
-  );
-  const since = newer.filter((file) => {
-    return !known.has(path.posix.basename(file));
+  const bothTypeScript =
+    newer.every((file) => {
+      return file.endsWith(".ts");
+    }) &&
+    older.every((file) => {
+      return file.endsWith(".ts");
+    });
+  const olderIsTypeScript = older.every((file) => {
+    return file.endsWith(".ts");
   });
+
+  let since = [];
+
+  if (bothTypeScript) {
+    const known = new Set(
+      older.map((file) => {
+        return path.posix.basename(file);
+      }),
+    );
+
+    since = newer.filter((file) => {
+      return !known.has(path.posix.basename(file));
+    });
+  } else {
+    const knownBasenames = new Set(
+      older.map((file) => {
+        return path.posix.basename(file);
+      }),
+    );
+    const remainingByTimestamp = new Map();
+
+    for (const file of older) {
+      const ts = timestampOf(file);
+
+      if (ts) {
+        remainingByTimestamp.set(ts, (remainingByTimestamp.get(ts) || 0) + 1);
+      }
+    }
+
+    const unmatched = [];
+
+    for (const file of newer) {
+      const base = path.posix.basename(file);
+      const ts = timestampOf(file);
+
+      if (knownBasenames.has(base)) {
+        if (ts && remainingByTimestamp.get(ts) > 0) {
+          remainingByTimestamp.set(ts, remainingByTimestamp.get(ts) - 1);
+        }
+        continue;
+      }
+
+      unmatched.push(file);
+    }
+
+    for (const file of unmatched) {
+      const ts = timestampOf(file);
+
+      if (ts && remainingByTimestamp.get(ts) > 0) {
+        remainingByTimestamp.set(ts, remainingByTimestamp.get(ts) - 1);
+        continue;
+      }
+
+      // A historical TypeORM migration whose class-name timestamp differs from
+      // its `.ts` file timestamp (e.g. 1754671483948-MigrationName.ts recording
+      // RenameSubscriberNotificationFailedReasonToStatusMessage1754484441976):
+      // check whether `to.ref` already defines that migration class.
+      if (olderIsTypeScript && file.indexOf("/") === -1) {
+        const parsed = SYNTHETIC_TSV_ENTRY.exec(file);
+
+        if (parsed) {
+          const found = runGit(
+            [
+              "grep",
+              "-F",
+              "-l",
+              parsed[2],
+              to.ref,
+              "--",
+              `${MIGRATIONS_FOLDER}/`,
+            ],
+            { cwd: cwd },
+          );
+
+          if (succeeded(found) && String(found.stdout || "").trim()) {
+            continue;
+          }
+        }
+      }
+
+      since.push(file);
+    }
+  }
+
   const breaking = [];
 
   for (const file of since) {
     const shown = runGit(["show", `${from.ref}:${file}`], { cwd: cwd });
-    const why = succeeded(shown)
-      ? contract.whyItBreaks(String(shown.stdout || ""), to.version)
-      : "git could not read it";
+    let why;
+
+    if (!succeeded(shown)) {
+      why = "git could not read it";
+    } else if (file.endsWith(".sql")) {
+      why = whySqlBreaks(String(shown.stdout || ""), to.version, contract);
+    } else {
+      why = contract.whyItBreaks(String(shown.stdout || ""), to.version);
+    }
 
     if (why) {
       breaking.push({ file: path.posix.basename(file), why: why });
@@ -288,9 +551,11 @@ const refusalLines = (options) => {
 
 module.exports = {
   MIGRATIONS_FOLDER,
+  RUST_MIGRATIONS_FOLDER,
   ROLLING_BACK_URL,
   ROLLBACK_COMMAND,
   migrationsAt,
+  whySqlBreaks,
   checkGoingBack,
   versionOfBackup,
   backupsFolderOf,

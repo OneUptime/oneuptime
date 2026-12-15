@@ -6,20 +6,33 @@ mod ops;
 use axum::Router;
 use clap::{Parser, Subcommand};
 use ou_app::EnterpriseModule;
+use ou_cache::CacheMode;
 use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
-use ou_runtime::{init_tracing_on, LogStream, RuntimeState, ShutdownController, StartupGate};
+use ou_runtime::{
+    init_tracing_on, GateState, LogStream, RuntimeState, ShutdownController, ShutdownSignal,
+    StartupGate,
+};
+use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::{watch, Mutex};
 
 /// Maximum time the HTTP server waits for lingering connections (such as a
 /// client that opened a TCP socket and sent only half a request) to finish
 /// after a shutdown signal arrives before cutting them (`#13914`, matching
 /// Runner's `METRICS_SERVER_DRAIN_MS` and Node's `HttpServerDrain`).
 pub const HTTP_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long one Valkey reachability attempt waits during server boot before
+/// updating `/status/ready` and retrying (`#14395`).
+const VALKEY_BOOT_ATTEMPT_WAIT: Duration = Duration::from_secs(5);
+
+/// Pause between Valkey boot connection attempts while `/status/live` stays healthy.
+const VALKEY_BOOT_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// The Enterprise Edition's module, as an Enterprise build of the server
 /// hands it to [`run`] (`ee/Rust`), or `None` for the Community build
@@ -205,11 +218,14 @@ async fn build_stateless_docs_server(
     Ok((router, None))
 }
 
-async fn build_app_server(
+async fn build_app_server_with_context(
     config: &AppConfig,
     env: &EnvSource,
     state: RuntimeState,
     enterprise: Enterprise,
+    datastore_wait: Duration,
+    shutdown_signal: ShutdownSignal,
+    fatal_tx: Option<watch::Sender<Option<String>>>,
 ) -> Result<(Router, Option<ou_app::Routes>), String> {
     if config.role == AppRole::Home {
         let home_cfg = ou_home::HomeServerConfig {
@@ -226,16 +242,82 @@ async fn build_app_server(
     let mut boot_steps = Vec::new();
     if config.run_database_migrations_on_boot {
         let migrate_env = env.clone();
+        let fatal = fatal_tx.clone();
         boot_steps.push(ou_app::BootStep::new(
             "the database migrations",
             move || {
                 let env = migrate_env.clone();
+                let fatal = fatal.clone();
                 async move {
                     let options = migrate::MigrateOptions {
                         dry_run: false,
                         allow_major_skip: false,
                     };
-                    migrate::run_migrate(&env, options).await
+                    match migrate::run_migrate(&env, options).await {
+                        Ok(report) => Ok(report),
+                        Err(err) => {
+                            if let Some(tx) = fatal.as_ref().filter(|_| {
+                                err.starts_with(
+                                    ou_setup::key_check::ENCRYPTION_SECRET_MISMATCH_PROBLEM,
+                                )
+                            }) {
+                                tx.send_replace(Some(err.clone()));
+                            }
+                            Err(err)
+                        }
+                    }
+                }
+            },
+        ));
+    } else {
+        // Non-migrating runtime pods (e.g. Helm) must wait until the migrate
+        // job has brought PostgreSQL to this release's schema, and must verify
+        // ENCRYPTION_SECRET before mounting routes or becoming ready (#14395).
+        let wait_env = env.clone();
+        let wait_shutdown = shutdown_signal;
+        let fatal_wait = fatal_tx.clone();
+        boot_steps.push(ou_app::BootStep::new(
+            "waiting for database schema migrations",
+            move || {
+                let env = wait_env.clone();
+                let shutdown = wait_shutdown.clone();
+                let fatal = fatal_wait.clone();
+                async move {
+                    match migrate::wait_for_schema_readiness(&env, shutdown).await {
+                        Ok(report) => Ok(report),
+                        Err(migrate::SchemaWaitError::TimedOut(err)) => {
+                            if let Some(tx) = &fatal {
+                                tx.send_replace(Some(err.clone()));
+                            }
+                            Err(err)
+                        }
+                        Err(migrate::SchemaWaitError::Cancelled) => {
+                            Err("shutting down while waiting for database schema migrations"
+                                .to_string())
+                        }
+                    }
+                }
+            },
+        ));
+
+        let key_env = env.clone();
+        let fatal_key = fatal_tx;
+        boot_steps.push(ou_app::BootStep::new(
+            "verifying ENCRYPTION_SECRET",
+            move || {
+                let env = key_env.clone();
+                let fatal = fatal_key.clone();
+                async move {
+                    match migrate::check_encryption_key_at_boot(&env).await {
+                        Ok(report) => Ok(report),
+                        Err(migrate::KeyCheckBootError::Transient(err)) => Err(err),
+                        Err(migrate::KeyCheckBootError::Mismatch(err)) => {
+                            if let Some(tx) = &fatal {
+                                tx.send_replace(Some(err.clone()));
+                            }
+                            Err(err)
+                        }
+                    }
                 }
             },
         ));
@@ -250,7 +332,7 @@ async fn build_app_server(
         files: ou_app::AppFiles::from_env(env),
         boot_steps,
         boot_policy: ou_app::BootPolicy::default(),
-        datastore_wait: std::time::Duration::from_secs(300),
+        datastore_wait,
         health_interval: std::time::Duration::from_secs(5),
         // None from the Community build, which nothing in ee/ is linked
         // into: it runs the Community Edition, and refuses to start where
@@ -260,6 +342,97 @@ async fn build_app_server(
     .await
     .map_err(|e| e.to_string())?;
     Ok((server.router, Some(server.routes)))
+}
+
+async fn build_app_server_for_serve(
+    config: &AppConfig,
+    env: &EnvSource,
+    state: RuntimeState,
+    enterprise: Enterprise,
+    shutdown_signal: ShutdownSignal,
+    fatal_tx: watch::Sender<Option<String>>,
+) -> Result<Option<(Router, Option<ou_app::Routes>)>, String> {
+    if config.role == AppRole::Home || is_stateless_docs_only(config) {
+        return build_app_server_with_context(
+            config,
+            env,
+            state,
+            enterprise,
+            Duration::from_secs(1),
+            shutdown_signal,
+            Some(fatal_tx),
+        )
+        .await
+        .map(Some);
+    }
+
+    let valkey_target = if config.has_valkey_configured() {
+        match CacheMode::from_env(env).map_err(|error| format!("Valkey: {error}"))? {
+            CacheMode::Valkey { url, tls } => Some((url, tls)),
+            CacheMode::InProcess { .. } => None,
+        }
+    } else {
+        None
+    };
+
+    loop {
+        if let Some((url, tls)) = &valkey_target {
+            let endpoint = ou_app::datastores::valkey_endpoint_label(url);
+            state.gate().set_waiting_for(format!("Valkey ({endpoint})"));
+            loop {
+                let connected = tokio::select! {
+                    () = shutdown_signal.clone().wait() => return Ok(None),
+                    res = ou_app::datastores::connect_valkey(url, tls, VALKEY_BOOT_ATTEMPT_WAIT) => res,
+                };
+                match connected {
+                    Ok(_) => break,
+                    Err(err) => {
+                        let detail = err.to_string();
+                        state
+                            .gate()
+                            .set_waiting_for(format!("Valkey ({endpoint}): {detail}"));
+                        tracing::warn!(
+                            endpoint = %endpoint,
+                            error = %detail,
+                            "Valkey could not be reached yet; retrying while /status/live remains healthy"
+                        );
+                        tokio::select! {
+                            () = shutdown_signal.clone().wait() => return Ok(None),
+                            () = tokio::time::sleep(VALKEY_BOOT_RETRY_DELAY) => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        let composed = tokio::select! {
+            () = shutdown_signal.clone().wait() => return Ok(None),
+            res = build_app_server_with_context(
+                config,
+                env,
+                state.clone(),
+                enterprise.clone(),
+                Duration::from_secs(10),
+                shutdown_signal.clone(),
+                Some(fatal_tx.clone()),
+            ) => res,
+        };
+        match composed {
+            Ok(pair) => return Ok(Some(pair)),
+            Err(err) if valkey_target.is_some() && err.contains("could not be reached") => {
+                state.gate().set_waiting_for(err.clone());
+                tracing::warn!(
+                    error = %err,
+                    "Valkey connection lost during server composition; retrying"
+                );
+                tokio::select! {
+                    () = shutdown_signal.clone().wait() => return Ok(None),
+                    () = tokio::time::sleep(VALKEY_BOOT_RETRY_DELAY) => {}
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 /// Builds the Axum router for the configured `oneuptime` server role: the
@@ -272,9 +445,24 @@ pub async fn build_app_router(
     state: RuntimeState,
     enterprise: Enterprise,
 ) -> Result<Router, String> {
-    build_app_server(config, env, state, enterprise)
-        .await
-        .map(|(router, _)| router)
+    let shutdown = Arc::new(ShutdownController::new());
+    let signal = shutdown.subscribe();
+    let keep = Arc::clone(&shutdown);
+    let mut boot_router = build_app_server_with_context(
+        config,
+        env,
+        state,
+        enterprise,
+        std::time::Duration::from_secs(300),
+        signal,
+        None,
+    )
+    .await
+    .map(|(router, _)| router)?;
+    // Keep the shutdown sender alive for as long as the returned router lives
+    // so non-migrating boot steps do not observe spurious cancellation.
+    boot_router = boot_router.layer(axum::Extension(keep));
+    Ok(boot_router)
 }
 
 /// Serves `router` on `listener` until `shutdown_signal` fires, then waits at
@@ -334,77 +522,175 @@ pub async fn serve_with_shutdown(
 }
 
 /// [`serve_with_shutdown`] with a caller-chosen bounded drain window.
+///
+/// Binds the HTTP listener immediately so `/status/live` answers `200 OK` and
+/// `/status/ready` answers `503` while connecting to Valkey/PostgreSQL and
+/// running boot checks (`#14395`). On shutdown, drains HTTP and OTLP gRPC,
+/// then awaits in-flight background worker jobs and flushes the OTLP telemetry
+/// WAL within `GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS` before returning (`#14396`).
 pub async fn serve_with_shutdown_and_drain(
     config: &AppConfig,
     env: &EnvSource,
     state: RuntimeState,
-    shutdown_signal: ou_runtime::ShutdownSignal,
+    shutdown_signal: ShutdownSignal,
     enterprise: Enterprise,
     drain_timeout: Duration,
 ) -> Result<String, String> {
     let grpc_addr = otlp_grpc_bind_addr(config, env)?;
-    let (router, routes) = build_app_server(config, env, state.clone(), enterprise).await?;
+    if config.role != AppRole::Home {
+        let _ = ou_app::edition::decide(env, enterprise.clone()).map_err(|e| e.to_string())?;
+    }
+
     let addr = format!("{}:{}", config.bind_host, config.port);
     let listener = TcpListener::bind(&addr)
         .await
         .map_err(|e| format!("failed to bind {addr}: {e}"))?;
     let local_addr = listener.local_addr().map_or(addr, |a| a.to_string());
-
-    let grpc_task = match (grpc_addr, routes) {
-        (Some(grpc_addr), Some(routes)) => {
-            let mut otlp_rx = routes.subscribe_otlp_service();
-            let wait_shutdown = shutdown_signal.clone();
-            let run_shutdown = shutdown_signal.clone();
-            Some(tokio::spawn(async move {
-                let service = tokio::select! {
-                    res = otlp_rx.wait_for(Option::is_some) => match res {
-                        Ok(guard) => guard.clone(),
-                        Err(_) => None,
-                    },
-                    () = wait_shutdown.wait() => None,
-                };
-                let Some(service) = service else {
-                    return Ok::<(), String>(());
-                };
-                let handle = ou_telemetry::spawn_production_otlp_grpc_server(grpc_addr, service)
-                    .await
-                    .map_err(|e| {
-                        let msg = format!("failed to bind OTLP gRPC listener {grpc_addr}: {e}");
-                        tracing::error!("{msg}");
-                        msg
-                    })?;
-                let bound = handle.local_addr;
-                tracing::info!(%bound, "OTLP gRPC server listening");
-                run_shutdown.wait().await;
-                handle.shutdown().await;
-                tracing::info!(%bound, "OTLP gRPC server stopped");
-                Ok(())
-            }))
-        }
-        _ => None,
-    };
-
-    state.gate().open();
     tracing::info!(role = %config.role, %local_addr, "oneuptime server listening");
 
-    let gate_shutdown = shutdown_signal.clone();
+    let (active_router_tx, active_router_rx) = watch::channel::<Option<Router>>(None);
+    let (routes_tx, routes_rx) = watch::channel::<Option<ou_app::Routes>>(None);
+    let (fatal_tx, fatal_rx) = watch::channel::<Option<String>>(None);
+    let internal_shutdown = Arc::new(ShutdownController::new());
+    let shutdown_started: Arc<Mutex<Option<tokio::time::Instant>>> = Arc::new(Mutex::new(None));
+
+    let gate_shutdown = shutdown_signal;
     let gate_ref = state.gate().clone();
+    let internal_for_gate = Arc::clone(&internal_shutdown);
+    let started_for_gate = Arc::clone(&shutdown_started);
+    let mut fatal_for_gate = fatal_rx.clone();
     let gate_task = tokio::spawn(async move {
-        gate_shutdown.wait().await;
-        gate_ref.begin_shutdown();
+        tokio::select! {
+            () = gate_shutdown.wait() => {
+                *started_for_gate.lock().await = Some(tokio::time::Instant::now());
+                internal_for_gate.trigger(&gate_ref);
+            }
+            () = async {
+                if fatal_for_gate.wait_for(Option::is_some).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                *started_for_gate.lock().await = Some(tokio::time::Instant::now());
+                internal_for_gate.trigger(&gate_ref);
+            }
+        }
     });
 
-    serve_router_with_bounded_drain(listener, router, shutdown_signal, drain_timeout).await;
-    gate_task.abort();
+    let boot_router = ou_runtime::build_runtime_router(state.clone(), Router::new());
+    let swappable_router = ou_app::features::swappable_router(boot_router, active_router_rx);
 
+    // If Valkey is configured, label the startup gate immediately so the very
+    // first `/status/ready` probe names the Valkey endpoint while connecting.
+    let initial_valkey = (config.role != AppRole::Home
+        && !is_stateless_docs_only(config)
+        && config.has_valkey_configured())
+    .then(|| CacheMode::from_env(env).ok())
+    .flatten();
+    if let Some(CacheMode::Valkey { url, .. }) = initial_valkey {
+        let endpoint = ou_app::datastores::valkey_endpoint_label(&url);
+        state.gate().set_waiting_for(format!("Valkey ({endpoint})"));
+    }
+
+    let compose_config = config.clone();
+    let compose_env = env.clone();
+    let compose_state = state.clone();
+    let compose_shutdown = internal_shutdown.subscribe();
+    let compose_fatal = fatal_tx;
+    let compose_task = tokio::spawn(async move {
+        let result = build_app_server_for_serve(
+            &compose_config,
+            &compose_env,
+            compose_state.clone(),
+            enterprise,
+            compose_shutdown,
+            compose_fatal.clone(),
+        )
+        .await;
+        match result {
+            Ok(Some((router, routes))) => {
+                active_router_tx.send_replace(Some(router));
+                routes_tx.send_replace(routes);
+                if compose_state.gate().state() != GateState::ShuttingDown {
+                    compose_state.gate().open();
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(%err, "fatal server boot error");
+                compose_fatal.send_replace(Some(err));
+            }
+        }
+    });
+
+    let grpc_task = grpc_addr.map(|grpc_addr| {
+        let mut routes_wait = routes_rx.clone();
+        let wait_routes_shutdown = internal_shutdown.subscribe();
+        let wait_otlp_shutdown = internal_shutdown.subscribe();
+        let run_shutdown = internal_shutdown.subscribe();
+        tokio::spawn(async move {
+            let routes = tokio::select! {
+                res = routes_wait.wait_for(Option::is_some) => match res {
+                    Ok(guard) => guard.clone(),
+                    Err(_) => None,
+                },
+                () = wait_routes_shutdown.wait() => None,
+            };
+            let Some(routes) = routes else {
+                return Ok::<(), String>(());
+            };
+            let mut otlp_rx = routes.subscribe_otlp_service();
+            let service = tokio::select! {
+                res = otlp_rx.wait_for(Option::is_some) => match res {
+                    Ok(guard) => guard.clone(),
+                    Err(_) => None,
+                },
+                () = wait_otlp_shutdown.wait() => None,
+            };
+            let Some(service) = service else {
+                return Ok::<(), String>(());
+            };
+            let handle = ou_telemetry::spawn_production_otlp_grpc_server(grpc_addr, service)
+                .await
+                .map_err(|e| {
+                    let msg = format!("failed to bind OTLP gRPC listener {grpc_addr}: {e}");
+                    tracing::error!("{msg}");
+                    msg
+                })?;
+            let bound = handle.local_addr;
+            tracing::info!(%bound, "OTLP gRPC server listening");
+            run_shutdown.wait().await;
+            handle.shutdown().await;
+            tracing::info!(%bound, "OTLP gRPC server stopped");
+            Ok(())
+        })
+    });
+
+    serve_router_with_bounded_drain(
+        listener,
+        swappable_router,
+        internal_shutdown.subscribe(),
+        drain_timeout,
+    )
+    .await;
+    gate_task.abort();
+    compose_task.abort();
+    let _ = compose_task.await;
+
+    let overall_timeout = Duration::from_millis(config.graceful_shutdown_timeout_ms);
+    let started = shutdown_started
+        .lock()
+        .await
+        .unwrap_or_else(tokio::time::Instant::now);
+
+    let mut grpc_error = None;
     if let Some(mut task) = grpc_task {
         match tokio::time::timeout(drain_timeout, &mut task).await {
             Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(err))) => return Err(err),
-            Ok(Err(err)) => return Err(format!("OTLP gRPC server task failed: {err}")),
+            Ok(Ok(Err(err))) => grpc_error = Some(err),
+            Ok(Err(err)) => grpc_error = Some(format!("OTLP gRPC server task failed: {err}")),
             Err(_) => {
                 tracing::warn!(
-                    drain_ms = drain_timeout.as_millis() as u64,
+                    drain_ms = u64::try_from(drain_timeout.as_millis()).unwrap_or(u64::MAX),
                     "OTLP gRPC server did not finish draining within timeout; aborting task"
                 );
                 task.abort();
@@ -413,7 +699,45 @@ pub async fn serve_with_shutdown_and_drain(
         }
     }
 
+    let routes = routes_rx.borrow().clone();
+    if let Some(routes) = routes {
+        let remaining = overall_timeout.saturating_sub(started.elapsed());
+        let drain_budget = remaining.max(Duration::from_millis(100));
+        let _ = routes.drain_background_tasks(drain_budget).await;
+    }
+
+    let fatal = fatal_rx.borrow().clone();
+    if let Some(fatal) = fatal {
+        return Err(fatal);
+    }
+    if let Some(err) = grpc_error {
+        return Err(err);
+    }
+
     Ok(format!("stopped {local_addr}"))
+}
+
+/// Rewrites the legacy Node container command `oneuptime npm run migrate [...]`
+/// (invoked by 18.7.0 `Scripts/Install/Upgrade.js` and `restore.sh`) to
+/// `oneuptime migrate [...]` so in-place upgrades from Node releases succeed (`#14395`).
+pub fn normalize_legacy_npm_migrate_args(args: Vec<OsString>) -> (Vec<OsString>, bool) {
+    let is_npm_run_migrate = args.get(1).and_then(|arg| arg.to_str()) == Some("npm")
+        && args.get(2).and_then(|arg| arg.to_str()) == Some("run")
+        && args.get(3).and_then(|arg| arg.to_str()) == Some("migrate");
+    if !is_npm_run_migrate {
+        return (args, false);
+    }
+    let mut out = Vec::with_capacity(args.len().saturating_sub(2));
+    if let Some(bin) = args.first() {
+        out.push(bin.clone());
+    }
+    out.push(OsString::from("migrate"));
+    let mut rest = args.into_iter().skip(4).peekable();
+    if rest.peek().and_then(|arg| arg.to_str()) == Some("--") {
+        let _ = rest.next();
+    }
+    out.extend(rest);
+    (out, true)
 }
 
 /// Parses CLI + environment and executes `oneuptime` with a caller-supplied shutdown controller.
@@ -439,11 +763,12 @@ where
 /// `run_cli_with_shutdown` once its arguments are collected, so there is one
 /// copy of it however many kinds of argument list call it.
 async fn run_args(
-    args: Vec<std::ffi::OsString>,
+    args: Vec<OsString>,
     env: &mut EnvSource,
     shutdown: Arc<ShutdownController>,
     enterprise: Enterprise,
 ) -> Result<String, String> {
+    let (args, legacy_npm_migrate) = normalize_legacy_npm_migrate_args(args);
     let cli = Cli::try_parse_from(args).map_err(|e| e.to_string())?;
     if cli.command.as_ref().is_some_and(ops::is_ops_command) {
         return Err(ops::refused());
@@ -472,6 +797,11 @@ async fn run_args(
         LogStream::Stdout
     };
     init_tracing_on(config.json_logs, logs);
+    if legacy_npm_migrate {
+        tracing::info!(
+            "Received legacy 'npm run migrate' invocation (from an older Node release upgrade or restore script); routing to 'oneuptime migrate'."
+        );
+    }
 
     if let Some(Command::Migrate {
         dry_run,
@@ -602,11 +932,13 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use axum::routing::get;
     use axum::Json;
     use http_body_util::BodyExt;
     use serde_json::json;
     use std::future::IntoFuture;
     use tempfile::tempdir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -1135,9 +1467,6 @@ mod tests {
     #[tokio::test]
     async fn bounded_drain_stops_despite_half_sent_http_request(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use axum::routing::get;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
         let router = Router::new()
             .route("/status", get(|| async { (StatusCode::OK, "ok") }))
             .route(
@@ -1203,8 +1532,6 @@ mod tests {
     #[tokio::test]
     async fn serve_with_shutdown_and_drain_cuts_half_sent_request_and_marks_gate_shutting_down(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use tokio::io::AsyncWriteExt;
-
         let root = tempdir()?;
         let docs_dir = root.path().join("app/FeatureSet/Docs");
         std::fs::create_dir_all(docs_dir.join("Content/en/introduction"))?;
@@ -1279,6 +1606,249 @@ mod tests {
         assert!(res.starts_with("stopped 127.0.0.1:"), "{res}");
         assert_eq!(gate.state(), ou_runtime::GateState::ShuttingDown);
         drop(half_sent);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_npm_run_migrate_routes_to_migrate_subcommand(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (rewritten, changed) = normalize_legacy_npm_migrate_args(vec![
+            "oneuptime".into(),
+            "npm".into(),
+            "run".into(),
+            "migrate".into(),
+        ]);
+        assert!(changed);
+        assert_eq!(
+            rewritten,
+            vec![OsString::from("oneuptime"), OsString::from("migrate")]
+        );
+
+        let (with_flags, changed_flags) = normalize_legacy_npm_migrate_args(vec![
+            "oneuptime".into(),
+            "npm".into(),
+            "run".into(),
+            "migrate".into(),
+            "--".into(),
+            "--dry-run".into(),
+            "--allow-major-skip".into(),
+        ]);
+        assert!(changed_flags);
+        assert_eq!(
+            with_flags,
+            vec![
+                OsString::from("oneuptime"),
+                OsString::from("migrate"),
+                OsString::from("--dry-run"),
+                OsString::from("--allow-major-skip"),
+            ]
+        );
+
+        let (other, changed_other) = normalize_legacy_npm_migrate_args(vec![
+            "oneuptime".into(),
+            "npm".into(),
+            "run".into(),
+            "start".into(),
+        ]);
+        assert!(!changed_other);
+        assert_eq!(other.len(), 4);
+
+        // End-to-end CLI dispatch reaches PostgreSQL migrate instead of clap error.
+        let mut mig_env =
+            EnvSource::from_pairs([("DATABASE_HOST", "127.0.0.1"), ("DATABASE_PORT", "1")]);
+        let res = run_cli(["oneuptime", "npm", "run", "migrate"], &mut mig_env, None).await;
+        assert!(
+            res.is_err_and(|e| e.starts_with("could not connect to PostgreSQL")),
+            "expected legacy npm run migrate to invoke migrate subcommand"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn valkey_down_at_boot_still_binds_http_for_liveness_and_reports_503_ready(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let closed = TcpListener::bind("127.0.0.1:0").await?;
+        let closed_valkey_port = closed.local_addr()?.port();
+        drop(closed);
+
+        let probe_port_sock = TcpListener::bind("127.0.0.1:0").await?;
+        let http_port = probe_port_sock.local_addr()?.port();
+        drop(probe_port_sock);
+
+        let env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1"),
+            ("VALKEY_HOST", "127.0.0.1"),
+            ("VALKEY_PORT", &closed_valkey_port.to_string()),
+            ("RUN_DATABASE_MIGRATIONS_ON_BOOT", "false"),
+        ]);
+        let cfg = AppConfig::from_env(&env, Some(AppRole::Api), Some(http_port))?;
+        let state = RuntimeState::new("api", "OneUptime", "18.8.0", "dev");
+        let gate = state.gate().clone();
+        let shutdown = Arc::new(ShutdownController::new());
+        let signal = shutdown.subscribe();
+
+        let server = tokio::spawn(async move {
+            serve_with_shutdown_and_drain(
+                &cfg,
+                &env,
+                state,
+                signal,
+                None,
+                Duration::from_millis(200),
+            )
+            .await
+        });
+
+        // HTTP port must bind immediately even while Valkey is unreachable.
+        let addr = format!("127.0.0.1:{http_port}");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut live_stream = loop {
+            if let Ok(stream) = tokio::net::TcpStream::connect(&addr).await {
+                break stream;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "HTTP listener did not bind promptly while Valkey was down"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        live_stream
+            .write_all(b"GET /status/live HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut live_buf = Vec::new();
+        live_stream.read_to_end(&mut live_buf).await?;
+        let live_text = String::from_utf8_lossy(&live_buf);
+        assert!(live_text.contains("200 OK"), "{live_text}");
+
+        // `/status/ready` reports 503 and names Valkey + host:port.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut ready_stream = tokio::net::TcpStream::connect(&addr).await?;
+        ready_stream
+            .write_all(
+                b"GET /status/ready HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        let mut ready_buf = Vec::new();
+        ready_stream.read_to_end(&mut ready_buf).await?;
+        let ready_text = String::from_utf8_lossy(&ready_buf);
+        assert!(
+            ready_text.contains("503 Service Unavailable"),
+            "{ready_text}"
+        );
+        assert!(
+            ready_text.contains("Valkey") && ready_text.contains(&closed_valkey_port.to_string()),
+            "{ready_text}"
+        );
+
+        shutdown.trigger(&gate);
+        let stopped = tokio::time::timeout(Duration::from_secs(2), server).await???;
+        assert!(stopped.starts_with("stopped 127.0.0.1:"), "{stopped}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_migrating_pod_fails_fast_on_encryption_secret_mismatch_and_schema_timeout(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let pg_parsed = url::Url::parse(_db.url())?;
+        let base_pairs = vec![
+            ("BIND_HOST".to_string(), "127.0.0.1".to_string()),
+            (
+                "RUN_DATABASE_MIGRATIONS_ON_BOOT".to_string(),
+                "false".to_string(),
+            ),
+            ("BLOB_STORE_BACKEND".to_string(), "memory".to_string()),
+            (
+                "DATABASE_HOST".to_string(),
+                pg_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+            ),
+            (
+                "DATABASE_PORT".to_string(),
+                pg_parsed.port().unwrap_or(5432).to_string(),
+            ),
+            (
+                "DATABASE_USERNAME".to_string(),
+                pg_parsed.username().to_string(),
+            ),
+            (
+                "DATABASE_PASSWORD".to_string(),
+                pg_parsed.password().unwrap_or("").to_string(),
+            ),
+            (
+                "DATABASE_NAME".to_string(),
+                pg_parsed.path().trim_start_matches('/').to_string(),
+            ),
+        ];
+
+        // 1. Record encryption key check with `key-one`, then boot a non-migrating
+        //    pod with `key-two`: it must fail fast without waiting for shutdown.
+        let mut seed_pairs = base_pairs.clone();
+        seed_pairs.push(("ENCRYPTION_SECRET".to_string(), "key-one".to_string()));
+        migrate::check_encryption_key_at_boot(&EnvSource::from_pairs(seed_pairs))
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+
+        let mut bad_key_pairs = base_pairs.clone();
+        bad_key_pairs.push(("ENCRYPTION_SECRET".to_string(), "key-two".to_string()));
+        let bad_key_env = EnvSource::from_pairs(bad_key_pairs);
+        let mut bad_key_cfg = AppConfig::from_env(&bad_key_env, Some(AppRole::Api), None)?;
+        bad_key_cfg.port = 0;
+        let bad_key_shutdown = ShutdownController::new();
+        let bad_key_res = tokio::time::timeout(
+            Duration::from_secs(10),
+            serve_with_shutdown_and_drain(
+                &bad_key_cfg,
+                &bad_key_env,
+                RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+                bad_key_shutdown.subscribe(),
+                None,
+                Duration::from_millis(200),
+            ),
+        )
+        .await?;
+        assert!(
+            bad_key_res.as_ref().is_err_and(
+                |e| e.starts_with(ou_setup::key_check::ENCRYPTION_SECRET_MISMATCH_PROBLEM)
+            ),
+            "expected ENCRYPTION_SECRET mismatch failure, got {bad_key_res:?}"
+        );
+
+        // 2. Remove a post-18.7.0 migration row so schema is behind baseline and
+        //    boot with a short DATABASE_MIGRATION_WAIT_TIMEOUT_MS: must fail fast.
+        sqlx::query(
+            "DELETE FROM public.migrations WHERE name = 'AddPostmortemMentionedByUserIds1809352000000'",
+        )
+        .execute(&pool)
+        .await?;
+        let mut behind_pairs = base_pairs;
+        behind_pairs.push(("ENCRYPTION_SECRET".to_string(), "key-one".to_string()));
+        behind_pairs.push((
+            "DATABASE_MIGRATION_WAIT_TIMEOUT_MS".to_string(),
+            "200".to_string(),
+        ));
+        let behind_env = EnvSource::from_pairs(behind_pairs);
+        let mut behind_cfg = AppConfig::from_env(&behind_env, Some(AppRole::Api), None)?;
+        behind_cfg.port = 0;
+        let behind_shutdown = ShutdownController::new();
+        let behind_res = tokio::time::timeout(
+            Duration::from_secs(10),
+            serve_with_shutdown_and_drain(
+                &behind_cfg,
+                &behind_env,
+                RuntimeState::new("api", "OneUptime", "18.8.0", "dev"),
+                behind_shutdown.subscribe(),
+                None,
+                Duration::from_millis(200),
+            ),
+        )
+        .await?;
+        assert!(
+            behind_res.as_ref().is_err_and(|e| {
+                e.contains("AddPostmortemMentionedByUserIds1809352000000")
+                    && e.contains("DATABASE_MIGRATION_WAIT_TIMEOUT_MS")
+            }),
+            "expected schema wait timeout failure, got {behind_res:?}"
+        );
         Ok(())
     }
 }
