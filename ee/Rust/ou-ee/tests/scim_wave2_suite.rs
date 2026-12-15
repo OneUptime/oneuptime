@@ -245,6 +245,20 @@ async fn scim_unit_and_in_memory_parity_13987_13989() -> TestResult {
     );
     assert!(read_scim_access_token(&signing_key, &array_payload, &conn_id, now).is_none());
     assert!(read_scim_access_token(&signing_key, "!!!.!!!.!!!", &conn_id, now).is_none());
+    // 4-part JWT and JWT without `exp` claim are handled cleanly.
+    assert!(read_scim_access_token(&signing_key, "a.b.c.d", &conn_id, now).is_none());
+    let no_exp_jwt = sign_raw_hmac_jwt(
+        "HS256",
+        hmac::HMAC_SHA256,
+        signing_key.active_key(),
+        &json!({
+            "purpose": "scim-access-token",
+            "scimConnectionId": conn_id.to_lowercase(),
+            "scimConnectionType": "project",
+            "secret": fp,
+        }),
+    );
+    assert!(read_scim_access_token(&signing_key, &no_exp_jwt, &conn_id, now).is_some());
 
     // 4. Body size and JSON value-count limits (#13987).
     let too_big = parse_scim_json_body_with_limits(b"12345", 4, 100)
@@ -1047,5 +1061,22 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Empty encryption secret leaves default intact; dropping ProjectSCIMLog proves fail-open SCIM logging.
+    let default_store =
+        PgScimStore::new(pool.clone(), false).with_encryption_secrets(String::new(), None);
+    assert_eq!(default_store.encryption_secret(), "secret");
+    sqlx::query(r#"DROP TABLE "ProjectSCIMLog" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    let (st, _, _) = send_json(
+        &id_app,
+        "POST",
+        &format!("/scim/v2/{proj_scim_id}/Groups"),
+        &[("authorization", &proj_auth)],
+        Some(json!({ "displayName": "FailOpenLogGroup" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::CREATED);
     Ok(())
 }

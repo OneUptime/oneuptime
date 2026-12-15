@@ -911,12 +911,11 @@ impl StripeApi<'_> {
                     });
                 }
                 Err(failure) => {
-                    tracing::error!(
+                    let msg = format!(
                         "Failed to pay invoice {invoice_id} with {} ending in {}: {}",
-                        method.payment_method_type,
-                        method.last4_digits,
-                        failure.message
+                        method.payment_method_type, method.last4_digits, failure.message
                     );
+                    tracing::error!("{msg}");
                     let retryable = can_retry_with_different_payment_method(
                         &failure,
                         can_surface_authentication_prompt,

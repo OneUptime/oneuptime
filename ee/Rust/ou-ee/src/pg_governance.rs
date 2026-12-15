@@ -861,7 +861,7 @@ impl PgAuditLogRecorder {
                 metadata_row,
             );
         let changes = build_redacted_audit_changes(action, table, before, current_row.as_ref());
-        let changes_json = serde_json::to_string(&changes).unwrap_or_else(|_| "[]".to_string());
+        let changes_json = Value::Array(changes).to_string();
         let retention = now + ChronoDuration::days(settings.retention_days);
         let row = serde_json::json!({
             "_id": Uuid::now_v7().to_string(),

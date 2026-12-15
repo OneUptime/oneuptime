@@ -460,10 +460,10 @@ pub async fn send_invoice_email(
             .await
         {
             Ok(()) => sent += 1,
-            Err(err) => tracing::error!(
-                "Failed to send invoice email for {} to {recipient}: {err}",
-                details.id
-            ),
+            Err(err) => {
+                let id = &details.id;
+                tracing::error!("Failed to send invoice email for {id} to {recipient}: {err}");
+            }
         }
     }
     sent
@@ -3089,9 +3089,8 @@ impl PgBillingStore {
                         )
                         .await
                     {
-                        tracing::error!(
-                            "Failed to send overdue email for {project_id} to {email}: {err}"
-                        );
+                        let msg = format!("Overdue email failed for {project_id} ({email}): {err}");
+                        tracing::error!("{msg}");
                     }
                 }
             }
@@ -4512,10 +4511,8 @@ async fn pg_billing_webhook(
                     .sync_from_webhook_event(&event, provider, now)
                     .await
                 {
-                    tracing::error!(
-                        "SubscriptionStatusSync database error for {}: {err}",
-                        event.id
-                    );
+                    let event_id = &event.id;
+                    tracing::error!("SubscriptionStatusSync database error for {event_id}: {err}");
                     return unexplained(&headers);
                 }
                 if matches!(t, "invoice.paid" | "invoice.payment_failed") {
@@ -4581,9 +4578,8 @@ async fn handle_invoice_finalized_webhook(
     let should_send = match provider.should_send_invoices_by_email(customer_id).await {
         Ok(flag) => flag,
         Err(err) => {
-            tracing::error!(
-                "Checking should_send_invoices_by_email failed for {customer_id}: {err}"
-            );
+            let msg = format!("should_send_invoices_by_email failed for {customer_id}: {err}");
+            tracing::error!("{msg}");
             return;
         }
     };

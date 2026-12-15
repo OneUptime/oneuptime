@@ -76,6 +76,12 @@ impl fmt::Display for CompleteClaimError {
     }
 }
 
+impl From<sqlx::Error> for CompleteClaimError {
+    fn from(err: sqlx::Error) -> Self {
+        Self::Storage(err.to_string())
+    }
+}
+
 /// Inbound webhook lifecycle update for a `MarketplaceSubscription` row.
 #[derive(Debug, Clone, Copy)]
 pub struct SubscriptionLifecycleUpdate<'a> {
@@ -260,11 +266,7 @@ impl PgMarketplaceStore {
         marketplace: CloudMarketplaceKind,
     ) -> Result<Option<Uuid>, CompleteClaimError> {
         let mp = marketplace_kind_str(marketplace);
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| CompleteClaimError::Storage(e.to_string()))?;
+        let mut tx = self.pool.begin().await?;
 
         let resolved_project_id = match target {
             ClaimProjectTarget::Existing(Some(pid)) => {
@@ -276,8 +278,7 @@ impl PgMarketplaceStore {
                 )
                 .bind(pid)
                 .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| CompleteClaimError::Storage(e.to_string()))?;
+                .await?;
                 let Some((existing_mp,)) = row else {
                     return Err(CompleteClaimError::BadRequest(
                         "Target project not found.".to_string(),
@@ -321,8 +322,7 @@ impl PgMarketplaceStore {
                 .bind(mp)
                 .bind(plan_id.as_deref())
                 .execute(&mut *tx)
-                .await
-                .map_err(|e| CompleteClaimError::Storage(e.to_string()))?;
+                .await?;
 
                 let owners_team_id = Uuid::new_v4();
                 sqlx::query(
@@ -336,8 +336,7 @@ impl PgMarketplaceStore {
                 .bind(new_pid)
                 .bind(format!("owners-{}", owners_team_id.simple()))
                 .execute(&mut *tx)
-                .await
-                .map_err(|e| CompleteClaimError::Storage(e.to_string()))?;
+                .await?;
 
                 sqlx::query(
                     r#"INSERT INTO "TeamMember" (
@@ -351,8 +350,7 @@ impl PgMarketplaceStore {
                 .bind(new_pid)
                 .bind(user_id)
                 .execute(&mut *tx)
-                .await
-                .map_err(|e| CompleteClaimError::Storage(e.to_string()))?;
+                .await?;
 
                 Some(new_pid)
             }
@@ -376,8 +374,7 @@ impl PgMarketplaceStore {
         .bind(user_id)
         .bind(resolved_project_id)
         .execute(&mut *tx)
-        .await
-        .map_err(|e| CompleteClaimError::Storage(e.to_string()))?;
+        .await?;
 
         if updated.rows_affected() == 0 {
             return Err(CompleteClaimError::AlreadyClaimed);
@@ -394,13 +391,10 @@ impl PgMarketplaceStore {
             .bind(pid)
             .bind(mp)
             .execute(&mut *tx)
-            .await
-            .map_err(|e| CompleteClaimError::Storage(e.to_string()))?;
+            .await?;
         }
 
-        tx.commit()
-            .await
-            .map_err(|e| CompleteClaimError::Storage(e.to_string()))?;
+        tx.commit().await?;
         Ok(resolved_project_id)
     }
 

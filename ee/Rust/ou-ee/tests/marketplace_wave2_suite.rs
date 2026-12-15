@@ -25,11 +25,11 @@ use identity::{Header, Identities};
 use ou_config::EnvSource;
 use ou_ee::marketplace::{
     build_cloud_marketplace_api_router, build_pg_cloud_marketplace_api_router,
-    sign_vercel_webhook_payload, CloudMarketplaceKind, CloudMarketplaceState, CompleteClaimError,
-    HttpMarketplacePurchaseResolver, MarketplacePurchaseResolver, MarketplaceTokenRefusal,
-    OidcJwtVerifier, OidcVerifyError, PgCloudMarketplaceState, PgMarketplaceStore,
-    ResolvedMarketplacePurchase, AWS_EVENTS_SECRET_HEADER, AZURE_MARKETPLACE_API_RESOURCE_ID,
-    MARKETPLACE_CLAIM_COOKIE,
+    parse_gcp_pubsub_event, sign_vercel_webhook_payload, CloudMarketplaceKind,
+    CloudMarketplaceState, CompleteClaimError, HttpMarketplacePurchaseResolver,
+    MarketplacePurchaseResolver, MarketplaceTokenRefusal, OidcJwtVerifier, OidcVerifyError,
+    PgCloudMarketplaceState, PgMarketplaceStore, ResolvedMarketplacePurchase,
+    AWS_EVENTS_SECRET_HEADER, AZURE_MARKETPLACE_API_RESOURCE_ID, MARKETPLACE_CLAIM_COOKIE,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -90,15 +90,14 @@ impl EphemeralRsaSigner {
             "keys": [
                 { "kty": "EC", "kid": "ignored-ec" },
                 { "kty": "RSA", "kid": "incomplete-rsa" },
+                { "kty": "RSA", "kid": "bad-b64-rsa", "n": "!!!", "e": "AQAB" },
                 { "kty": "RSA", "kid": kid, "alg": "RS256", "use": "sig", "n": self.n_b64, "e": self.e_b64 }
             ]
         })
     }
 
-    fn sign_jwt(&self, kid: &str, claims: &Value) -> TestResult<String> {
-        let header = URL_SAFE_NO_PAD.encode(json!({ "alg": "RS256", "kid": kid }).to_string());
-        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
-        let signing_input = format!("{header}.{payload}");
+    fn sign_raw_parts(&self, header_b64: &str, payload_b64: &str) -> TestResult<String> {
+        let signing_input = format!("{header_b64}.{payload_b64}");
         let mut sig = vec![0u8; self.kp.public_modulus_len()];
         self.kp.sign(
             &RSA_PKCS1_SHA256,
@@ -107,6 +106,12 @@ impl EphemeralRsaSigner {
             &mut sig,
         )?;
         Ok(format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(&sig)))
+    }
+
+    fn sign_jwt(&self, kid: &str, claims: &Value) -> TestResult<String> {
+        let header = URL_SAFE_NO_PAD.encode(json!({ "alg": "RS256", "kid": kid }).to_string());
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+        self.sign_raw_parts(&header, &payload)
     }
 }
 
@@ -188,6 +193,13 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
         )
         .route("/jwks-bad-status", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
         .route("/jwks-bad-json", get(|| async { (StatusCode::OK, Json(json!({ "noKeys": true }))) }))
+        .route("/jwks-non-json", get(|| async { (StatusCode::OK, "not-json") }))
+        .route("/aws-non-json", post(|| async { (StatusCode::OK, "not-json") }))
+        .route("/azure/token-non-json", post(|| async { (StatusCode::OK, "not-json") }))
+        .route(
+            "/azure-non-json/saas/subscriptions/resolve",
+            post(|| async { (StatusCode::OK, "not-json") }),
+        )
         .route(
             "/aws",
             post(|headers: HeaderMap, raw: Bytes| async move {
@@ -352,6 +364,50 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
             .await,
         Err(OidcVerifyError::FetchFailed)
     ));
+    assert!(matches!(
+        verifier
+            .verify_rs256(
+                &unknown_kid_jwt,
+                &format!("{base}/jwks-non-json"),
+                &iss,
+                &aud,
+                now
+            )
+            .await,
+        Err(OidcVerifyError::FetchFailed)
+    ));
+    assert!(matches!(
+        verifier
+            .verify_rs256(&unknown_kid_jwt, "http://127.0.0.1:1/jwks", &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::FetchFailed)
+    ));
+    assert!(matches!(
+        verifier
+            .verify_rs256("!!!.e30.sig", &jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::Invalid("invalid header base64"))
+    ));
+    let non_json_hdr = URL_SAFE_NO_PAD.encode("not-json");
+    assert!(matches!(
+        verifier
+            .verify_rs256(
+                &format!("{non_json_hdr}.e30.sig"),
+                &jwks_url,
+                &iss,
+                &aud,
+                now
+            )
+            .await,
+        Err(OidcVerifyError::Invalid("invalid header json"))
+    ));
+    // Warm-cache miss on unknown kid triggers JWKS refresh path too.
+    assert!(matches!(
+        verifier
+            .verify_rs256(&unknown_kid_jwt, &jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::Invalid("unknown kid"))
+    ));
     // Valid signature + array audience + cache hit!
     let valid_arr_aud = signer.sign_jwt(
         "k1",
@@ -372,13 +428,68 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
             .and_then(Value::as_str),
         Some("gcp-acct-ok")
     );
-    // Tampered signature, missing exp, expired exp, future nbf, wrong iss, wrong aud.
-    let tampered = format!("{}X", &valid_arr_aud[..valid_arr_aud.len() - 1]);
+    // Tampered signature (valid base64url, fails RSA verify) + signed bad payload base64/json.
+    let segs: Vec<&str> = valid_arr_aud.split('.').collect();
+    let flipped_sig_first = if segs[2].starts_with('A') { 'B' } else { 'A' };
+    let tampered = format!(
+        "{}.{}.{flipped_sig_first}{}",
+        segs[0],
+        segs[1],
+        &segs[2][1..]
+    );
     assert!(matches!(
         verifier
             .verify_rs256(&tampered, &jwks_url, &iss, &aud, now)
             .await,
-        Err(OidcVerifyError::Invalid(_))
+        Err(OidcVerifyError::Invalid("signature mismatch"))
+    ));
+    let k1_hdr = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","kid":"k1"}"#);
+    let bad_pay_b64 = signer.sign_raw_parts(&k1_hdr, "!!!")?;
+    assert!(matches!(
+        verifier
+            .verify_rs256(&bad_pay_b64, &jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::Invalid("invalid payload base64"))
+    ));
+    let bad_pay_json = signer.sign_raw_parts(&k1_hdr, &URL_SAFE_NO_PAD.encode("not-json"))?;
+    assert!(matches!(
+        verifier
+            .verify_rs256(&bad_pay_json, &jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::Invalid("invalid payload json"))
+    ));
+    assert!(matches!(
+        verifier
+            .verify_rs256(&format!("{k1_hdr}.e30.!!!"), &jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::Invalid("invalid signature base64"))
+    ));
+    let bad_exp_type = signer.sign_jwt(
+        "k1",
+        &json!({"iss":"https://issuer.test","aud":"aud.test","exp":"not-a-number"}),
+    )?;
+    assert!(matches!(
+        verifier
+            .verify_rs256(&bad_exp_type, &jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::Invalid("invalid exp"))
+    ));
+    let bad_nbf_type = signer.sign_jwt("k1", &json!({"iss":"https://issuer.test","aud":"aud.test","exp": (now + ChronoDuration::hours(1)).timestamp(),"nbf":"not-a-number"}))?;
+    assert!(matches!(
+        verifier
+            .verify_rs256(&bad_nbf_type, &jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::Invalid("invalid nbf"))
+    ));
+    let missing_iss = signer.sign_jwt(
+        "k1",
+        &json!({"aud":"aud.test","exp": (now + ChronoDuration::hours(1)).timestamp()}),
+    )?;
+    assert!(matches!(
+        verifier
+            .verify_rs256(&missing_iss, &jwks_url, &iss, &aud, now)
+            .await,
+        Err(OidcVerifyError::Invalid("missing iss"))
     ));
     let no_exp = signer.sign_jwt("k1", &json!({"iss":"https://issuer.test","aud":"aud.test"}))?;
     assert!(matches!(
@@ -626,6 +737,143 @@ async fn production_resolvers_and_oidc_verifier_end_to_end() -> TestResult {
             .await,
         Err(MarketplaceTokenRefusal::Failed)
     );
+
+    // Default endpoint/issuer branches in from_env, optional product_code/procurement,
+    // transport errors, non-JSON responses, and hostless URL handling.
+    let defaults_resolver = HttpMarketplacePurchaseResolver::from_env(
+        &EnvSource::from_pairs([
+            ("AWS_MARKETPLACE_ACCESS_KEY_ID", "AKIA"),
+            ("AWS_MARKETPLACE_SECRET_ACCESS_KEY", "sec"),
+            ("AZURE_MARKETPLACE_TENANT_ID", "t-def"),
+            ("AZURE_MARKETPLACE_CLIENT_ID", "c-def"),
+            ("AZURE_MARKETPLACE_CLIENT_SECRET", "s-def"),
+            ("GOOGLE_CLOUD_MARKETPLACE_JWKS_URL", &jwks_url),
+            ("HOST", "aud.test"),
+        ]),
+        Arc::clone(&verifier),
+    );
+    assert!(format!("{defaults_resolver:?}").contains("HttpMarketplacePurchaseResolver"));
+
+    // AWS: no product_code, non-JSON response, hostless URL, portless URL, transport failure.
+    let aws_no_prod = HttpMarketplacePurchaseResolver::from_env(
+        &EnvSource::from_pairs([
+            ("AWS_MARKETPLACE_ACCESS_KEY_ID", "AKIA"),
+            ("AWS_MARKETPLACE_SECRET_ACCESS_KEY", "sec"),
+            ("AWS_MARKETPLACE_METERING_ENDPOINT", &format!("{base}/aws")),
+        ]),
+        Arc::clone(&verifier),
+    );
+    assert_eq!(
+        aws_no_prod
+            .resolve(CloudMarketplaceKind::Aws, "ok-license")
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .external_subscription_id,
+        "arn:aws:license-manager::111122223333:license:l-abc"
+    );
+    for ep in [
+        format!("{base}/aws-non-json"),
+        "data:text/plain,nohost".to_string(),
+        "http://127.0.0.1/aws".to_string(),
+        "http://127.0.0.1:1/aws".to_string(),
+    ] {
+        let r = HttpMarketplacePurchaseResolver::from_env(
+            &EnvSource::from_pairs([
+                ("AWS_MARKETPLACE_ACCESS_KEY_ID", "AKIA"),
+                ("AWS_MARKETPLACE_SECRET_ACCESS_KEY", "sec"),
+                ("AWS_MARKETPLACE_METERING_ENDPOINT", ep.as_str()),
+            ]),
+            Arc::clone(&verifier),
+        );
+        assert_eq!(
+            r.resolve(CloudMarketplaceKind::Aws, "ok-license").await,
+            Err(MarketplaceTokenRefusal::Failed)
+        );
+    }
+
+    // Azure: token transport error, token non-JSON, resolve transport error, resolve non-JSON.
+    for (tok_url, api_base) in [
+        (
+            "http://127.0.0.1:1/azure/token".to_string(),
+            format!("{base}/azure"),
+        ),
+        (
+            format!("{base}/azure/token-non-json"),
+            format!("{base}/azure"),
+        ),
+        (
+            format!("{base}/azure/token"),
+            "http://127.0.0.1:1".to_string(),
+        ),
+        (
+            format!("{base}/azure/token"),
+            format!("{base}/azure-non-json"),
+        ),
+    ] {
+        let r = HttpMarketplacePurchaseResolver::from_env(
+            &EnvSource::from_pairs([
+                ("AZURE_MARKETPLACE_TENANT_ID", "t"),
+                ("AZURE_MARKETPLACE_CLIENT_ID", "c"),
+                ("AZURE_MARKETPLACE_CLIENT_SECRET", "s"),
+                ("AZURE_MARKETPLACE_TOKEN_URL", tok_url.as_str()),
+                ("AZURE_MARKETPLACE_API_BASE_URL", api_base.as_str()),
+            ]),
+            Arc::clone(&verifier),
+        );
+        assert_eq!(
+            r.resolve(CloudMarketplaceKind::Azure, "az-ok").await,
+            Err(MarketplaceTokenRefusal::Failed)
+        );
+    }
+
+    // GCP: without procurement API succeeds directly; unreachable procurement API returns Failed.
+    let gcp_no_proc = HttpMarketplacePurchaseResolver::from_env(
+        &EnvSource::from_pairs([
+            ("GOOGLE_CLOUD_MARKETPLACE_JWKS_URL", jwks_url.as_str()),
+            (
+                "GOOGLE_CLOUD_MARKETPLACE_SIGNUP_ISSUER",
+                "https://issuer.test",
+            ),
+            ("GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE", "aud.test"),
+        ]),
+        Arc::clone(&verifier),
+    );
+    assert_eq!(
+        gcp_no_proc
+            .resolve(CloudMarketplaceKind::GoogleCloud, &valid_arr_aud)
+            .await
+            .map_err(|e| format!("{e:?}"))?
+            .external_subscription_id,
+        "gcp-acct-ok"
+    );
+    let gcp_bad_proc = HttpMarketplacePurchaseResolver::from_env(
+        &EnvSource::from_pairs([
+            ("GOOGLE_CLOUD_MARKETPLACE_JWKS_URL", jwks_url.as_str()),
+            (
+                "GOOGLE_CLOUD_MARKETPLACE_SIGNUP_ISSUER",
+                "https://issuer.test",
+            ),
+            ("GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE", "aud.test"),
+            ("GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID", "prov"),
+            (
+                "GOOGLE_CLOUD_MARKETPLACE_PROCUREMENT_BASE_URL",
+                "http://127.0.0.1:1",
+            ),
+            ("GOOGLE_CLOUD_MARKETPLACE_ACCESS_TOKEN", "tok"),
+        ]),
+        Arc::clone(&verifier),
+    );
+    assert_eq!(
+        gcp_bad_proc
+            .resolve(CloudMarketplaceKind::GoogleCloud, &valid_arr_aud)
+            .await,
+        Err(MarketplaceTokenRefusal::Failed)
+    );
+
+    // parse_gcp_pubsub_event defaults missing eventType to ENTITLEMENT_ACTIVE.
+    let default_ev = parse_gcp_pubsub_event(&json!({ "entitlement": { "id": "e1" } }))
+        .ok_or("expected default gcp event")?;
+    assert_eq!(default_ev.event_type, "ENTITLEMENT_ACTIVE");
 
     Ok(())
 }
@@ -1293,6 +1541,24 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
         &json!({"id":"v-ev-4","type":"marketplace.member.changed","payload":{"installationId":"icfg_1","role":"NONE","userEmail":"nobody@vercel.test"}}),
     )?;
     assert_eq!(send_vercel(mem_unknown).await?.0, StatusCode::OK);
+    // role NONE without email and non-NONE role (ADMIN) are both accepted no-ops.
+    let mem_no_email = serde_json::to_vec(
+        &json!({"id":"v-ev-4b","type":"marketplace.member.changed","payload":{"installationId":"icfg_1","role":"NONE"}}),
+    )?;
+    assert_eq!(send_vercel(mem_no_email).await?.0, StatusCode::OK);
+    let mem_admin = serde_json::to_vec(
+        &json!({"id":"v-ev-4c","type":"marketplace.member.changed","payload":{"installationId":"icfg_1","role":"ADMIN","userEmail":"admin@vercel.test"}}),
+    )?;
+    assert_eq!(send_vercel(mem_admin).await?.0, StatusCode::OK);
+    // Unlinked Vercel subscription row (projectId NULL) alongside linked row during status transition.
+    sqlx::query(
+        r#"INSERT INTO "MarketplaceSubscription"
+           (_id, version, marketplace, "externalSubscriptionId", status, "projectId")
+           VALUES ($1, 1, 'vercel', 'icfg_1:res_unlinked', 'active', NULL)"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
 
     // Integration uninstalled (`payload.configuration.id`) -> soft-deletes installation & cancels subscriptions!
     let removed = serde_json::to_vec(
@@ -1302,6 +1568,102 @@ async fn pg_marketplace_webhooks_oidc_replay_and_atomic_claims_13902() -> TestRe
     assert!(store.get_vercel_installation("icfg_1").await?.is_none());
     let v_cancelled: String = sqlx::query_scalar(r#"SELECT status FROM "MarketplaceSubscription" WHERE "externalSubscriptionId" = 'icfg_1:res_1'"#).fetch_one(&pool).await?;
     assert_eq!(v_cancelled, "cancelled");
+
+    // Azure webhook default JWKS URL path (malformed JWT rejected before any network call).
+    let az_default_state = Arc::new(PgCloudMarketplaceState::from_env(
+        store.clone(),
+        &EnvSource::from_pairs([
+            ("BILLING_ENABLED", "true"),
+            ("AZURE_MARKETPLACE_TENANT_ID", "az-default-tenant"),
+            ("AZURE_MARKETPLACE_CLIENT_ID", "az-default-client"),
+        ]),
+    ));
+    let az_default_app = build_pg_cloud_marketplace_api_router(az_default_state, ids.auth());
+    assert_eq!(
+        send(
+            &az_default_app,
+            "POST",
+            "/marketplace/azure/webhook",
+            &[("authorization", "Bearer not-a-jwt")],
+            Some(serde_json::to_vec(
+                &json!({"action":"Suspend","subscriptionId":"s"})
+            )?),
+            Some("application/json"),
+        )
+        .await?
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Claim completion with empty JSON object `{}` (falls back to session project) and DB storage error -> 500.
+    let mut state_empty_obj = PgCloudMarketplaceState::from_env(store.clone(), &env);
+    state_empty_obj.purchase_resolver =
+        Arc::new(StaticResolver("aws-purchase-empty-obj".to_string()));
+    let app_empty_obj =
+        build_pg_cloud_marketplace_api_router(Arc::new(state_empty_obj), ids.auth());
+    let (_, hdrs_eo, _) = send(
+        &app_empty_obj,
+        "POST",
+        "/marketplace/aws/register",
+        &[],
+        Some(b"x-amzn-marketplace-token=tok-eo".to_vec()),
+        Some("application/x-www-form-urlencoded"),
+    )
+    .await?;
+    let tok_eo = extract_cookie_token(&hdrs_eo).ok_or("missing eo cookie")?;
+    let cookie_eo: Header = (
+        "cookie",
+        Box::leak(format!("{MARKETPLACE_CLAIM_COOKIE}={tok_eo}").into_boxed_str()),
+    );
+    assert_eq!(
+        send(
+            &app_empty_obj,
+            "POST",
+            "/marketplace/purchase/complete",
+            &[buyer, cookie_eo],
+            Some(b"{}".to_vec()),
+            Some("application/json"),
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+
+    let mut state_err = PgCloudMarketplaceState::from_env(store.clone(), &env);
+    state_err.purchase_resolver = Arc::new(StaticResolver("aws-purchase-dberr".to_string()));
+    let app_err = build_pg_cloud_marketplace_api_router(Arc::new(state_err), ids.auth());
+    let (_, hdrs_err, _) = send(
+        &app_err,
+        "POST",
+        "/marketplace/aws/register",
+        &[],
+        Some(b"x-amzn-marketplace-token=tok-err".to_vec()),
+        Some("application/x-www-form-urlencoded"),
+    )
+    .await?;
+    let tok_err = extract_cookie_token(&hdrs_err).ok_or("missing err cookie")?;
+    let cookie_err: Header = (
+        "cookie",
+        Box::leak(format!("{MARKETPLACE_CLAIM_COOKIE}={tok_err}").into_boxed_str()),
+    );
+    sqlx::query(r#"DROP TABLE "Project" CASCADE"#)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        send(
+            &app_err,
+            "POST",
+            "/marketplace/purchase/complete",
+            &[buyer, cookie_err],
+            Some(serde_json::to_vec(
+                &json!({"projectId": project_a.to_string()})
+            )?),
+            Some("application/json"),
+        )
+        .await?
+        .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
 
     // ---- 6. In-Memory CloudMarketplaceState Second-Claim Refusal (409 Conflict) ----
     let mem_state = Arc::new(CloudMarketplaceState {

@@ -1393,14 +1393,14 @@ async fn purchase_complete_handler(
         Err(refusal) => return refusal,
     };
     let mut claims = state.claims.write();
-    if claims.get(&key).is_none_or(|stored| stored.completed) {
-        return thrown(
-            StatusCode::CONFLICT,
-            "This purchase has already been claimed.",
-        );
-    }
-    if let Some(stored) = claims.get_mut(&key) {
-        stored.completed = true;
+    match claims.get_mut(&key) {
+        Some(stored) if !stored.completed => stored.completed = true,
+        _ => {
+            return thrown(
+                StatusCode::CONFLICT,
+                "This purchase has already been claimed.",
+            );
+        }
     }
     drop(claims);
     (

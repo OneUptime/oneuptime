@@ -98,7 +98,7 @@ impl OidcJwtVerifier {
         let client = Client::builder()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_default();
         Self {
             client,
             cache: RwLock::new(HashMap::new()),
@@ -376,7 +376,7 @@ impl HttpMarketplacePurchaseResolver {
         let client = Client::builder()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_default();
 
         let aws = match (
             env.get_non_empty("AWS_MARKETPLACE_ACCESS_KEY_ID"),

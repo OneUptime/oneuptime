@@ -1229,16 +1229,11 @@ pub fn sign_scim_access_token(
 /// Verifies an HS256, HS384, or HS512 JWT signed with `key` and checks its `nbf`/`exp` claims.
 fn decode_scim_hmac_jwt(
     key: &TokenSigningKey,
-    token: &str,
+    header_b64: &str,
+    payload_b64: &str,
+    sig_b64: &str,
     now: DateTime<Utc>,
 ) -> Option<serde_json::Value> {
-    let mut parts = token.split('.');
-    let header_b64 = parts.next()?;
-    let payload_b64 = parts.next()?;
-    let sig_b64 = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
     let header_bytes = URL_SAFE_NO_PAD.decode(header_b64).ok()?;
     let header_val: serde_json::Value = serde_json::from_slice(&header_bytes).ok()?;
     let alg = match header_val.get("alg").and_then(serde_json::Value::as_str)? {
@@ -1283,10 +1278,16 @@ pub fn read_scim_access_token(
 ) -> Option<ScimAccessTokenClaims> {
     // `isSignedTokenShaped`. Every token that verifies is ASCII, so its bytes
     // count as Node counts its length.
-    if token.len() > MAX_ACCESS_TOKEN_LENGTH || token.split('.').count() != 3 {
+    if token.len() > MAX_ACCESS_TOKEN_LENGTH {
         return None;
     }
-    let claims = decode_scim_hmac_jwt(key, token, now)?;
+    let mut parts = token.split('.');
+    let (Some(header_b64), Some(payload_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let claims = decode_scim_hmac_jwt(key, header_b64, payload_b64, sig_b64, now)?;
     let connection_type = ScimConnectionType::of_claim(&claims["scimConnectionType"])?;
     let secret_fingerprint = claims["secret"].as_str()?.to_string();
     (claims["purpose"] == SCIM_ACCESS_TOKEN_PURPOSE
@@ -2430,12 +2431,10 @@ fn create_group(
                 .find(|g| is_same_scim_name(&g.display_name, display_name))
         })
         .map(|g| g.id.clone());
-    if let Some(id) = existing_id {
-        if let Some(group) = conn_groups.get_mut(&id) {
-            group.display_name = display_name.to_string();
-            add_group_members(group, users, &member_ids);
-            return Ok((group.clone(), false));
-        }
+    if let Some(group) = existing_id.and_then(|id| conn_groups.get_mut(&id)) {
+        group.display_name = display_name.to_string();
+        add_group_members(group, users, &member_ids);
+        return Ok((group.clone(), false));
     }
     let mut group = ScimGroupRecord {
         id: Uuid::new_v4().to_string(),

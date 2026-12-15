@@ -4,6 +4,8 @@
 //! - `workers` (all 21 Enterprise worker jobs + unknown-job guard)
 //! - `OneUptimeEnterprise::product_branding` with an active white-label license.
 
+#[path = "support/clickhouse.rs"]
+mod clickhouse;
 #[path = "support/identity.rs"]
 mod identity;
 
@@ -1284,7 +1286,7 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    let Some((_ch_db, ch)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
         return Ok(());
     };
 

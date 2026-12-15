@@ -470,10 +470,12 @@ async fn session_length_preview_validation_idle_and_sso_rules() -> TestResult {
     assert_eq!(v, json!({ "peopleSignedOut": 1, "includesYou": false }));
 
     // Standard length 95m with separate SSO 240m -> signs out u_std_old (120m) and u_admin (100m), leaves u_sso_old (90m)!
+    let ma_with_sid =
+        ids.session_with_id(&u_admin.to_string(), &admin_sess_id.to_string(), true)?;
     let (st, v) = send_raw(
         &app,
         "/session-length/preview",
-        &[ma_header],
+        &[ma_with_sid],
         serde_json::to_vec(&json!({
             "sessionLengthInMinutes": 95,
             "sessionIdleTimeoutInMinutes": null,
@@ -485,6 +487,12 @@ async fn session_length_preview_validation_idle_and_sso_rules() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v, json!({ "peopleSignedOut": 2, "includesYou": true }));
+
+    // Legacy convenience helper `preview_session_length` delegates to the DB-clock query:
+    let (legacy_cnt, legacy_you) = store
+        .preview_session_length(95, &u_admin.to_string(), Utc::now())
+        .await?;
+    assert!(legacy_cnt >= 2 && legacy_you);
 
     // Exact sessionId matching via store helper:
     let (cnt, inc_yes) = store
@@ -894,6 +902,47 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
     let mut del_by = DeleteBy::new(q_del, InteractionProps::root());
     del_by.limit = 1;
     let _ = svc.delete_by(proj_table, del_by).await?;
+
+    // Cover display_name_column + unreadable/redacted name skipping + non-UUID record_id snapshot fallback.
+    let lic_table = find_table("EnterpriseLicense").ok_or("missing EnterpriseLicense")?;
+    let mut lic_row = Map::new();
+    lic_row.insert("companyName".into(), json!("HiddenCo"));
+    let (lic_rt, lic_rn, _, _) = resolve_audit_resource_metadata(
+        Some(lic_table),
+        "EnterpriseLicense",
+        "id-1",
+        Some(&lic_row),
+    );
+    assert_eq!(lic_rt, "Enterprise License");
+    assert_eq!(lic_rn, None);
+
+    let ai_table = find_table("AIAgent").ok_or("missing AIAgent")?;
+    let mut ai_row = Map::new();
+    ai_row.insert("key".into(), json!("super-secret-agent-key"));
+    let (_, ai_rn, _, _) =
+        resolve_audit_resource_metadata(Some(ai_table), "AIAgent", "id-2", Some(&ai_row));
+    assert_eq!(ai_rn, None);
+
+    // Non-UUID record_id triggers snapshot-skip branch cleanly while still recording audit log.
+    assert!(
+        recorder
+            .record_event(
+                &AuditEvent {
+                    table_name: "Monitor".to_string(),
+                    operation: "create".to_string(),
+                    record_id: "not-a-uuid".to_string(),
+                    tenant_id: Some(project_id.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                now,
+            )
+            .await?
+    );
 
     ch_handle.abort();
     Ok(())
