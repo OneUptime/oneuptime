@@ -1645,7 +1645,7 @@ VALKEY_HOST=valkey
         ("git rev-parse", failed(1, "")),
         (
             "in-container doctor",
-            ok("oneuptime-doctor-json:{\"status\":200,\"json\":{\"areScheduledBackupsOn\":true}}\n"),
+            ok("oneuptime-doctor-answer:{\"status\":200,\"body\":\"{\\\"areScheduledBackupsOn\\\":true}\"}\n"),
         ),
         ("has_backups", ok(facts_out)),
         (
@@ -1684,7 +1684,7 @@ VALKEY_HOST=valkey
         ("git rev-parse", failed(1, "")),
         (
             "in-container doctor",
-            ok("oneuptime-doctor-json:{\"status\":200,\"json\":{\"areScheduledBackupsOn\":true}}\n"),
+            ok("oneuptime-doctor-answer:{\"status\":200,\"body\":\"{\\\"areScheduledBackupsOn\\\":true}\"}\n"),
         ),
         ("has_backups", ok(facts_out)),
         (

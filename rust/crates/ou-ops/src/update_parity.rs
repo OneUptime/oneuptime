@@ -1384,18 +1384,22 @@ pub fn ask_are_scheduled_backups_on(install: &Install, runner: &dyn Runner) -> O
     if !ran.succeeded() {
         return None;
     }
-    let mark = "oneuptime-doctor-json:";
     let payload = ran
         .stdout
         .lines()
-        .find_map(|line| line.strip_prefix(mark))?;
+        .find_map(|line| line.strip_prefix(crate::in_container::APP_ANSWER_MARK))?;
     let parsed: Value = serde_json::from_str(payload).ok()?;
     if parsed.get("status").and_then(Value::as_u64) != Some(200) {
         return None;
     }
-    parsed
-        .get("json")
-        .and_then(|j| j.get("areScheduledBackupsOn"))
+    let body_json = parsed.get("json").cloned().or_else(|| {
+        parsed
+            .get("body")
+            .and_then(Value::as_str)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+    })?;
+    body_json
+        .get("areScheduledBackupsOn")
         .and_then(Value::as_bool)
 }
 
