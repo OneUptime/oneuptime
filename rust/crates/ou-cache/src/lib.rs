@@ -404,6 +404,25 @@ pub trait AtomicCacheBackend: Send + Sync {
     /// Deletes `key` if it holds exactly `expected`
     /// (`GlobalCache.deleteKeyIfValue`): whether it did.
     async fn delete_if_value(&self, key: &str, expected: &str) -> Result<bool, CacheError>;
+    /// Atomically adds `delta` to the integer counter at `key` (`INCRBY`),
+    /// setting its expiry to `ttl` only when `key` is newly created (or has no
+    /// expiry), so subsequent increments never extend the window.
+    async fn increment_by_with_expiry(
+        &self,
+        key: &str,
+        delta: u64,
+        ttl: Duration,
+    ) -> Result<u64, CacheError> {
+        let _ = (key, delta, ttl);
+        Err(CacheError::Backend(
+            "atomic increment_by_with_expiry is not supported by this backend".to_string(),
+        ))
+    }
+    /// Atomically increments the integer counter at `key` by 1, setting its
+    /// expiry to `ttl` only on the first increment.
+    async fn increment_with_expiry(&self, key: &str, ttl: Duration) -> Result<u64, CacheError> {
+        self.increment_by_with_expiry(key, 1, ttl).await
+    }
 }
 
 /// Asynchronous publish/subscribe messaging interface.
@@ -559,6 +578,61 @@ impl AtomicCacheBackend for LocalCacheBackend {
             .await;
         Ok(matches!(deleted, CompResult::Removed(_)))
     }
+
+    async fn increment_by_with_expiry(
+        &self,
+        key: &str,
+        delta: u64,
+        ttl: Duration,
+    ) -> Result<u64, CacheError> {
+        let delta_i64 = i64::try_from(delta).map_err(|_| {
+            CacheError::Backend("ERR value is not an integer or out of range".to_string())
+        })?;
+        let now = Instant::now();
+        let updated = self
+            .cache
+            .entry_by_ref(key)
+            .and_try_compute_with(|held| async move {
+                match held {
+                    Some(held) if now < held.value().expires_at => {
+                        let current = held.value().value.trim().parse::<i64>().map_err(|_| {
+                            CacheError::Backend(
+                                "ERR value is not an integer or out of range".to_string(),
+                            )
+                        })?;
+                        let next = current.checked_add(delta_i64).ok_or_else(|| {
+                            CacheError::Backend(
+                                "ERR value is not an integer or out of range".to_string(),
+                            )
+                        })?;
+                        // Fixed window: keep the first increment's expiry unchanged.
+                        Ok::<_, CacheError>(Op::Put(TimedEntry {
+                            value: next.to_string(),
+                            expires_at: held.value().expires_at,
+                        }))
+                    }
+                    _ => Ok(Op::Put(TimedEntry {
+                        value: delta_i64.to_string(),
+                        expires_at: now + ttl,
+                    })),
+                }
+            })
+            .await?;
+        let value = match updated {
+            CompResult::Inserted(entry) | CompResult::ReplacedWith(entry) => {
+                entry.into_value().value
+            }
+            _ => {
+                return Err(CacheError::Backend(
+                    "counter entry was not updated".to_string(),
+                ));
+            }
+        };
+        let parsed = value.parse::<i64>().map_err(|_| {
+            CacheError::Backend("ERR value is not an integer or out of range".to_string())
+        })?;
+        Ok(u64::try_from(parsed).unwrap_or(0))
+    }
 }
 
 #[async_trait]
@@ -645,6 +719,13 @@ const RELEASE_LOCK_LUA: &str =
 /// then `DEL` in one script, which works on servers older than `GETDEL` too.
 const TAKE_LUA: &str =
     "local value = redis.call('GET', KEYS[1]); if value then redis.call('DEL', KEYS[1]); end; return value";
+
+/// Atomically adds `ARGV[1]` to `KEYS[1]` (`INCRBY`) and sets its millisecond
+/// expiry (`PEXPIRE`) only when the key has no expiry yet (`PTTL < 0`, i.e.,
+/// just created or missing a TTL), so subsequent increments never extend the
+/// window.
+pub const INCREMENT_WITH_EXPIRY_LUA: &str =
+    "local count = redis.call('INCRBY', KEYS[1], ARGV[1]); if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[2]); end; return count";
 
 /// Multi-replica Valkey/Redis implementation using `fred`.
 #[derive(Clone)]
@@ -956,6 +1037,23 @@ impl AtomicCacheBackend for ValkeyCacheBackend {
             .eval(RELEASE_LOCK_LUA, vec![key], vec![expected])
             .await?;
         Ok(deleted == 1)
+    }
+
+    async fn increment_by_with_expiry(
+        &self,
+        key: &str,
+        delta: u64,
+        ttl: Duration,
+    ) -> Result<u64, CacheError> {
+        let delta_i64 = i64::try_from(delta).map_err(|_| {
+            CacheError::Backend("ERR value is not an integer or out of range".to_string())
+        })?;
+        let px = i64::try_from(ttl.as_millis().max(1)).unwrap_or(i64::MAX);
+        let count: i64 = self
+            .client
+            .eval(INCREMENT_WITH_EXPIRY_LUA, vec![key], vec![delta_i64, px])
+            .await?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 }
 

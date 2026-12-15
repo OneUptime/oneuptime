@@ -7,13 +7,15 @@
 //! under a prefix of its own (unique per run) and removes the keys it made; every
 //! key also has a short TTL, so a test that fails half-way leaves nothing behind.
 
-use fred::prelude::{Builder, ClientLike, Config, PubsubInterface};
+use fred::prelude::{Builder, ClientLike, Config, KeysInterface, PubsubInterface};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LockLease, PubSubBackend,
-    ValkeyCacheBackend, ValkeyTls,
+    ValkeyCacheBackend, ValkeyTls, INCREMENT_WITH_EXPIRY_LUA,
 };
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -475,5 +477,180 @@ async fn a_plaintext_url_leaves_the_tls_settings_unused() -> TestResult {
         return Err("the server hung up, so connect should have failed".into());
     };
     assert!(!error.contains("TLS"), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn increment_with_expiry_sets_ttl_once_and_never_extends_window() -> TestResult {
+    let Some(scratch) =
+        Scratch::connect("increment_with_expiry_sets_ttl_once_and_never_extends_window").await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let client = valkey.client();
+    let key = scratch.name("reauth-attempts");
+
+    assert_eq!(
+        valkey
+            .increment_with_expiry(&key, Duration::from_secs(60))
+            .await?,
+        1
+    );
+    assert_eq!(valkey.get(&key).await?.as_deref(), Some("1"));
+    let pttl: i64 = client.pttl(&key).await?;
+    assert!((55_000..=60_000).contains(&pttl), "{pttl}");
+
+    // Shorten the TTL to simulate elapsed time; further increments must NOT slide it back to 60s.
+    let _: i64 = client.pexpire(&key, 15_000, None).await?;
+    assert_eq!(
+        valkey
+            .increment_with_expiry(&key, Duration::from_secs(60))
+            .await?,
+        2
+    );
+    assert_eq!(
+        valkey
+            .increment_by_with_expiry(&key, 3, Duration::from_secs(60))
+            .await?,
+        5
+    );
+    let pttl_after: i64 = client.pttl(&key).await?;
+    assert!(pttl_after > 0 && pttl_after <= 15_000, "{pttl_after}");
+
+    // Non-integer key is refused.
+    let non_int = scratch.name("not-int");
+    valkey.set(&non_int, "word".to_string(), KEY_TTL).await?;
+    assert!(valkey
+        .increment_with_expiry(&non_int, KEY_TTL)
+        .await
+        .is_err());
+
+    valkey.delete(&key).await?;
+    valkey.delete(&non_int).await?;
+    Ok(())
+}
+
+/// Verifies `ValkeyCacheBackend::increment_by_with_expiry` executes a single atomic
+/// `EVAL` with `INCREMENT_WITH_EXPIRY_LUA`, without requiring an external Valkey.
+#[tokio::test]
+async fn increment_with_expiry_runs_in_one_atomic_eval() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let recorded_evals: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_clone = Arc::clone(&recorded_evals);
+
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let recorded = Arc::clone(&recorded_clone);
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = tokio::io::split(stream);
+                let mut reader = BufReader::new(read_half);
+                let mut counter: i64 = 0;
+                loop {
+                    let mut line = String::new();
+                    let Ok(n) = reader.read_line(&mut line).await else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    let Some(count_str) = line.trim_end_matches(['\r', '\n']).strip_prefix('*')
+                    else {
+                        break;
+                    };
+                    let Ok(count) = count_str.parse::<usize>() else {
+                        break;
+                    };
+                    let mut cmd = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let mut hdr = String::new();
+                        if reader.read_line(&mut hdr).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let Ok(len) = hdr
+                            .trim_end_matches(['\r', '\n'])
+                            .trim_start_matches('$')
+                            .parse::<usize>()
+                        else {
+                            return;
+                        };
+                        let mut buf = vec![0_u8; len + 2];
+                        if reader.read_exact(&mut buf).await.is_err() {
+                            return;
+                        }
+                        buf.truncate(len);
+                        cmd.push(String::from_utf8_lossy(&buf).into_owned());
+                    }
+                    let verb = cmd
+                        .first()
+                        .map(|s| s.to_ascii_uppercase())
+                        .unwrap_or_default();
+                    let reply = match verb.as_str() {
+                        "CLIENT" | "QUIT" => "+OK\r\n".to_string(),
+                        "PING" => "+PONG\r\n".to_string(),
+                        "INFO" => {
+                            let body = "# Server\r\nredis_version:7.2.4\r\n";
+                            format!("${}\r\n{body}\r\n", body.len())
+                        }
+                        "EVAL" => {
+                            recorded.lock().push(cmd.clone());
+                            let delta = cmd.get(4).and_then(|d| d.parse::<i64>().ok()).unwrap_or(1);
+                            counter += delta;
+                            format!(":{counter}\r\n")
+                        }
+                        _ => "-ERR unexpected command\r\n".to_string(),
+                    };
+                    if write_half.write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let backend = timeout(
+        Duration::from_secs(10),
+        ValkeyCacheBackend::connect(&format!("redis://127.0.0.1:{port}")),
+    )
+    .await??;
+
+    assert_eq!(
+        backend
+            .increment_with_expiry("reauth:attempts:sess-1", Duration::from_secs(30))
+            .await?,
+        1
+    );
+    assert_eq!(
+        backend
+            .increment_by_with_expiry("reauth:attempts:sess-1", 4, Duration::from_secs(30))
+            .await?,
+        5
+    );
+
+    let evals = recorded_evals.lock();
+    assert_eq!(evals.len(), 2);
+    assert_eq!(
+        evals[0],
+        vec![
+            "EVAL",
+            INCREMENT_WITH_EXPIRY_LUA,
+            "1",
+            "reauth:attempts:sess-1",
+            "1",
+            "30000"
+        ]
+    );
+    assert_eq!(
+        evals[1],
+        vec![
+            "EVAL",
+            INCREMENT_WITH_EXPIRY_LUA,
+            "1",
+            "reauth:attempts:sess-1",
+            "4",
+            "30000"
+        ]
+    );
     Ok(())
 }
