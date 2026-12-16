@@ -1952,7 +1952,7 @@ pub(crate) async fn rum_replay_list(
             "SELECT sessionId, tabId, \
              max(isFinal) AS tabHasFinal, \
              max(chunkIndex) AS tabMaxChunkIndex, \
-             toFloat64(toUnixTimestamp64Milli(max(createdAt))) AS tabMaxCreatedMs \
+             toFloat64(toUnixTimestamp(max(createdAt)) * 1000) AS tabMaxCreatedMs \
              FROM ",
         );
         end_stmt.push_identifier(state.client.database());
@@ -2355,7 +2355,7 @@ pub(crate) async fn rum_replay_manifest(
          eventCount, hasFullSnapshot, isFinal, payloadBytes, \
          errorCount, rageClickCount, deadClickCount, errorClickCount, refreshRageCount, \
          routeCount, clickCount, customSignalCount, customSignalFrustrationCount, url, \
-         toFloat64(toUnixTimestamp64Milli(createdAt)) AS createdAtUnixMs \
+         toFloat64(toUnixTimestamp(createdAt) * 1000) AS createdAtUnixMs \
          FROM ",
     );
     chunk_stmt.push_identifier(state.client.database());

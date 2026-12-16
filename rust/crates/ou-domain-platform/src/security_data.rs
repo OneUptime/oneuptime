@@ -6,6 +6,14 @@
 //! `DataObservabilityAPI`, `DataSecurityAPI`, and `DataSourceAPI` (100,000-char
 //! query cap + <=100 serviceIds / <=100 seriesLabels narrowing).
 
+use crate::security_data_hooks::network_address_block::{
+    self, contains_block, parse as parse_address_block, AddressFamily,
+};
+use crate::security_data_hooks::security_blocklist_jobs::SECURITY_BLOCKLIST_RECONCILE_JOB;
+use crate::security_data_hooks::security_case::RUN_PLAYBOOK_JOB_NAME;
+use crate::security_data_hooks::security_record_hooks::{
+    blocklist_feed_secret_hint, generate_blocklist_feed_secret,
+};
 use crate::state::{
     BlocklistFeedEntry, DataSourceQueryRequest, PlatformDomainState, PlaybookRunStatus,
     PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityPlaybookRunRecord,
@@ -16,24 +24,27 @@ use crate::unserved::{
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal, assert_can_write,
-    assert_table_permission, caller_reads_in_project, ip_allowlist_allows, PlatformError,
-    RequestHeaders,
+    assert_table_permission, caller_reads_in_project, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post, MethodFilter};
 use axum::{Json, Router};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
+use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, Statement};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DatabaseRequestType;
-use rand::RngCore;
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use sha2::Sha256;
+use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -123,11 +134,18 @@ pub fn hash_blocklist_secret(secret: &str, encryption_secret: &str) -> String {
     legacy_hash_bare(trimmed, encryption_secret)
 }
 
-/// Generates a cryptographically random 43-character base64url blocklist feed secret.
+/// Documentation address placed in an empty IPv4/Both plain blocklist so Palo Alto
+/// and Cisco refresh cleanly instead of keeping stale lists (RFC 5737).
+pub const BLOCKLIST_EMPTY_IPV4_PLACEHOLDER: &str = "192.0.2.1";
+/// Documentation address placed in an empty IPv6-only plain blocklist (RFC 3849).
+pub const BLOCKLIST_EMPTY_IPV6_PLACEHOLDER: &str = "2001:db8::1";
+/// Maximum number of security events attached to a case in a single `add-events` request.
+pub const SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD: usize = 100;
+
+/// Generates a cryptographically random 64-character lowercase hex blocklist feed secret
+/// (`PresentedKey.generate()`).
 pub fn mint_blocklist_secret() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
+    generate_blocklist_feed_secret()
 }
 
 /// Computes lowercase 32-char MD5 hex digest of `body`.
@@ -135,21 +153,141 @@ pub fn md5_hex(body: &str) -> String {
     hex::encode(Md5::digest(body.as_bytes()))
 }
 
-/// Renders active, non-protected blocklist entries deterministically in the requested format.
-pub fn render_blocklist_feed(
+/// Checks whether `client_ip` is allowed by a blocklist feed's `allowedSourceAddresses`
+/// entries: supports single addresses and CIDR ranges in BOTH IPv4 and IPv6, and splits
+/// entries separated by newlines, commas, or spaces (`SecurityBlocklistFeed.ts`, `#14476`).
+pub fn blocklist_source_ip_allows(entries: &[String], client_ip: Option<&str>) -> bool {
+    let mut parsed_entries = Vec::new();
+    for raw in entries {
+        for token in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+            let trimmed = token.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(block) = parse_address_block(trimmed) {
+                parsed_entries.push(block);
+            }
+        }
+    }
+    if parsed_entries.is_empty() {
+        return true;
+    }
+    let Some(client_ip) = client_ip else {
+        return false;
+    };
+    let Some(client_block) = parse_address_block(client_ip) else {
+        return false;
+    };
+    parsed_entries
+        .iter()
+        .any(|allowed| contains_block(allowed, &client_block))
+}
+
+fn entry_is_protected(entry: &BlocklistFeedEntry, protected: &HashSet<String>) -> bool {
+    if protected.contains(&entry.address) {
+        return true;
+    }
+    let Some(entry_block) = parse_address_block(&entry.address) else {
+        return false;
+    };
+    protected.iter().any(|prot| {
+        parse_address_block(prot).is_some_and(|pblock| {
+            contains_block(&pblock, &entry_block) || contains_block(&entry_block, &pblock)
+        })
+    })
+}
+
+fn entry_matches_family(entry: &BlocklistFeedEntry, family: Option<&str>) -> bool {
+    let Some(fam) = family.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if fam.eq_ignore_ascii_case("IPv4") {
+        !entry.is_ipv6
+    } else if fam.eq_ignore_ascii_case("IPv6") {
+        entry.is_ipv6
+    } else {
+        true
+    }
+}
+
+/// Drops entries already covered by an earlier broader CIDR range of the same family
+/// so `nftables` interval sets never fail on overlapping elements
+/// (`withoutCoveredSecurityBlocklistFeedEntries`).
+fn without_covered_entries<'a>(entries: &[&'a BlocklistFeedEntry]) -> Vec<&'a BlocklistFeedEntry> {
+    let mut parsed: Vec<(
+        &'a BlocklistFeedEntry,
+        Option<network_address_block::NetworkAddressBlock>,
+    )> = entries
+        .iter()
+        .copied()
+        .map(|e| (e, parse_address_block(&e.address)))
+        .collect();
+    // Sort broader prefixes before narrower ones within each family so covering check is O(n).
+    parsed.sort_by(|a, b| match (&a.1, &b.1) {
+        (Some(ba), Some(bb)) => {
+            let fa = matches!(ba.family, AddressFamily::V6);
+            let fb = matches!(bb.family, AddressFamily::V6);
+            fa.cmp(&fb)
+                .then_with(|| ba.groups.cmp(&bb.groups))
+                .then_with(|| ba.prefix_length.cmp(&bb.prefix_length))
+        }
+        _ => a.0.address.cmp(&b.0.address),
+    });
+
+    let mut kept: Vec<(
+        &'a BlocklistFeedEntry,
+        Option<network_address_block::NetworkAddressBlock>,
+    )> = Vec::with_capacity(parsed.len());
+    for (entry, maybe_block) in parsed {
+        let covered = match &maybe_block {
+            Some(block) => kept
+                .iter()
+                .any(|(_, prev)| prev.as_ref().is_some_and(|pb| contains_block(pb, block))),
+            None => false,
+        };
+        if !covered {
+            kept.push((entry, maybe_block));
+        }
+    }
+    kept.into_iter().map(|(e, _)| e).collect()
+}
+
+/// Renders active, non-protected blocklist entries deterministically in the requested
+/// format (`SecurityBlocklistFeedFormat.ts`, `#14476`), honoring `family` (`Both`,
+/// `IPv4`, `IPv6`), RFC documentation placeholder on empty plain lists, and `flush set`
+/// + `add element` transactions on `nftables.nft`.
+pub fn render_blocklist_feed_for_family(
     entries: &[BlocklistFeedEntry],
     protected: &HashSet<String>,
     format: BlocklistFeedFormat,
     with_comments: bool,
+    family: Option<&str>,
 ) -> String {
     let active: Vec<&BlocklistFeedEntry> = entries
         .iter()
-        .filter(|e| e.active && !protected.contains(&e.address))
+        .filter(|e| {
+            e.active && !entry_is_protected(e, protected) && entry_matches_family(e, family)
+        })
         .collect();
 
     match format {
         BlocklistFeedFormat::Plain => {
             let mut out = String::new();
+            if active.is_empty() {
+                let placeholder = if family.is_some_and(|f| f.trim().eq_ignore_ascii_case("IPv6")) {
+                    BLOCKLIST_EMPTY_IPV6_PLACEHOLDER
+                } else {
+                    BLOCKLIST_EMPTY_IPV4_PLACEHOLDER
+                };
+                if with_comments {
+                    out.push_str(&format!(
+                        "# Nothing is blocked. {placeholder} is a documentation address that no internet traffic comes from, listed because some firewalls keep their last list when a list is empty.\n"
+                    ));
+                }
+                out.push_str(placeholder);
+                out.push('\n');
+                return out;
+            }
             for entry in active {
                 if with_comments {
                     if let Some(ref c) = entry.comment {
@@ -163,31 +301,54 @@ pub fn render_blocklist_feed(
             out
         }
         BlocklistFeedFormat::Nftables => {
-            let v4: Vec<&str> = active
+            let deduped = without_covered_entries(&active);
+            let v4: Vec<&str> = deduped
                 .iter()
                 .filter(|e| !e.is_ipv6)
                 .map(|e| e.address.as_str())
                 .collect();
-            let v6: Vec<&str> = active
+            let v6: Vec<&str> = deduped
                 .iter()
                 .filter(|e| e.is_ipv6)
                 .map(|e| e.address.as_str())
                 .collect();
-            let mut out = String::from(
-                "table inet oneuptime {\n  set blocklist_v4 {\n    type ipv4_addr\n    flags interval\n",
+            let mut out = format!(
+                "#!/usr/sbin/nft -f\n\
+                 # OneUptime blocklist: {} IPv4 and {} IPv6 entries.\n\
+                 table inet oneuptime {{\n\
+                 \x20\x20set blocklist_v4 {{\n\
+                 \x20\x20\x20\x20type ipv4_addr\n\
+                 \x20\x20\x20\x20flags interval\n\
+                 \x20\x20}}\n\
+                 \x20\x20set blocklist_v6 {{\n\
+                 \x20\x20\x20\x20type ipv6_addr\n\
+                 \x20\x20\x20\x20flags interval\n\
+                 \x20\x20}}\n\
+                 }}\n\
+                 flush set inet oneuptime blocklist_v4\n\
+                 flush set inet oneuptime blocklist_v6\n",
+                v4.len(),
+                v6.len()
             );
             if !v4.is_empty() {
-                out.push_str(&format!("    elements = {{ {} }}\n", v4.join(", ")));
+                out.push_str(&format!(
+                    "add element inet oneuptime blocklist_v4 {{ {} }}\n",
+                    v4.join(", ")
+                ));
             }
-            out.push_str("  }\n  set blocklist_v6 {\n    type ipv6_addr\n    flags interval\n");
             if !v6.is_empty() {
-                out.push_str(&format!("    elements = {{ {} }}\n", v6.join(", ")));
+                out.push_str(&format!(
+                    "add element inet oneuptime blocklist_v6 {{ {} }}\n",
+                    v6.join(", ")
+                ));
             }
-            out.push_str("  }\n}\n");
             out
         }
         BlocklistFeedFormat::Nginx => {
-            let mut out = String::new();
+            let mut out = format!(
+                "# OneUptime blocklist: {} entries. Include it in an http, server or location block.\n",
+                active.len()
+            );
             for entry in active {
                 out.push_str(&format!("deny {};\n", entry.address));
             }
@@ -196,19 +357,39 @@ pub fn render_blocklist_feed(
     }
 }
 
-/// Checks whether a presented secret matches the feed's current secret OR its
-/// previous secret within the 24-hour rotation grace period under either
-/// `encryption_secret` or (during secret rotation) `previous_encryption_secret`.
-pub fn verify_blocklist_secret(
+/// Renders active, non-protected blocklist entries deterministically in the requested format.
+pub fn render_blocklist_feed(
+    entries: &[BlocklistFeedEntry],
+    protected: &HashSet<String>,
+    format: BlocklistFeedFormat,
+    with_comments: bool,
+) -> String {
+    render_blocklist_feed_for_family(entries, protected, format, with_comments, None)
+}
+
+/// Whether `presented_secret` matched the feed's current or grace-period previous secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretMatchKind {
+    /// Matched `feed.secret_hash`.
+    Current,
+    /// Matched `feed.previous_secret_hash` within the 24-hour rotation grace period.
+    Previous,
+}
+
+/// Matches `presented_secret` against a feed's current/previous hashes under:
+/// 1. `ENCRYPTION_SECRET`-keyed hash (`PresentedKey.hash` — Node & current Rust),
+/// 2. `ENCRYPTION_SECRET_PREVIOUS`-keyed hash (secret rotation), and
+/// 3. unkeyed SHA-256 fallback (for feeds rotated during the earlier Rust build, `#14476`).
+pub fn match_blocklist_secret(
     feed: &SecurityBlocklistFeedRecord,
     presented_secret: &str,
     now: DateTime<Utc>,
     encryption_secret: &str,
     previous_encryption_secret: Option<&str>,
-) -> bool {
+) -> Option<SecretMatchKind> {
     let trimmed = presented_secret.trim();
     if trimmed.is_empty() {
-        return false;
+        return None;
     }
 
     let current_stored = feed.secret_hash.as_deref().unwrap_or("");
@@ -217,24 +398,52 @@ pub fn verify_blocklist_secret(
         _ => "",
     };
 
-    let matches_under = |key: &str| -> bool {
-        let candidate_hash = hash_blocklist_secret(trimmed, key);
-        let cur_eq = timing_safe_equal(&candidate_hash, current_stored);
-        let prev_eq = timing_safe_equal(&candidate_hash, previous_stored);
-        (!current_stored.is_empty() && cur_eq) || (!previous_stored.is_empty() && prev_eq)
+    let check_candidate = |candidate: &str| -> Option<SecretMatchKind> {
+        let cur_eq = timing_safe_equal(candidate, current_stored);
+        let prev_eq = timing_safe_equal(candidate, previous_stored);
+        if !current_stored.is_empty() && cur_eq {
+            Some(SecretMatchKind::Current)
+        } else if !previous_stored.is_empty() && prev_eq {
+            Some(SecretMatchKind::Previous)
+        } else {
+            None
+        }
     };
 
-    if matches_under(encryption_secret) {
-        return true;
+    let keyed = hash_blocklist_secret(trimmed, encryption_secret);
+    if let Some(m) = check_candidate(&keyed) {
+        return Some(m);
     }
 
     if let Some(prev_key) = previous_encryption_secret.filter(|k| !k.is_empty()) {
-        if matches_under(prev_key) {
-            return true;
+        let prev_keyed = hash_blocklist_secret(trimmed, prev_key);
+        if let Some(m) = check_candidate(&prev_keyed) {
+            return Some(m);
         }
     }
 
-    false
+    let plain_sha256 = hex::encode(Sha256::digest(trimmed.as_bytes()));
+    check_candidate(&plain_sha256)
+}
+
+/// Checks whether a presented secret matches the feed's current secret OR its
+/// previous secret within the 24-hour rotation grace period under either
+/// `encryption_secret`, `previous_encryption_secret`, or unkeyed SHA-256 fallback.
+pub fn verify_blocklist_secret(
+    feed: &SecurityBlocklistFeedRecord,
+    presented_secret: &str,
+    now: DateTime<Utc>,
+    encryption_secret: &str,
+    previous_encryption_secret: Option<&str>,
+) -> bool {
+    match_blocklist_secret(
+        feed,
+        presented_secret,
+        now,
+        encryption_secret,
+        previous_encryption_secret,
+    )
+    .is_some()
 }
 
 fn extract_blocklist_auth_secret(headers: &HeaderMap) -> Option<String> {
@@ -717,43 +926,805 @@ pub fn routes() -> Router<Arc<PlatformDomainState>> {
 // SecurityCase, DetectionRule, Watchlist, Campaign & Context Handlers
 // ============================================================================
 
+async fn enqueue_platform_worker_job(
+    pool: &PgPool,
+    job_name: &str,
+    data: Value,
+    dedup_key: Option<String>,
+) {
+    let mut job = EnqueueJob::new(
+        QueueName::Worker.as_str(),
+        json!({
+            "jobName": job_name,
+            "isScheduledRun": false,
+            "dueAt": Utc::now().to_rfc3339(),
+            "data": data,
+        }),
+    );
+    job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
+    job.idempotency_key = dedup_key;
+    if let Err(err) = PgJobQueue::new(pool.clone()).enqueue(&job).await {
+        tracing::warn!(%err, job_name, "Failed to enqueue worker job from security_data handler");
+    }
+}
+
+async fn write_case_feed_pg(
+    pool: &PgPool,
+    project_id: Uuid,
+    case_id: Uuid,
+    event_type: &str,
+    markdown: &str,
+    user_id: Option<Uuid>,
+) {
+    let _ = sqlx::query(
+        r#"INSERT INTO "SecurityCaseFeed" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "securityCaseId",
+               "feedInfoInMarkdown", "securityCaseFeedEventType", "displayColor", "postedAt",
+               "userId", "createdByActorType"
+           )
+           VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, '#3b82f6', NOW(), $6, 'System')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(case_id)
+    .bind(markdown)
+    .bind(event_type)
+    .bind(user_id)
+    .execute(pool)
+    .await;
+}
+
+/// Computes Security > Overview metrics matching Node's `SecurityCaseAPI.ts:1586` &
+/// `SecurityOverviewMetrics.ts` (`#14475` Finding 8).
 async fn security_case_overview(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Read,
+        "Reading security cases takes a Security role, or Project Owner or Project Admin.",
+    )?;
+
+    let now = state.config.now();
+    const CASE_WINDOW_DAYS: i64 = 30;
+    const DETECTION_WINDOW_DAYS: i64 = 14;
+    let case_window_start = now - Duration::days(CASE_WINDOW_DAYS - 1);
+    let detection_window_start = now - Duration::days(DETECTION_WINDOW_DAYS - 1);
+
+    let build_days = |days: i64| -> Vec<String> {
+        (0..days)
+            .map(|offset| {
+                (now - Duration::days(days - 1 - offset))
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+            .collect()
+    };
+    let case_day_keys = build_days(CASE_WINDOW_DAYS);
+    let detection_day_keys = build_days(DETECTION_WINDOW_DAYS);
+
+    if let (Some(pool), Ok(project_uuid)) =
+        (state.store.pg_pool(), Uuid::parse_str(project_id.trim()))
+    {
+        let status_rows = sqlx::query(
+            r#"SELECT "_id", "name", "slug", "color", "order",
+                      "isNewStatus", "isAcknowledgedStatus", "isContainedStatus", "isClosedStatus"
+               FROM "SecurityCaseStatus"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = FALSE
+               ORDER BY "order" ASC, "_id" ASC"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        let priority_rows = sqlx::query(
+            r#"SELECT "_id", "name", "slug", "color", "order",
+                      "isCriticalPriority", "isHighPriority", "isMediumPriority",
+                      "isLowPriority", "isInformationalPriority"
+               FROM "SecurityCasePriority"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isArchived" = FALSE
+               ORDER BY "order" ASC, "_id" ASC"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        let mut open_status_ids = HashSet::new();
+        let mut critical_priority_ids = HashSet::new();
+        let mut high_priority_ids = HashSet::new();
+        let mut open_by_status: BTreeMap<String, u64> = BTreeMap::new();
+        let mut open_by_priority: BTreeMap<String, u64> = BTreeMap::new();
+        let mut statuses_json = Vec::with_capacity(status_rows.len());
+        let mut priorities_json = Vec::with_capacity(priority_rows.len());
+
+        for r in &status_rows {
+            let sid: Uuid = r
+                .try_get("_id")
+                .map_err(|e| PlatformError::Internal(e.to_string()))?;
+            let sid_str = sid.to_string();
+            let is_closed: bool = r.try_get("isClosedStatus").unwrap_or(false);
+            if !is_closed {
+                open_status_ids.insert(sid_str.clone());
+                open_by_status.insert(sid_str.clone(), 0);
+            }
+            statuses_json.push(json!({
+                "_id": sid_str,
+                "name": r.try_get::<String, _>("name").unwrap_or_default(),
+                "slug": r.try_get::<String, _>("slug").unwrap_or_default(),
+                "color": r.try_get::<String, _>("color").unwrap_or_else(|_| "#3b82f6".to_string()),
+                "order": r.try_get::<i16, _>("order").unwrap_or(0),
+                "isNewStatus": r.try_get::<bool, _>("isNewStatus").unwrap_or(false),
+                "isAcknowledgedStatus": r.try_get::<bool, _>("isAcknowledgedStatus").unwrap_or(false),
+                "isContainedStatus": r.try_get::<bool, _>("isContainedStatus").unwrap_or(false),
+                "isClosedStatus": is_closed,
+            }));
+        }
+
+        for r in &priority_rows {
+            let pid: Uuid = r
+                .try_get("_id")
+                .map_err(|e| PlatformError::Internal(e.to_string()))?;
+            let pid_str = pid.to_string();
+            let is_crit: bool = r.try_get("isCriticalPriority").unwrap_or(false);
+            let is_high: bool = r.try_get("isHighPriority").unwrap_or(false);
+            if is_crit {
+                critical_priority_ids.insert(pid_str.clone());
+            }
+            if is_high {
+                high_priority_ids.insert(pid_str.clone());
+            }
+            open_by_priority.insert(pid_str.clone(), 0);
+            priorities_json.push(json!({
+                "_id": pid_str,
+                "name": r.try_get::<String, _>("name").unwrap_or_default(),
+                "slug": r.try_get::<String, _>("slug").unwrap_or_default(),
+                "color": r.try_get::<String, _>("color").unwrap_or_else(|_| "#f59e0b".to_string()),
+                "order": r.try_get::<i16, _>("order").unwrap_or(0),
+                "isCriticalPriority": is_crit,
+                "isHighPriority": is_high,
+                "isMediumPriority": r.try_get::<bool, _>("isMediumPriority").unwrap_or(false),
+                "isLowPriority": r.try_get::<bool, _>("isLowPriority").unwrap_or(false),
+                "isInformationalPriority": r.try_get::<bool, _>("isInformationalPriority").unwrap_or(false),
+            }));
+        }
+
+        let case_rows = sqlx::query(
+            r#"SELECT "_id", "createdAt", "securityCaseStatusId", "securityCasePriorityId",
+                      "verdict", "assignedToUserId", "assignedToTeamId",
+                      "acknowledgedAt", "containedAt", "closedAt", "mitreTactics",
+                      "aiTookCaseAt", "aiClosedAt"
+               FROM "SecurityCase"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 5000"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        let mut open_cases_count = 0u64;
+        let mut unassigned_open = 0u64;
+        let mut my_open = 0u64;
+        let mut critical_open = 0u64;
+        let mut high_open = 0u64;
+        let mut cases_opened_in_window = 0u64;
+        let mut cases_closed_in_window = 0u64;
+        let mut verdicts_in_window: BTreeMap<String, u64> = BTreeMap::new();
+        let mut ack_mins: Vec<f64> = Vec::new();
+        let mut contain_mins: Vec<f64> = Vec::new();
+        let mut close_mins: Vec<f64> = Vec::new();
+        let mut tactic_counts: BTreeMap<String, u64> = BTreeMap::new();
+        let mut cases_per_day: BTreeMap<String, (u64, BTreeMap<String, u64>)> = case_day_keys
+            .iter()
+            .map(|d| (d.clone(), (0u64, BTreeMap::new())))
+            .collect();
+        let mut ai_took_count = 0u64;
+        let mut ai_closed_count = 0u64;
+
+        for r in &case_rows {
+            let created_at: DateTime<Utc> = r.try_get("createdAt").unwrap_or(now);
+            let st_id: String = r
+                .try_get::<Uuid, _>("securityCaseStatusId")
+                .map(|u| u.to_string())
+                .unwrap_or_default();
+            let pr_id: String = r
+                .try_get::<Uuid, _>("securityCasePriorityId")
+                .map(|u| u.to_string())
+                .unwrap_or_default();
+            let assigned_user: Option<String> = r
+                .try_get::<Option<Uuid>, _>("assignedToUserId")
+                .ok()
+                .flatten()
+                .map(|u| u.to_string());
+            let assigned_team: Option<Uuid> = r
+                .try_get::<Option<Uuid>, _>("assignedToTeamId")
+                .ok()
+                .flatten();
+            let ack_at: Option<DateTime<Utc>> = r.try_get("acknowledgedAt").ok().flatten();
+            let contain_at: Option<DateTime<Utc>> = r.try_get("containedAt").ok().flatten();
+            let closed_at: Option<DateTime<Utc>> = r.try_get("closedAt").ok().flatten();
+            let verdict: Option<String> = r.try_get("verdict").ok().flatten();
+            let ai_took: Option<DateTime<Utc>> = r.try_get("aiTookCaseAt").ok().flatten();
+            let ai_closed: Option<DateTime<Utc>> = r.try_get("aiClosedAt").ok().flatten();
+
+            let is_open = closed_at.is_none()
+                && (open_status_ids.is_empty() || open_status_ids.contains(&st_id));
+            if is_open {
+                open_cases_count += 1;
+                if assigned_user.is_none() && assigned_team.is_none() {
+                    unassigned_open += 1;
+                }
+                if principal.user_id.as_deref().is_some()
+                    && assigned_user.as_deref() == principal.user_id.as_deref()
+                {
+                    my_open += 1;
+                }
+                *open_by_status.entry(st_id.clone()).or_insert(0) += 1;
+                *open_by_priority.entry(pr_id.clone()).or_insert(0) += 1;
+                if critical_priority_ids.contains(&pr_id) {
+                    critical_open += 1;
+                } else if high_priority_ids.contains(&pr_id) {
+                    high_open += 1;
+                }
+            }
+
+            if created_at >= case_window_start {
+                cases_opened_in_window += 1;
+                if closed_at.is_some() {
+                    cases_closed_in_window += 1;
+                }
+                if let Some(v) = verdict.filter(|s| !s.trim().is_empty()) {
+                    *verdicts_in_window.entry(v).or_insert(0) += 1;
+                }
+                if let Some(a) = ack_at {
+                    ack_mins.push(((a - created_at).num_milliseconds().max(0) as f64) / 60_000.0);
+                }
+                if let Some(c) = contain_at {
+                    contain_mins
+                        .push(((c - created_at).num_milliseconds().max(0) as f64) / 60_000.0);
+                }
+                if let Some(cl) = closed_at {
+                    close_mins
+                        .push(((cl - created_at).num_milliseconds().max(0) as f64) / 60_000.0);
+                }
+                if ai_took.is_some() {
+                    ai_took_count += 1;
+                }
+                if ai_closed.is_some() {
+                    ai_closed_count += 1;
+                }
+                let day = created_at.format("%Y-%m-%d").to_string();
+                if let Some(entry) = cases_per_day.get_mut(&day) {
+                    entry.0 += 1;
+                    *entry.1.entry(pr_id.clone()).or_insert(0) += 1;
+                }
+                if let Ok(Some(Value::Array(tactics))) =
+                    r.try_get::<Option<Value>, _>("mitreTactics")
+                {
+                    for t in tactics
+                        .into_iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                    {
+                        *tactic_counts.entry(t).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+
+        let det_rows = sqlx::query(
+            r#"SELECT "firstSeenAt", "createdAt", "source", "ruleName", "detectionRuleId"
+               FROM "SecurityDetection"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND COALESCE("firstSeenAt", "createdAt") >= $2
+               ORDER BY COALESCE("firstSeenAt", "createdAt") DESC
+               LIMIT 5000"#,
+        )
+        .bind(project_uuid)
+        .bind(detection_window_start)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        let mut det_per_day: BTreeMap<String, (u64, BTreeMap<String, u64>)> = detection_day_keys
+            .iter()
+            .map(|d| (d.clone(), (0u64, BTreeMap::new())))
+            .collect();
+        let mut rule_counts: BTreeMap<String, (String, Option<String>, u64)> = BTreeMap::new();
+        for d in &det_rows {
+            let ts: DateTime<Utc> = d
+                .try_get::<Option<DateTime<Utc>>, _>("firstSeenAt")
+                .ok()
+                .flatten()
+                .or_else(|| d.try_get::<DateTime<Utc>, _>("createdAt").ok())
+                .unwrap_or(now);
+            let src = d
+                .try_get::<Option<String>, _>("source")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "DetectionRule".to_string());
+            let day = ts.format("%Y-%m-%d").to_string();
+            if let Some(bucket) = det_per_day.get_mut(&day) {
+                bucket.0 += 1;
+                *bucket.1.entry(src).or_insert(0) += 1;
+            }
+            if let Ok(Some(rname)) = d.try_get::<Option<String>, _>("ruleName") {
+                let trimmed = rname.trim();
+                if !trimmed.is_empty() {
+                    let rid = d
+                        .try_get::<Option<Uuid>, _>("detectionRuleId")
+                        .ok()
+                        .flatten()
+                        .map(|u| u.to_string());
+                    let key = rid.clone().unwrap_or_else(|| format!("name:{trimmed}"));
+                    let entry = rule_counts
+                        .entry(key)
+                        .or_insert_with(|| (trimmed.to_string(), rid, 0));
+                    entry.2 += 1;
+                }
+            }
+        }
+
+        let waiting_runs: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "SecurityPlaybookRun"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND "status" = 'Waiting for Approval'"#,
+        )
+        .bind(project_uuid)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+
+        let risk_rows = sqlx::query(
+            r#"SELECT "entityType", "entityValue", "riskScore", "contributorCount"
+               FROM "SecurityEntityRisk"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "riskScore" > 0
+               ORDER BY "riskScore" DESC, "updatedAt" DESC
+               LIMIT 10"#,
+        )
+        .bind(project_uuid)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        let riskiest: Vec<Value> = risk_rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "entityType": r.try_get::<String, _>("entityType").unwrap_or_default(),
+                    "entityValue": r.try_get::<String, _>("entityValue").unwrap_or_default(),
+                    "riskScore": r.try_get::<i32, _>("riskScore").unwrap_or(0),
+                    "contributorCount": r.try_get::<i32, _>("contributorCount").unwrap_or(0),
+                })
+            })
+            .collect();
+
+        let mean = |vals: &[f64]| -> Option<f64> {
+            if vals.is_empty() {
+                None
+            } else {
+                Some(vals.iter().sum::<f64>() / vals.len() as f64)
+            }
+        };
+
+        let mut top_rules: Vec<Value> = rule_counts
+            .into_values()
+            .map(|(rule_name, rid, count)| {
+                json!({ "ruleName": rule_name, "detectionRuleId": rid, "count": count })
+            })
+            .collect();
+        top_rules.sort_by(|a, b| {
+            let cb = b.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let ca = a.get("count").and_then(Value::as_u64).unwrap_or(0);
+            cb.cmp(&ca)
+        });
+        top_rules.truncate(10);
+
+        let mut top_tactics: Vec<Value> = tactic_counts
+            .into_iter()
+            .map(|(tactic_id, count)| json!({ "tacticId": tactic_id, "count": count }))
+            .collect();
+        top_tactics.sort_by(|a, b| {
+            let cb = b.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let ca = a.get("count").and_then(Value::as_u64).unwrap_or(0);
+            cb.cmp(&ca)
+        });
+        top_tactics.truncate(10);
+
+        let cases_opened_per_day: Vec<Value> = case_day_keys
+            .iter()
+            .map(|d| {
+                let (total, by_key) = cases_per_day.get(d).cloned().unwrap_or_default();
+                json!({ "day": d, "total": total, "byKey": by_key })
+            })
+            .collect();
+        let detections_per_day: Vec<Value> = detection_day_keys
+            .iter()
+            .map(|d| {
+                let (total, by_key) = det_per_day.get(d).cloned().unwrap_or_default();
+                json!({ "day": d, "total": total, "byKey": by_key })
+            })
+            .collect();
+
+        return Ok(Json(json!({
+            "projectId": project_id,
+            "generatedAt": now.to_rfc3339(),
+            "caseWindowInDays": CASE_WINDOW_DAYS,
+            "detectionWindowInDays": DETECTION_WINDOW_DAYS,
+            "myOpenCases": my_open,
+            "runsWaitingForApproval": waiting_runs,
+            "isTruncated": case_rows.len() >= 5000 || det_rows.len() >= 5000,
+            "totalCases": case_rows.len(),
+            "metrics": {
+                "openCases": open_cases_count,
+                "unassignedOpenCases": unassigned_open,
+                "openByPriority": open_by_priority,
+                "openByStatus": open_by_status,
+                "criticalOpenCases": critical_open,
+                "highOpenCases": high_open,
+                "casesOpenedInWindow": cases_opened_in_window,
+                "casesClosedInWindow": cases_closed_in_window,
+                "verdictsInWindow": verdicts_in_window,
+                "meanTimeToAcknowledgeInMinutes": mean(&ack_mins),
+                "meanTimeToContainInMinutes": mean(&contain_mins),
+                "meanTimeToCloseInMinutes": mean(&close_mins),
+                "casesOpenedPerDay": cases_opened_per_day,
+                "detectionsPerDay": detections_per_day,
+                "detectionsInWindow": det_rows.len(),
+                "topRules": top_rules,
+                "topTactics": top_tactics,
+            },
+            "aiMeasures": {
+                "casesTaken": ai_took_count,
+                "casesClosed": ai_closed_count,
+                "actionsAsked": 0,
+                "actionsDecided": 0,
+                "actionsUndone": 0,
+            },
+            "riskiestEntities": {
+                "entities": riskiest,
+            },
+            "priorities": priorities_json,
+            "statuses": statuses_json,
+        })));
+    }
+
+    // In-memory store fallback (unit tests): still return the full Node overview shape.
     let cases = state.store.list_security_cases(&project_id).await?;
+    let open_cases = cases
+        .iter()
+        .filter(|c| !c.status.eq_ignore_ascii_case("closed"))
+        .count();
+    let cases_opened_per_day: Vec<Value> = case_day_keys
+        .iter()
+        .map(|d| json!({ "day": d, "total": 0, "byKey": {} }))
+        .collect();
+    let detections_per_day: Vec<Value> = detection_day_keys
+        .iter()
+        .map(|d| json!({ "day": d, "total": 0, "byKey": {} }))
+        .collect();
+
     Ok(Json(json!({
         "projectId": project_id,
+        "generatedAt": now.to_rfc3339(),
+        "caseWindowInDays": CASE_WINDOW_DAYS,
+        "detectionWindowInDays": DETECTION_WINDOW_DAYS,
+        "myOpenCases": 0,
+        "runsWaitingForApproval": 0,
+        "isTruncated": false,
         "totalCases": cases.len(),
         "cases": cases,
+        "metrics": {
+            "openCases": open_cases,
+            "unassignedOpenCases": open_cases,
+            "openByPriority": {},
+            "openByStatus": {},
+            "criticalOpenCases": cases.iter().filter(|c| c.severity.eq_ignore_ascii_case("critical")).count(),
+            "highOpenCases": cases.iter().filter(|c| c.severity.eq_ignore_ascii_case("high")).count(),
+            "casesOpenedInWindow": cases.len(),
+            "casesClosedInWindow": cases.len().saturating_sub(open_cases),
+            "verdictsInWindow": {},
+            "meanTimeToAcknowledgeInMinutes": null,
+            "meanTimeToContainInMinutes": null,
+            "meanTimeToCloseInMinutes": null,
+            "casesOpenedPerDay": cases_opened_per_day,
+            "detectionsPerDay": detections_per_day,
+            "detectionsInWindow": 0,
+            "topRules": [],
+            "topTactics": [],
+        },
+        "aiMeasures": {
+            "casesTaken": 0,
+            "casesClosed": 0,
+            "actionsAsked": 0,
+            "actionsDecided": 0,
+            "actionsUndone": 0,
+        },
+        "riskiestEntities": { "entities": [] },
+        "priorities": [],
+        "statuses": [],
     })))
 }
 
+/// Declares a real `Incident` from a `SecurityCase` (`SecurityCaseAPI.ts:704`, `#14475` Finding 2).
+/// Never invents a nonexistent incident ID, refuses duplicate declarations, and updates
+/// ONLY `SecurityCase.incidentId` so existing evidence and AI action logs are never touched.
 async fn security_case_declare_incident(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(case_id): Path<String>,
+    body: Option<Json<Value>>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCase",
+        DatabaseRequestType::Update,
+        "Declaring an incident for a case takes a role that can work security cases.",
+    )?;
+    assert_table_permission(
+        &principal,
+        "Incident",
+        DatabaseRequestType::Create,
+        "Declaring an incident takes a role that can create incidents in this project.",
+    )?;
+
+    let body = body.map(|b| b.0).unwrap_or_else(|| json!({}));
+    let parse_severity_uuid = || -> Result<Uuid, PlatformError> {
+        body.get("incidentSeverityId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(|| PlatformError::BadData("Choose the incident's severity.".to_string()))
+    };
+
+    if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(case_id.trim()),
+    ) {
+        let case_row = sqlx::query(
+            r#"SELECT "_id", "title", "description", "incidentId", "caseNumberWithPrefix"
+               FROM "SecurityCase"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(case_uuid)
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?
+        .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
+
+        if case_row
+            .try_get::<Option<Uuid>, _>("incidentId")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return Err(PlatformError::BadData(
+                "An incident is already declared for this case.".to_string(),
+            ));
+        }
+
+        let severity_uuid = parse_severity_uuid()?;
+
+        let sev_row = sqlx::query(
+            r#"SELECT "_id", "name", COALESCE("isArchived", FALSE) AS "isArchived"
+               FROM "IncidentSeverity"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(severity_uuid)
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?
+        .ok_or_else(|| {
+            PlatformError::BadData("That incident severity does not exist.".to_string())
+        })?;
+
+        if sev_row.try_get::<bool, _>("isArchived").unwrap_or(false) {
+            return Err(PlatformError::BadData(
+                "That incident severity is archived. Choose an active severity.".to_string(),
+            ));
+        }
+
+        let created_state_id: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "IncidentState"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "isCreatedState" DESC, "order" ASC, "_id" ASC
+               LIMIT 1"#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?
+        .ok_or_else(|| {
+            PlatformError::BadData(
+                "This project has no incident state configured, so an incident cannot be declared."
+                    .to_string(),
+            )
+        })?;
+
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        let (inc_counter, inc_prefix): (i32, Option<String>) = sqlx::query_as(
+            r#"UPDATE "Project"
+               SET "incidentCounter" = COALESCE("incidentCounter", 0) + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               RETURNING "incidentCounter", "incidentNumberPrefix""#,
+        )
+        .bind(project_uuid)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?
+        .unwrap_or((1, None));
+
+        let incident_number_with_prefix = match inc_prefix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(p) => format!("{p}{inc_counter}"),
+            None => format!("#{inc_counter}"),
+        };
+
+        let case_title: String = case_row
+            .try_get("title")
+            .unwrap_or_else(|_| "Security Incident".to_string());
+        let case_desc: Option<String> = case_row.try_get("description").ok().flatten();
+        let case_num: Option<String> = case_row.try_get("caseNumberWithPrefix").ok().flatten();
+        let slug = format!("security-case-incident-{}", Uuid::new_v4().simple());
+        let incident_id = Uuid::new_v4();
+        let actor_user_id = principal
+            .user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let desc = case_desc.unwrap_or_else(|| match case_num {
+            Some(ref num) => format!("Declared from Security Case {num}: {case_title}"),
+            None => format!("Declared from Security Case: {case_title}"),
+        });
+
+        sqlx::query(
+            r#"INSERT INTO "Incident" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "title", "description", "slug",
+                   "currentIncidentStateId", "incidentSeverityId",
+                   "incidentNumber", "incidentNumberWithPrefix",
+                   "declaredAt", "createdByUserId", "createdByActorType"
+               )
+               VALUES (
+                   $1, NOW(), NOW(), 1, $2,
+                   $3, $4, $5,
+                   $6, $7,
+                   $8, $9,
+                   NOW(), $10, 'User'
+               )"#,
+        )
+        .bind(incident_id)
+        .bind(project_uuid)
+        .bind(&case_title)
+        .bind(&desc)
+        .bind(&slug)
+        .bind(created_state_id)
+        .bind(severity_uuid)
+        .bind(inc_counter)
+        .bind(&incident_number_with_prefix)
+        .bind(actor_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        // Initial IncidentStateTimeline entry.
+        let _ = sqlx::query(
+            r#"INSERT INTO "IncidentStateTimeline" (
+                   "_id", "createdAt", "updatedAt", "version", "projectId",
+                   "incidentId", "incidentStateId", "startsAt",
+                   "isOwnerNotified", "shouldStatusPageSubscribersBeNotified",
+                   "subscriberNotificationStatus", "createdByUserId", "createdByActorType"
+               )
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, NOW(), FALSE, TRUE, 'Pending', $5, 'User')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_uuid)
+        .bind(incident_id)
+        .bind(created_state_id)
+        .bind(actor_user_id)
+        .execute(&mut *tx)
+        .await;
+
+        // Attach any on-call duty policies passed in the body.
+        if let Some(policies) = body.get("onCallDutyPolicies").and_then(Value::as_array) {
+            for policy in policies {
+                if let Some(pol_uuid) = policy.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok())
+                {
+                    let _ = sqlx::query(
+                        r#"INSERT INTO "IncidentOnCallDutyPolicy" ("incidentId", "onCallDutyPolicyId")
+                           VALUES ($1, $2) ON CONFLICT DO NOTHING"#,
+                    )
+                    .bind(incident_id)
+                    .bind(pol_uuid)
+                    .execute(&mut *tx)
+                    .await;
+                }
+            }
+        }
+
+        // Targeted single-column UPDATE on SecurityCase (never overwrites evidence or AI actions!).
+        let linked = sqlx::query(
+            r#"UPDATE "SecurityCase"
+               SET "incidentId" = $1,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $2
+                 AND "projectId" = $3
+                 AND "incidentId" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(incident_id)
+        .bind(case_uuid)
+        .bind(project_uuid)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        if linked.rows_affected() == 0 {
+            return Err(PlatformError::BadData(
+                "An incident is already declared for this case.".to_string(),
+            ));
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        write_case_feed_pg(
+            pool,
+            project_uuid,
+            case_uuid,
+            "IncidentDeclared",
+            &format!("Incident **{incident_number_with_prefix}** declared from this case."),
+            actor_user_id,
+        )
+        .await;
+
+        return Ok(Json(json!({
+            "caseId": case_id,
+            "incidentId": incident_id.to_string(),
+            "incidentNumber": incident_number_with_prefix,
+        })));
+    }
+
+    // In-memory store path (unit tests): enforce duplicate refusal & severity requirement.
     let mut case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
-    let incident_id = case
-        .declared_incident_id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    if case.declared_incident_id.is_some() {
+        return Err(PlatformError::BadData(
+            "An incident is already declared for this case.".to_string(),
+        ));
+    }
+    let _severity_uuid = parse_severity_uuid()?;
+    let incident_id = Uuid::new_v4().to_string();
     case.declared_incident_id = Some(incident_id.clone());
     state.store.upsert_security_case(case).await?;
     Ok(Json(json!({
         "caseId": case_id,
         "incidentId": incident_id,
+        "incidentNumber": "#1",
     })))
 }
 
@@ -774,6 +1745,8 @@ async fn security_case_ai_triage(
     })))
 }
 
+/// Refuses honestly rather than overwriting an existing `aiVerdict` with `"Running"` or
+/// rewriting the whole case (`#14475` Findings 2 & 4).
 async fn security_case_ai_triage_start(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -784,14 +1757,15 @@ async fn security_case_ai_triage_start(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
-    let mut case = state
+    let _case = state
         .store
         .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
-    case.ai_triage_status = "Running".to_string();
-    state.store.upsert_security_case(case).await?;
-    Ok(Json(json!({ "caseId": case_id, "status": "Running" })))
+    Err(PlatformError::BadData(
+        "Triaging a security case with OneUptime AI is not served by this OneUptime server yet."
+            .to_string(),
+    ))
 }
 
 async fn security_case_ai_triage_evidence(
@@ -830,92 +1804,258 @@ async fn security_case_ai_response(
     })))
 }
 
+/// Refuses honestly without overwriting `aiResponseState` or rewriting the case (`#14475` Finding 4).
 async fn security_case_ai_response_start(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    update_ai_response_status(&state, &headers, &case_id, "Running").await
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
+    assert_can_write(&principal)?;
+    let _case = state
+        .store
+        .get_security_case(&project_id, &case_id)
+        .await?
+        .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
+    Err(PlatformError::BadData(
+        "Responding to a security case with OneUptime AI is not served by this OneUptime server yet."
+            .to_string(),
+    ))
 }
 
+/// Hands a case from AI back to people using a single targeted `UPDATE` (`HandedToPeople`)
+/// and releases any active AI hold — NEVER rewrites evidence or AI action logs (`#14475`).
 async fn security_case_ai_response_take_over(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    update_ai_response_status(&state, &headers, &case_id, "TakenOver").await
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
+    assert_can_write(&principal)?;
+
+    if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(case_id.trim()),
+    ) {
+        let actor_user_id = principal
+            .user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let res = sqlx::query(
+            r#"UPDATE "SecurityCase"
+               SET "aiResponseState" = 'HandedToPeople',
+                   "aiHandOffReason" = COALESCE("aiHandOffReason", 'TakenOverByPerson'),
+                   "aiHoldEndedAt" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN NOW() ELSE "aiHoldEndedAt" END,
+                   "aiHoldOutcome" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN 'TakenOver' ELSE "aiHoldOutcome" END,
+                   "aiHoldEndedByUserId" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN COALESCE("aiHoldEndedByUserId", $3) ELSE "aiHoldEndedByUserId" END,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(case_uuid)
+        .bind(project_uuid)
+        .bind(actor_user_id)
+        .execute(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        if res.rows_affected() == 0 {
+            return Err(PlatformError::NotFound(
+                "Security case not found.".to_string(),
+            ));
+        }
+
+        write_case_feed_pg(
+            pool,
+            project_uuid,
+            case_uuid,
+            "AiHandedToPeople",
+            "A team member took over this case from OneUptime AI.",
+            actor_user_id,
+        )
+        .await;
+
+        return Ok(Json(json!({
+            "caseId": case_id,
+            "status": "HandedToPeople",
+        })));
+    }
+
+    let mut case = state
+        .store
+        .get_security_case(&project_id, &case_id)
+        .await?
+        .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
+    case.ai_response_status = "HandedToPeople".to_string();
+    state.store.upsert_security_case(case).await?;
+    Ok(Json(
+        json!({ "caseId": case_id, "status": "HandedToPeople" }),
+    ))
 }
 
+/// Ends any AI hold on the case, hands it to people (`HandedToPeople`), resumes waiting
+/// playbook runs, and queues a security case notification (`SecurityCases:SendNotification`)
+/// — using targeted SQL only so evidence and AI logs are never touched (`#14475` Findings 2 & 5).
 async fn security_case_ai_response_page_now(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
-    update_ai_response_status(&state, &headers, &case_id, "Paged").await
-}
-
-async fn update_ai_response_status(
-    state: &PlatformDomainState,
-    headers: &RequestHeaders,
-    case_id: &str,
-    new_status: &str,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
-    let mut case = state
+
+    if let (Some(pool), Ok(project_uuid), Ok(case_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(case_id.trim()),
+    ) {
+        let actor_user_id = principal
+            .user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        let updated = sqlx::query(
+            r#"UPDATE "SecurityCase"
+               SET "aiResponseState" = 'HandedToPeople',
+                   "aiHandOffReason" = 'PagedByPerson',
+                   "aiHoldEndedAt" = COALESCE("aiHoldEndedAt", NOW()),
+                   "aiHoldOutcome" = CASE WHEN "aiHoldOutcome" = 'Holding' THEN 'PagedByPerson' ELSE COALESCE("aiHoldOutcome", 'PagedByPerson') END,
+                   "aiHoldEndedByUserId" = COALESCE("aiHoldEndedByUserId", $3),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(case_uuid)
+        .bind(project_uuid)
+        .bind(actor_user_id)
+        .execute(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        if updated.rows_affected() == 0 {
+            return Err(PlatformError::NotFound(
+                "Security case not found.".to_string(),
+            ));
+        }
+
+        // Release any playbook runs waiting on OneUptime AI and enqueue them to run now.
+        let resumed_runs: Vec<Uuid> = sqlx::query_scalar(
+            r#"UPDATE "SecurityPlaybookRun"
+               SET "status" = 'Queued', "updatedAt" = NOW(), "version" = "version" + 1
+               WHERE "projectId" = $1
+                 AND "securityCaseId" = $2
+                 AND "status" = 'Waiting for OneUptime AI'
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#,
+        )
+        .bind(project_uuid)
+        .bind(case_uuid)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        for run_id in &resumed_runs {
+            enqueue_platform_worker_job(
+                pool,
+                RUN_PLAYBOOK_JOB_NAME,
+                json!({ "projectId": project_id, "runId": run_id.to_string() }),
+                Some(format!("security-playbook-run-{run_id}")),
+            )
+            .await;
+        }
+
+        // Enqueue security case notification so responsible team members are actually alerted.
+        enqueue_platform_worker_job(
+            pool,
+            "SecurityCases:SendNotification",
+            json!({
+                "projectId": project_id,
+                "securityCaseId": case_id,
+                "kind": "PagedNow",
+            }),
+            Some(format!("security-case-page-now-{case_id}")),
+        )
+        .await;
+
+        write_case_feed_pg(
+            pool,
+            project_uuid,
+            case_uuid,
+            "AiHoldEnded",
+            "AI hold ended and security team paged immediately.",
+            actor_user_id,
+        )
+        .await;
+
+        return Ok(Json(json!({
+            "caseId": case_id,
+            "status": "HandedToPeople",
+            "resumedPlaybookRuns": resumed_runs.len(),
+            "notificationQueued": true,
+        })));
+    }
+
+    let _case = state
         .store
-        .get_security_case(&project_id, case_id)
+        .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
-    case.ai_response_status = new_status.to_string();
-    state.store.upsert_security_case(case).await?;
-    Ok(Json(json!({ "caseId": case_id, "status": new_status })))
+    Err(PlatformError::BadData(
+        "Paging the security team requires a live database and notification queue.".to_string(),
+    ))
 }
 
+/// Refuses honestly without mutating `SecurityCaseAiAction` rows (`#14475` Finding 4).
 async fn security_case_ai_response_approve(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-    Path((case_id, action_id)): Path<(String, String)>,
+    Path((case_id, _action_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
-    decide_ai_response_action(&state, &headers, &case_id, &action_id, "Approved").await
-}
-
-async fn security_case_ai_response_decline(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-    Path((case_id, action_id)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
-    decide_ai_response_action(&state, &headers, &case_id, &action_id, "Declined").await
-}
-
-async fn decide_ai_response_action(
-    state: &PlatformDomainState,
-    headers: &RequestHeaders,
-    case_id: &str,
-    action_id: &str,
-    decision: &str,
-) -> Result<Json<Value>, PlatformError> {
-    let (principal, project_id) = assert_authenticated_project_principal(headers)?;
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
-    let mut case = state
+    let _case = state
         .store
-        .get_security_case(&project_id, case_id)
+        .get_security_case(&project_id, &case_id)
         .await?
         .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
-    case.ai_response_actions
-        .insert(action_id.to_string(), decision.to_string());
-    state.store.upsert_security_case(case).await?;
-    Ok(Json(json!({
-        "caseId": case_id,
-        "actionId": action_id,
-        "decision": decision,
-    })))
+    Err(PlatformError::BadData(
+        "Approving OneUptime AI case actions is not served by this OneUptime server yet."
+            .to_string(),
+    ))
+}
+
+/// Refuses honestly without mutating `SecurityCaseAiAction` rows (`#14475` Finding 4).
+async fn security_case_ai_response_decline(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    Path((case_id, _action_id)): Path<(String, String)>,
+) -> Result<Json<Value>, PlatformError> {
+    let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
+    assert_can_write(&principal)?;
+    let _case = state
+        .store
+        .get_security_case(&project_id, &case_id)
+        .await?
+        .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
+    Err(PlatformError::BadData(
+        "Declining OneUptime AI case actions is not served by this OneUptime server yet."
+            .to_string(),
+    ))
 }
 
 async fn security_case_evidence_file(
@@ -953,6 +2093,9 @@ async fn security_case_evidence_file(
     Err(PlatformError::NotFound("Evidence not found".to_string()))
 }
 
+/// Attaches copies of real ClickHouse `SecurityEventItemV1` rows to a `SecurityCase`
+/// WITHOUT ever deleting or modifying existing event or file evidence (`#14475` Finding 3).
+/// Returns Node's exact `{ added, alreadyOnCase, notFound }` response.
 async fn security_case_evidence_add_events(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
@@ -963,24 +2106,297 @@ async fn security_case_evidence_add_events(
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
     assert_can_write(&principal)?;
+    assert_table_permission(
+        &principal,
+        "SecurityCaseEvidence",
+        DatabaseRequestType::Create,
+        "Adding evidence to a security case takes a role that can work security cases.",
+    )?;
+
     let case_id = body
         .get("securityCaseId")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| PlatformError::BadData("securityCaseId is required.".to_string()))?;
-    let mut case = state
-        .store
-        .get_security_case(&project_id, case_id)
-        .await?
-        .ok_or_else(|| PlatformError::NotFound("Security case not found.".to_string()))?;
-    let events = body
+
+    // Always verify the target security case exists before inspecting events so a
+    // missing case returns 404 even when the payload has no events.
+    if state.store.pg_pool().is_none()
+        && state
+            .store
+            .get_security_case(&project_id, case_id)
+            .await?
+            .is_none()
+    {
+        return Err(PlatformError::NotFound(
+            "Security case not found.".to_string(),
+        ));
+    }
+
+    let raw_events = body
         .get("events")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let added = events.len();
-    case.attached_events.extend(events);
-    state.store.upsert_security_case(case).await?;
-    Ok(Json(json!({ "caseId": case_id, "addedCount": added })))
+
+    if let Some(pool) = state.store.pg_pool() {
+        let (Ok(project_uuid), Ok(case_uuid)) = (
+            Uuid::parse_str(project_id.trim()),
+            Uuid::parse_str(case_id.trim()),
+        ) else {
+            return Err(PlatformError::NotFound(
+                "Security case not found.".to_string(),
+            ));
+        };
+        let exists: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "SecurityCase"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(case_uuid)
+        .bind(project_uuid)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+        if !exists {
+            return Err(PlatformError::NotFound(
+                "Security case not found.".to_string(),
+            ));
+        }
+    }
+
+    if raw_events.is_empty() {
+        return Ok(Json(json!({
+            "caseId": case_id,
+            "added": [],
+            "alreadyOnCase": [],
+            "notFound": [],
+            "addedCount": 0,
+        })));
+    }
+    if raw_events.len() > SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD {
+        return Err(PlatformError::BadData(format!(
+            "Keep at most {SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD} events on a case at a time."
+        )));
+    }
+
+    let requested_uids: Vec<String> = raw_events
+        .iter()
+        .filter_map(|ev| {
+            ev.get("eventUid")
+                .or_else(|| ev.get("uid"))
+                .or_else(|| ev.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+        .collect();
+
+    if requested_uids.is_empty() {
+        return Err(PlatformError::BadData(
+            "Each event must include an eventUid.".to_string(),
+        ));
+    }
+
+    let Some(pool) = state.store.pg_pool() else {
+        return Err(PlatformError::ServiceUnavailable {
+            message:
+                "Adding security event evidence requires live PostgreSQL and ClickHouse storage."
+                    .to_string(),
+            retry_after_secs: None,
+        });
+    };
+
+    let (Ok(project_uuid), Ok(case_uuid)) = (
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(case_id.trim()),
+    ) else {
+        return Err(PlatformError::NotFound(
+            "Security case not found.".to_string(),
+        ));
+    };
+
+    let case_exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "SecurityCase"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(case_uuid)
+    .bind(project_uuid)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+    if !case_exists {
+        return Err(PlatformError::NotFound(
+            "Security case not found.".to_string(),
+        ));
+    }
+
+    let ch = state
+        .config
+        .clickhouse
+        .as_ref()
+        .and_then(|cfg| ClickHouseClient::new(cfg.clone()).ok())
+        .ok_or_else(|| PlatformError::ServiceUnavailable {
+            message: "Security event storage is not reachable from this server, so events cannot be copied to the case yet."
+                .to_string(),
+            retry_after_secs: None,
+        })?;
+
+    // Check which eventUids are already preserved on this case (append-only!).
+    let existing_uids: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "eventUid" FROM "SecurityCaseEvidence"
+           WHERE "projectId" = $1
+             AND "securityCaseId" = $2
+             AND "kind" = 'Event'
+             AND "eventUid" = ANY($3)
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_uuid)
+    .bind(case_uuid)
+    .bind(&requested_uids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PlatformError::Internal(e.to_string()))?;
+    let mut kept_uids: HashSet<String> = existing_uids.into_iter().collect();
+
+    // Fetch real events from ClickHouse SecurityEventItemV1 (scoped to projectId).
+    let mut stmt = Statement::from_sql(
+        "SELECT eventUid, time, categoryUid, categoryName, classUid, className, activityName, \
+         severityId, severityName, statusName, message, vendorName, productName, \
+         ruleId, ruleName, mitreTactics, mitreTechniques, \
+         principalUser, principalHost, principalIp, principalProcess, \
+         processName, processPath, processCommandLine, \
+         targetUser, targetHost, targetIp, targetPort, targetResource, \
+         observables, traceId, spanId, sessionId, requestOutcome, attributes \
+         FROM ",
+    );
+    stmt.push_identifier(ch.database());
+    stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
+    stmt.push_param(ChParamType::String, project_id.clone());
+    stmt.push_sql(" AND eventUid IN (");
+    for (idx, uid) in requested_uids.iter().enumerate() {
+        if idx > 0 {
+            stmt.push_sql(", ");
+        }
+        stmt.push_param(ChParamType::String, uid.clone());
+    }
+    stmt.push_sql(") LIMIT ");
+    stmt.push_param(
+        ChParamType::UInt64,
+        (SECURITY_CASE_EVENT_EVIDENCE_MAX_PER_ADD as u64).to_string(),
+    );
+
+    let ch_rows = ch
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
+        .await
+        .map_err(|err| {
+            tracing::warn!(%err, project_id, case_id, "Failed to read SecurityEventItemV1 from ClickHouse");
+            PlatformError::ServiceUnavailable {
+                message: "OneUptime could not read security events from ClickHouse right now."
+                    .to_string(),
+                retry_after_secs: None,
+            }
+        })?;
+
+    let mut ch_by_uid: HashMap<String, Value> = HashMap::new();
+    for row in ch_rows {
+        if let Some(uid) = row.get("eventUid").and_then(Value::as_str) {
+            ch_by_uid.entry(uid.to_string()).or_insert(row);
+        }
+    }
+
+    let actor_user_id = principal
+        .user_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let mut added: Vec<String> = Vec::new();
+    let mut already_on_case: Vec<String> = Vec::new();
+    let mut not_found: Vec<String> = Vec::new();
+
+    for uid in &requested_uids {
+        if kept_uids.contains(uid) {
+            already_on_case.push(uid.clone());
+            continue;
+        }
+        let Some(snapshot) = ch_by_uid.get(uid) else {
+            not_found.push(uid.clone());
+            continue;
+        };
+
+        let ev_name = snapshot
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                snapshot
+                    .get("className")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("Security Event");
+        let ev_name_trunc: String = ev_name.chars().take(500).collect();
+        let ev_desc = snapshot
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let ev_time: Option<DateTime<Utc>> = snapshot
+            .get("time")
+            .and_then(|v| ou_db_ch::parse_datetime_value(v).ok());
+
+        sqlx::query(
+            r#"INSERT INTO "SecurityCaseEvidence" (
+                   "_id", "projectId", "securityCaseId", "kind", "name", "description",
+                   "eventUid", "eventTime", "eventSnapshot", "createdByUserId",
+                   "version", "createdByActorType", "createdAt", "updatedAt"
+               )
+               VALUES ($1, $2, $3, 'Event', $4, $5, $6, $7, $8, $9, 1, 'User', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_uuid)
+        .bind(case_uuid)
+        .bind(&ev_name_trunc)
+        .bind(ev_desc)
+        .bind(uid)
+        .bind(ev_time)
+        .bind(snapshot)
+        .bind(actor_user_id)
+        .execute(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+        kept_uids.insert(uid.clone());
+        added.push(uid.clone());
+    }
+
+    if !added.is_empty() {
+        write_case_feed_pg(
+            pool,
+            project_uuid,
+            case_uuid,
+            "EvidenceAdded",
+            &format!(
+                "Attached {} security event(s) as preserved evidence.",
+                added.len()
+            ),
+            actor_user_id,
+        )
+        .await;
+    }
+
+    Ok(Json(json!({
+        "caseId": case_id,
+        "added": added,
+        "alreadyOnCase": already_on_case,
+        "notFound": not_found,
+        "addedCount": added.len(),
+    })))
 }
 
 // ============================================================================
@@ -1017,6 +2433,125 @@ async fn playbook_run_reject(
         body.map(|b| b.0).unwrap_or_else(|| json!({})),
     )
     .await
+}
+
+/// Patches ONLY the approval decision fields in raw PostgreSQL `stepResults` JSONB
+/// (`SecurityPlaybookRunDecision.ts`, `#14476` Finding 1), preserving `action`, `status`,
+/// `startedAt`, `completedAt`, `message`, `error`, target `type`, and target `reason`!
+#[allow(clippy::too_many_arguments)]
+async fn pg_cas_playbook_decision_preserving_jsonb(
+    pool: &PgPool,
+    project_uuid: Uuid,
+    run_uuid: Uuid,
+    expected_version: u64,
+    step_idx: usize,
+    approved: bool,
+    user_id: &str,
+    comment: &str,
+    kept_set: &HashSet<String>,
+) -> Result<bool, PlatformError> {
+    let raw_row = sqlx::query(
+        r#"SELECT "stepResults", "version", "status"
+           FROM "SecurityPlaybookRun"
+           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_uuid)
+    .bind(project_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PlatformError::Internal(e.to_string()))?;
+    let Some(raw_row) = raw_row else {
+        return Ok(false);
+    };
+
+    let mut raw_val: Value = raw_row
+        .try_get::<Option<Value>, _>("stepResults")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!([]));
+
+    let steps_array_opt: Option<&mut Vec<Value>> = match &mut raw_val {
+        Value::Array(arr) => Some(arr),
+        Value::Object(obj) => obj.get_mut("stepResults").and_then(Value::as_array_mut),
+        _ => None,
+    };
+
+    if let Some(steps_arr) = steps_array_opt {
+        if let Some(step_obj) = steps_arr.get_mut(step_idx).and_then(Value::as_object_mut) {
+            let now_iso = Utc::now().to_rfc3339();
+            let mut kept_ordered: Vec<String> = Vec::new();
+            if let Some(targets_arr) = step_obj.get_mut("targets").and_then(Value::as_array_mut) {
+                for target in targets_arr.iter_mut() {
+                    if let Some(tobj) = target.as_object_mut() {
+                        let val = tobj
+                            .get("value")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        if approved && kept_set.contains(&val) {
+                            // Never falsely mark "Contained" before the playbook engine executes!
+                            tobj.insert("status".to_string(), json!("Pending"));
+                            tobj.insert("state".to_string(), json!("Pending"));
+                            kept_ordered.push(val);
+                        } else {
+                            tobj.insert("status".to_string(), json!("Skipped"));
+                            tobj.insert("state".to_string(), json!("Skipped"));
+                        }
+                    }
+                }
+            }
+            let decision = if approved { "Approved" } else { "Rejected" };
+            step_obj.insert("decision".to_string(), json!(decision));
+            step_obj.insert("decidedByUserId".to_string(), json!(user_id));
+            if !comment.is_empty() {
+                step_obj.insert("decisionComment".to_string(), json!(comment));
+            }
+            step_obj.insert("keptTargets".to_string(), json!(kept_ordered));
+            step_obj.insert(
+                "approval".to_string(),
+                json!({
+                    "decision": decision,
+                    "decidedByUserId": user_id,
+                    "decidedAt": now_iso,
+                    "comment": (!comment.is_empty()).then_some(comment),
+                    "keptTargets": kept_ordered,
+                }),
+            );
+            if !approved {
+                step_obj.insert("status".to_string(), json!("Cancelled"));
+            }
+        }
+    }
+
+    let expected_ver_i32 = i32::try_from(expected_version).unwrap_or(1);
+    let next_ver_i32 = expected_ver_i32.saturating_add(1);
+    let new_status = if approved { "Queued" } else { "Cancelled" };
+    let is_terminal = !approved;
+    let res = sqlx::query(
+        r#"UPDATE "SecurityPlaybookRun"
+           SET "status" = $1,
+               "version" = $2,
+               "stepResults" = $3,
+               "completedAt" = CASE WHEN $4 THEN COALESCE("completedAt", NOW()) ELSE "completedAt" END,
+               "updatedAt" = NOW()
+           WHERE "_id" = $5
+             AND "projectId" = $6
+             AND "version" = $7
+             AND "status" IN ('Waiting for Approval', 'Pending Approval')
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(new_status)
+    .bind(next_ver_i32)
+    .bind(&raw_val)
+    .bind(is_terminal)
+    .bind(run_uuid)
+    .bind(project_uuid)
+    .bind(expected_ver_i32)
+    .execute(pool)
+    .await
+    .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+    Ok(res.rows_affected() == 1)
 }
 
 async fn decide_playbook_run(
@@ -1075,10 +2610,13 @@ async fn decide_playbook_run(
         PlatformError::BadData("The step waiting for approval is missing.".to_string())
     })?;
 
+    let mut kept_set: HashSet<String> = HashSet::new();
+    let mut kept_ordered: Vec<String> = Vec::new();
+
     if approved {
         // Target narrowing ONLY: approver may leave targets out, NEVER add new ones!
         let proposed: HashSet<String> = step.targets.iter().map(|t| t.value.clone()).collect();
-        let kept_set: HashSet<String> = match body.get("targets") {
+        kept_set = match body.get("targets") {
             None | Some(Value::Null) => proposed.clone(),
             Some(Value::Array(arr)) => {
                 let mut set = HashSet::new();
@@ -1110,19 +2648,19 @@ async fn decide_playbook_run(
             }
         };
 
-        let mut kept_ordered = Vec::new();
         for target in &mut step.targets {
             if kept_set.contains(&target.value) {
-                target.state = "Contained".to_string();
+                // Approved targets stay Pending until the playbook engine actually runs them!
+                target.state = "Pending".to_string();
                 kept_ordered.push(target.value.clone());
             } else {
                 target.state = "Skipped".to_string();
             }
         }
-        step.kept_targets = kept_ordered;
+        step.kept_targets = kept_ordered.clone();
         step.decision = Some("Approved".to_string());
-        step.decided_by_user_id = Some(user_id);
-        step.decision_comment = (!comment.is_empty()).then_some(comment);
+        step.decided_by_user_id = Some(user_id.clone());
+        step.decision_comment = (!comment.is_empty()).then_some(comment.clone());
         run.status = PlaybookRunStatus::Queued;
     } else {
         for target in &mut step.targets {
@@ -1130,20 +2668,81 @@ async fn decide_playbook_run(
         }
         step.kept_targets.clear();
         step.decision = Some("Rejected".to_string());
-        step.decided_by_user_id = Some(user_id);
-        step.decision_comment = (!comment.is_empty()).then_some(comment);
+        step.decided_by_user_id = Some(user_id.clone());
+        step.decision_comment = (!comment.is_empty()).then_some(comment.clone());
         run.status = PlaybookRunStatus::Rejected;
     }
 
-    // Atomic compare-and-set from WaitingForApproval so concurrent clicks decide once.
-    let swapped = state
-        .store
-        .cas_playbook_run(
+    // On PostgreSQL, patch raw JSONB in place so action/status/startedAt/completedAt/
+    // message/error/approval and target type/reason are NEVER stripped (`#14476` Finding 1),
+    // then enqueue SecurityPlaybooks:RunPlaybook on approval!
+    let swapped = if let (Some(pool), Ok(project_uuid), Ok(run_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(run_id.trim()),
+    ) {
+        let ok = pg_cas_playbook_decision_preserving_jsonb(
+            pool,
+            project_uuid,
+            run_uuid,
             expected_version,
-            PlaybookRunStatus::WaitingForApproval,
-            run.clone(),
+            step_idx,
+            approved,
+            &user_id,
+            &comment,
+            &kept_set,
         )
         .await?;
+        if ok && approved {
+            enqueue_platform_worker_job(
+                pool,
+                RUN_PLAYBOOK_JOB_NAME,
+                json!({ "projectId": project_id, "runId": run_id }),
+                Some(format!("security-playbook-run-{run_id}")),
+            )
+            .await;
+        }
+        if ok {
+            if let Some(case_uuid) = run
+                .security_case_id
+                .as_deref()
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                let msg = if approved {
+                    format!(
+                        "Playbook **{}** step approved ({} target(s)) and queued to run.",
+                        run.playbook_name,
+                        kept_ordered.len()
+                    )
+                } else {
+                    format!(
+                        "Playbook **{}** step rejected and run cancelled.",
+                        run.playbook_name
+                    )
+                };
+                write_case_feed_pg(
+                    pool,
+                    project_uuid,
+                    case_uuid,
+                    "ResponseAction",
+                    &msg,
+                    Uuid::parse_str(&user_id).ok(),
+                )
+                .await;
+            }
+        }
+        ok
+    } else {
+        state
+            .store
+            .cas_playbook_run(
+                expected_version,
+                PlaybookRunStatus::WaitingForApproval,
+                run.clone(),
+            )
+            .await?
+    };
+
     if !swapped {
         return Err(PlatformError::BadData(
             "Somebody decided on this step a moment ago. Refresh to see what they chose."
@@ -1155,7 +2754,7 @@ async fn decide_playbook_run(
         "runId": run_id,
         "decision": if approved { "Approved" } else { "Rejected" },
         "status": run.status,
-        "keptTargets": run.step_results.get(step_idx).map(|s| s.kept_targets.clone()).unwrap_or_default(),
+        "keptTargets": kept_ordered,
     })))
 }
 
@@ -1199,20 +2798,26 @@ fn is_in_flight(status: PlaybookRunStatus) -> bool {
     )
 }
 
-/// Marks one contained target of a run's step Undone, in the order and the
-/// words of SecurityPlaybookRunDecision.undoTarget: the run, then whether it
-/// has stopped, then the step, then the target - matched as
-/// securityEntityKey matches it, trimmed and lower-cased. What a step did is
-/// not taken back in any product here (no engine is ported), so there is
-/// no undo action to look up or run; the write is retried on a fresh read
-/// as writeUndone retries it.
+/// Whether a target's stored state represents a completed containment (`"Done"` in Node's
+/// `SecurityPlaybookStepResult.ts` or legacy `"Contained"`).
+fn is_contained_target_state(state: &str) -> bool {
+    matches!(state, "Done" | "Contained")
+}
+
+/// Releases one contained target of a finished playbook run (`SecurityPlaybookRunDecision.ts`,
+/// `#14476` Finding 1):
+/// - Accepts BOTH `"Done"` (Node's stored state) and `"Contained"`.
+/// - On PostgreSQL, performs the real containment release (lifting the active `SecurityBlock`
+///   and queueing `SecurityBlocklist:ReconcileProject` for IP/address block steps; refusing
+///   honestly when an external provider release cannot be executed) and patches ONLY the
+///   target's fields in raw `stepResults` JSONB so all step/target metadata is preserved.
 async fn playbook_run_undo(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(run_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     state
         .assert_product_is_on(ProductKey::SecurityEvents)
         .await?;
@@ -1258,7 +2863,7 @@ async fn playbook_run_undo(
             target.value
         )));
     }
-    if target.state != "Contained" {
+    if !is_contained_target_state(&target.state) {
         return Err(PlatformError::BadData(format!(
             "The step did not contain {}, so there is nothing of its to undo.",
             target.value
@@ -1266,6 +2871,189 @@ async fn playbook_run_undo(
     }
 
     let released = target.value.clone();
+
+    if let (Some(pool), Ok(project_uuid), Ok(run_uuid)) = (
+        state.store.pg_pool(),
+        Uuid::parse_str(project_id.trim()),
+        Uuid::parse_str(run_id.trim()),
+    ) {
+        // Inspect raw JSONB step to determine the action and perform real release.
+        let raw_step_results: Option<Value> = sqlx::query_scalar(
+            r#"SELECT "stepResults" FROM "SecurityPlaybookRun"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_uuid)
+        .bind(project_uuid)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PlatformError::Internal(e.to_string()))?
+        .flatten();
+
+        let step_action = raw_step_results
+            .as_ref()
+            .and_then(|v| match v {
+                Value::Array(arr) => arr.get(step_index),
+                Value::Object(obj) => obj
+                    .get("stepResults")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.get(step_index)),
+                _ => None,
+            })
+            .and_then(|s| s.get("action"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        let is_block_action = step_action.is_empty()
+            || step_action.contains("block")
+            || target.kind.eq_ignore_ascii_case("ip")
+            || target.kind.eq_ignore_ascii_case("ip address")
+            || parse_address_block(&released).is_some();
+
+        let actor_uuid = Uuid::parse_str(&user_id).ok();
+
+        if is_block_action {
+            // Lift any active SecurityBlock matching this address/value and queue reconciler.
+            let lifted = sqlx::query(
+                r#"UPDATE "SecurityBlock"
+                   SET "state" = 'Lifted',
+                       "liftedAt" = NOW(),
+                       "liftedByUserId" = COALESCE("liftedByUserId", $3),
+                       "liftReason" = 'Released by playbook undo',
+                       "updatedAt" = NOW(),
+                       "version" = "version" + 1
+                   WHERE "projectId" = $1
+                     AND lower("value") = lower($2)
+                     AND "state" = 'Active'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_uuid)
+            .bind(&released)
+            .bind(actor_uuid)
+            .execute(pool)
+            .await
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+            if lifted.rows_affected() > 0 {
+                enqueue_platform_worker_job(
+                    pool,
+                    SECURITY_BLOCKLIST_RECONCILE_JOB,
+                    json!({ "projectId": project_id }),
+                    Some(format!("security-blocklist-reconcile-{project_id}")),
+                )
+                .await;
+            }
+        } else {
+            return Err(PlatformError::BadData(format!(
+                "Releasing {released} for step action \"{step_action}\" requires the external product connector, which cannot be undone automatically from this server yet. Release it in the source product."
+            )));
+        }
+
+        // Preserve every step & target field in raw JSONB via atomic CAS.
+        for _ in 0..UNDO_WRITE_ATTEMPTS {
+            let row = sqlx::query(
+                r#"SELECT "version", "status", "stepResults"
+                   FROM "SecurityPlaybookRun"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(run_uuid)
+            .bind(project_uuid)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+            let Some(row) = row else {
+                break;
+            };
+            let db_status: String = row.try_get("status").unwrap_or_default();
+            if matches!(db_status.as_str(), "Queued" | "Running") {
+                break;
+            }
+            let ver: i32 = row.try_get("version").unwrap_or(1);
+            let mut raw_val: Value = row
+                .try_get::<Option<Value>, _>("stepResults")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| json!([]));
+            let now_iso = Utc::now().to_rfc3339();
+            let steps_arr_opt = match &mut raw_val {
+                Value::Array(arr) => Some(arr),
+                Value::Object(obj) => obj.get_mut("stepResults").and_then(Value::as_array_mut),
+                _ => None,
+            };
+            if let Some(steps_arr) = steps_arr_opt {
+                if let Some(targets_arr) = steps_arr
+                    .get_mut(step_index)
+                    .and_then(|s| s.get_mut("targets"))
+                    .and_then(Value::as_array_mut)
+                {
+                    for t in targets_arr.iter_mut() {
+                        if let Some(tobj) = t.as_object_mut() {
+                            let tv = tobj
+                                .get("value")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_lowercase();
+                            if tv == wanted {
+                                tobj.insert("status".to_string(), json!("Undone"));
+                                tobj.insert("state".to_string(), json!("Undone"));
+                                tobj.insert("undoneAt".to_string(), json!(now_iso));
+                                tobj.insert("undoneByUserId".to_string(), json!(user_id));
+                            }
+                        }
+                    }
+                }
+            }
+            let res = sqlx::query(
+                r#"UPDATE "SecurityPlaybookRun"
+                   SET "stepResults" = $1,
+                       "version" = $2,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $3
+                     AND "projectId" = $4
+                     AND "version" = $5
+                     AND "status" = $6
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(&raw_val)
+            .bind(ver.saturating_add(1))
+            .bind(run_uuid)
+            .bind(project_uuid)
+            .bind(ver)
+            .bind(&db_status)
+            .execute(pool)
+            .await
+            .map_err(|e| PlatformError::Internal(e.to_string()))?;
+
+            if res.rows_affected() == 1 {
+                if let Some(case_uuid) = run
+                    .security_case_id
+                    .as_deref()
+                    .and_then(|s| Uuid::parse_str(s).ok())
+                {
+                    write_case_feed_pg(
+                        pool,
+                        project_uuid,
+                        case_uuid,
+                        "ResponseAction",
+                        &format!("Released `{released}` (playbook step `{step_id}` undone)."),
+                        actor_uuid,
+                    )
+                    .await;
+                }
+                return Ok(Json(json!({
+                    "runId": run_id,
+                    "stepId": step_id,
+                    "value": released,
+                    "state": "Undone",
+                })));
+            }
+        }
+        return Err(PlatformError::BadData(format!(
+            "{released} was released in the product, but the run changed while it was: refresh to see the run, and check the product."
+        )));
+    }
+
     let mut read = Some(run);
     for _ in 0..UNDO_WRITE_ATTEMPTS {
         let Some(mut current) = read.filter(|run| !is_in_flight(run.status)) else {
@@ -1487,10 +3275,16 @@ async fn handle_blocklist_feed_fetch(
             .into_response();
     }
 
-    let secret = match path_secret {
-        Some(s) => s.trim().to_string(),
+    let (secret, auth_method) = match path_secret {
+        Some(s) => (s.trim().to_string(), "Path"),
         None => match extract_blocklist_auth_secret(headers) {
-            Some(s) => s,
+            Some(s) => {
+                let is_basic = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|raw| raw.trim().to_ascii_lowercase().starts_with("basic "));
+                (s, if is_basic { "Basic" } else { "Bearer" })
+            }
             None => return blocklist_401_response(),
         },
     };
@@ -1505,22 +3299,22 @@ async fn handle_blocklist_feed_fetch(
     };
 
     let now = state.config.now();
-    if !verify_blocklist_secret(
+    let Some(secret_match) = match_blocklist_secret(
         &feed,
         &secret,
         now,
         &state.config.encryption_secret,
         state.config.previous_encryption_secret.as_deref(),
-    ) {
+    ) else {
         return if path_secret.is_some() {
             PlatformError::NotFound(BLOCKLIST_FEED_NOT_FOUND_MESSAGE.to_string()).into_response()
         } else {
             blocklist_401_response()
         };
-    }
+    };
 
-    // Source IP allowlist (an empty one lets every address in)
-    if !ip_allowlist_allows(&feed.source_ip_allowlist, headers.client_ip()) {
+    // Source IP allowlist (supports IPv4 & IPv6 addresses and CIDR ranges, comma/space/newline separated).
+    if !blocklist_source_ip_allows(&feed.source_ip_allowlist, headers.client_ip()) {
         return PlatformError::Forbidden(
             "This feed answers only the addresses on its allowlist. Add the firewall's address to the feed on its page in OneUptime.".to_string(),
         )
@@ -1536,20 +3330,50 @@ async fn handle_blocklist_feed_fetch(
         .into_response();
     }
 
+    // Read feed family from PostgreSQL (or ?family= query override), honoring CheckPoint -> IPv4.
+    let feed_family: Option<String> =
+        if let Some(q_fam) = query.get("family").filter(|s| !s.trim().is_empty()) {
+            Some(q_fam.trim().to_string())
+        } else if let (Some(pool), Ok(feed_uuid)) =
+            (state.store.pg_pool(), Uuid::parse_str(feed_id.trim()))
+        {
+            sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                r#"SELECT "family", "firewall" FROM "SecurityBlocklistFeed"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(feed_uuid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|(family, firewall)| {
+                if firewall.as_deref() == Some("CheckPoint")
+                    && family.as_deref().unwrap_or("Both") == "Both"
+                {
+                    Some("IPv4".to_string())
+                } else {
+                    family
+                }
+            })
+        } else {
+            None
+        };
+
     let with_comments = query
         .get("comments")
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
-    let list_body = render_blocklist_feed(
+    let list_body = render_blocklist_feed_for_family(
         &feed.entries,
         &feed.protected_addresses,
         parsed_file.format,
         with_comments,
+        feed_family.as_deref(),
     );
     let list_md5 = md5_hex(&list_body);
+    // Cisco Security Intelligence requires the 32 lowercase hex digits and NOTHING else (no trailing newline!).
     let (body, etag) = if parsed_file.is_md5 {
-        let md5_body = format!("{list_md5}\n");
-        let md5_etag = format!("\"{}\"", md5_hex(&md5_body));
-        (md5_body, md5_etag)
+        let md5_etag = format!("\"{}\"", md5_hex(&list_md5));
+        (list_md5.clone(), md5_etag)
     } else {
         (list_body, format!("\"{list_md5}\""))
     };
@@ -1573,16 +3397,121 @@ async fn handle_blocklist_feed_fetch(
     );
 
     let is_head = method == Method::HEAD;
-    // The feed is sent whether or not its fetch could be recorded.
+    let is_not_modified = if_none_match_matches(headers, &etag);
+    let served_status_code: i32 = if is_not_modified { 304 } else { 200 };
+
+    // Record detailed fetch metadata in PostgreSQL (or store fallback) so firewall reads
+    // provide proof of enforcement and feed health checks know usualFetchIntervalInSeconds.
     if !is_head {
-        if let Err(err) = state.store.record_blocklist_feed_fetch(&feed.id, now).await {
+        if let (Some(pool), Ok(feed_uuid), Ok(project_uuid)) = (
+            state.store.pg_pool(),
+            Uuid::parse_str(feed.id.trim()),
+            Uuid::parse_str(feed.project_id.trim()),
+        ) {
+            let source_ip = headers
+                .client_ip()
+                .map(|s| s.chars().take(100).collect::<String>());
+            let user_agent = headers
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.chars().take(500).collect::<String>());
+            let served_entries: Vec<&str> = feed
+                .entries
+                .iter()
+                .filter(|e| {
+                    e.active
+                        && !entry_is_protected(e, &feed.protected_addresses)
+                        && entry_matches_family(e, feed_family.as_deref())
+                })
+                .map(|e| e.address.as_str())
+                .collect();
+            let entry_count = i32::try_from(served_entries.len()).unwrap_or(i32::MAX);
+            let used_prev = secret_match == SecretMatchKind::Previous;
+
+            let prev_meta: Option<(Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+                r#"SELECT "lastFetchedAt", "servedBodyMd5"
+                   FROM "SecurityBlocklistFeed"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(feed_uuid)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+
+            let (interval_secs, is_changed) = match prev_meta {
+                Some((prev_ts, prev_md5)) => {
+                    let delta = prev_ts.and_then(|p| {
+                        let d = (now - p).num_seconds();
+                        (d > 0).then(|| i32::try_from(d).unwrap_or(i32::MAX))
+                    });
+                    let changed = prev_md5.as_deref() != Some(list_md5.as_str());
+                    (delta, changed)
+                }
+                None => (None, true),
+            };
+
+            let _ = sqlx::query(
+                r#"UPDATE "SecurityBlocklistFeed"
+                   SET "lastFetchedAt" = $2,
+                       "lastFetchSourceIp" = COALESCE($3, "lastFetchSourceIp"),
+                       "lastFetchUserAgent" = COALESCE($4, "lastFetchUserAgent"),
+                       "usualFetchIntervalInSeconds" = CASE
+                           WHEN $5 IS NULL THEN "usualFetchIntervalInSeconds"
+                           WHEN "usualFetchIntervalInSeconds" IS NULL THEN $5
+                           ELSE (("usualFetchIntervalInSeconds" * 3 + $5) / 4)::integer
+                       END,
+                       "servedValues" = $6,
+                       "servedCount" = $7,
+                       "servedConfirmedAt" = $2,
+                       "servedBodyMd5" = $8,
+                       "stoppedReadingToldAt" = NULL,
+                       "version" = "version" + 1,
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(feed_uuid)
+            .bind(now)
+            .bind(&source_ip)
+            .bind(&user_agent)
+            .bind(interval_secs)
+            .bind(json!(served_entries))
+            .bind(entry_count)
+            .bind(&list_md5)
+            .execute(pool)
+            .await;
+
+            let _ = sqlx::query(
+                r#"INSERT INTO "SecurityBlocklistFeedFetch" (
+                       "_id", "projectId", "securityBlocklistFeedId", "fetchedAt",
+                       "sourceIp", "userAgent", "file", "authMethod",
+                       "usedPreviousSecret", "statusCode", "isChanged", "entryCount",
+                       "version", "createdByActorType", "createdAt", "updatedAt"
+                   )
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, 'System', NOW(), NOW())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_uuid)
+            .bind(feed_uuid)
+            .bind(now)
+            .bind(&source_ip)
+            .bind(&user_agent)
+            .bind(file_name)
+            .bind(auth_method)
+            .bind(used_prev)
+            .bind(served_status_code)
+            .bind(is_changed)
+            .bind(entry_count)
+            .execute(pool)
+            .await;
+        } else if let Err(err) = state.store.record_blocklist_feed_fetch(&feed.id, now).await {
             tracing::warn!(%err, feed_id = %feed.id, "could not record a blocklist feed's fetch");
         }
     }
 
     // A quoted MD5: always a header value.
     let etag_header = [(header::ETAG, etag.clone())];
-    if if_none_match_matches(headers, &etag) {
+    if is_not_modified {
         return (StatusCode::NOT_MODIFIED, resp_headers, etag_header, ()).into_response();
     }
 
@@ -1626,6 +3555,7 @@ async fn blocklist_feed_rotate_secret(
     let now = state.config.now();
     let new_secret = mint_blocklist_secret();
     let new_hash = hash_blocklist_secret(&new_secret, &state.config.encryption_secret);
+    let new_hint = blocklist_feed_secret_hint(&new_secret);
 
     let expires_at = if let Some(old_hash) = feed.secret_hash.take() {
         let exp = now + Duration::hours(BLOCKLIST_FEED_ROTATION_GRACE_HOURS);
@@ -1635,8 +3565,26 @@ async fn blocklist_feed_rotate_secret(
     } else {
         None
     };
-    feed.secret_hash = Some(new_hash);
+    feed.secret_hash = Some(new_hash.clone());
     state.store.upsert_blocklist_feed(feed).await?;
+
+    // Persist secretHint in PostgreSQL so BlocklistFeedView shows the active secret ending
+    // rather than "Revoked" (`#14476` Finding 3).
+    if let (Some(pool), Ok(feed_uuid)) = (state.store.pg_pool(), Uuid::parse_str(feed_id.trim())) {
+        let _ = sqlx::query(
+            r#"UPDATE "SecurityBlocklistFeed"
+               SET "secretHint" = $2,
+                   "secretMadeAt" = $3,
+                   "revokedAt" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(feed_uuid)
+        .bind(&new_hint)
+        .bind(now)
+        .execute(pool)
+        .await;
+    }
 
     Ok((
         StatusCode::OK,
@@ -1644,6 +3592,7 @@ async fn blocklist_feed_rotate_secret(
         Json(json!({
             "feedId": feed_id,
             "secret": new_secret,
+            "secretHint": new_hint,
             "previousSecretExpiresAt": expires_at.map(|d| d.to_rfc3339()),
         })),
     )
@@ -1672,6 +3621,19 @@ async fn blocklist_feed_revoke_secret(
     feed.previous_secret_hash = None;
     feed.previous_secret_expires_at = None;
     state.store.upsert_blocklist_feed(feed).await?;
+
+    if let (Some(pool), Ok(feed_uuid)) = (state.store.pg_pool(), Uuid::parse_str(feed_id.trim())) {
+        let _ = sqlx::query(
+            r#"UPDATE "SecurityBlocklistFeed"
+               SET "secretHint" = NULL,
+                   "revokedAt" = COALESCE("revokedAt", NOW()),
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(feed_uuid)
+        .execute(pool)
+        .await;
+    }
 
     Ok(Json(json!({
         "feedId": feed_id,

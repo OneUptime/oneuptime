@@ -15,7 +15,7 @@ use crate::public_dashboard::{
 };
 use crate::request_transport::is_https_request;
 use crate::state::{
-    verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest,
+    verify_and_upgrade_master_password, CallerPrincipal, DashboardRecord, DataSourceQueryRequest,
     PlatformDomainState, SloStatus,
 };
 use crate::status_pages_forms::{
@@ -37,16 +37,24 @@ use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use ou_base_api::extract_cookie_value;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_base_api::wire_response::encode_row_for_wire;
+use ou_base_api::{
+    extract_cookie_value, AuthResolver, PgAuthResolver, PgAuthSettings, SsoCheckStatus,
+};
 use ou_crypto::{sign_hs256_jwt, verify_hs256_jwt};
 use ou_db_ch::{parse_datetime_value, wire_value_to_f64, ChParamType, QuerySettings, Statement};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::PlanType;
+use ou_db_pg::{
+    find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PgServiceConfig, PlanType,
+    RbacEngine, SqlxPgExecutor, UserTenantAccessPermission, UserType,
+};
+use ou_model_hooks::state_order;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -1898,7 +1906,7 @@ async fn dashboard_resource_list(
             .bind(project_uuid)
             .fetch_one(pool)
             .await
-            .unwrap_or(0);
+            .map_err(|err| PlatformError::Internal(format!("Database query failed: {err}")))?;
 
         let rows_sql = format!(
             r#"SELECT row_to_json(t)::jsonb
@@ -1914,7 +1922,7 @@ async fn dashboard_resource_list(
             .bind(project_uuid)
             .fetch_all(pool)
             .await
-            .unwrap_or_default();
+            .map_err(|err| PlatformError::Internal(format!("Database query failed: {err}")))?;
     } else if table_name == "ScheduledMaintenance" {
         let items = state
             .store
@@ -1937,24 +1945,18 @@ async fn dashboard_resource_list(
     })))
 }
 
-async fn dashboard_header_counts(
-    State(state): State<Arc<PlatformDomainState>>,
-    headers: RequestHeaders,
-) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
-    let slos = state.store.list_slos(&project_id).await?;
-    let maintenances = state.store.list_scheduled_maintenances(&project_id).await?;
-    let security_cases = state.store.list_security_cases(&project_id).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "sloCount": slos.len(),
-        "scheduledMaintenanceCount": maintenances.len(),
-        "securityCaseCount": security_cases.len(),
-    })))
-}
+// ============================================================================
+// DashboardHeaderCountsAPI (`POST /dashboard/header-counts`) and
+// DashboardHomeOverviewAPI (`POST /dashboard/home-overview`)
+// ============================================================================
 
 const HOME_ATTENTION_LIST_LIMIT: usize = 5;
 const HOME_OVERVIEW_SIGNAL_GRACE_MS: u64 = 250;
+const DASHBOARD_LIMIT_PER_PROJECT: u32 = 10_000;
+const DATA_OBSERVABILITY_MAX_FAILED_STORES: u32 = 500;
+const DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS: u32 = 5_000;
+const DATA_OBSERVABILITY_RETIRED_PIPELINE_SECS: i64 = 30 * 24 * 60 * 60;
+
 const HOME_OVERVIEW_PARTS: &[&str] = &[
     "activeIncidents",
     "activeAlerts",
@@ -1972,69 +1974,2057 @@ const HOME_OVERVIEW_SIGNALS: &[&str] = &[
     "newAiInsights",
 ];
 
+const DATA_OBSERVABILITY_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "TelemetryAdmin",
+    "TelemetryMember",
+    "TelemetryViewer",
+    "DataObservabilityAdmin",
+    "DataObservabilityMember",
+    "DataObservabilityViewer",
+    "ReadDataAsset",
+];
+
+const DATA_OBSERVABILITY_OBJECT_STORE_KINDS: &[&str] = &[
+    "AWS S3 Bucket",
+    "Google Cloud Storage Bucket",
+    "Azure Storage Account",
+];
+
+const DATA_OBSERVABILITY_COUNTED_STORE_KINDS: &[&str] = &[
+    "PostgreSQL",
+    "MySQL",
+    "SQL Server",
+    "AWS Redshift Cluster",
+    "Snowflake",
+    "Google BigQuery Dataset",
+    "ClickHouse",
+    "Databricks",
+    "Amazon Athena",
+    "Oracle",
+    "MongoDB",
+    "Microsoft Dataverse",
+    "AWS S3 Bucket",
+    "Google Cloud Storage Bucket",
+    "Azure Storage Account",
+];
+
+const DATA_OBSERVABILITY_FAILED_RUN_STATES: &[&str] = &["ABORT", "FAIL"];
+const DATA_OBSERVABILITY_ATTENTION_CHECK_HEALTHS: &[&str] = &["Failing", "Could Not Run"];
+
+const DATA_ATTENTION_KIND_ORDER: &[&str] = &[
+    "Collection Failed",
+    "Pipeline Failed",
+    "Pipeline Stopped",
+    "Check Failing",
+    "Reconciliation Drifted",
+    "Data Product Late",
+    "Table Late",
+    "Pipeline Late",
+    "Check Could Not Run",
+    "Reconciliation Could Not Run",
+];
+
+fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainState) -> PgService {
+    let config = PgServiceConfig {
+        encryption_secret: state.config.encryption_secret.clone(),
+        previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+        rbac: RbacEngine::new().with_billing_enabled(state.config.is_billing_enabled),
+        ..PgServiceConfig::default()
+    };
+    PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), config)
+}
+
+fn db_table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbError> {
+    find_table(name).ok_or_else(|| DbError::Database(format!("Unknown table: {name}")))
+}
+
+fn map_db_error(err: DbError) -> PlatformError {
+    match err {
+        DbError::BadData(msg)
+        | DbError::NameTaken { message: msg, .. }
+        | DbError::ValueTaken { message: msg, .. }
+        | DbError::ReauthenticationRequired { message: msg, .. }
+        | DbError::Conflict(msg) => PlatformError::BadData(msg),
+        DbError::NotAuthenticated(msg) => PlatformError::NotAuthenticated(msg),
+        DbError::NotAuthorized(msg)
+        | DbError::Forbidden(msg)
+        | DbError::PaymentRequired(msg)
+        | DbError::SsoRequired(msg) => PlatformError::NotAuthorized(msg),
+        DbError::NotFound(msg) | DbError::TenantNotFound(msg) => PlatformError::NotFound(msg),
+        DbError::TooManyRequests(msg)
+        | DbError::Database(msg)
+        | DbError::ServiceUnavailable(msg)
+        | DbError::QueryTimeout(msg) => PlatformError::Internal(msg),
+    }
+}
+
+fn is_permission_refusal(err: &DbError) -> bool {
+    matches!(
+        err,
+        DbError::NotAuthorized(_)
+            | DbError::Forbidden(_)
+            | DbError::PaymentRequired(_)
+            | DbError::NotAuthenticated(_)
+    )
+}
+
+fn json_object<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Value> {
+    entries
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+}
+
+fn includes_value<S: AsRef<str>>(values: &[S]) -> Value {
+    json!({
+        "_type": "Includes",
+        "value": values.iter().map(|v| Value::String(v.as_ref().to_string())).collect::<Vec<_>>()
+    })
+}
+
+fn has_data_observability_read(principal: &CallerPrincipal) -> bool {
+    if principal.is_master_admin {
+        return true;
+    }
+    DATA_OBSERVABILITY_READ_PERMISSIONS.iter().any(|perm| {
+        principal.permissions.contains(*perm) && !principal.blocked_permissions.contains(*perm)
+    })
+}
+
+fn unique_caller_project_ids(props: &InteractionProps) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    if let Some(ref global) = props.user_global_access_permission {
+        for pid in &global.project_ids {
+            let trimmed = pid.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if !lower.is_empty() && seen.insert(lower) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    for pid in props.user_tenant_access_permission.keys() {
+        let trimmed = pid.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.is_empty() && seen.insert(lower) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn row_id_of(row: &PgRow, column: &str) -> String {
+    row.get(column)
+        .and_then(ou_db_pg::relation_id::read)
+        .unwrap_or_default()
+}
+
+fn row_str<'a>(row: &'a PgRow, column: &str) -> Option<&'a str> {
+    row.get(column)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+fn row_timestamp(row: &PgRow, column: &str) -> Option<DateTime<Utc>> {
+    let raw = row.get(column)?;
+    let text = match raw {
+        Value::String(s) => s.as_str(),
+        Value::Object(obj) => obj.get("value").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    DateTime::parse_from_rfc3339(text.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn is_store_connected(row: &PgRow) -> bool {
+    let has_str = |col: &str| row_str(row, col).is_some();
+    let has_id = |col: &str| !row_id_of(row, col).is_empty();
+    let kind = row_str(row, "kind").unwrap_or_default();
+    has_str("connectionString")
+        || has_id("scanProbeId")
+        || has_id("tableHealthDatabaseServerId")
+        || (kind == "Google BigQuery Dataset" && has_id("cloudConnectionId"))
+        || (DATA_OBSERVABILITY_OBJECT_STORE_KINDS.contains(&kind)
+            && has_id("cloudConnectionId")
+            && has_str("watchedPaths"))
+}
+
+/// Resolves created state IDs (`isCreatedState = true`) across `project_ids` for `state_table`.
+async fn resolve_created_state_ids(
+    service: &PgService,
+    state_table: &str,
+    project_ids: &[String],
+) -> Result<Option<Vec<String>>, DbError> {
+    if project_ids.is_empty() {
+        return Ok(None);
+    }
+    let table = db_table(state_table)?;
+    let query = json_object([
+        ("projectId", includes_value(project_ids)),
+        ("isCreatedState", json!(true)),
+    ]);
+    let select = json_object([("_id", json!(true))]);
+    let found = service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            DASHBOARD_LIMIT_PER_PROJECT,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let ids = found
+        .rows
+        .iter()
+        .map(|r| row_id_of(r, "_id"))
+        .filter(|id| !id.is_empty())
+        .collect();
+    Ok(Some(ids))
+}
+
+/// Resolves unresolved state IDs (`ResolvedStateUtil.getUnresolvedStateIds`) for one project.
+async fn resolve_unresolved_state_ids(
+    service: &PgService,
+    state_table: &str,
+    project_id: &str,
+) -> Result<Vec<String>, DbError> {
+    let Some(definition) = state_order::state_list_of_table(state_table) else {
+        return Err(DbError::Database(format!(
+            "No state list definition for {state_table}"
+        )));
+    };
+    let table = db_table(state_table)?;
+    let query = json_object([("projectId", json!(project_id))]);
+    let select = json_object([
+        ("_id", json!(true)),
+        ("order", json!(true)),
+        ("isCreatedState", json!(true)),
+        ("isAcknowledgedState", json!(true)),
+        ("isResolvedState", json!(true)),
+        ("isArchived", json!(true)),
+    ]);
+    let found = service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            DASHBOARD_LIMIT_PER_PROJECT,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let rows: Vec<state_order::StateListRow> = found
+        .rows
+        .iter()
+        .map(|r| state_order::to_state_list_row(definition, r))
+        .collect();
+    let unresolved = state_order::sort_rows(&rows)
+        .into_iter()
+        .filter(|row| {
+            !row.id.is_empty()
+                && !row.has("isResolvedState")
+                && state_order::reached_built_in(definition, &rows, row) != Some("isResolvedState")
+        })
+        .map(|row| row.id)
+        .collect();
+    Ok(unresolved)
+}
+
+/// Resolves in-progress scheduled maintenance state IDs (`ScheduledMaintenanceStartUtil.getInProgressStateIds`).
+async fn resolve_in_progress_maintenance_state_ids(
+    service: &PgService,
+    project_id: &str,
+) -> Result<Vec<String>, DbError> {
+    let Some(definition) = state_order::state_list_of_table("ScheduledMaintenanceState") else {
+        return Err(DbError::Database(
+            "No state list definition for ScheduledMaintenanceState".to_string(),
+        ));
+    };
+    let table = db_table("ScheduledMaintenanceState")?;
+    let query = json_object([("projectId", json!(project_id))]);
+    let select = json_object([
+        ("_id", json!(true)),
+        ("order", json!(true)),
+        ("isScheduledState", json!(true)),
+        ("isOngoingState", json!(true)),
+        ("isEndedState", json!(true)),
+        ("isResolvedState", json!(true)),
+        ("isArchived", json!(true)),
+    ]);
+    let found = service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            DASHBOARD_LIMIT_PER_PROJECT,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    let rows: Vec<state_order::StateListRow> = found
+        .rows
+        .iter()
+        .map(|r| state_order::to_state_list_row(definition, r))
+        .collect();
+    let in_progress = state_order::sort_rows(&rows)
+        .into_iter()
+        .filter(|row| {
+            if row.id.is_empty() {
+                return false;
+            }
+            if row.has("isEndedState") || row.has("isResolvedState") {
+                return false;
+            }
+            let reached = state_order::reached_built_in(definition, &rows, row);
+            row.has("isOngoingState") || reached == Some("isOngoingState")
+        })
+        .map(|row| row.id)
+        .collect();
+    Ok(in_progress)
+}
+
+/// Resolves open security case status IDs (`SecurityCaseStatuses.getOpenStatusIds`), read with the caller's own permissions.
+async fn resolve_open_security_case_status_ids(
+    service: &PgService,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<Vec<String>, DbError> {
+    let Some(definition) = state_order::state_list_of_table("SecurityCaseStatus") else {
+        return Err(DbError::Database(
+            "No state list definition for SecurityCaseStatus".to_string(),
+        ));
+    };
+    let table = db_table("SecurityCaseStatus")?;
+    let query = json_object([("projectId", json!(project_id))]);
+    let select = json_object([
+        ("_id", json!(true)),
+        ("order", json!(true)),
+        ("isArchived", json!(true)),
+        ("isNewStatus", json!(true)),
+        ("isAcknowledgedStatus", json!(true)),
+        ("isContainedStatus", json!(true)),
+        ("isClosedStatus", json!(true)),
+    ]);
+    let sort = json_object([("order", json!("ASC"))]);
+    let found = service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            Some(&sort),
+            0,
+            DASHBOARD_LIMIT_PER_PROJECT,
+            props,
+            false,
+        )
+        .await?;
+    let rows: Vec<state_order::StateListRow> = found
+        .rows
+        .iter()
+        .map(|r| state_order::to_state_list_row(definition, r))
+        .collect();
+    let open = state_order::sort_rows(&rows)
+        .into_iter()
+        .filter(|row| {
+            !row.id.is_empty()
+                && !row.has("isClosedStatus")
+                && state_order::reached_built_in(definition, &rows, row) != Some("isClosedStatus")
+        })
+        .map(|row| row.id)
+        .collect();
+    Ok(open)
+}
+
+/// Runs a header count closure: permission refusals degrade cleanly to `0`, while
+/// real database/internal errors propagate so failures are never silently masked as `0`.
+async fn count_or_zero_if_unauthorized<F, Fut>(loader: F) -> Result<u64, PlatformError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<u64, DbError>>,
+{
+    match loader().await {
+        Ok(count) => Ok(count),
+        Err(ref err) if is_permission_refusal(err) => Ok(0),
+        Err(err) => Err(map_db_error(err)),
+    }
+}
+
+async fn count_data_observability_attention(
+    service: &PgService,
+    project_id: &str,
+    props: &InteractionProps,
+    principal: &CallerPrincipal,
+    now: DateTime<Utc>,
+) -> Result<u64, DbError> {
+    if !has_data_observability_read(principal) {
+        return Err(DbError::NotAuthorized(
+            "You do not have permission to read Data Observability.".to_string(),
+        ));
+    }
+    let root = InteractionProps::root();
+    let late_before = (now - ChronoDuration::seconds(1)).to_rfc3339();
+    let now_iso = now.to_rfc3339();
+    let retired_before =
+        (now - ChronoDuration::seconds(DATA_OBSERVABILITY_RETIRED_PIPELINE_SECS)).to_rfc3339();
+    let retired_before_gt_or_null = (now
+        - ChronoDuration::seconds(DATA_OBSERVABILITY_RETIRED_PIPELINE_SECS)
+        - ChronoDuration::milliseconds(1))
+    .to_rfc3339();
+
+    let stores_table = db_table("DataStore")?;
+    let assets_table = db_table("DataAsset")?;
+    let pipelines_table = db_table("DataPipeline")?;
+    let checks_table = db_table("DataCheck")?;
+    let products_table = db_table("DataProduct")?;
+    let reconciliations_table = db_table("DataReconciliation")?;
+
+    let reads_all_assets = principal.reads_every_record_of("DataAsset");
+    let asset_props = if reads_all_assets { &root } else { props };
+    let pipeline_props = if principal.reads_every_record_of("DataPipeline") {
+        &root
+    } else {
+        props
+    };
+    let check_props = if principal.reads_every_record_of("DataCheck") {
+        &root
+    } else {
+        props
+    };
+
+    let failed_stores_fut = async {
+        let select = json_object([
+            ("_id", json!(true)),
+            ("kind", json!(true)),
+            ("connectionString", json!(true)),
+            ("scanProbeId", json!(true)),
+            ("cloudConnectionId", json!(true)),
+            ("watchedPaths", json!(true)),
+            ("tableHealthDatabaseServerId", json!(true)),
+        ]);
+        let found = service
+            .find_by(
+                stores_table,
+                json_object([
+                    ("projectId", json!(project_id)),
+                    ("isArchived", json!(false)),
+                    ("isTableHealthEnabled", json!(true)),
+                    ("tableHealthStatus", json!("Failed")),
+                    (
+                        "kind",
+                        includes_value(DATA_OBSERVABILITY_COUNTED_STORE_KINDS),
+                    ),
+                ]),
+                Some(&select),
+                None,
+                0,
+                DATA_OBSERVABILITY_MAX_FAILED_STORES,
+                &root,
+                false,
+            )
+            .await?;
+        let connected: Vec<String> = found
+            .rows
+            .iter()
+            .filter(|row| is_store_connected(row))
+            .map(|row| row_id_of(row, "_id"))
+            .filter(|id| !id.is_empty())
+            .collect();
+        if reads_all_assets || connected.is_empty() {
+            return Ok::<u64, DbError>(connected.len() as u64);
+        }
+        let mut visible = 0u64;
+        for store_id in connected {
+            let count = service
+                .count_by(
+                    assets_table,
+                    json_object([
+                        ("projectId", json!(project_id)),
+                        ("dataStoreId", json!(store_id)),
+                    ]),
+                    None,
+                    asset_props,
+                    false,
+                )
+                .await?
+                .count;
+            if count > 0 {
+                visible += 1;
+            }
+        }
+        Ok(visible)
+    };
+
+    let late_tables_fut = service.count_by(
+        assets_table,
+        json_object([
+            ("projectId", json!(project_id)),
+            ("isDropped", json!(false)),
+            (
+                "lateAt",
+                json!({ "_type": "LessThanOrEqual", "value": late_before }),
+            ),
+        ]),
+        None,
+        asset_props,
+        false,
+    );
+
+    let failed_pipelines_fut = service.count_by(
+        pipelines_table,
+        json_object([
+            ("projectId", json!(project_id)),
+            (
+                "lastRunState",
+                includes_value(DATA_OBSERVABILITY_FAILED_RUN_STATES),
+            ),
+            (
+                "lastRunStartedAt",
+                json!({ "_type": "GreaterThanOrNull", "value": retired_before_gt_or_null }),
+            ),
+            ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+        ]),
+        None,
+        pipeline_props,
+        false,
+    );
+
+    let late_pipelines_fut = service.count_by(
+        pipelines_table,
+        json_object([
+            ("projectId", json!(project_id)),
+            (
+                "lateAt",
+                json!({ "_type": "LessThanOrEqual", "value": now_iso }),
+            ),
+            (
+                "lastRunStartedAt",
+                json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
+            ),
+            (
+                "lastRunState",
+                json!({
+                    "_type": "IncludesNoneOrNull",
+                    "value": DATA_OBSERVABILITY_FAILED_RUN_STATES
+                }),
+            ),
+            ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+        ]),
+        None,
+        pipeline_props,
+        false,
+    );
+
+    let stopped_pipelines_fut = service.count_by(
+        pipelines_table,
+        json_object([
+            ("projectId", json!(project_id)),
+            (
+                "circuitBreakerStoppedAt",
+                json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
+            ),
+        ]),
+        None,
+        pipeline_props,
+        false,
+    );
+
+    let checks_fut = service.count_by(
+        checks_table,
+        json_object([
+            ("projectId", json!(project_id)),
+            ("dataReconciliationId", json!({ "_type": "IsNull" })),
+            (
+                "health",
+                includes_value(DATA_OBSERVABILITY_ATTENTION_CHECK_HEALTHS),
+            ),
+        ]),
+        None,
+        check_props,
+        false,
+    );
+
+    let late_products_fut = service.count_by(
+        products_table,
+        json_object([("projectId", json!(project_id)), ("status", json!("Late"))]),
+        None,
+        &root,
+        false,
+    );
+
+    let reconciliations_fut = service.count_by(
+        reconciliations_table,
+        json_object([
+            ("projectId", json!(project_id)),
+            ("status", includes_value(&["Drifted", "Failed"])),
+        ]),
+        None,
+        &root,
+        false,
+    );
+
+    let (
+        failed_stores,
+        late_tables,
+        failed_pipelines,
+        late_pipelines,
+        stopped_pipelines,
+        checks,
+        late_products,
+        reconciliations,
+    ) = tokio::try_join!(
+        failed_stores_fut,
+        late_tables_fut,
+        failed_pipelines_fut,
+        late_pipelines_fut,
+        stopped_pipelines_fut,
+        checks_fut,
+        late_products_fut,
+        reconciliations_fut,
+    )?;
+
+    Ok(failed_stores
+        + late_tables.count
+        + failed_pipelines.count
+        + late_pipelines.count
+        + stopped_pipelines.count
+        + checks.count
+        + late_products.count
+        + reconciliations.count)
+}
+
+#[derive(Debug)]
+struct DataAttentionCandidate {
+    kind: &'static str,
+    name: String,
+    where_text: Option<String>,
+    message: Option<String>,
+    overdue_by_seconds: i64,
+    since: Option<DateTime<Utc>>,
+    data_store_id: Option<String>,
+    data_asset_id: Option<String>,
+    data_pipeline_id: Option<String>,
+    data_check_id: Option<String>,
+    data_product_id: Option<String>,
+    data_reconciliation_id: Option<String>,
+}
+
+impl DataAttentionCandidate {
+    fn kind_rank(&self) -> usize {
+        DATA_ATTENTION_KIND_ORDER
+            .iter()
+            .position(|k| *k == self.kind)
+            .unwrap_or(DATA_ATTENTION_KIND_ORDER.len())
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "kind": self.kind,
+            "name": self.name,
+            "where": self.where_text,
+            "message": self.message,
+            "overdueBySeconds": self.overdue_by_seconds,
+            "since": self.since.map(|dt| dt.to_rfc3339()),
+            "dataStoreId": self.data_store_id,
+            "dataAssetId": self.data_asset_id,
+            "dataPipelineId": self.data_pipeline_id,
+            "dataCheckId": self.data_check_id,
+            "dataProductId": self.data_product_id,
+            "dataReconciliationId": self.data_reconciliation_id,
+            "alert": Value::Null,
+        })
+    }
+}
+
+async fn read_data_observability_attention_items(
+    service: &PgService,
+    project_id: &str,
+    props: &InteractionProps,
+    principal: &CallerPrincipal,
+    now: DateTime<Utc>,
+) -> Result<(Vec<Value>, u64), DbError> {
+    if !has_data_observability_read(principal) {
+        return Err(DbError::NotAuthorized(
+            "You do not have permission to read Data Observability.".to_string(),
+        ));
+    }
+    let root = InteractionProps::root();
+    let late_before = (now - ChronoDuration::seconds(1)).to_rfc3339();
+    let now_iso = now.to_rfc3339();
+    let retired_before =
+        (now - ChronoDuration::seconds(DATA_OBSERVABILITY_RETIRED_PIPELINE_SECS)).to_rfc3339();
+    let retired_before_gt_or_null = (now
+        - ChronoDuration::seconds(DATA_OBSERVABILITY_RETIRED_PIPELINE_SECS)
+        - ChronoDuration::milliseconds(1))
+    .to_rfc3339();
+
+    let reads_all_assets = principal.reads_every_record_of("DataAsset");
+    let asset_props = if reads_all_assets { &root } else { props };
+    let pipeline_props = if principal.reads_every_record_of("DataPipeline") {
+        &root
+    } else {
+        props
+    };
+    let check_props = if principal.reads_every_record_of("DataCheck") {
+        &root
+    } else {
+        props
+    };
+
+    let stores_table = db_table("DataStore")?;
+    let assets_table = db_table("DataAsset")?;
+    let pipelines_table = db_table("DataPipeline")?;
+    let checks_table = db_table("DataCheck")?;
+    let products_table = db_table("DataProduct")?;
+    let reconciliations_table = db_table("DataReconciliation")?;
+
+    let stores_select = json_object([
+        ("_id", json!(true)),
+        ("name", json!(true)),
+        ("kind", json!(true)),
+        ("tableHealthMessage", json!(true)),
+        ("tableHealthAttemptedAt", json!(true)),
+        ("tableHealthCollectedAt", json!(true)),
+        ("connectionString", json!(true)),
+        ("scanProbeId", json!(true)),
+        ("cloudConnectionId", json!(true)),
+        ("watchedPaths", json!(true)),
+        ("tableHealthDatabaseServerId", json!(true)),
+    ]);
+    let assets_select = json_object([
+        ("_id", json!(true)),
+        ("name", json!(true)),
+        ("assetKey", json!(true)),
+        ("dataStoreId", json!(true)),
+        ("dataStoreName", json!(true)),
+        ("lastChangedAt", json!(true)),
+        ("lateAt", json!(true)),
+    ]);
+    let assets_sort = json_object([("lateAt", json!("ASC"))]);
+    let failed_pipes_select = json_object([
+        ("_id", json!(true)),
+        ("jobName", json!(true)),
+        ("jobNamespace", json!(true)),
+        ("lastErrorMessage", json!(true)),
+        ("lastFailureAt", json!(true)),
+        ("lastRunStartedAt", json!(true)),
+    ]);
+    let late_pipes_select = json_object([
+        ("_id", json!(true)),
+        ("jobName", json!(true)),
+        ("jobNamespace", json!(true)),
+        ("lateAt", json!(true)),
+        ("lastRunStartedAt", json!(true)),
+    ]);
+    let stopped_pipes_select = json_object([
+        ("_id", json!(true)),
+        ("jobName", json!(true)),
+        ("jobNamespace", json!(true)),
+        ("circuitBreakerStoppedAt", json!(true)),
+    ]);
+    let checks_select = json_object([
+        ("_id", json!(true)),
+        ("name", json!(true)),
+        ("health", json!(true)),
+        ("lastRunMessage", json!(true)),
+        ("lastRunAt", json!(true)),
+        ("dataAssetId", json!(true)),
+        ("dataStoreId", json!(true)),
+    ]);
+    let products_select = json_object([
+        ("_id", json!(true)),
+        ("name", json!(true)),
+        ("statusChangedAt", json!(true)),
+        ("dataAsOf", json!(true)),
+    ]);
+    let reconciliations_select = json_object([
+        ("_id", json!(true)),
+        ("name", json!(true)),
+        ("status", json!(true)),
+        ("statusMessage", json!(true)),
+        ("statusChangedAt", json!(true)),
+        ("comparedAt", json!(true)),
+    ]);
+
+    let (
+        failed_stores,
+        late_tables,
+        failed_pipelines,
+        late_pipelines,
+        stopped_pipelines,
+        checks,
+        late_products,
+        reconciliations,
+    ) = tokio::try_join!(
+        service.find_by(
+            stores_table,
+            json_object([
+                ("projectId", json!(project_id)),
+                ("isArchived", json!(false)),
+                ("isTableHealthEnabled", json!(true)),
+                ("tableHealthStatus", json!("Failed")),
+                (
+                    "kind",
+                    includes_value(DATA_OBSERVABILITY_COUNTED_STORE_KINDS)
+                ),
+            ]),
+            Some(&stores_select),
+            None,
+            0,
+            DATA_OBSERVABILITY_MAX_FAILED_STORES,
+            &root,
+            false,
+        ),
+        service.find_by(
+            assets_table,
+            json_object([
+                ("projectId", json!(project_id)),
+                ("isDropped", json!(false)),
+                (
+                    "lateAt",
+                    json!({ "_type": "LessThanOrEqual", "value": late_before })
+                ),
+            ]),
+            Some(&assets_select),
+            Some(&assets_sort),
+            0,
+            DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS,
+            asset_props,
+            false,
+        ),
+        service.find_by(
+            pipelines_table,
+            json_object([
+                ("projectId", json!(project_id)),
+                (
+                    "lastRunState",
+                    includes_value(DATA_OBSERVABILITY_FAILED_RUN_STATES)
+                ),
+                (
+                    "lastRunStartedAt",
+                    json!({ "_type": "GreaterThanOrNull", "value": retired_before_gt_or_null }),
+                ),
+                ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+            ]),
+            Some(&failed_pipes_select),
+            None,
+            0,
+            DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS,
+            pipeline_props,
+            false,
+        ),
+        service.find_by(
+            pipelines_table,
+            json_object([
+                ("projectId", json!(project_id)),
+                (
+                    "lateAt",
+                    json!({ "_type": "LessThanOrEqual", "value": now_iso })
+                ),
+                (
+                    "lastRunStartedAt",
+                    json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
+                ),
+                (
+                    "lastRunState",
+                    json!({
+                        "_type": "IncludesNoneOrNull",
+                        "value": DATA_OBSERVABILITY_FAILED_RUN_STATES
+                    }),
+                ),
+                ("circuitBreakerStoppedAt", json!({ "_type": "IsNull" })),
+            ]),
+            Some(&late_pipes_select),
+            None,
+            0,
+            DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS,
+            pipeline_props,
+            false,
+        ),
+        service.find_by(
+            pipelines_table,
+            json_object([
+                ("projectId", json!(project_id)),
+                (
+                    "circuitBreakerStoppedAt",
+                    json!({ "_type": "GreaterThanOrEqual", "value": retired_before }),
+                ),
+            ]),
+            Some(&stopped_pipes_select),
+            None,
+            0,
+            DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS,
+            pipeline_props,
+            false,
+        ),
+        service.find_by(
+            checks_table,
+            json_object([
+                ("projectId", json!(project_id)),
+                ("dataReconciliationId", json!({ "_type": "IsNull" })),
+                (
+                    "health",
+                    includes_value(DATA_OBSERVABILITY_ATTENTION_CHECK_HEALTHS)
+                ),
+            ]),
+            Some(&checks_select),
+            None,
+            0,
+            DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS,
+            check_props,
+            false,
+        ),
+        service.find_by(
+            products_table,
+            json_object([("projectId", json!(project_id)), ("status", json!("Late"))]),
+            Some(&products_select),
+            None,
+            0,
+            DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS,
+            &root,
+            false,
+        ),
+        service.find_by(
+            reconciliations_table,
+            json_object([
+                ("projectId", json!(project_id)),
+                ("status", includes_value(&["Drifted", "Failed"])),
+            ]),
+            Some(&reconciliations_select),
+            None,
+            0,
+            DATA_OBSERVABILITY_MAX_ATTENTION_RECORDS,
+            &root,
+            false,
+        ),
+    )?;
+
+    let mut items: Vec<DataAttentionCandidate> = Vec::new();
+
+    for row in &failed_stores.rows {
+        if !is_store_connected(row) {
+            continue;
+        }
+        let store_id = row_id_of(row, "_id");
+        if store_id.is_empty() {
+            continue;
+        }
+        if !reads_all_assets {
+            let readable = service
+                .count_by(
+                    assets_table,
+                    json_object([
+                        ("projectId", json!(project_id)),
+                        ("dataStoreId", json!(&store_id)),
+                    ]),
+                    None,
+                    asset_props,
+                    false,
+                )
+                .await?
+                .count;
+            if readable == 0 {
+                continue;
+            }
+        }
+        items.push(DataAttentionCandidate {
+            kind: "Collection Failed",
+            name: row_str(row, "name").unwrap_or("Data store").to_string(),
+            where_text: row_str(row, "kind").map(str::to_string),
+            message: row_str(row, "tableHealthMessage").map(str::to_string),
+            overdue_by_seconds: 0,
+            since: row_timestamp(row, "tableHealthAttemptedAt")
+                .or_else(|| row_timestamp(row, "tableHealthCollectedAt")),
+            data_store_id: Some(store_id),
+            data_asset_id: None,
+            data_pipeline_id: None,
+            data_check_id: None,
+            data_product_id: None,
+            data_reconciliation_id: None,
+        });
+    }
+
+    for row in &failed_pipelines.rows {
+        let id = row_id_of(row, "_id");
+        items.push(DataAttentionCandidate {
+            kind: "Pipeline Failed",
+            name: row_str(row, "jobName").unwrap_or("Pipeline").to_string(),
+            where_text: row_str(row, "jobNamespace").map(str::to_string),
+            message: row_str(row, "lastErrorMessage").map(str::to_string),
+            overdue_by_seconds: 0,
+            since: row_timestamp(row, "lastFailureAt")
+                .or_else(|| row_timestamp(row, "lastRunStartedAt")),
+            data_store_id: None,
+            data_asset_id: None,
+            data_pipeline_id: (!id.is_empty()).then_some(id),
+            data_check_id: None,
+            data_product_id: None,
+            data_reconciliation_id: None,
+        });
+    }
+
+    for row in &stopped_pipelines.rows {
+        let id = row_id_of(row, "_id");
+        items.push(DataAttentionCandidate {
+            kind: "Pipeline Stopped",
+            name: row_str(row, "jobName").unwrap_or("Pipeline").to_string(),
+            where_text: row_str(row, "jobNamespace").map(str::to_string),
+            message: None,
+            overdue_by_seconds: 0,
+            since: row_timestamp(row, "circuitBreakerStoppedAt"),
+            data_store_id: None,
+            data_asset_id: None,
+            data_pipeline_id: (!id.is_empty()).then_some(id),
+            data_check_id: None,
+            data_product_id: None,
+            data_reconciliation_id: None,
+        });
+    }
+
+    for row in &checks.rows {
+        let id = row_id_of(row, "_id");
+        let asset_id = row_id_of(row, "dataAssetId");
+        let health = row_str(row, "health").unwrap_or_default();
+        let kind = if health == "Could Not Run" {
+            "Check Could Not Run"
+        } else {
+            "Check Failing"
+        };
+        items.push(DataAttentionCandidate {
+            kind,
+            name: row_str(row, "name").unwrap_or("Check").to_string(),
+            where_text: None,
+            message: row_str(row, "lastRunMessage").map(str::to_string),
+            overdue_by_seconds: 0,
+            since: row_timestamp(row, "lastRunAt"),
+            data_store_id: None,
+            data_asset_id: (!asset_id.is_empty()).then_some(asset_id),
+            data_pipeline_id: None,
+            data_check_id: (!id.is_empty()).then_some(id),
+            data_product_id: None,
+            data_reconciliation_id: None,
+        });
+    }
+
+    for row in &reconciliations.rows {
+        let id = row_id_of(row, "_id");
+        let status = row_str(row, "status").unwrap_or_default();
+        let kind = if status == "Failed" {
+            "Reconciliation Could Not Run"
+        } else {
+            "Reconciliation Drifted"
+        };
+        items.push(DataAttentionCandidate {
+            kind,
+            name: row_str(row, "name").unwrap_or("Reconciliation").to_string(),
+            where_text: None,
+            message: row_str(row, "statusMessage").map(str::to_string),
+            overdue_by_seconds: 0,
+            since: row_timestamp(row, "statusChangedAt")
+                .or_else(|| row_timestamp(row, "comparedAt")),
+            data_store_id: None,
+            data_asset_id: None,
+            data_pipeline_id: None,
+            data_check_id: None,
+            data_product_id: None,
+            data_reconciliation_id: (!id.is_empty()).then_some(id),
+        });
+    }
+
+    for row in &late_products.rows {
+        let id = row_id_of(row, "_id");
+        items.push(DataAttentionCandidate {
+            kind: "Data Product Late",
+            name: row_str(row, "name").unwrap_or("Data product").to_string(),
+            where_text: None,
+            message: None,
+            overdue_by_seconds: 0,
+            since: row_timestamp(row, "statusChangedAt").or_else(|| row_timestamp(row, "dataAsOf")),
+            data_store_id: None,
+            data_asset_id: None,
+            data_pipeline_id: None,
+            data_check_id: None,
+            data_product_id: (!id.is_empty()).then_some(id),
+            data_reconciliation_id: None,
+        });
+    }
+
+    for row in &late_tables.rows {
+        let id = row_id_of(row, "_id");
+        let store_id = row_id_of(row, "dataStoreId");
+        let late_at = row_timestamp(row, "lateAt");
+        let overdue = late_at
+            .map(|at| (now - at).num_seconds().max(0))
+            .unwrap_or(0);
+        items.push(DataAttentionCandidate {
+            kind: "Table Late",
+            name: row_str(row, "name")
+                .or_else(|| row_str(row, "assetKey"))
+                .unwrap_or("Table")
+                .to_string(),
+            where_text: row_str(row, "dataStoreName").map(str::to_string),
+            message: None,
+            overdue_by_seconds: overdue,
+            since: row_timestamp(row, "lastChangedAt").or(late_at),
+            data_store_id: (!store_id.is_empty()).then_some(store_id),
+            data_asset_id: (!id.is_empty()).then_some(id),
+            data_pipeline_id: None,
+            data_check_id: None,
+            data_product_id: None,
+            data_reconciliation_id: None,
+        });
+    }
+
+    for row in &late_pipelines.rows {
+        let id = row_id_of(row, "_id");
+        let late_at = row_timestamp(row, "lateAt");
+        let overdue = late_at
+            .map(|at| (now - at).num_seconds().max(0))
+            .unwrap_or(0);
+        items.push(DataAttentionCandidate {
+            kind: "Pipeline Late",
+            name: row_str(row, "jobName").unwrap_or("Pipeline").to_string(),
+            where_text: row_str(row, "jobNamespace").map(str::to_string),
+            message: None,
+            overdue_by_seconds: overdue,
+            since: late_at.or_else(|| row_timestamp(row, "lastRunStartedAt")),
+            data_store_id: None,
+            data_asset_id: None,
+            data_pipeline_id: (!id.is_empty()).then_some(id),
+            data_check_id: None,
+            data_product_id: None,
+            data_reconciliation_id: None,
+        });
+    }
+
+    items.sort_by(|a, b| {
+        a.kind_rank()
+            .cmp(&b.kind_rank())
+            .then_with(|| b.overdue_by_seconds.cmp(&a.overdue_by_seconds))
+            .then_with(|| match (a.since, b.since) {
+                (Some(sa), Some(sb)) => sa.cmp(&sb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let count = items.len() as u64;
+    let top = items
+        .into_iter()
+        .take(HOME_ATTENTION_LIST_LIMIT)
+        .map(|item| item.to_json())
+        .collect();
+    Ok((top, count))
+}
+
+/// Hydrates per-project permissions across every project the caller belongs to
+/// when a single-tenant request (such as `Header.tsx`'s `POST /dashboard/header-counts`,
+/// which carries `tenantid` without `is-multi-tenant-query`) needs multi-tenant counts.
+///
+/// Mirrors Node's `TenantPermission.addTenantScopeToQuery`, which loads each
+/// project's permissions on demand for every project in
+/// `userGlobalAccessPermission.projectIds` (skipping blocked projects and projects
+/// awaiting SSO sign-in).
+async fn hydrate_multi_tenant_permissions(
+    pool: &sqlx::PgPool,
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    multi_tenant_props: &mut InteractionProps,
+) -> Result<(), PlatformError> {
+    if multi_tenant_props.is_master_admin || multi_tenant_props.user_type != UserType::User {
+        return Ok(());
+    }
+    let Some(user_id) = multi_tenant_props.user_id.clone() else {
+        return Ok(());
+    };
+
+    let mut candidate_project_ids: Vec<String> = multi_tenant_props
+        .user_global_access_permission
+        .as_ref()
+        .map(|global| global.project_ids.clone())
+        .unwrap_or_default();
+
+    let resolver = PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(state.config.encryption_secret.clone()),
+            previous_encryption_secret: state.config.previous_encryption_secret.clone(),
+            billing_enabled: state.config.is_billing_enabled,
+            ..Default::default()
+        },
+        state.config.token_signing_key.clone(),
+    );
+
+    if candidate_project_ids.is_empty() {
+        let global = resolver
+            .get_user_global_permissions(&user_id)
+            .await
+            .map_err(map_db_error)?;
+        if !global.project_ids.is_empty() {
+            candidate_project_ids = global.project_ids.clone();
+            multi_tenant_props.user_global_access_permission = Some(global);
+        }
+    }
+
+    for pid in candidate_project_ids {
+        let key = pid.trim().to_ascii_lowercase();
+        if key.is_empty()
+            || multi_tenant_props
+                .user_tenant_access_permission
+                .contains_key(&key)
+        {
+            continue;
+        }
+        let Some(project) = resolver.get_project(&pid).await.map_err(map_db_error)? else {
+            continue;
+        };
+        if project.is_blocked {
+            continue;
+        }
+        if project.requires_sso {
+            let sso = resolver
+                .check_project_sso(&user_id, &pid, headers)
+                .await
+                .map_err(map_db_error)?;
+            if sso == SsoCheckStatus::Awaited {
+                multi_tenant_props.user_tenant_access_permission.insert(
+                    key,
+                    UserTenantAccessPermission {
+                        permissions: Vec::new(),
+                        is_sso_sign_in_awaited: true,
+                    },
+                );
+                continue;
+            }
+        }
+        if let Some(tenant_perms) = resolver
+            .get_user_tenant_permissions(&user_id, &pid)
+            .await
+            .map_err(map_db_error)?
+        {
+            multi_tenant_props
+                .user_tenant_access_permission
+                .insert(key, tenant_perms);
+        }
+    }
+
+    Ok(())
+}
+
+async fn dashboard_header_counts(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Result<Json<Value>, PlatformError> {
+    let principal = headers.require_principal()?;
+    let props = headers.props()?.clone();
+    let req_obj = parse_optional_json_object(&body)?;
+
+    let include_security_events = req_obj.get("includeSecurityEvents") == Some(&Value::Bool(true));
+    let include_data_security = req_obj.get("includeDataSecurity") == Some(&Value::Bool(true));
+    let include_data_observability =
+        req_obj.get("includeDataObservability") == Some(&Value::Bool(true));
+    let include_exceptions = req_obj.get("includeExceptions") == Some(&Value::Bool(true));
+    let include_ai_insights = req_obj.get("includeAiInsights") == Some(&Value::Bool(true));
+
+    let project_id = props.normalized_tenant_id();
+    let has_project_access = project_id.as_deref().is_some_and(|pid| {
+        props.is_master_admin
+            || props.user_type == UserType::Api
+            || props
+                .tenant_access(pid)
+                .is_some_and(|access| !access.is_sso_sign_in_awaited)
+    });
+
+    let Some(pool) = state.store.pg_pool() else {
+        let security_cases_count = if has_project_access && include_security_events {
+            if let Some(ref pid) = project_id {
+                state.store.list_security_cases(pid).await?.len() as u64
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        return Ok(Json(json!({
+            "incidentsCount": 0,
+            "alertsCount": 0,
+            "alertEpisodesCount": 0,
+            "incidentEpisodesCount": 0,
+            "invitationsCount": 0,
+            "securityCasesCount": security_cases_count,
+            "securityApprovalsCount": 0,
+            "dataSecurityIssuesCount": 0,
+            "dataObservabilityIssuesCount": 0,
+            "unresolvedExceptionsCount": 0,
+            "aiInsightsCount": 0,
+        })));
+    };
+
+    let service = dashboard_pg_service(pool, &state);
+    let mut multi_tenant_props = props.clone();
+    multi_tenant_props.tenant_id = None;
+    multi_tenant_props.is_multi_tenant_request = true;
+    multi_tenant_props.is_root = false;
+    hydrate_multi_tenant_permissions(pool, &state, &headers, &mut multi_tenant_props).await?;
+
+    let mut project_props = props.clone();
+    project_props.is_multi_tenant_request = false;
+    project_props.is_root = false;
+
+    let caller_project_ids = unique_caller_project_ids(&multi_tenant_props);
+    let (created_incident_state_ids, created_alert_state_ids) = tokio::try_join!(
+        resolve_created_state_ids(&service, "IncidentState", &caller_project_ids),
+        resolve_created_state_ids(&service, "AlertState", &caller_project_ids),
+    )
+    .map_err(map_db_error)?;
+
+    let incidents_fut = count_or_zero_if_unauthorized(|| async {
+        let query = match &created_incident_state_ids {
+            Some(ids) if ids.is_empty() => return Ok(0),
+            Some(ids) => json_object([("currentIncidentStateId", includes_value(ids))]),
+            None => json_object([("currentIncidentState", json!({ "isCreatedState": true }))]),
+        };
+        Ok(service
+            .count_by(
+                db_table("Incident")?,
+                query,
+                None,
+                &multi_tenant_props,
+                false,
+            )
+            .await?
+            .count)
+    });
+
+    let alerts_fut = count_or_zero_if_unauthorized(|| async {
+        let query = match &created_alert_state_ids {
+            Some(ids) if ids.is_empty() => return Ok(0),
+            Some(ids) => json_object([("currentAlertStateId", includes_value(ids))]),
+            None => json_object([("currentAlertState", json!({ "isCreatedState": true }))]),
+        };
+        Ok(service
+            .count_by(db_table("Alert")?, query, None, &multi_tenant_props, false)
+            .await?
+            .count)
+    });
+
+    let alert_episodes_fut = count_or_zero_if_unauthorized(|| async {
+        let query = match &created_alert_state_ids {
+            Some(ids) if ids.is_empty() => return Ok(0),
+            Some(ids) => json_object([("currentAlertStateId", includes_value(ids))]),
+            None => json_object([("currentAlertState", json!({ "isCreatedState": true }))]),
+        };
+        Ok(service
+            .count_by(
+                db_table("AlertEpisode")?,
+                query,
+                None,
+                &multi_tenant_props,
+                false,
+            )
+            .await?
+            .count)
+    });
+
+    let incident_episodes_fut = count_or_zero_if_unauthorized(|| async {
+        let query = match &created_incident_state_ids {
+            Some(ids) if ids.is_empty() => return Ok(0),
+            Some(ids) => json_object([("currentIncidentStateId", includes_value(ids))]),
+            None => json_object([("currentIncidentState", json!({ "isCreatedState": true }))]),
+        };
+        Ok(service
+            .count_by(
+                db_table("IncidentEpisode")?,
+                query,
+                None,
+                &multi_tenant_props,
+                false,
+            )
+            .await?
+            .count)
+    });
+
+    let invitations_fut = count_or_zero_if_unauthorized(|| async {
+        let Some(ref user_id) = props.user_id else {
+            return Ok(0);
+        };
+        let query = json_object([
+            ("userId", json!(user_id)),
+            ("hasAcceptedInvitation", json!(false)),
+        ]);
+        Ok(service
+            .count_by(
+                db_table("TeamMember")?,
+                query,
+                None,
+                &multi_tenant_props,
+                false,
+            )
+            .await?
+            .count)
+    });
+
+    let active_project = has_project_access
+        .then_some(project_id.as_deref())
+        .flatten();
+
+    let security_cases_fut = async {
+        let Some(pid) = active_project.filter(|_| include_security_events) else {
+            return Ok::<u64, PlatformError>(0);
+        };
+        count_or_zero_if_unauthorized(|| async {
+            let open_ids =
+                resolve_open_security_case_status_ids(&service, pid, &project_props).await?;
+            if open_ids.is_empty() {
+                return Ok(0);
+            }
+            let query = json_object([
+                ("projectId", json!(pid)),
+                ("securityCaseStatusId", includes_value(&open_ids)),
+            ]);
+            Ok(service
+                .count_by(
+                    db_table("SecurityCase")?,
+                    query,
+                    None,
+                    &project_props,
+                    false,
+                )
+                .await?
+                .count)
+        })
+        .await
+    };
+
+    let security_approvals_fut = async {
+        let Some(pid) = active_project.filter(|_| include_security_events) else {
+            return Ok::<u64, PlatformError>(0);
+        };
+        count_or_zero_if_unauthorized(|| async {
+            let query = json_object([
+                ("projectId", json!(pid)),
+                ("status", json!("WaitingForApproval")),
+            ]);
+            Ok(service
+                .count_by(
+                    db_table("SecurityPlaybookRun")?,
+                    query,
+                    None,
+                    &project_props,
+                    false,
+                )
+                .await?
+                .count)
+        })
+        .await
+    };
+
+    let data_security_issues_fut = async {
+        let Some(pid) = active_project.filter(|_| include_data_security) else {
+            return Ok::<u64, PlatformError>(0);
+        };
+        count_or_zero_if_unauthorized(|| async {
+            let query = json_object([("projectId", json!(pid)), ("status", json!("Open"))]);
+            Ok(service
+                .count_by(
+                    db_table("DataSecurityIssue")?,
+                    query,
+                    None,
+                    &project_props,
+                    false,
+                )
+                .await?
+                .count)
+        })
+        .await
+    };
+
+    let data_observability_issues_fut = async {
+        let Some(pid) = active_project.filter(|_| include_data_observability) else {
+            return Ok::<u64, PlatformError>(0);
+        };
+        count_or_zero_if_unauthorized(|| async {
+            count_data_observability_attention(
+                &service,
+                pid,
+                &project_props,
+                &principal,
+                state.config.now(),
+            )
+            .await
+        })
+        .await
+    };
+
+    let unresolved_exceptions_fut = async {
+        let Some(pid) = active_project.filter(|_| include_exceptions) else {
+            return Ok::<u64, PlatformError>(0);
+        };
+        count_or_zero_if_unauthorized(|| async {
+            let query = json_object([
+                ("projectId", json!(pid)),
+                ("isResolved", json!(false)),
+                ("isArchived", json!(false)),
+                (
+                    "mergedIntoTelemetryExceptionId",
+                    json!({ "_type": "IsNull" }),
+                ),
+            ]);
+            Ok(service
+                .count_by(
+                    db_table("TelemetryException")?,
+                    query,
+                    None,
+                    &project_props,
+                    false,
+                )
+                .await?
+                .count)
+        })
+        .await
+    };
+
+    let ai_insights_fut = async {
+        let Some(pid) = active_project.filter(|_| include_ai_insights) else {
+            return Ok::<u64, PlatformError>(0);
+        };
+        count_or_zero_if_unauthorized(|| async {
+            let query = json_object([
+                ("projectId", json!(pid)),
+                ("status", includes_value(&["ActionRequired", "Detected"])),
+            ]);
+            Ok(service
+                .count_by(db_table("AIInsight")?, query, None, &project_props, false)
+                .await?
+                .count)
+        })
+        .await
+    };
+
+    let (
+        incidents_count,
+        alerts_count,
+        alert_episodes_count,
+        incident_episodes_count,
+        invitations_count,
+        security_cases_count,
+        security_approvals_count,
+        data_security_issues_count,
+        data_observability_issues_count,
+        unresolved_exceptions_count,
+        ai_insights_count,
+    ) = tokio::try_join!(
+        incidents_fut,
+        alerts_fut,
+        alert_episodes_fut,
+        incident_episodes_fut,
+        invitations_fut,
+        security_cases_fut,
+        security_approvals_fut,
+        data_security_issues_fut,
+        data_observability_issues_fut,
+        unresolved_exceptions_fut,
+        ai_insights_fut,
+    )?;
+
+    Ok(Json(json!({
+        "incidentsCount": incidents_count,
+        "alertsCount": alerts_count,
+        "alertEpisodesCount": alert_episodes_count,
+        "incidentEpisodesCount": incident_episodes_count,
+        "invitationsCount": invitations_count,
+        "securityCasesCount": security_cases_count,
+        "securityApprovalsCount": security_approvals_count,
+        "dataSecurityIssuesCount": data_security_issues_count,
+        "dataObservabilityIssuesCount": data_observability_issues_count,
+        "unresolvedExceptionsCount": unresolved_exceptions_count,
+        "aiInsightsCount": ai_insights_count,
+    })))
+}
+
 fn read_home_overview_string_list(
     obj: &Map<String, Value>,
     field: &str,
     allowed: &[&str],
-) -> Result<Vec<String>, PlatformError> {
+    unknown: &mut Vec<String>,
+) -> Vec<String> {
     let Some(raw) = obj.get(field) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     if raw.is_null() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let Some(arr) = raw.as_array() else {
-        return Err(PlatformError::BadData(format!("{field} must be an array.")));
+        unknown.push(raw.to_string());
+        return Vec::new();
     };
-    let mut out = Vec::with_capacity(arr.len());
+    let mut asked: Vec<String> = Vec::with_capacity(arr.len());
     for entry in arr {
-        let Some(name) = entry.as_str() else {
-            return Err(PlatformError::BadData(format!(
-                "Invalid {field} entry: must be a string."
-            )));
+        let name = match entry {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
         };
-        if !allowed.contains(&name) {
-            return Err(PlatformError::BadData(format!(
-                "Unknown home overview {field} key: {name}"
-            )));
-        }
-        if !out.iter().any(|existing| existing == name) {
-            out.push(name.to_string());
+        if !allowed.contains(&name.as_str()) {
+            unknown.push(name);
+        } else {
+            asked.push(name);
         }
     }
-    Ok(out)
+    // Preserve canonical Node order, deduplicated.
+    allowed
+        .iter()
+        .filter(|candidate| asked.iter().any(|name| name == *candidate))
+        .map(|candidate| (*candidate).to_string())
+        .collect()
 }
 
-async fn query_home_overview_table_part(
-    pool: &sqlx::PgPool,
+fn read_home_overview_owners(value: Option<&Value>) -> Result<Option<Value>, PlatformError> {
+    let Some(raw) = value.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let Some(obj) = raw.as_object() else {
+        return Err(PlatformError::BadData(
+            r#""owners" is the Owner filter, sent as a list's query sends it: {"_type": "OwnedBy", "match": "AnyOf", "userIds": [...], "teamIds": [...]}."#.to_string(),
+        ));
+    };
+    if obj.get("_type").and_then(Value::as_str) != Some("OwnedBy") {
+        return Err(PlatformError::BadData(
+            r#""owners" is the Owner filter, sent as a list's query sends it: {"_type": "OwnedBy", "match": "AnyOf", "userIds": [...], "teamIds": [...]}."#.to_string(),
+        ));
+    }
+    if let Some(mode) = obj.get("match").and_then(Value::as_str) {
+        if !matches!(mode, "AnyOf" | "NoneOf" | "AnyOwner" | "NoOwner") {
+            return Err(PlatformError::BadData(format!(
+                "Unsupported OwnedBy match mode '{mode}'. Expected AnyOf, NoneOf, AnyOwner, or NoOwner."
+            )));
+        }
+    }
+    Ok(Some(raw.clone()))
+}
+
+fn with_owners_query(mut query: Map<String, Value>, owners: Option<&Value>) -> Map<String, Value> {
+    if let Some(owned_by) = owners {
+        query.insert("owners".to_string(), owned_by.clone());
+    }
+    query
+}
+
+async fn read_home_overview_page(
+    service: &PgService,
     table_name: &str,
-    project_uuid: Uuid,
-    extra_where: &str,
-) -> (Vec<Value>, i64) {
-    let count_sql = format!(
-        r#"SELECT COUNT(*)::bigint FROM "{table_name}"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL {extra_where}"#
-    );
-    let count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql.as_str()))
-        .bind(project_uuid)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-    let list_sql = format!(
-        r#"SELECT row_to_json(t)::jsonb FROM (
-               SELECT "_id", "projectId", "createdAt"
-               FROM "{table_name}"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL {extra_where}
-               ORDER BY "createdAt" DESC
-               LIMIT {HOME_ATTENTION_LIST_LIMIT}
-           ) t"#
-    );
-    let items = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(list_sql.as_str()))
-        .bind(project_uuid)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-    (items, count)
+    query: Map<String, Value>,
+    select: Map<String, Value>,
+    sort: Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<Value, DbError> {
+    let table = db_table(table_name)?;
+    let mut find_by = FindBy::new(query.clone(), props.clone());
+    find_by.select = Some(select);
+    find_by.sort = Some(sort);
+    find_by.skip = 0;
+    find_by.limit = HOME_ATTENTION_LIST_LIMIT as u32;
+
+    let (list_res, count_res) = tokio::try_join!(
+        service.find_with(table, find_by),
+        service.count_by(table, query, None, props, false),
+    )?;
+
+    let items: Vec<Value> = list_res
+        .rows
+        .into_iter()
+        .map(|row| Value::Object(encode_row_for_wire(table, row)))
+        .collect();
+    Ok(json!({ "items": items, "count": count_res.count }))
+}
+
+async fn read_home_overview_part_pg(
+    service: &PgService,
+    part: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    owners: Option<&Value>,
+) -> Result<Value, DbError> {
+    match part {
+        "activeIncidents" => {
+            let state_ids =
+                resolve_unresolved_state_ids(service, "IncidentState", project_id).await?;
+            if state_ids.is_empty() {
+                return Ok(json!({ "items": [], "count": 0 }));
+            }
+            let query = with_owners_query(
+                json_object([
+                    ("projectId", json!(project_id)),
+                    ("currentIncidentStateId", includes_value(&state_ids)),
+                ]),
+                owners,
+            );
+            let mut select = json_object([
+                ("_id", json!(true)),
+                ("title", json!(true)),
+                ("incidentNumber", json!(true)),
+                ("incidentNumberWithPrefix", json!(true)),
+                ("isPrivate", json!(true)),
+                ("declaredAt", json!(true)),
+                ("createdAt", json!(true)),
+                (
+                    "currentIncidentState",
+                    json!({ "_id": true, "name": true, "color": true }),
+                ),
+                (
+                    "incidentSeverity",
+                    json!({ "_id": true, "name": true, "color": true }),
+                ),
+                ("monitors", json!({ "_id": true, "name": true })),
+            ]);
+            // Keep `monitors` only if caller may read Monitor through Incident.
+            select =
+                service
+                    .rbac()
+                    .without_unreadable_columns(db_table("Incident")?, &select, props);
+            read_home_overview_page(
+                service,
+                "Incident",
+                query,
+                select,
+                json_object([("createdAt", json!("DESC"))]),
+                props,
+            )
+            .await
+        }
+        "activeAlerts" => {
+            let state_ids = resolve_unresolved_state_ids(service, "AlertState", project_id).await?;
+            if state_ids.is_empty() {
+                return Ok(json!({ "items": [], "count": 0 }));
+            }
+            let query = with_owners_query(
+                json_object([
+                    ("projectId", json!(project_id)),
+                    ("currentAlertStateId", includes_value(&state_ids)),
+                ]),
+                owners,
+            );
+            let select = json_object([
+                ("_id", json!(true)),
+                ("title", json!(true)),
+                ("alertNumber", json!(true)),
+                ("alertNumberWithPrefix", json!(true)),
+                ("createdAt", json!(true)),
+                (
+                    "currentAlertState",
+                    json!({ "_id": true, "name": true, "color": true }),
+                ),
+                (
+                    "alertSeverity",
+                    json!({ "_id": true, "name": true, "color": true }),
+                ),
+            ]);
+            read_home_overview_page(
+                service,
+                "Alert",
+                query,
+                select,
+                json_object([("createdAt", json!("DESC"))]),
+                props,
+            )
+            .await
+        }
+        "notOperationalMonitors" => {
+            let query = with_owners_query(
+                json_object([
+                    ("projectId", json!(project_id)),
+                    ("isArchived", json!(false)),
+                    ("disableActiveMonitoring", json!(false)),
+                    (
+                        "currentMonitorStatus",
+                        json!({
+                            "isOperationalState": false,
+                            "projectId": project_id,
+                        }),
+                    ),
+                ]),
+                owners,
+            );
+            let select = json_object([
+                ("_id", json!(true)),
+                ("name", json!(true)),
+                ("monitorType", json!(true)),
+                (
+                    "currentMonitorStatus",
+                    json!({ "_id": true, "name": true, "color": true }),
+                ),
+            ]);
+            read_home_overview_page(
+                service,
+                "Monitor",
+                query,
+                select,
+                json_object([("name", json!("ASC"))]),
+                props,
+            )
+            .await
+        }
+        "ongoingMaintenance" => {
+            let state_ids = resolve_in_progress_maintenance_state_ids(service, project_id).await?;
+            if state_ids.is_empty() {
+                return Ok(json!({ "items": [], "count": 0 }));
+            }
+            let query = with_owners_query(
+                json_object([
+                    ("projectId", json!(project_id)),
+                    (
+                        "currentScheduledMaintenanceStateId",
+                        includes_value(&state_ids),
+                    ),
+                ]),
+                owners,
+            );
+            let select = json_object([
+                ("_id", json!(true)),
+                ("title", json!(true)),
+                ("startsAt", json!(true)),
+                ("endsAt", json!(true)),
+                (
+                    "currentScheduledMaintenanceState",
+                    json!({ "_id": true, "name": true, "color": true }),
+                ),
+            ]);
+            read_home_overview_page(
+                service,
+                "ScheduledMaintenance",
+                query,
+                select,
+                json_object([("startsAt", json!("ASC"))]),
+                props,
+            )
+            .await
+        }
+        "slosNeedingAttention" => {
+            let query = with_owners_query(
+                json_object([
+                    ("projectId", json!(project_id)),
+                    ("isEnabled", json!(true)),
+                    ("isArchived", json!(false)),
+                    (
+                        "sloStatus",
+                        includes_value(&["At Risk", "Budget Exhausted"]),
+                    ),
+                ]),
+                owners,
+            );
+            let select = json_object([
+                ("_id", json!(true)),
+                ("name", json!(true)),
+                ("sloStatus", json!(true)),
+                ("targetPercentage", json!(true)),
+                ("currentSliPercentage", json!(true)),
+                ("errorBudgetRemainingPercentage", json!(true)),
+            ]);
+            read_home_overview_page(
+                service,
+                "ServiceLevelObjective",
+                query,
+                select,
+                json_object([("errorBudgetRemainingPercentage", json!("ASC"))]),
+                props,
+            )
+            .await
+        }
+        _ => Ok(json!({ "items": [], "count": 0 })),
+    }
+}
+
+async fn read_home_overview_total_pg(
+    service: &PgService,
+    total: &str,
+    project_id: &str,
+    props: &InteractionProps,
+) -> Result<u64, DbError> {
+    let table_name = match total {
+        "totalMonitors" => "Monitor",
+        "totalSlos" => "ServiceLevelObjective",
+        _ => return Ok(0),
+    };
+    let query = json_object([
+        ("projectId", json!(project_id)),
+        ("isArchived", json!(false)),
+    ]);
+    Ok(service
+        .count_by(db_table(table_name)?, query, None, props, false)
+        .await?
+        .count)
+}
+
+async fn read_home_overview_signal_pg(
+    service: &PgService,
+    signal: &str,
+    project_id: &str,
+    props: &InteractionProps,
+    principal: &CallerPrincipal,
+    now: DateTime<Utc>,
+) -> Result<Value, DbError> {
+    match signal {
+        "openSecurityCases" => {
+            let open_ids =
+                resolve_open_security_case_status_ids(service, project_id, props).await?;
+            if open_ids.is_empty() {
+                return Ok(json!({ "items": [], "count": 0 }));
+            }
+            let query = json_object([
+                ("projectId", json!(project_id)),
+                ("securityCaseStatusId", includes_value(&open_ids)),
+            ]);
+            let select = json_object([
+                ("_id", json!(true)),
+                ("title", json!(true)),
+                ("caseNumber", json!(true)),
+                ("caseNumberWithPrefix", json!(true)),
+                ("lastDetectedAt", json!(true)),
+                ("createdAt", json!(true)),
+                (
+                    "securityCaseStatus",
+                    json!({ "_id": true, "name": true, "color": true }),
+                ),
+                (
+                    "securityCasePriority",
+                    json!({ "_id": true, "name": true, "color": true }),
+                ),
+            ]);
+            read_home_overview_page(
+                service,
+                "SecurityCase",
+                query,
+                select,
+                json_object([("lastDetectedAt", json!("DESC"))]),
+                props,
+            )
+            .await
+        }
+        "pendingSecurityApprovals" => {
+            let run_table = db_table("SecurityPlaybookRun")?;
+            let raw_select = json_object([
+                ("_id", json!(true)),
+                ("playbookName", json!(true)),
+                ("securityCaseId", json!(true)),
+                ("createdAt", json!(true)),
+                (
+                    "securityCase",
+                    json!({
+                        "_id": true,
+                        "title": true,
+                        "caseNumber": true,
+                        "caseNumberWithPrefix": true,
+                    }),
+                ),
+            ]);
+            let select = service
+                .rbac()
+                .without_unreadable_columns(run_table, &raw_select, props);
+            let query = json_object([
+                ("projectId", json!(project_id)),
+                ("status", json!("WaitingForApproval")),
+            ]);
+            read_home_overview_page(
+                service,
+                "SecurityPlaybookRun",
+                query,
+                select,
+                json_object([("createdAt", json!("DESC"))]),
+                props,
+            )
+            .await
+        }
+        "openDataSecurityIssues" => {
+            let query = json_object([("projectId", json!(project_id)), ("status", json!("Open"))]);
+            let select = json_object([
+                ("_id", json!(true)),
+                ("title", json!(true)),
+                ("severity", json!(true)),
+                ("riskScore", json!(true)),
+                ("lastDetectedAt", json!(true)),
+                ("createdAt", json!(true)),
+            ]);
+            read_home_overview_page(
+                service,
+                "DataSecurityIssue",
+                query,
+                select,
+                json_object([("riskScore", json!("DESC"))]),
+                props,
+            )
+            .await
+        }
+        "openDataObservabilityIssues" => {
+            let (items, count) =
+                read_data_observability_attention_items(service, project_id, props, principal, now)
+                    .await?;
+            Ok(json!({ "items": items, "count": count }))
+        }
+        "unresolvedExceptions" => {
+            let query = json_object([
+                ("projectId", json!(project_id)),
+                ("isResolved", json!(false)),
+                ("isArchived", json!(false)),
+                (
+                    "mergedIntoTelemetryExceptionId",
+                    json!({ "_type": "IsNull" }),
+                ),
+            ]);
+            let select = json_object([
+                ("_id", json!(true)),
+                ("exceptionType", json!(true)),
+                ("message", json!(true)),
+                ("occuranceCount", json!(true)),
+                ("lastSeenAt", json!(true)),
+                ("unhandled", json!(true)),
+            ]);
+            read_home_overview_page(
+                service,
+                "TelemetryException",
+                query,
+                select,
+                json_object([("lastSeenAt", json!("DESC"))]),
+                props,
+            )
+            .await
+        }
+        "newAiInsights" => {
+            let query = json_object([
+                ("projectId", json!(project_id)),
+                ("status", includes_value(&["ActionRequired", "Detected"])),
+            ]);
+            let select = json_object([
+                ("_id", json!(true)),
+                ("title", json!(true)),
+                ("severity", json!(true)),
+                ("status", json!(true)),
+                ("createdAt", json!(true)),
+            ]);
+            read_home_overview_page(
+                service,
+                "AIInsight",
+                query,
+                select,
+                json_object([("createdAt", json!("DESC"))]),
+                props,
+            )
+            .await
+        }
+        _ => Ok(json!({ "items": [], "count": 0 })),
+    }
 }
 
 async fn dashboard_home_overview(
@@ -2042,95 +4032,175 @@ async fn dashboard_home_overview(
     headers: RequestHeaders,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
-    let (_principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    let principal = headers.require_principal()?;
+    let props = headers.props()?.clone();
 
-    let parsed: Option<Map<String, Value>> = if body.iter().all(|b| b.is_ascii_whitespace()) {
-        None
-    } else {
-        let val: Value = serde_json::from_slice(&body)
-            .map_err(|_| PlatformError::BadData("Invalid JSON request body.".to_string()))?;
-        let obj = val.as_object().ok_or_else(|| {
-            PlatformError::BadData("Request body must be a JSON object.".to_string())
-        })?;
-        Some(obj.clone())
+    let req_obj = parse_optional_json_object(&body)?;
+    let mut unknown_names: Vec<String> = Vec::new();
+    let parts =
+        read_home_overview_string_list(&req_obj, "parts", HOME_OVERVIEW_PARTS, &mut unknown_names);
+    let totals = read_home_overview_string_list(
+        &req_obj,
+        "totals",
+        HOME_OVERVIEW_TOTALS,
+        &mut unknown_names,
+    );
+    let signals = read_home_overview_string_list(
+        &req_obj,
+        "signals",
+        HOME_OVERVIEW_SIGNALS,
+        &mut unknown_names,
+    );
+    let owners = read_home_overview_owners(req_obj.get("owners"))?;
+
+    if !unknown_names.is_empty() {
+        let quoted: Vec<String> = unknown_names.iter().map(|n| format!("\"{n}\"")).collect();
+        return Err(PlatformError::BadData(format!(
+            "Home has no part, total or signal named {}. Ask for parts among {}; totals among {}; and signals among {}.",
+            quoted.join(", "),
+            HOME_OVERVIEW_PARTS.join(", "),
+            HOME_OVERVIEW_TOTALS.join(", "),
+            HOME_OVERVIEW_SIGNALS.join(", "),
+        )));
+    }
+
+    let Some(project_id) = props.normalized_tenant_id() else {
+        return Err(PlatformError::BadData(
+            "Home reads one project: send the project's ID in the tenantid header.".to_string(),
+        ));
     };
 
-    let Some(req_obj) = parsed.filter(|m| {
-        m.contains_key("parts") || m.contains_key("totals") || m.contains_key("signals")
-    }) else {
-        let slos = state.store.list_slos(&project_id).await?;
-        let security_cases = state.store.list_security_cases(&project_id).await?;
-        return Ok(Json(json!({
-            "projectId": project_id,
-            "sloCount": slos.len(),
-            "securityCaseCount": security_cases.len(),
-            "summary": "ok",
-        })));
-    };
+    if !principal.is_master_admin && !principal.is_project_member {
+        return Err(PlatformError::NotAuthorized(
+            "You are not a member of this project.".to_string(),
+        ));
+    }
 
-    let parts = read_home_overview_string_list(&req_obj, "parts", HOME_OVERVIEW_PARTS)?;
-    let totals = read_home_overview_string_list(&req_obj, "totals", HOME_OVERVIEW_TOTALS)?;
-    let signals = read_home_overview_string_list(&req_obj, "signals", HOME_OVERVIEW_SIGNALS)?;
+    let mut project_props = props;
+    project_props.tenant_id = Some(project_id.clone());
+    project_props.is_root = false;
+    project_props.is_multi_tenant_request = false;
 
     let mut out = Map::new();
-    let pool_and_pid = state
-        .store
-        .pg_pool()
-        .and_then(|p| Uuid::parse_str(&project_id).ok().map(|pid| (p, pid)));
 
+    if let Some(pool) = state.store.pg_pool() {
+        let service = Arc::new(dashboard_pg_service(pool, &state));
+        let now = state.config.now();
+        let has_core = !parts.is_empty() || !totals.is_empty();
+
+        // Start signals concurrently beside parts and totals.
+        let signal_handles: Vec<(String, tokio::task::JoinHandle<Value>)> = signals
+            .iter()
+            .map(|signal| {
+                let sig = signal.clone();
+                let svc = Arc::clone(&service);
+                let pid = project_id.clone();
+                let p_props = project_props.clone();
+                let p_principal = principal.clone();
+                let handle = tokio::spawn(async move {
+                    match read_home_overview_signal_pg(
+                        &svc,
+                        &sig,
+                        &pid,
+                        &p_props,
+                        &p_principal,
+                        now,
+                    )
+                    .await
+                    {
+                        Ok(val) => val,
+                        Err(ref err) if is_permission_refusal(err) => {
+                            json!({ "items": [], "count": 0 })
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                signal = %sig,
+                                project_id = %pid,
+                                error = %err,
+                                "Home could not read signal; returning empty."
+                            );
+                            json!({ "items": [], "count": 0 })
+                        }
+                    }
+                });
+                (signal.clone(), handle)
+            })
+            .collect();
+
+        // Execute parts and totals concurrently; propagate any permission or DB error.
+        let parts_futs = parts.iter().map(|part| {
+            let service = &service;
+            let project_id = &project_id;
+            let project_props = &project_props;
+            let owners = owners.as_ref();
+            async move {
+                let val =
+                    read_home_overview_part_pg(service, part, project_id, project_props, owners)
+                        .await
+                        .map_err(map_db_error)?;
+                Ok::<(String, Value), PlatformError>((part.clone(), val))
+            }
+        });
+        let totals_futs = totals.iter().map(|total| {
+            let service = &service;
+            let project_id = &project_id;
+            let project_props = &project_props;
+            async move {
+                let count = read_home_overview_total_pg(service, total, project_id, project_props)
+                    .await
+                    .map_err(map_db_error)?;
+                Ok::<(String, u64), PlatformError>((total.clone(), count))
+            }
+        });
+
+        let (part_results, total_results) = tokio::try_join!(
+            futures::future::try_join_all(parts_futs),
+            futures::future::try_join_all(totals_futs),
+        )?;
+
+        for (part, val) in part_results {
+            out.insert(part, val);
+        }
+        for (total, count) in total_results {
+            out.insert(total, json!(count));
+        }
+
+        // Wait for signals up to the grace period when parts/totals were also requested,
+        // or wait fully when only signals were requested.
+        let deadline = has_core.then(|| {
+            tokio::time::Instant::now() + Duration::from_millis(HOME_OVERVIEW_SIGNAL_GRACE_MS)
+        });
+        for (signal, mut handle) in signal_handles {
+            let val = match deadline {
+                Some(dl) => match tokio::time::timeout_at(dl, &mut handle).await {
+                    Ok(Ok(v)) => v,
+                    Ok(Err(_)) => json!({ "items": [], "count": 0 }),
+                    Err(_) => {
+                        handle.abort();
+                        json!({ "items": [], "count": 0, "isLate": true })
+                    }
+                },
+                None => handle
+                    .await
+                    .unwrap_or_else(|_| json!({ "items": [], "count": 0 })),
+            };
+            out.insert(signal, val);
+        }
+
+        return Ok(Json(Value::Object(out)));
+    }
+
+    // In-memory store fallback for unit tests without PostgreSQL.
     for part in parts {
         let (items, count) = match part.as_str() {
-            "activeIncidents" => match pool_and_pid {
-                Some((pool, pid)) => {
-                    query_home_overview_table_part(
-                        pool,
-                        "Incident",
-                        pid,
-                        r#"AND COALESCE("currentIncidentStateId", '00000000-0000-0000-0000-000000000000'::uuid) NOT IN (
-                               SELECT "_id" FROM "IncidentState"
-                               WHERE "projectId" = $1 AND "isResolvedState" = TRUE AND "deletedAt" IS NULL
-                           )"#,
-                    )
-                    .await
-                }
-                None => (Vec::new(), 0),
-            },
-            "activeAlerts" => match pool_and_pid {
-                Some((pool, pid)) => {
-                    query_home_overview_table_part(
-                        pool,
-                        "Alert",
-                        pid,
-                        r#"AND COALESCE("currentAlertStateId", '00000000-0000-0000-0000-000000000000'::uuid) NOT IN (
-                               SELECT "_id" FROM "AlertState"
-                               WHERE "projectId" = $1 AND "isResolvedState" = TRUE AND "deletedAt" IS NULL
-                           )"#,
-                    )
-                    .await
-                }
-                None => (Vec::new(), 0),
-            },
-            "notOperationalMonitors" => match pool_and_pid {
-                Some((pool, pid)) => {
-                    query_home_overview_table_part(
-                        pool,
-                        "Monitor",
-                        pid,
-                        r#"AND COALESCE("isArchived", FALSE) = FALSE
-                           AND COALESCE("disableActiveMonitoring", FALSE) = FALSE
-                           AND COALESCE("currentMonitorStatusId", '00000000-0000-0000-0000-000000000000'::uuid) NOT IN (
-                               SELECT "_id" FROM "MonitorStatus"
-                               WHERE "projectId" = $1 AND "isOperationalState" = TRUE AND "deletedAt" IS NULL
-                           )"#,
-                    )
-                    .await
-                }
-                None => (Vec::new(), 0),
-            },
             "ongoingMaintenance" => {
                 let items = state.store.list_scheduled_maintenances(&project_id).await?;
-                let count = items.len() as i64;
-                let list: Vec<Value> = items
+                let ongoing: Vec<_> = items
+                    .into_iter()
+                    .filter(|m| m.current_state_name.eq_ignore_ascii_case("Ongoing"))
+                    .collect();
+                let count = ongoing.len() as i64;
+                let list: Vec<Value> = ongoing
                     .into_iter()
                     .take(HOME_ATTENTION_LIST_LIMIT)
                     .map(|m| json!({ "_id": m.id, "title": m.title }))
@@ -2141,18 +4211,13 @@ async fn dashboard_home_overview(
                 let slos = state.store.list_slos(&project_id).await?;
                 let matching: Vec<_> = slos
                     .into_iter()
-                    .filter(|s| {
-                        matches!(
-                            s.status,
-                            SloStatus::AtRisk | SloStatus::BudgetExhausted | SloStatus::Misconfigured
-                        )
-                    })
+                    .filter(|s| matches!(s.status, SloStatus::AtRisk | SloStatus::BudgetExhausted))
                     .collect();
                 let count = matching.len() as i64;
                 let items: Vec<Value> = matching
                     .into_iter()
                     .take(HOME_ATTENTION_LIST_LIMIT)
-                    .map(|s| json!({ "_id": s.id, "name": s.name, "status": s.status }))
+                    .map(|s| json!({ "_id": s.id, "name": s.name, "sloStatus": s.status }))
                     .collect();
                 (items, count)
             }
@@ -2163,18 +4228,6 @@ async fn dashboard_home_overview(
 
     for total in totals {
         let count: i64 = match total.as_str() {
-            "totalMonitors" => match pool_and_pid {
-                Some((pool, pid)) => sqlx::query_scalar::<_, i64>(
-                    r#"SELECT COUNT(*)::bigint FROM "Monitor"
-                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
-                         AND COALESCE("isArchived", FALSE) = FALSE"#,
-                )
-                .bind(pid)
-                .fetch_one(pool)
-                .await
-                .unwrap_or(0),
-                None => 0,
-            },
             "totalSlos" => state.store.list_slos(&project_id).await?.len() as i64,
             _ => 0,
         };
@@ -2182,32 +4235,19 @@ async fn dashboard_home_overview(
     }
 
     for signal in signals {
-        let fut = async {
-            match signal.as_str() {
-                "openSecurityCases" => {
-                    let cases = state
-                        .store
-                        .list_security_cases(&project_id)
-                        .await
-                        .unwrap_or_default();
-                    let count = cases.len() as i64;
-                    let items: Vec<Value> = cases
-                        .into_iter()
-                        .take(HOME_ATTENTION_LIST_LIMIT)
-                        .map(|c| json!({ "_id": c.id, "title": c.title }))
-                        .collect();
-                    json!({ "items": items, "count": count })
-                }
-                _ => json!({ "items": [], "count": 0 }),
+        let val = match signal.as_str() {
+            "openSecurityCases" => {
+                let cases = state.store.list_security_cases(&project_id).await?;
+                let count = cases.len() as i64;
+                let items: Vec<Value> = cases
+                    .into_iter()
+                    .take(HOME_ATTENTION_LIST_LIMIT)
+                    .map(|c| json!({ "_id": c.id, "title": c.title }))
+                    .collect();
+                json!({ "items": items, "count": count })
             }
+            _ => json!({ "items": [], "count": 0 }),
         };
-        let val =
-            match tokio::time::timeout(Duration::from_millis(HOME_OVERVIEW_SIGNAL_GRACE_MS), fut)
-                .await
-            {
-                Ok(v) => v,
-                Err(_) => json!({ "late": true }),
-            };
         out.insert(signal, val);
     }
 

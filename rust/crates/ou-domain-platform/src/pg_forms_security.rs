@@ -1406,7 +1406,7 @@ impl PgPlatformStore {
                        $7, $8, $9, 1, $10, now(), now()
                    )
                    ON CONFLICT ("_id") DO UPDATE SET
-                       "name" = EXCLUDED."name",
+                       "name" = COALESCE(NULLIF("SecurityCaseEvidence"."name", ''), EXCLUDED."name"),
                        "fileId" = EXCLUDED."fileId",
                        "fileName" = EXCLUDED."fileName",
                        "fileSizeInBytes" = EXCLUDED."fileSizeInBytes",
@@ -1991,9 +1991,9 @@ impl PgPlatformStore {
             .try_get::<Option<String>, _>("allowedSourceAddresses")
             .map_err(failed)?
             .unwrap_or_default()
-            .lines()
+            .split(|c: char| c == ',' || c.is_whitespace())
             .map(str::trim)
-            .filter(|line| !line.is_empty())
+            .filter(|entry| !entry.is_empty())
             .map(ToString::to_string)
             .collect();
 
@@ -2003,7 +2003,7 @@ impl PgPlatformStore {
                WHERE "projectId" = $1
                  AND "deletedAt" IS NULL
                  AND "state" = 'Active'
-                 AND "indicatorType" IN ('IpAddress', 'Cidr')
+                 AND "indicatorType" IN ('IpAddress', 'IpRange', 'Cidr')
                  AND ("expiresAt" IS NULL OR "expiresAt" > now())
                  AND (
                      "action" = 'Block'
@@ -2163,21 +2163,42 @@ impl PgPlatformStore {
             return Ok(());
         };
         let mut tx = self.pool().begin().await.map_err(failed)?;
-        let project_id: Option<Uuid> = sqlx::query_scalar(
-            r#"UPDATE "SecurityBlocklistFeed"
-               SET "lastFetchedAt" = $2,
-                   "version" = "version" + 1,
-                   "updatedAt" = now()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL
-               RETURNING "projectId""#,
+        let prev_row: Option<(Uuid, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "projectId", "lastFetchedAt"
+               FROM "SecurityBlocklistFeed"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(feed_uuid)
-        .bind(fetched_at)
         .fetch_optional(&mut *tx)
         .await
         .map_err(failed)?;
 
-        if let Some(project_uuid) = project_id {
+        if let Some((project_uuid, prev_fetched_at)) = prev_row {
+            let interval_secs: Option<i32> = prev_fetched_at.and_then(|prev| {
+                let delta = (fetched_at - prev).num_seconds();
+                (delta > 0).then(|| i32::try_from(delta).unwrap_or(i32::MAX))
+            });
+
+            sqlx::query(
+                r#"UPDATE "SecurityBlocklistFeed"
+                   SET "lastFetchedAt" = $2,
+                       "usualFetchIntervalInSeconds" = CASE
+                           WHEN $3 IS NULL THEN "usualFetchIntervalInSeconds"
+                           WHEN "usualFetchIntervalInSeconds" IS NULL THEN $3
+                           ELSE (("usualFetchIntervalInSeconds" * 3 + $3) / 4)::integer
+                       END,
+                       "stoppedReadingToldAt" = NULL,
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(feed_uuid)
+            .bind(fetched_at)
+            .bind(interval_secs)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+
             sqlx::query(
                 r#"INSERT INTO "SecurityBlocklistFeedFetch" (
                        "_id", "projectId", "securityBlocklistFeedId", "fetchedAt",

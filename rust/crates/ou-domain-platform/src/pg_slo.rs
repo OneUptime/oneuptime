@@ -199,6 +199,26 @@ impl PgPlatformStore {
         for drow in &down_status_rows {
             downtime_status_ids.push(id_text(drow, "monitorStatusId").map_err(failed)?);
         }
+        // Fallback matching Node SloEvaluator: when no explicit downtime statuses
+        // are configured on the SLO, every non-operational monitor status counts
+        // as downtime (Degraded, Offline, etc.), not just `isOfflineState = true`.
+        if downtime_status_ids.is_empty() {
+            if let Some(proj_uuid) = id_of(&project_id) {
+                let fallback_rows = sqlx::query(
+                    r#"SELECT "_id" FROM "MonitorStatus"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                         AND COALESCE("isOperationalState", false) = false
+                       ORDER BY "_id" ASC"#,
+                )
+                .bind(proj_uuid)
+                .fetch_all(self.pool())
+                .await
+                .map_err(failed)?;
+                for frow in &fallback_rows {
+                    downtime_status_ids.push(id_text(frow, "_id").map_err(failed)?);
+                }
+            }
+        }
 
         let monitor_timelines = if monitor_uuids.is_empty() {
             Vec::new()

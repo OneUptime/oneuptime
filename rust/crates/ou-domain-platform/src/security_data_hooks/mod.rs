@@ -1,12 +1,19 @@
-//! The model hooks of the platform's security and data tables: each table's writes through
-//! `PgService` store, refuse, queue and record what Node's service of it does.
+//! The model hooks of the platform's security, data, and SLO tables: each table's writes
+//! through `PgService` store, refuse, queue and record what Node's service of it does.
 //!
-//! - `SecurityBlock` (`SecurityBlockService`): [`security_block`], with the blocklist's rules
+//! - `SecurityBlock` (`SecurityBlockService`): [`security_block`], with real PostgreSQL
+//!   protection & destination lookup ([`security_block_targets`]), the blocklist's rules
 //!   ([`security_block_rules`], [`security_block_indicator`], [`network_address_block`]), its
 //!   case timeline lines ([`security_block_timeline`], [`security_case_feed`],
 //!   [`security_case_step_checks`]) and its reconciles ([`security_blocklist_jobs`]).
 //! - `SecurityAutomaticResponsePolicy` (`SecurityAutomaticResponsePolicyService`):
 //!   [`security_automatic_response_policy`].
+//! - `SecurityCase` (`SecurityCaseService`): [`security_case`].
+//! - `SecurityUserErasureRequest`, `DataStore`, `SecurityBlocklistFeed`,
+//!   `SecurityBlockCloudWaf`, `SecurityHunt`, `SecurityPlaybookRun`:
+//!   [`security_record_hooks`].
+//! - `ServiceLevelObjective`, `ServiceLevelObjectiveBurnRateRule`,
+//!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
 mod common;
 pub mod network_address_block;
@@ -14,30 +21,77 @@ pub mod security_automatic_response_policy;
 pub mod security_block;
 pub mod security_block_indicator;
 pub mod security_block_rules;
+pub mod security_block_targets;
 pub mod security_block_timeline;
 pub mod security_blocklist_jobs;
+pub mod security_case;
 pub mod security_case_feed;
 pub mod security_case_step_checks;
+pub mod security_record_hooks;
+pub mod slo_hooks;
 
 pub use common::SecurityDataHookDeps;
 
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
-use security_block::{SecurityBlockHooks, UnreadBlockTargets};
+use security_block::SecurityBlockHooks;
+use security_block_targets::PgBlockTargets;
+use security_case::SecurityCaseHooks;
+use security_record_hooks::{
+    DataStoreHooks, SecurityBlockCloudWafHooks, SecurityBlocklistFeedHooks, SecurityHuntHooks,
+    SecurityPlaybookRunHooks, SecurityUserErasureRequestHooks,
+};
+use slo_hooks::{
+    SloBurnRateRuleHooks, SloErrorBudgetPolicyTierHooks, SloValidationAndCleanupHooks,
+};
 use std::sync::Arc;
 
-/// Registers the hooks of the platform's security and data tables into `registry`, reaching
-/// `deps`.
+/// Registers the hooks of the platform's security, data, and SLO tables into `registry`,
+/// reaching `deps`.
 pub fn register_model_hooks(
     registry: &mut PgHookRegistry,
     deps: &SecurityDataHookDeps,
 ) -> Result<(), HookRegistryError> {
-    let targets = Arc::new(UnreadBlockTargets);
+    let targets = Arc::new(PgBlockTargets::new(deps.clone()));
     let block = SecurityBlockHooks::new(deps.clone(), targets);
     registry.register("SecurityBlock", Arc::new(block))?;
     registry.register(
         "SecurityAutomaticResponsePolicy",
         Arc::new(SecurityAutomaticResponsePolicyHooks),
+    )?;
+    registry.register_additional(
+        "SecurityCase",
+        Arc::new(SecurityCaseHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "SecurityUserErasureRequest",
+        Arc::new(SecurityUserErasureRequestHooks),
+    )?;
+    registry.register_additional("DataStore", Arc::new(DataStoreHooks))?;
+    registry.register_additional(
+        "SecurityBlocklistFeed",
+        Arc::new(SecurityBlocklistFeedHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "SecurityBlockCloudWaf",
+        Arc::new(SecurityBlockCloudWafHooks::new(deps.clone())),
+    )?;
+    registry.register_additional("SecurityHunt", Arc::new(SecurityHuntHooks))?;
+    registry.register_additional(
+        "SecurityPlaybookRun",
+        Arc::new(SecurityPlaybookRunHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "ServiceLevelObjective",
+        Arc::new(SloValidationAndCleanupHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "ServiceLevelObjectiveBurnRateRule",
+        Arc::new(SloBurnRateRuleHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "ServiceLevelObjectiveErrorBudgetPolicyTier",
+        Arc::new(SloErrorBudgetPolicyTierHooks::new(deps.clone())),
     )?;
     Ok(())
 }
