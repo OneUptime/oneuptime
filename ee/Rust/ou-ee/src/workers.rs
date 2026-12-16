@@ -6,8 +6,9 @@
 //! server's `ou_workers::not_ported` register names them with what is missing
 //! (#14512).
 
+use crate::backup_scheduler::BackupScheduler;
 use crate::billing::{BillingProvider, BillingService};
-use crate::license::LicenseProvider;
+use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::marketplace::{
     run_self_hosted_usage_job_for_marketplace, SelfHostedMarketplaceConfig,
     SelfHostedReportOutcome, SelfHostedUsageTransport,
@@ -82,6 +83,9 @@ pub struct EnterpriseJobContext {
     pub billing_mailer: Option<Arc<dyn BillingMailer>>,
     /// Base dashboard URL for overdue email links.
     pub dashboard_url: String,
+    /// The backup scheduler of this worker: `Backup:RunBackups`'s ticks share it, and a run it
+    /// started goes on in this worker after the tick that started it returned.
+    pub backups: Arc<BackupScheduler>,
 }
 
 impl fmt::Debug for EnterpriseJobContext {
@@ -106,6 +110,11 @@ impl EnterpriseJobContext {
         governance_store: Arc<PgGovernanceStore>,
         billing_provider: Option<Arc<dyn BillingProvider>>,
     ) -> Self {
+        let semaphore = Arc::new(Semaphore::in_process());
+        let backups = Arc::new(BackupScheduler::new(
+            Arc::clone(&governance_store),
+            Arc::clone(&semaphore),
+        ));
         Self {
             pool,
             lock: lock.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(64))),
@@ -117,9 +126,10 @@ impl EnterpriseJobContext {
             billing_provider,
             self_hosted_transport: None,
             cache: None,
-            semaphore: Arc::new(Semaphore::in_process()),
+            semaphore,
             billing_mailer: None,
             dashboard_url: String::new(),
+            backups,
         }
     }
 
@@ -138,9 +148,20 @@ impl EnterpriseJobContext {
         self
     }
 
-    /// Attaches a [`Semaphore`] backend for distributed locks.
+    /// Attaches a [`Semaphore`] backend for distributed locks: the backup lock is taken from
+    /// it too.
     pub fn with_semaphore(mut self, semaphore: Arc<Semaphore>) -> Self {
+        self.backups = Arc::new(BackupScheduler::new(
+            Arc::clone(&self.governance_store),
+            Arc::clone(&semaphore),
+        ));
         self.semaphore = semaphore;
+        self
+    }
+
+    /// Replaces the backup scheduler (tests: a shorter heartbeat).
+    pub fn with_backup_scheduler(mut self, backups: Arc<BackupScheduler>) -> Self {
+        self.backups = backups;
         self
     }
 
@@ -168,6 +189,13 @@ impl EnterpriseJobExecutor {
     /// Creates a new Enterprise job executor backed by `ctx`.
     pub fn new(ctx: Arc<EnterpriseJobContext>) -> Self {
         Self { ctx }
+    }
+
+    /// Whether an Enterprise feature is active here (Node's `EnterpriseEdition.isFeatureActive`):
+    /// always on OneUptime Cloud (billing enabled), and otherwise while the license includes it.
+    async fn feature_is_active(&self, feature: EnterpriseFeature, now: DateTime<Utc>) -> bool {
+        crate::server::is_billing_enabled(&self.ctx.env)
+            || self.ctx.license.is_feature_active(feature, now).await
     }
 }
 
@@ -248,16 +276,18 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 self.ctx
                     .governance_store
                     .set_mailer(self.ctx.billing_mailer.clone());
-                let count = self
+                // New backups and restore drills need a license that includes backups; a
+                // restore never does.
+                let is_backups_active = self
+                    .feature_is_active(EnterpriseFeature::Backups, now)
+                    .await;
+                let tick = self
                     .ctx
-                    .governance_store
-                    .process_scheduled_backups(&self.ctx.env, now)
+                    .backups
+                    .tick(&self.ctx.env, is_backups_active, now)
                     .await
                     .map_err(job_err)?;
-                (
-                    count,
-                    format!("processed {count} backup schedule/run item(s)"),
-                )
+                (tick.count(), tick.summary())
             }
             "EnterpriseLicense:ReconcileInstanceUsage" => {
                 let ids = license_store.list_license_ids().await.map_err(job_err)?;
@@ -552,7 +582,9 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
             run_on_startup: true,
         },
         queue: QueueName::Worker,
-        timeout_ms: 3600000,
+        // The tick returns once a run has started; the run goes on in the worker however long
+        // it takes (Node's RUN_BACKUPS_JOB_TIMEOUT_IN_MS).
+        timeout_ms: 240000,
         allow_overlap: false,
         is_enterprise: true,
     },

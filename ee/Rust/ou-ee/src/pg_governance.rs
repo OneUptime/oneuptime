@@ -73,6 +73,7 @@ use parking_lot::RwLock;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -1437,6 +1438,8 @@ pub async fn run_postgres_tool(
     env_vars: &[(&str, String)],
 ) -> Result<Vec<u8>, String> {
     let mut cmd = tokio::process::Command::new(binary);
+    // A run stopped (cancelled, or its worker shutting down) stops the tool with it.
+    cmd.kill_on_drop(true);
     cmd.env_clear();
     for (k, v) in env_vars {
         cmd.env(k, v);
@@ -1520,6 +1523,53 @@ impl Default for PgBackupSettingRecord {
         }
     }
 }
+
+/// The schedule of the backup settings: id, `isEnabled`, `frequency`, `timeOfDay`, `dayOfWeek`,
+/// `nextBackupAt`, `retryBackupAt`, `includesClickhouse`, `isDrillEnabled`, `nextDrillAt` and
+/// `destinationType`.
+type BackupScheduleRow = (
+    Uuid,
+    bool,
+    String,
+    String,
+    i32,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    bool,
+    bool,
+    Option<DateTime<Utc>>,
+    String,
+);
+
+/// A queued run the backup scheduler started (`claim_next_backup_run`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedBackupRun {
+    /// The run's `BackupRun` row.
+    pub id: Uuid,
+    /// `backup`, `restore` or `drill`.
+    pub kind: String,
+    /// What queued it: `scheduled`, `manual`, ...
+    pub trigger: String,
+    /// The backup a restore restores.
+    pub restored_backup_run_id: Option<Uuid>,
+    /// When it started: a backup's name is made of it.
+    pub started_at: DateTime<Utc>,
+}
+
+/// Why a backup, or a restore drill, failed before it started: the license does not include
+/// backups (Node's `BACKUP_LICENSE_REQUIRED_MESSAGE`, which the backup an upgrade takes first
+/// reads in the run's error).
+pub const BACKUP_LICENSE_REQUIRED_MESSAGE: &str = "Backups need an Enterprise license that includes backups. Restoring and deleting backups still work.";
+
+/// A queued run a master admin cancelled before it started.
+pub const BACKUP_CANCELLED_BEFORE_START_MESSAGE: &str =
+    "Cancelled by a master admin before it started.";
+
+/// A running backup a master admin cancelled.
+pub const BACKUP_CANCELLED_MESSAGE: &str = "The backup was cancelled. Nothing it wrote was kept.";
+
+/// Marks, in a scheduled backup's `runnerState`, the retry of one a restart cut short.
+pub const SCHEDULED_RETRY_STATE_KEY: &str = "isScheduledRetry";
 
 impl PgGovernanceStore {
     /// Creates a new governance store over PostgreSQL, ClickHouse, and optional Valkey cache.
@@ -2199,36 +2249,11 @@ impl PgGovernanceStore {
     }
 
     async fn load_backup_setting_record(&self) -> PgBackupSettingRecord {
-        type SettingRow = (String, Option<Value>, Option<String>, i32, bool);
-        let row: Option<SettingRow> = sqlx::query_as(
-            r#"SELECT "destinationType", config, secrets, "retentionInDays", "includesClickhouse"
-               FROM "BackupSetting"
-               WHERE "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC
-               LIMIT 1"#,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        match row {
-            Some((
-                destination_type,
-                config_val,
-                secrets_raw,
-                retention_in_days,
-                includes_clickhouse,
-            )) => PgBackupSettingRecord {
-                destination_type,
-                config: config_val
-                    .and_then(|v| v.as_object().cloned())
-                    .unwrap_or_default(),
-                secrets_raw,
-                retention_in_days,
-                includes_clickhouse,
-            },
-            None => PgBackupSettingRecord::default(),
-        }
+        self.load_backup_setting()
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     }
 
     #[allow(clippy::type_complexity)]
@@ -2620,231 +2645,614 @@ impl PgGovernanceStore {
         Box::pin(self.execute_backup_dump(run_id, trigger, setting, env, now)).await
     }
 
-    /// Sweeps stale runs, queues due scheduled backups and weekly restore drills using Node's
-    /// exact schedule frequencies, executes streaming `pg_dump`/ClickHouse backups & restores,
-    /// verifies archives, prunes expired backups, and transitions runs to `'succeeded'`/`'failed'`
-    /// (`#14401` Finding 1, `#14407` Finding 3).
-    pub async fn process_scheduled_backups(
+    /// The backup settings, if there are any: the newest row (Node's `getSetting`).
+    async fn load_backup_setting(&self) -> Result<Option<PgBackupSettingRecord>, sqlx::Error> {
+        type SettingRow = (String, Option<Value>, Option<String>, i32, bool);
+        let row: Option<SettingRow> = sqlx::query_as(
+            r#"SELECT "destinationType", config, secrets, "retentionInDays", "includesClickhouse"
+               FROM "BackupSetting"
+               WHERE "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(
+            |(destination_type, config_val, secrets_raw, retention_in_days, includes_clickhouse)| {
+                PgBackupSettingRecord {
+                    destination_type,
+                    config: config_val
+                        .and_then(|v| v.as_object().cloned())
+                        .unwrap_or_default(),
+                    secrets_raw,
+                    retention_in_days,
+                    includes_clickhouse,
+                }
+            },
+        ))
+    }
+
+    /// The schedule of the backup settings, if there are any.
+    async fn load_backup_schedule(&self) -> Result<Option<BackupScheduleRow>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT _id, "isEnabled", frequency, "timeOfDay", "dayOfWeek", "nextBackupAt",
+                      "retryBackupAt", "includesClickhouse", "isDrillEnabled", "nextDrillAt",
+                      "destinationType"
+               FROM "BackupSetting"
+               WHERE "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Runs that say they are running and whose worker stopped saying it is alive - no
+    /// heartbeat for three minutes - but `current`, the one this worker runs: failed, with what
+    /// a backup had written deleted, and a scheduled backup a restart cut short run again ten
+    /// minutes later, once (Node's `recoverStaleRuns`). Returns how many.
+    pub async fn recover_stale_backup_runs(
         &self,
-        env: &EnvSource,
+        current: Option<Uuid>,
+        is_backups_active: bool,
         now: DateTime<Utc>,
     ) -> Result<u64, sqlx::Error> {
-        let mut processed = 0u64;
-
-        // 1. Fail stale `running` runs whose worker lost heartbeat (> 3 minutes) and schedule
-        //    a single 10-minute retry for interrupted scheduled backups.
-        let stale_cutoff = now - ChronoDuration::seconds(BACKUP_STALE_RUN_SECS);
-        let stale_runs: Vec<(Uuid, String, Option<Value>)> = sqlx::query_as(
-            r#"SELECT _id, trigger, "runnerState" FROM "BackupRun"
-               WHERE status = $1 AND "deletedAt" IS NULL
-                 AND "heartbeatAt" IS NOT NULL AND "heartbeatAt" < $2"#,
-        )
-        .bind(BACKUP_STATUS_RUNNING)
-        .bind(stale_cutoff)
-        .fetch_all(&self.pool)
-        .await?;
-        for (stale_id, trigger, runner_state) in stale_runs {
-            sqlx::query(
-                r#"UPDATE "BackupRun"
-                   SET status = $2, "finishedAt" = $3,
-                       error = 'The worker running this backup stopped before it finished.',
-                       "updatedAt" = NOW()
-                   WHERE _id = $1 AND status = $4"#,
-            )
-            .bind(stale_id)
-            .bind(BACKUP_STATUS_FAILED)
-            .bind(now)
-            .bind(BACKUP_STATUS_RUNNING)
-            .execute(&self.pool)
-            .await?;
-            let already_retried = runner_state
-                .as_ref()
-                .and_then(|v| v.get("isScheduledRetry"))
-                == Some(&Value::Bool(true));
-            if trigger == "scheduled" && !already_retried {
-                let retry_at = now + ChronoDuration::seconds(BACKUP_RETRY_DELAY_SECS);
-                sqlx::query(
-                    r#"UPDATE "BackupSetting"
-                       SET "retryBackupAt" = $1, "updatedAt" = NOW()
-                       WHERE "isEnabled" = true AND "deletedAt" IS NULL"#,
-                )
-                .bind(retry_at)
-                .execute(&self.pool)
-                .await?;
-            }
-            processed += 1;
-        }
-
-        // 2. Queue due scheduled backups (and scheduled retries) using the configured frequency!
-        type DueSettingRow = (
+        type StaleRow = (
             Uuid,
             String,
             String,
-            i32,
-            Option<DateTime<Utc>>,
-            Option<DateTime<Utc>>,
-            bool,
-            Option<DateTime<Utc>>,
+            Option<Value>,
+            Option<String>,
+            Option<String>,
         );
-        let due_settings: Vec<DueSettingRow> = sqlx::query_as(
-            r#"SELECT _id, frequency, "timeOfDay", "dayOfWeek", "nextBackupAt",
-                      "retryBackupAt", "isDrillEnabled", "nextDrillAt"
-               FROM "BackupSetting"
-               WHERE "isEnabled" = true AND "deletedAt" IS NULL
-                 AND (
-                     ("nextBackupAt" IS NOT NULL AND "nextBackupAt" <= $1)
-                     OR ("retryBackupAt" IS NOT NULL AND "retryBackupAt" <= $1)
-                     OR ("isDrillEnabled" = true AND "nextDrillAt" IS NOT NULL AND "nextDrillAt" <= $1)
-                 )"#,
+        let stale_cutoff = now - ChronoDuration::seconds(BACKUP_STALE_RUN_SECS);
+        let stale: Vec<StaleRow> = sqlx::query_as(
+            r#"SELECT _id, kind, trigger, "runnerState", name, "destinationType" FROM "BackupRun"
+               WHERE status = $1 AND "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR _id <> $2)
+                 AND (COALESCE("heartbeatAt", "startedAt") IS NULL
+                      OR COALESCE("heartbeatAt", "startedAt") < $3)"#,
         )
-        .bind(now)
+        .bind(BACKUP_STATUS_RUNNING)
+        .bind(current)
+        .bind(stale_cutoff)
         .fetch_all(&self.pool)
         .await?;
 
-        for (
+        let mut recovered = 0u64;
+        for (run_id, kind, trigger, runner_state, name, destination_type) in stale {
+            let mut message = match kind.as_str() {
+                "restore" => "OneUptime stopped while this restore ran (it may have been restarted). It may have restored part of the backup: check the data, and restore again.".to_string(),
+                "drill" => "OneUptime stopped while this restore drill ran (it may have been restarted).".to_string(),
+                _ => self
+                    .clean_up_interrupted_backup(name.as_deref(), destination_type.as_deref())
+                    .await,
+            };
+            if kind == "backup" {
+                let retry = self
+                    .retry_interrupted_backup(&trigger, runner_state.as_ref(), is_backups_active, now)
+                    .await?;
+                message = format!("{message} {retry}");
+            }
+            let failed = sqlx::query(
+                r#"UPDATE "BackupRun"
+                   SET status = $2, "finishedAt" = $3, error = $4, "updatedAt" = NOW()
+                   WHERE _id = $1 AND status = $5"#,
+            )
+            .bind(run_id)
+            .bind(BACKUP_STATUS_FAILED)
+            .bind(now)
+            .bind(&message)
+            .bind(BACKUP_STATUS_RUNNING)
+            .execute(&self.pool)
+            .await?;
+            if failed.rows_affected() > 0 {
+                self.notify_backup_failure(run_id, &message).await;
+                recovered += 1;
+            }
+        }
+        Ok(recovered)
+    }
+
+    /// Deletes what a backup a restart cut short had written, when it wrote it to the
+    /// destination the settings name now. Never fails: says what it did, for the run's error.
+    async fn clean_up_interrupted_backup(
+        &self,
+        name: Option<&str>,
+        destination_type: Option<&str>,
+    ) -> String {
+        let stopped = "OneUptime stopped while this backup ran (it may have been restarted).";
+        let (Some(name), Some(destination_type)) = (name, destination_type) else {
+            return stopped.to_string();
+        };
+        let Ok(Some(setting)) = self.load_backup_setting().await else {
+            return stopped.to_string();
+        };
+        if setting.destination_type != destination_type {
+            return stopped.to_string();
+        }
+        let env = self.backup_env();
+        let Ok((backend, _)) = self.build_storage_for_setting(&setting, &env) else {
+            return stopped.to_string();
+        };
+        match backend
+            .delete_prefix(&format!("{}{name}/", backend.folder_prefix()))
+            .await
+        {
+            Ok(_) => format!("{stopped} What it had written was deleted."),
+            Err(err) => format!(
+                "{stopped} Cleaning up after it failed: {err}."
+            ),
+        }
+    }
+
+    /// A scheduled backup a restart cut short runs again, once, about ten minutes later (Node's
+    /// `retryInterruptedBackup`): a retry cut short again, or one the schedule comes before,
+    /// waits for the schedule. Says when the next backup runs, for the run's error.
+    async fn retry_interrupted_backup(
+        &self,
+        trigger: &str,
+        runner_state: Option<&Value>,
+        is_backups_active: bool,
+        now: DateTime<Utc>,
+    ) -> Result<String, sqlx::Error> {
+        let on_schedule = "The next backup runs on the schedule.".to_string();
+        let is_retry = runner_state.and_then(|state| state.get(SCHEDULED_RETRY_STATE_KEY))
+            == Some(&Value::Bool(true));
+        if trigger != "scheduled" || is_retry || !is_backups_active {
+            return Ok(on_schedule);
+        }
+        let Some(setting) = self.load_backup_schedule().await? else {
+            return Ok(on_schedule);
+        };
+        if !setting.1 {
+            return Ok(on_schedule);
+        }
+        let retry_at = now + ChronoDuration::seconds(BACKUP_RETRY_DELAY_SECS);
+        if setting.5.is_some_and(|next| next <= retry_at) {
+            return Ok(on_schedule);
+        }
+        sqlx::query(r#"UPDATE "BackupSetting" SET "retryBackupAt" = $2 WHERE _id = $1"#)
+            .bind(setting.0)
+            .bind(retry_at)
+            .execute(&self.pool)
+            .await?;
+        Ok(format!(
+            "It runs again at {} UTC.",
+            retry_at.format("%H:%M")
+        ))
+    }
+
+    /// The scheduled backup, once it is due: queued, and the next one moved on (Node's
+    /// `queueScheduledBackup`). It is due at the schedule's time, or at the retry of one a
+    /// restart cut short; a run going on does not skip it - it waits behind it - and a backup
+    /// already waiting to start stands for it. Nothing happens while backups are off, or while
+    /// the license does not include them. Returns the run it queued.
+    pub async fn queue_scheduled_backup(
+        &self,
+        is_backups_active: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        let Some((
             setting_id,
+            is_enabled,
             frequency,
             time_of_day,
             day_of_week,
             next_backup_at,
             retry_backup_at,
+            includes_clickhouse,
+            ..,
+        )) = self.load_backup_schedule().await?
+        else {
+            return Ok(None);
+        };
+        if !is_enabled {
+            // A retry waiting while backups are off is dropped: turning them on starts the
+            // schedule from then.
+            if retry_backup_at.is_some() {
+                sqlx::query(r#"UPDATE "BackupSetting" SET "retryBackupAt" = NULL WHERE _id = $1"#)
+                    .bind(setting_id)
+                    .execute(&self.pool)
+                    .await?;
+            }
+            return Ok(None);
+        }
+        if !is_backups_active {
+            return Ok(None);
+        }
+        let next_after_now = || {
+            compute_next_backup_at(
+                Some(&frequency),
+                Some(&time_of_day),
+                Some(day_of_week),
+                now,
+            )
+        };
+        let Some(next_backup_at) = next_backup_at else {
+            sqlx::query(r#"UPDATE "BackupSetting" SET "nextBackupAt" = $2 WHERE _id = $1"#)
+                .bind(setting_id)
+                .bind(next_after_now())
+                .execute(&self.pool)
+                .await?;
+            return Ok(None);
+        };
+        let is_schedule_due = next_backup_at <= now;
+        let is_retry_due = retry_backup_at.is_some_and(|at| at <= now);
+        if !is_schedule_due && !is_retry_due {
+            return Ok(None);
+        }
+        let waiting: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "BackupRun"
+               WHERE kind = 'backup' AND status = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(BACKUP_STATUS_QUEUED)
+        .fetch_one(&self.pool)
+        .await?;
+        // The schedule moves on, and a retry waiting is done with: this backup is it.
+        sqlx::query(
+            r#"UPDATE "BackupSetting"
+               SET "nextBackupAt" = $2, "retryBackupAt" = NULL
+               WHERE _id = $1"#,
+        )
+        .bind(setting_id)
+        .bind(if is_schedule_due {
+            next_after_now()
+        } else {
+            next_backup_at
+        })
+        .execute(&self.pool)
+        .await?;
+        if waiting > 0 {
+            tracing::info!(
+                "Backups: the scheduled backup is due while another backup waits to start; that backup stands for it."
+            );
+            return Ok(None);
+        }
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "BackupRun"
+               (_id, version, kind, trigger, status, "includesPostgres", "includesClickhouse", "runnerState")
+               VALUES ($1, 1, 'backup', 'scheduled', $2, true, $3, $4)"#,
+        )
+        .bind(run_id)
+        .bind(BACKUP_STATUS_QUEUED)
+        .bind(includes_clickhouse)
+        // A retry runs once: cut short again, it waits for the schedule.
+        .bind((!is_schedule_due).then(|| serde_json::json!({ "isScheduledRetry": true })))
+        .execute(&self.pool)
+        .await?;
+        Ok(Some(run_id))
+    }
+
+    /// The weekly restore drill, once it is due: queued, and the next one moved a week on (Node's
+    /// `queueScheduledDrill`). It waits while any run is queued or running, so it follows the
+    /// backup made at the same time; nothing happens while drills or backups are off, or while
+    /// the license does not include backups, and the next drill's time is forgotten then. A
+    /// week with no backup at the destination to restore is skipped. Returns the run it queued.
+    pub async fn queue_scheduled_drill(
+        &self,
+        is_backups_active: bool,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        let Some((
+            setting_id,
+            is_enabled,
+            _frequency,
+            time_of_day,
+            day_of_week,
+            _next_backup_at,
+            _retry_backup_at,
+            _includes_clickhouse,
             is_drill_enabled,
             next_drill_at,
-        ) in due_settings
-        {
-            let backup_due = next_backup_at.is_some_and(|t| t <= now);
-            let retry_due = retry_backup_at.is_some_and(|t| t <= now);
-            if backup_due || retry_due {
-                let (rid, _) = self
-                    .insert_queued_backup_run("backup", "scheduled", None, now)
+            destination_type,
+        )) = self.load_backup_schedule().await?
+        else {
+            return Ok(None);
+        };
+        if !is_drill_enabled || !is_enabled || !is_backups_active {
+            if next_drill_at.is_some() {
+                sqlx::query(r#"UPDATE "BackupSetting" SET "nextDrillAt" = NULL WHERE _id = $1"#)
+                    .bind(setting_id)
+                    .execute(&self.pool)
                     .await?;
-                if retry_due && !backup_due {
-                    sqlx::query(r#"UPDATE "BackupRun" SET "runnerState" = $2 WHERE _id = $1"#)
-                        .bind(rid)
-                        .bind(serde_json::json!({ "isScheduledRetry": true }))
-                        .execute(&self.pool)
-                        .await?;
-                }
-                let next_at = if backup_due {
-                    compute_next_backup_at(
-                        Some(&frequency),
-                        Some(&time_of_day),
-                        Some(day_of_week),
-                        now,
-                    )
-                } else {
-                    next_backup_at.unwrap_or_else(|| {
-                        compute_next_backup_at(
-                            Some(&frequency),
-                            Some(&time_of_day),
-                            Some(day_of_week),
-                            now,
-                        )
-                    })
-                };
-                sqlx::query(
-                    r#"UPDATE "BackupSetting"
-                       SET "nextBackupAt" = $2, "retryBackupAt" = NULL, "updatedAt" = NOW()
-                       WHERE _id = $1"#,
-                )
-                .bind(setting_id)
-                .bind(next_at)
-                .execute(&self.pool)
-                .await?;
-                processed += 1;
             }
-            if is_drill_enabled && next_drill_at.is_some_and(|t| t <= now) {
-                self.create_backup_run("drill", "scheduled", None, now)
-                    .await?;
-                let next_drill = compute_next_drill_at(Some(&time_of_day), Some(day_of_week), now);
-                sqlx::query(
-                    r#"UPDATE "BackupSetting"
-                       SET "nextDrillAt" = $2, "updatedAt" = NOW()
-                       WHERE _id = $1"#,
-                )
-                .bind(setting_id)
-                .bind(next_drill)
-                .execute(&self.pool)
-                .await?;
-                processed += 1;
-            }
+            return Ok(None);
         }
-
-        // 3. Execute queued backup / restore / drill runs.
-        let setting = self.load_backup_setting_record().await;
-        let queued: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
-            r#"SELECT _id, kind, trigger, "restoredBackupRunId" FROM "BackupRun"
-               WHERE status IN ('queued', 'scheduled') AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC LIMIT 10"#,
+        let next_after_now = compute_next_drill_at(Some(&time_of_day), Some(day_of_week), now);
+        let Some(next_drill_at) = next_drill_at else {
+            sqlx::query(r#"UPDATE "BackupSetting" SET "nextDrillAt" = $2 WHERE _id = $1"#)
+                .bind(setting_id)
+                .bind(next_after_now)
+                .execute(&self.pool)
+                .await?;
+            return Ok(None);
+        };
+        if next_drill_at > now {
+            return Ok(None);
+        }
+        let busy: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "BackupRun"
+               WHERE status IN ($1, $2) AND "deletedAt" IS NULL"#,
         )
-        .fetch_all(&self.pool)
+        .bind(BACKUP_STATUS_QUEUED)
+        .bind(BACKUP_STATUS_RUNNING)
+        .fetch_one(&self.pool)
         .await?;
-        for (run_id, kind, trigger, restored_id) in queued {
-            sqlx::query(
+        if busy > 0 {
+            return Ok(None);
+        }
+        sqlx::query(r#"UPDATE "BackupSetting" SET "nextDrillAt" = $2 WHERE _id = $1"#)
+            .bind(setting_id)
+            .bind(next_after_now)
+            .execute(&self.pool)
+            .await?;
+        let backup: Option<(Uuid, bool)> = sqlx::query_as(
+            r#"SELECT _id, "includesClickhouse" FROM "BackupRun"
+               WHERE kind = 'backup' AND status = $1 AND "deletedAt" IS NULL
+                 AND location IS NOT NULL
+                 AND ("destinationType" IS NULL OR "destinationType" = $2)
+               ORDER BY "startedAt" DESC NULLS LAST, "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(BACKUP_STATUS_SUCCEEDED)
+        .bind(&destination_type)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((_, includes_clickhouse)) = backup else {
+            tracing::info!(
+                "Backups: the weekly restore drill is due, and there is no backup at the destination to restore yet; the next drill is in a week."
+            );
+            return Ok(None);
+        };
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "BackupRun"
+               (_id, version, kind, trigger, status, "includesPostgres", "includesClickhouse")
+               VALUES ($1, 1, 'drill', 'scheduled', $2, true, $3)"#,
+        )
+        .bind(run_id)
+        .bind(BACKUP_STATUS_QUEUED)
+        .bind(includes_clickhouse)
+        .execute(&self.pool)
+        .await?;
+        Ok(Some(run_id))
+    }
+
+    /// The oldest queued run, unless one is running, marked running (Node's `claimNextRun` and
+    /// the run's start). A queued run a master admin cancelled is cancelled, and a queued backup
+    /// or restore drill the license no longer allows is failed, saying so; how many were
+    /// refused is the second answer.
+    pub async fn claim_next_backup_run(
+        &self,
+        is_backups_active: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(Option<ClaimedBackupRun>, u64), sqlx::Error> {
+        let running: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "BackupRun" WHERE status = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(BACKUP_STATUS_RUNNING)
+        .fetch_one(&self.pool)
+        .await?;
+        if running > 0 {
+            return Ok((None, 0));
+        }
+        let mut refused = 0u64;
+        loop {
+            type QueuedRow = (Uuid, String, String, Option<Uuid>, Option<DateTime<Utc>>);
+            let next: Option<QueuedRow> = sqlx::query_as(
+                r#"SELECT _id, kind, trigger, "restoredBackupRunId", "cancelRequestedAt"
+                   FROM "BackupRun"
+                   WHERE status = $1 AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" ASC, _id ASC
+                   LIMIT 1"#,
+            )
+            .bind(BACKUP_STATUS_QUEUED)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some((run_id, kind, trigger, restored_backup_run_id, cancel_requested_at)) = next
+            else {
+                return Ok((None, refused));
+            };
+            // A restore drill needs the license as a backup does; a restore never does.
+            let refusal = if cancel_requested_at.is_some() {
+                Some((BACKUP_STATUS_CANCELLED, BACKUP_CANCELLED_BEFORE_START_MESSAGE))
+            } else if matches!(kind.as_str(), "backup" | "drill") && !is_backups_active {
+                Some((BACKUP_STATUS_FAILED, BACKUP_LICENSE_REQUIRED_MESSAGE))
+            } else {
+                None
+            };
+            if let Some((status, error)) = refusal {
+                sqlx::query(
+                    r#"UPDATE "BackupRun"
+                       SET status = $2, "finishedAt" = $3, error = $4, "updatedAt" = NOW()
+                       WHERE _id = $1 AND status = $5"#,
+                )
+                .bind(run_id)
+                .bind(status)
+                .bind(now)
+                .bind(error)
+                .bind(BACKUP_STATUS_QUEUED)
+                .execute(&self.pool)
+                .await?;
+                refused += 1;
+                continue;
+            }
+            let name = (kind == "backup").then(|| format_backup_name(now, run_id));
+            let started = sqlx::query(
                 r#"UPDATE "BackupRun"
-                   SET status = $2, "startedAt" = COALESCE("startedAt", $3), "heartbeatAt" = $3, "updatedAt" = NOW()
-                   WHERE _id = $1"#,
+                   SET status = $2, "startedAt" = $3, "heartbeatAt" = $3,
+                       name = COALESCE($4, name), "updatedAt" = NOW()
+                   WHERE _id = $1 AND status = $5"#,
             )
             .bind(run_id)
             .bind(BACKUP_STATUS_RUNNING)
             .bind(now)
+            .bind(name.as_deref())
+            .bind(BACKUP_STATUS_QUEUED)
             .execute(&self.pool)
             .await?;
+            if started.rows_affected() == 0 {
+                continue;
+            }
+            return Ok((
+                Some(ClaimedBackupRun {
+                    id: run_id,
+                    kind,
+                    trigger,
+                    restored_backup_run_id,
+                    started_at: now,
+                }),
+                refused,
+            ));
+        }
+    }
 
-            match self
-                .run_backup_or_restore(run_id, &kind, &trigger, restored_id, &setting, env, now)
-                .await
-            {
-                Ok((location, pg_size, ch_size, manifest)) => {
-                    let finished = Utc::now();
-                    sqlx::query(
-                        r#"UPDATE "BackupRun"
-                           SET status = $2,
-                               location = COALESCE($3, location),
-                               "postgresSizeInBytes" = COALESCE($4, "postgresSizeInBytes"),
-                               "clickhouseSizeInBytes" = COALESCE($5, "clickhouseSizeInBytes"),
-                               manifest = COALESCE($6, manifest),
-                               "destinationType" = COALESCE("destinationType", $7),
-                               "heartbeatAt" = $8,
-                               "finishedAt" = $8,
-                               error = NULL,
-                               "updatedAt" = NOW()
-                           WHERE _id = $1"#,
-                    )
-                    .bind(run_id)
-                    .bind(BACKUP_STATUS_SUCCEEDED)
-                    .bind(location)
-                    .bind(pg_size)
-                    .bind(ch_size)
-                    .bind(manifest)
-                    .bind(&setting.destination_type)
-                    .bind(finished)
-                    .execute(&self.pool)
-                    .await?;
+    /// Says the worker running `run_id` is alive (`heartbeatAt`), and answers whether a master
+    /// admin asked to cancel it (Node's `BackupRunRecorder` heartbeat and `isCancelRequested`).
+    pub async fn keep_backup_run_alive(&self, run_id: Uuid) -> Result<bool, sqlx::Error> {
+        let cancel_requested: Option<bool> = sqlx::query_scalar(
+            r#"UPDATE "BackupRun" SET "heartbeatAt" = NOW()
+               WHERE _id = $1 AND status = $2
+               RETURNING "cancelRequestedAt" IS NOT NULL"#,
+        )
+        .bind(run_id)
+        .bind(BACKUP_STATUS_RUNNING)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(cancel_requested.unwrap_or(false))
+    }
+
+    /// Makes the backup, restore or restore drill a claimed run stands for, and records how it
+    /// ended: succeeded, failed (the master admins are told) or - when `cancel` says a master
+    /// admin asked - cancelled, with what a backup had written deleted. Fails only when its
+    /// row cannot be written.
+    pub async fn execute_backup_run(
+        &self,
+        run: &ClaimedBackupRun,
+        env: &EnvSource,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<(), sqlx::Error> {
+        let Some(setting) = self.load_backup_setting().await? else {
+            let message = if run.kind == "restore" {
+                "Backups are not set up: set the destination the backup is at in Settings > Backups."
+            } else {
+                "Backups are not set up. Set a destination in Settings > Backups."
+            };
+            return self.finish_failed_backup_run(run.id, message).await;
+        };
+        if run.kind == "backup" {
+            sqlx::query(r#"UPDATE "BackupRun" SET "destinationType" = $2 WHERE _id = $1"#)
+                .bind(run.id)
+                .bind(&setting.destination_type)
+                .execute(&self.pool)
+                .await?;
+        }
+        let work = Box::pin(self.run_backup_or_restore(
+            run.id,
+            &run.kind,
+            &run.trigger,
+            run.restored_backup_run_id,
+            &setting,
+            env,
+            run.started_at,
+        ));
+        let cancelled = async {
+            loop {
+                let requested = *cancel.borrow_and_update();
+                if requested {
+                    return;
                 }
-                Err(err_msg) => {
-                    let finished = Utc::now();
-                    sqlx::query(
-                        r#"UPDATE "BackupRun"
-                           SET status = $2,
-                               "heartbeatAt" = $3,
-                               "finishedAt" = $3,
-                               error = $4,
-                               "updatedAt" = NOW()
-                           WHERE _id = $1"#,
-                    )
-                    .bind(run_id)
-                    .bind(BACKUP_STATUS_FAILED)
-                    .bind(finished)
-                    .bind(&err_msg)
-                    .execute(&self.pool)
-                    .await?;
-                    self.notify_backup_failure(run_id, &err_msg).await;
+                if cancel.changed().await.is_err() {
+                    std::future::pending::<()>().await;
                 }
             }
-            processed += 1;
+        };
+        let outcome = tokio::select! {
+            outcome = work => Some(outcome),
+            () = cancelled => None,
+        };
+        match outcome {
+            Some(Ok((location, pg_size, ch_size, manifest))) => {
+                sqlx::query(
+                    r#"UPDATE "BackupRun"
+                       SET status = $2,
+                           location = COALESCE($3, location),
+                           "postgresSizeInBytes" = COALESCE($4, "postgresSizeInBytes"),
+                           "clickhouseSizeInBytes" = COALESCE($5, "clickhouseSizeInBytes"),
+                           manifest = COALESCE($6, manifest),
+                           "destinationType" = COALESCE("destinationType", $7),
+                           "heartbeatAt" = $8,
+                           "finishedAt" = $8,
+                           error = NULL,
+                           "updatedAt" = NOW()
+                       WHERE _id = $1"#,
+                )
+                .bind(run.id)
+                .bind(BACKUP_STATUS_SUCCEEDED)
+                .bind(location)
+                .bind(pg_size)
+                .bind(ch_size)
+                .bind(manifest)
+                .bind(&setting.destination_type)
+                .bind(Utc::now())
+                .execute(&self.pool)
+                .await?;
+                Ok(())
+            }
+            Some(Err(message)) => self.finish_failed_backup_run(run.id, &message).await,
+            None => {
+                // The tools were stopped with the work; what a backup wrote goes, so the
+                // destination only ever holds whole backups.
+                let _ = tokio::fs::remove_dir_all(
+                    std::env::temp_dir().join(format!("oneuptime-backup-stage-{}", run.id)),
+                )
+                .await;
+                let message = if run.kind == "backup" {
+                    if let Ok((backend, _)) = self.build_storage_for_setting(&setting, env) {
+                        let name = format_backup_name(run.started_at, run.id);
+                        let _ = backend
+                            .delete_prefix(&format!("{}{name}/", backend.folder_prefix()))
+                            .await;
+                    }
+                    BACKUP_CANCELLED_MESSAGE
+                } else {
+                    "Cancelled by a master admin."
+                };
+                sqlx::query(
+                    r#"UPDATE "BackupRun"
+                       SET status = $2, "finishedAt" = $3, "heartbeatAt" = $3, error = $4,
+                           "updatedAt" = NOW()
+                       WHERE _id = $1"#,
+                )
+                .bind(run.id)
+                .bind(BACKUP_STATUS_CANCELLED)
+                .bind(Utc::now())
+                .bind(message)
+                .execute(&self.pool)
+                .await?;
+                Ok(())
+            }
         }
-        Ok(processed)
+    }
+
+    async fn finish_failed_backup_run(&self, run_id: Uuid, message: &str) -> Result<(), sqlx::Error> {
+        let finished = Utc::now();
+        sqlx::query(
+            r#"UPDATE "BackupRun"
+               SET status = $2, "heartbeatAt" = $3, "finishedAt" = $3, error = $4,
+                   "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(run_id)
+        .bind(BACKUP_STATUS_FAILED)
+        .bind(finished)
+        .bind(message)
+        .execute(&self.pool)
+        .await?;
+        self.notify_backup_failure(run_id, message).await;
+        Ok(())
     }
 
     /// Dispatches a custom notification channel payload with SSRF validation,
@@ -4018,34 +4426,69 @@ async fn pg_backup_cancel(
 ) -> Result<Response, Response> {
     caller.master_admin_session().await?;
     let run_id = parse_backup_run_id(&body)?;
-    let status: Option<String> = sqlx::query_scalar(
-        r#"SELECT status FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    let row: Option<(String, String)> = sqlx::query_as(
+        r#"SELECT status, kind FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
     )
     .bind(run_id)
     .fetch_optional(&state.store.pool)
     .await
     .map_err(gov_db_error)?;
-    let Some(status) = status else {
+    let Some((status, kind)) = row else {
         return Ok(thrown(StatusCode::BAD_REQUEST, "Backup run not found"));
     };
-    if !matches!(status.as_str(), "queued" | "scheduled" | "running") {
+    if !matches!(status.as_str(), "queued" | "running") {
         return Ok(thrown(
             StatusCode::BAD_REQUEST,
             "Backup run has already finished",
         ));
     }
     let now = Utc::now();
+    if status == "queued" {
+        let cancelled = sqlx::query(
+            r#"UPDATE "BackupRun"
+               SET status = $2,
+                   "cancelRequestedAt" = $3,
+                   "finishedAt" = $3,
+                   error = $4,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND status = 'queued'"#,
+        )
+        .bind(run_id)
+        .bind(BACKUP_STATUS_CANCELLED)
+        .bind(now)
+        .bind(BACKUP_CANCELLED_BEFORE_START_MESSAGE)
+        .execute(&state.store.pool)
+        .await
+        .map_err(gov_db_error)?;
+        if cancelled.rows_affected() > 0 {
+            return Ok((
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "backupRunId": run_id.to_string(),
+                    "status": BACKUP_STATUS_CANCELLED,
+                    "isCancelled": true,
+                })),
+            )
+                .into_response());
+        }
+    }
+    // A restore writes into the live database from its first step on: stopping it would leave
+    // the data half restored.
+    if kind == "restore" {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            "This restore is already replacing the data, and stopping now would leave it half done. It finishes on its own.",
+        ));
+    }
+    // A running backup or drill is asked to stop: the worker running it stops it within
+    // seconds, deletes what it wrote, and records it cancelled.
     sqlx::query(
         r#"UPDATE "BackupRun"
-           SET status = $2,
-               "cancelRequestedAt" = $3,
-               "finishedAt" = $3,
-               error = 'Cancelled by a master admin.',
-               "updatedAt" = NOW()
+           SET "cancelRequestedAt" = COALESCE("cancelRequestedAt", $2), "updatedAt" = NOW()
            WHERE _id = $1"#,
     )
     .bind(run_id)
-    .bind(BACKUP_STATUS_CANCELLED)
     .bind(now)
     .execute(&state.store.pool)
     .await
@@ -4055,8 +4498,9 @@ async fn pg_backup_cancel(
         Json(serde_json::json!({
             "ok": true,
             "backupRunId": run_id.to_string(),
-            "status": BACKUP_STATUS_CANCELLED,
-            "isCancelled": true,
+            "status": BACKUP_STATUS_RUNNING,
+            "isCancelled": false,
+            "isCancelRequested": true,
         })),
     )
         .into_response())
