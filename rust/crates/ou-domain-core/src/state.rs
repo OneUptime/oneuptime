@@ -2341,19 +2341,24 @@ impl SslOrderer for InMemorySslOrderer {
     }
 }
 
-/// Pluggable AI natural-language-to-query converter for `MonitorAPI`.
+/// OneUptime AI's conversion of one query of an import to PromQL (Node's
+/// `ImportQueryConversion`), for `MonitorAPI`'s `/import/convert-query-with-ai`.
 #[async_trait]
 pub trait AiQueryConverter: Send + Sync + std::fmt::Debug {
-    /// Converts a prompt or foreign monitor query into a OneUptime monitor query.
+    /// Converts the query the import's preview sent in `body` (its `language`, `query` and
+    /// `variableNames`) for `project_id`, asked by `user_id`; `is_for_monitor` for an alert
+    /// rule's query. Answers `{ promQL, explanation }`.
     async fn convert_query(
         &self,
         project_id: &str,
-        source_query: &str,
-        source_format: &str,
+        user_id: Option<&str>,
+        body: &Value,
+        is_for_monitor: bool,
     ) -> Result<Value, DomainError>;
 }
 
-/// Reference in-memory `AiQueryConverter`.
+/// An in-memory `AiQueryConverter` for tests: it answers with the query it was sent, as it
+/// was sent.
 #[derive(Debug, Default)]
 pub struct InMemoryAiQueryConverter;
 
@@ -2361,15 +2366,14 @@ pub struct InMemoryAiQueryConverter;
 impl AiQueryConverter for InMemoryAiQueryConverter {
     async fn convert_query(
         &self,
-        project_id: &str,
-        source_query: &str,
-        source_format: &str,
+        _project_id: &str,
+        _user_id: Option<&str>,
+        body: &Value,
+        _is_for_monitor: bool,
     ) -> Result<Value, DomainError> {
         Ok(json!({
-            "projectId": project_id,
-            "sourceFormat": source_format,
-            "convertedQuery": format!("oneuptime_metric({source_query})"),
-            "confidence": 0.95,
+            "promQL": body.get("query").cloned().unwrap_or(Value::Null),
+            "explanation": "The query as it was sent.",
         }))
     }
 }

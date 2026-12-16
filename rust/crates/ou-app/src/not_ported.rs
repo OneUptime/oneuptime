@@ -142,13 +142,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/dashboard/import/convert-query-with-ai",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
         answer: "Counting how often a custom field's options are used is not served by this OneUptime server yet.",
         routes: &[
             "GET, POST /api/alert-custom-field/:id/option-usage",

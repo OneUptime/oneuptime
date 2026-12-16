@@ -1475,6 +1475,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ),
         "its token signing key, set once as the server starts",
     );
+    let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
     ai(context, builder, Arc::clone(&resolver), ai_core);
     let app_cache = context.datastores.app_cache();
     builder.mount(
@@ -1484,6 +1485,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             context,
             Arc::clone(&resolver),
             Arc::clone(&app_cache),
+            Some(project_llm_for_platform),
         )),
     );
     builder.mount(

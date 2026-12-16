@@ -358,7 +358,7 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         (
             Method::POST,
             "/api/monitor/import/convert-query-with-ai",
-            Some(json!({ "sourceTool": "Datadog", "query": "avg:system.cpu.user{*}" })),
+            Some(json!({ "language": "Datadog", "query": "avg:system.cpu.user{*}" })),
         ),
         (
             Method::POST,
