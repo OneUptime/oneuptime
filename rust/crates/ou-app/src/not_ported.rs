@@ -149,23 +149,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14462,
     },
     NotPortedRoute {
-        answer: "Counting how often a custom field's options are used is not served by this OneUptime server yet.",
-        routes: &[
-            "GET, POST /api/alert-custom-field/:id/option-usage",
-            "GET, POST /api/incident-custom-field/:id/option-usage",
-            "GET, POST /api/inventory-item-custom-field/:id/option-usage",
-            "GET, POST /api/monitor-custom-field/:id/option-usage",
-            "GET, POST /api/on-call-duty-policy-custom-field/:id/option-usage",
-            "GET, POST /api/scheduled-maintenance-custom-field/:id/option-usage",
-            "GET, POST /api/security-case-custom-field/:id/option-usage",
-            "GET, POST /api/service-custom-field/:id/option-usage",
-            "GET, POST /api/status-page-custom-field/:id/option-usage",
-            "GET, POST /api/team-custom-field/:id/option-usage",
-            "GET, POST /api/team-member-custom-field/:id/option-usage",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
