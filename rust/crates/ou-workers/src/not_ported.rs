@@ -688,11 +688,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_COUNTED_NOT_NAMED,
     ),
     partial(
-        "IncidentSla:CheckSlaBreaches",
-        14513,
-        "Moves SLAs to at risk and breached and sends SMS, calls and push, but its breach email names a template that does not exist, so no email goes out.",
-    ),
-    partial(
         "IncidentSla:SendNoteReminders",
         14513,
         "Posts reminder notes on schedule with their placeholders unfilled, tells owners about them, and always tells subscribers about public ones.",

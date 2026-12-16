@@ -10,6 +10,7 @@ pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;
 pub mod github;
+pub mod guided_setup_run;
 pub mod hooks;
 pub mod infra_inventory;
 pub mod infra_jobs;
@@ -287,7 +288,8 @@ pub fn build_router_without_webauthn(state: Arc<CoreDomainState>) -> Router {
         .merge(files_settings::routes())
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
-        .merge(welcome_checklist::routes());
+        .merge(welcome_checklist::routes())
+        .merge(guided_setup_run::routes());
     Router::new()
         .nest("/api", api)
         .merge(files_settings::root_routes())
@@ -302,6 +304,7 @@ fn build_api_subrouter() -> Router<Arc<CoreDomainState>> {
         .merge(monitors_probes::routes())
         .merge(network_inventory::routes())
         .merge(welcome_checklist::routes())
+        .merge(guided_setup_run::routes())
 }
 
 // ============================================================================

@@ -63,7 +63,10 @@ async fn a_command_out_of_time_is_a_result_that_says_what_to_do() -> TestResult 
         run_command(&mut runtime, "echo started; sleep 5").await,
         (
             "Command timed out after 1 second, the longest a command may run here. Run a \
-             smaller part of it, such as one test file or one package.\nstarted"
+             smaller part of it, such as one test file or one package. If the whole of it \
+             must run, say so in your summary: the project's Time Limit per Command (Project \
+             Settings → AI → AI Features → More settings → Limits per run) lets a command run \
+             for up to 120 minutes.\nstarted"
                 .to_string(),
             false
         )

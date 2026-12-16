@@ -3,6 +3,13 @@
 //! `AgentLoopDetector`, Red-to-Green `ReproductionVerification`, `BuildVerification`,
 //! and fail-closed `RunnerSandboxDriver` (`ou-runbook::code_agent`).
 
+use crate::code_agent_tools::{
+    apply_edits, build_system_prompt, code_agent_tool_definitions, command_max_seconds,
+    default_command_timeout_seconds, describe_command_timed_out, describe_edit, parse_plan,
+    read_file_window, read_repository_instructions, render_plan, requested_command_timeout_seconds,
+    shorten_tool_output, CodeAgentRunLimits, PlanStep, RunStop, RunStopReason, SystemPromptOptions,
+    CODE_AGENT_BEGIN,
+};
 use crate::code_fix_git::SUPPORTED_CODE_HOSTS;
 use crate::code_fix_log::CodeFixTaskLog;
 use crate::governance::{redact_secrets, SecretRedactor};
@@ -21,7 +28,7 @@ use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::process::Command;
 use url::Url;
@@ -3218,6 +3225,10 @@ pub struct LlmCompletionResponse {
     /// Requested tool calls (empty when assistant finished).
     #[serde(default)]
     pub tool_calls: Vec<LlmToolCall>,
+    /// The run's limits and what it has used, when the server says them with the answer
+    /// (Node's `CodeAgentRunLimits`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<Value>,
 }
 
 /// Server-mediated transport trait for `InHouseCodeAgent`.
@@ -3294,7 +3305,7 @@ pub fn compact_messages(messages: &mut [LlmMessage], max_context_chars: usize) -
         if msg.role == "tool" && msg.content.len() > 256 {
             let preview: String = msg.content.chars().take(120).collect();
             msg.content = format!(
-                "[compacted tool output ({} chars): {preview}... — use read_tool_output if needed]",
+                "[compacted tool output ({} chars): {preview}... — left out to keep the conversation within the model's context window; run the tool again to get it back]",
                 msg.content.len()
             );
             compacted = true;
@@ -3303,17 +3314,20 @@ pub fn compact_messages(messages: &mut [LlmMessage], max_context_chars: usize) -
     compacted
 }
 
-/// Executes all 13 workspace tools safely behind `CodeAgentWorkspaceGuard` & `RunnerSandboxDriver`.
+/// Runs the model's tool calls inside the workspace, behind `CodeAgentWorkspaceGuard` and
+/// `RunnerSandboxDriver`, taking the arguments Node's tools take (`code_agent_tools`).
 #[derive(Debug)]
 pub struct WorkspaceToolRuntime {
     guard: CodeAgentWorkspaceGuard,
     sandbox: RunnerSandboxDriver,
     redactor: Arc<SecretRedactor>,
     saved_outputs: HashMap<String, String>,
-    plan: Vec<String>,
+    plan: Vec<PlanStep>,
     asked_question: Option<String>,
     changed_files: HashSet<String>,
-    command_timeout: Duration,
+    read_files: HashSet<String>,
+    command_max_seconds: u64,
+    run_deadline: Option<Instant>,
 }
 
 impl WorkspaceToolRuntime {
@@ -3331,14 +3345,25 @@ impl WorkspaceToolRuntime {
             plan: Vec::new(),
             asked_question: None,
             changed_files: HashSet::new(),
-            command_timeout: Duration::from_secs(30),
+            read_files: HashSet::new(),
+            command_max_seconds: command_max_seconds(None, None),
+            run_deadline: None,
         }
     }
 
-    /// How long each command the model runs may take: 30 seconds unless set here.
+    /// The longest a command the model runs may take: the project's Time Limit per
+    /// Command, 10 minutes unless set here. A command gets 120 seconds of it, or less,
+    /// unless it asks for longer (`timeout_seconds`).
     pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
-        self.command_timeout = timeout;
+        self.command_max_seconds = timeout.as_secs().max(1);
         self
+    }
+
+    /// Sets the longest a command may run, and when the run's time is up (a command never
+    /// runs past it).
+    pub fn set_command_limits(&mut self, max_seconds: u64, run_deadline: Option<Instant>) {
+        self.command_max_seconds = max_seconds.max(1);
+        self.run_deadline = run_deadline;
     }
 
     /// Returns any question posed via `ask_question`.
@@ -3346,8 +3371,8 @@ impl WorkspaceToolRuntime {
         self.asked_question.as_deref()
     }
 
-    /// Returns the active plan items set via `update_plan`.
-    pub fn plan(&self) -> &[String] {
+    /// The plan the model keeps with `update_plan`.
+    pub fn plan(&self) -> &[PlanStep] {
         &self.plan
     }
 
@@ -3356,7 +3381,7 @@ impl WorkspaceToolRuntime {
         &self.changed_files
     }
 
-    /// Executes one workspace tool call and returns `(output, is_error, is_command_exit_code)`.
+    /// Executes one workspace tool call and returns `(output, is_error)`.
     pub fn execute_tool<'a>(
         &'a mut self,
         name: &'a str,
@@ -3380,11 +3405,13 @@ impl WorkspaceToolRuntime {
             "edit_file" => self.tool_edit_file(args, repro),
             "delete_file" => self.tool_delete_file(args, repro),
             "move_file" => self.tool_move_file(args, repro),
-            "list_directory" => self.tool_list_directory(args),
-            "find_files" => self.tool_find_files(args),
-            "search_files" => self.tool_search_files(args),
-            "git" => self.tool_git_readonly(args).await,
-            "read_tool_output" => self.tool_read_tool_output(args),
+            "list_directory" => crate::code_agent_tools::list_directory(&self.guard, args),
+            "find_files" => crate::code_agent_tools::find_files(&self.guard, args),
+            "search_files" => crate::code_agent_tools::search_files(&self.guard, args),
+            "git" => self.tool_git(args).await,
+            "read_tool_output" => {
+                crate::code_agent_tools::read_tool_output(&self.saved_outputs, args)
+            }
             "update_plan" => self.tool_update_plan(args),
             "ask_question" => {
                 if !allows_ask_question {
@@ -3404,28 +3431,34 @@ impl WorkspaceToolRuntime {
         match res {
             Ok(raw) => {
                 let redacted = self.redactor.redact(&raw, &[]);
-                if redacted.len() > MAX_TOOL_OUTPUT_CHARS {
-                    let id = format!("out-{}", self.saved_outputs.len() + 1);
-                    self.saved_outputs.insert(id.clone(), redacted.clone());
-                    let head: String = redacted.chars().take(MAX_TOOL_OUTPUT_CHARS).collect();
-                    (
-                        format!(
-                            "{head}\n... [truncated; full output saved under id `{id}` — call read_tool_output]"
-                        ),
-                        false,
-                    )
-                } else {
-                    (redacted, false)
+                // As Node: a long output shows its start and its end; the whole of it is
+                // kept for read_tool_output.
+                let id = format!("out-{}", self.saved_outputs.len() + 1);
+                match shorten_tool_output(&id, &redacted) {
+                    Some(shown) => {
+                        self.saved_outputs.insert(id, redacted);
+                        (shown, false)
+                    }
+                    None => (redacted, false),
                 }
             }
             Err(err) => (self.redactor.redact(&err.to_string(), &[]), true),
         }
     }
 
-    fn tool_read_file(&self, args: &Value) -> Result<String, CodeAgentError> {
+    fn tool_read_file(&mut self, args: &Value) -> Result<String, CodeAgentError> {
         let path = req_str(args, "path")?;
         let target = self.guard.resolve_for_read(path)?;
-        fs::read_to_string(&target.absolute_path).map_err(io_error)
+        let bytes = fs::read(&target.absolute_path).map_err(io_error)?;
+        if bytes.iter().take(8_000).any(|byte| *byte == 0) {
+            return Err(CodeAgentError::WorkspaceRefused(format!(
+                "{path} is not a text file."
+            )));
+        }
+        let rel = target.relative_path.to_string_lossy().into_owned();
+        let window = read_file_window(&rel, &String::from_utf8_lossy(&bytes), args)?;
+        self.read_files.insert(rel);
+        Ok(window)
     }
 
     fn tool_write_file(
@@ -3441,12 +3474,21 @@ impl WorkspaceToolRuntime {
             )));
         }
         let target = self.guard.resolve_for_write(path)?;
+        let rel = target.relative_path.to_string_lossy().into_owned();
+        if target.absolute_path.is_file()
+            && !self.read_files.contains(&rel)
+            && !self.changed_files.contains(&rel)
+        {
+            return Err(CodeAgentError::WorkspaceRefused(format!(
+                "{rel} already exists, and you have not read it in this task. write_file replaces a whole file: read it first with read_file, and change it with edit_file, which replaces only the text you name."
+            )));
+        }
         // A file written is never the root, so it has a parent.
         fs::create_dir_all(target.absolute_path.parent().unwrap_or(self.guard.root()))
             .map_err(io_error)?;
         fs::write(&target.absolute_path, content).map_err(io_error)?;
-        let rel = target.relative_path.to_string_lossy().into_owned();
         self.changed_files.insert(rel.clone());
+        self.read_files.insert(rel.clone());
         repro.record_source_edit();
         Ok(format!("wrote {rel} ({} bytes)", content.len()))
     }
@@ -3457,21 +3499,23 @@ impl WorkspaceToolRuntime {
         repro: &mut ReproductionStateMachine,
     ) -> Result<String, CodeAgentError> {
         let path = req_str(args, "path")?;
-        let target_text = req_str(args, "old_text")?;
-        let replacement = req_str(args, "new_text")?;
         let target = self.guard.resolve_for_write(path)?;
-        let existing = fs::read_to_string(&target.absolute_path).map_err(io_error)?;
-        if !existing.contains(target_text) {
-            return Err(CodeAgentError::WorkspaceRefused(format!(
-                "old_text not found in {path}"
-            )));
-        }
-        let updated = existing.replacen(target_text, replacement, 1);
-        fs::write(&target.absolute_path, &updated).map_err(io_error)?;
         let rel = target.relative_path.to_string_lossy().into_owned();
+        let existing = match fs::read_to_string(&target.absolute_path) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CodeAgentError::WorkspaceRefused(format!(
+                    "{rel} does not exist; create it with write_file."
+                )))
+            }
+            Err(error) => return Err(io_error(error)),
+        };
+        let updated = apply_edits(&rel, &existing, args)?;
+        fs::write(&target.absolute_path, &updated).map_err(io_error)?;
         self.changed_files.insert(rel.clone());
+        self.read_files.insert(rel.clone());
         repro.record_source_edit();
-        Ok(format!("edited {rel}"))
+        Ok(describe_edit(&rel, &existing, &updated))
     }
 
     fn tool_delete_file(
@@ -3497,11 +3541,18 @@ impl WorkspaceToolRuntime {
         let to = req_str(args, "to")?;
         let src = self.guard.resolve_entry(from)?;
         let dst = self.guard.resolve_entry(to)?;
+        let dst_rel = dst.relative_path.to_string_lossy().into_owned();
+        if fs::symlink_metadata(&dst.absolute_path).is_ok() {
+            return Err(CodeAgentError::WorkspaceRefused(format!(
+                "{dst_rel} already exists. Delete it first, or move the file somewhere else."
+            )));
+        }
         // An entry moved to is never the root, so it has a parent.
         fs::create_dir_all(dst.absolute_path.parent().unwrap_or(self.guard.root()))
             .map_err(io_error)?;
         fs::rename(&src.absolute_path, &dst.absolute_path).map_err(io_error)?;
-        let dst_rel = dst.relative_path.to_string_lossy().into_owned();
+        self.changed_files
+            .insert(src.relative_path.to_string_lossy().into_owned());
         self.changed_files.insert(dst_rel.clone());
         repro.record_source_edit();
         Ok(format!(
@@ -3510,104 +3561,46 @@ impl WorkspaceToolRuntime {
         ))
     }
 
-    fn tool_list_directory(&self, args: &Value) -> Result<String, CodeAgentError> {
-        let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
-        let target = self.guard.resolve_for_read(path)?;
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(&target.absolute_path).map_err(io_error)? {
-            let entry = entry.map_err(io_error)?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name != ".git" {
-                entries.push(name);
-            }
-        }
-        entries.sort();
-        Ok(entries.join("\n"))
-    }
-
-    fn tool_find_files(&self, args: &Value) -> Result<String, CodeAgentError> {
-        let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("*");
-        let mut matched = Vec::new();
-        walk_files_in_workspace(self.guard.root(), self.guard.root(), &mut |rel| {
-            let rel_str = rel.to_string_lossy();
-            if crate::governance::glob_match(pattern, &rel_str) {
-                matched.push(rel_str.into_owned());
-            }
-        });
-        matched.sort();
-        Ok(matched.join("\n"))
-    }
-
-    fn tool_search_files(&self, args: &Value) -> Result<String, CodeAgentError> {
-        let query = req_str(args, "query")?;
-        let mut hits = Vec::new();
-        walk_files_in_workspace(self.guard.root(), self.guard.root(), &mut |rel| {
-            let full = self.guard.root().join(rel);
-            if let Ok(text) = fs::read_to_string(&full) {
-                for (line_no, line) in text.lines().enumerate() {
-                    if line.contains(query) {
-                        hits.push(format!(
-                            "{}:{}:{}",
-                            rel.to_string_lossy(),
-                            line_no + 1,
-                            line
-                        ));
-                    }
-                }
-            }
-        });
-        Ok(hits.join("\n"))
-    }
-
-    async fn tool_git_readonly(&self, args: &Value) -> Result<String, CodeAgentError> {
-        let sub = req_str(args, "subcommand")?;
-        let allowed_readonly = ["status", "diff", "log", "show", "grep", "blame"];
-        if !allowed_readonly.contains(&sub.to_ascii_lowercase().as_str()) {
+    async fn tool_git(&self, args: &Value) -> Result<String, CodeAgentError> {
+        let (command, untracked) = crate::code_agent_tools::git_command(args)?;
+        let timeout =
+            Duration::from_secs(default_command_timeout_seconds(self.command_max_seconds));
+        let mut cmd = Command::new("git");
+        cmd.args(&command).current_dir(self.guard.root());
+        let res = run_command_with_timeout(cmd, timeout, &self.redactor, None).await?;
+        if res.timed_out {
             return Err(CodeAgentError::WorkspaceRefused(format!(
-                "git tool is strictly read-only; `{sub}` is refused"
+                "git was stopped after {}.",
+                describe_command_timeout(timeout)
             )));
         }
-        let extra: Vec<String> = args
-            .get("args")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut cmd = Command::new("git");
-        cmd.arg(sub).args(&extra).current_dir(self.guard.root());
-        let res = run_command_with_timeout(cmd, self.command_timeout, &self.redactor, None).await?;
-        Ok(res.output)
-    }
-
-    fn tool_read_tool_output(&self, args: &Value) -> Result<String, CodeAgentError> {
-        let id = req_str(args, "id")?;
-        let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(4_000) as usize;
-        let stored = self.saved_outputs.get(id).ok_or_else(|| {
-            CodeAgentError::WorkspaceRefused(format!("unknown tool output id `{id}`"))
-        })?;
-        let slice: String = stored.chars().skip(offset).take(limit).collect();
-        Ok(slice)
+        if res.exit_code != Some(0) {
+            return Err(CodeAgentError::WorkspaceRefused(format!(
+                "git failed: {}",
+                res.output.trim()
+            )));
+        }
+        let mut out = res.output.trim_end().to_string();
+        if let Some(list) = untracked {
+            let mut cmd = Command::new("git");
+            cmd.args(&list).current_dir(self.guard.root());
+            let listed = run_command_with_timeout(cmd, timeout, &self.redactor, None).await?;
+            let new_files = listed.output.trim();
+            if listed.exit_code == Some(0) && !new_files.is_empty() {
+                out.push_str(&format!(
+                    "\n\nNew files (git diff does not show them; read them with read_file):\n{new_files}"
+                ));
+            }
+        }
+        if out.trim().is_empty() {
+            out = "(git showed nothing.)".to_string();
+        }
+        Ok(out)
     }
 
     fn tool_update_plan(&mut self, args: &Value) -> Result<String, CodeAgentError> {
-        let steps: Vec<String> = args
-            .get("steps")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.plan = steps;
-        Ok(format!("plan updated ({} steps)", self.plan.len()))
+        self.plan = parse_plan(args)?;
+        Ok(format!("Plan updated:\n{}", render_plan(&self.plan)))
     }
 
     fn tool_ask_question(&mut self, args: &Value) -> Result<String, CodeAgentError> {
@@ -3630,13 +3623,29 @@ impl WorkspaceToolRuntime {
         let command = req_str(args, "command")?;
         CodeAgentWorkspaceGuard::check_shell_command(command)?;
 
+        // As Node: 120 seconds unless `timeout_seconds` asks for longer, up to the
+        // project's Time Limit per Command, and never past the run's own time.
+        let max_seconds = self.command_max_seconds;
+        let mut timeout = Duration::from_secs(requested_command_timeout_seconds(
+            args.get("timeout_seconds"),
+            max_seconds,
+        ));
+        let mut held_to_time_left = false;
+        if let Some(deadline) = self.run_deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left < timeout {
+                timeout = left.max(Duration::from_secs(1));
+                held_to_time_left = true;
+            }
+        }
+
         let res = self
             .sandbox
             .execute(
                 self.guard.root(),
                 command,
                 &runner_environment(),
-                self.command_timeout,
+                timeout,
                 &self.redactor,
             )
             .await?;
@@ -3655,14 +3664,7 @@ impl WorkspaceToolRuntime {
         // As Node answers: a command's exit code, or its running out of time, is a result
         // the model reads with the output, not a failure of the tool.
         let header = if res.timed_out {
-            // Node lets the model ask for longer (`timeout_seconds`, up to the project's
-            // Time Limit per Command) and says how; here every command gets the one
-            // limit, so the model is told what Node tells a command that had the longest
-            // it may have, and nothing of settings this Runner does not read.
-            format!(
-                "Command timed out after {}, the longest a command may run here. Run a smaller part of it, such as one test file or one package.",
-                describe_command_timeout(self.command_timeout)
-            )
+            describe_command_timed_out(timeout, max_seconds, held_to_time_left)
         } else {
             let code = res
                 .exit_code
@@ -3702,7 +3704,7 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, CodeAgentError> {
 /// Hands `visitor` each file under `dir`, by its path below `root`. `.git`, a symlink, a
 /// special file, a directory that cannot be read and an entry gone before it is looked
 /// at are all passed over.
-fn walk_files_in_workspace(root: &Path, dir: &Path, visitor: &mut dyn FnMut(&Path)) {
+pub(crate) fn walk_files_in_workspace(root: &Path, dir: &Path, visitor: &mut dyn FnMut(&Path)) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         if entry
             .file_name()
@@ -3756,6 +3758,17 @@ pub struct InHouseCodeAgent {
     max_turns: usize,
     max_context_chars: usize,
     task_log: Option<CodeFixTaskLog>,
+    run: std::sync::Mutex<AgentRunState>,
+}
+
+/// The run's limits as the server last said them, when its time is up, and the tool
+/// calls it has made: one task's, across its first run and its repairs.
+#[derive(Debug, Default)]
+struct AgentRunState {
+    limits: CodeAgentRunLimits,
+    started: Option<Instant>,
+    deadline: Option<Instant>,
+    tool_calls_made: u64,
 }
 
 impl InHouseCodeAgent {
@@ -3770,9 +3783,12 @@ impl InHouseCodeAgent {
             registry: TaskHandlerRegistry::new(),
             sandbox,
             redactor,
-            max_turns: 25,
+            // No cap on turns, as Node: the run's time limit and the limits the server
+            // says with each answer end it.
+            max_turns: usize::MAX,
             max_context_chars: 120_000,
             task_log: None,
+            run: std::sync::Mutex::new(AgentRunState::default()),
         }
     }
 
@@ -3787,6 +3803,28 @@ impl InHouseCodeAgent {
     pub fn can_run_commands(&self) -> bool {
         !(self.sandbox.config().mode == SandboxRuntimeMode::Host
             && self.sandbox.config().require_isolated_sandbox)
+    }
+
+    fn run_state(&self) -> std::sync::MutexGuard<'_, AgentRunState> {
+        self.run
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keeps the limits a model's answer carried, and the run's deadline they give.
+    fn note_limits(&self, limits: Option<&Value>) {
+        let Some(limits) = limits.and_then(CodeAgentRunLimits::from_value) else {
+            return;
+        };
+        let mut run = self.run_state();
+        let now = Instant::now();
+        if let Some(left) = limits.time_left_ms {
+            run.deadline = now.checked_add(Duration::from_millis(left));
+        } else if let Some(minutes) = limits.time_limit_in_minutes.filter(|m| *m > 0) {
+            let started = run.started.unwrap_or(now);
+            run.deadline = started.checked_add(Duration::from_secs(minutes.saturating_mul(60)));
+        }
+        run.limits = limits;
     }
 
     fn log_info(&self, message: &str) {
@@ -3969,7 +4007,8 @@ impl InHouseCodeAgent {
         None
     }
 
-    /// Overrides maximum agent loop turns and context compaction threshold.
+    /// Caps the turns of each run (none unless set), and sets the context compaction
+    /// threshold.
     pub fn with_limits(mut self, max_turns: usize, max_context_chars: usize) -> Self {
         self.max_turns = max_turns;
         self.max_context_chars = max_context_chars;
@@ -4005,6 +4044,7 @@ impl InHouseCodeAgent {
             )))?;
 
         let guard = CodeAgentWorkspaceGuard::new(workspace_dir)?;
+        let instructions = read_repository_instructions(&guard);
         let mut tools_rt =
             WorkspaceToolRuntime::new(guard, self.sandbox.clone(), self.redactor.clone());
         let mut detector = AgentLoopDetector::new();
@@ -4018,45 +4058,110 @@ impl InHouseCodeAgent {
         };
         let mut repro = ReproductionStateMachine::new(repro_enabled, skip_reason);
 
-        let tool_defs: Vec<LlmToolDefinition> = WORKSPACE_TOOL_NAMES
-            .iter()
-            .filter(|&&n| n != "ask_question" || handler.allows_ask_question)
-            .map(|&name| LlmToolDefinition {
-                name: name.to_string(),
-                description: format!("Workspace tool `{name}`"),
-                parameters: json!({ "type": "object" }),
-            })
-            .collect();
-
+        // As Node: the system prompt holds the task, the repository's own instructions
+        // and how to work with the tools; one user message starts the run.
+        let task_prompt = prompt.map_or_else(|| handler.build_prompt(ctx), ToOwned::to_owned);
+        let system_prompt = build_system_prompt(&SystemPromptOptions {
+            task_prompt: &task_prompt,
+            instructions: instructions.as_ref(),
+            checks_change: !handler.posts_github_review,
+            can_run_commands: can_run_cmds,
+            allow_questions: handler.allows_ask_question,
+        });
+        let message = |role: &str, content: String| LlmMessage {
+            role: role.to_string(),
+            content,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        };
         let mut messages = vec![
-            LlmMessage {
-                role: "system".to_string(),
-                content:
-                    "You are OneUptime's InHouseCodeAgent. Work strictly inside the workspace."
-                        .to_string(),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            },
-            LlmMessage {
-                role: "user".to_string(),
-                content: prompt.map_or_else(|| handler.build_prompt(ctx), ToOwned::to_owned),
-                tool_calls: Vec::new(),
-                tool_call_id: None,
-            },
+            message("system", system_prompt),
+            message("user", CODE_AGENT_BEGIN.to_string()),
         ];
+
+        {
+            let mut run = self.run_state();
+            if run.started.is_none() {
+                let now = Instant::now();
+                run.started = Some(now);
+                run.deadline = now.checked_add(Duration::from_secs(
+                    run.limits.time_limit_minutes().saturating_mul(60),
+                ));
+            }
+        }
 
         let mut turns = 0usize;
         let mut final_summary = String::new();
         let mut stopped_by_loop = false;
 
         while turns < self.max_turns {
+            // The run's limits as the server last said them: past one, the model is asked
+            // for a last answer without tools (when it may still answer) and the run ends.
+            let (stop, limits, max_seconds, deadline) = {
+                let run = self.run_state();
+                let now = Instant::now();
+                let stop = if run.deadline.is_some_and(|deadline| now >= deadline) {
+                    Some(RunStop {
+                        reason: RunStopReason::TimeLimit,
+                        may_answer: true,
+                    })
+                } else {
+                    run.limits.cap_stop(run.tool_calls_made)
+                };
+                let left = run
+                    .deadline
+                    .map(|deadline| deadline.saturating_duration_since(now));
+                (
+                    stop,
+                    run.limits.clone(),
+                    command_max_seconds(run.limits.command_time_limit_in_minutes, left),
+                    run.deadline,
+                )
+            };
+            if let Some(stop) = stop {
+                if stop.may_answer {
+                    messages.push(message("user", limits.wind_down_instruction(stop.reason)));
+                    let reply = self
+                        .server
+                        .llm_completion(&ctx.task_id, &messages, &[])
+                        .await?;
+                    self.note_limits(reply.limits.as_ref());
+                    final_summary = self.redactor.redact(&reply.content, &[]);
+                    turns += 1;
+                }
+                let note = limits.stop_note(stop.reason);
+                self.log_info(&note);
+                final_summary = if final_summary.trim().is_empty() {
+                    note
+                } else {
+                    format!("{}\n\n{note}", final_summary.trim_end())
+                };
+                break;
+            }
             turns += 1;
-            compact_messages(&mut messages, self.max_context_chars);
+            tools_rt.set_command_limits(max_seconds, deadline);
+            let tool_defs = code_agent_tool_definitions(
+                can_run_cmds.then_some(max_seconds),
+                handler.allows_ask_question,
+            );
+            if compact_messages(&mut messages, self.max_context_chars)
+                && !tools_rt.plan().is_empty()
+            {
+                // As Node: the plan stays in front of the model when older turns are left out.
+                messages.push(message(
+                    "user",
+                    format!(
+                        "Your plan (update_plan), as it stands:\n{}",
+                        render_plan(tools_rt.plan())
+                    ),
+                ));
+            }
 
             let reply = self
                 .server
                 .llm_completion(&ctx.task_id, &messages, &tool_defs)
                 .await?;
+            self.note_limits(reply.limits.as_ref());
             final_summary = self.redactor.redact(&reply.content, &[]);
 
             messages.push(LlmMessage {
@@ -4072,7 +4177,32 @@ impl InHouseCodeAgent {
 
             let mut round_calls = Vec::new();
             for tc in &reply.tool_calls {
-                let (output, is_error) = if WORKSPACE_TOOL_NAMES.contains(&tc.name.as_str()) {
+                // As Node: a call past the run's time or its tool calls is answered, not made.
+                let refusal = {
+                    let run = self.run_state();
+                    if run
+                        .deadline
+                        .is_some_and(|deadline| Instant::now() >= deadline)
+                    {
+                        Some(run.limits.skipped_tool_call_text(RunStopReason::TimeLimit))
+                    } else if run
+                        .limits
+                        .max_tool_calls
+                        .is_some_and(|max| run.tool_calls_made >= max)
+                    {
+                        Some(run.limits.skipped_tool_call_text(RunStopReason::ToolCalls))
+                    } else {
+                        None
+                    }
+                };
+                if refusal.is_none() {
+                    self.run_state().tool_calls_made += 1;
+                }
+                let (output, is_error) = if let Some(text) = refusal {
+                    (text, true)
+                } else if tc.name == "run_command" && !can_run_cmds {
+                    ("run_command is not available on this Runner. Make the change with the file tools (read_file, edit_file, write_file, search_files and the others); the repository's own CI and the reviewer build and test it after the pull request opens.".to_string(), true)
+                } else if WORKSPACE_TOOL_NAMES.contains(&tc.name.as_str()) {
                     tools_rt
                         .execute_tool(
                             &tc.name,
