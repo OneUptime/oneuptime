@@ -4,12 +4,14 @@
 //! row deletion, schema verification, and idempotent data migrations.
 
 use crate::settings::{
-    ClickHouseInsertSettings, QuerySettings, DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK,
+    ClickHouseInsertSettings, InsertCompression, QuerySettings,
+    DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK,
 };
 use crate::statement::Statement;
 use crate::wal::{LocalDiskWal, WalRecord};
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -23,7 +25,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Errors returned by ClickHouse client, query compiler, or local-disk WAL operations.
 #[derive(Debug, Error)]
@@ -101,7 +103,42 @@ pub struct ClickHouseConfig {
     /// Per-insert ClickHouse HTTP settings (`max_partitions_per_insert_block`,
     /// `async_insert`, `wait_for_async_insert`, etc.).
     pub insert_settings: ClickHouseInsertSettings,
+    /// How insert bodies are compressed (`CLICKHOUSE_INSERT_COMPRESSION`,
+    /// `CLICKHOUSE_COMPRESSION_REQUEST`).
+    pub insert_compression: InsertCompression,
+    /// Requests other than inserts that may be open at once, the others
+    /// waiting their turn (`CLICKHOUSE_MAX_OPEN_CONNECTIONS`, default 100).
+    pub max_open_connections: usize,
+    /// Inserts that may be open at once, apart from the other requests so a
+    /// burst of telemetry cannot hold up the reads
+    /// (`CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS`, default
+    /// `CLICKHOUSE_MAX_OPEN_CONNECTIONS`).
+    pub ingest_max_open_connections: usize,
+    /// How long an idle connection is kept to be used again: below
+    /// ClickHouse's `keep_alive_timeout` of 10 s, so a request is never sent
+    /// on a connection ClickHouse is closing
+    /// (`CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS`, default 8000).
+    pub idle_connection_ttl: Duration,
+    /// Ceilings every read of this client carries as HTTP settings, which a
+    /// statement's own `SETTINGS` win over (`CLICKHOUSE_READ_MAX_BYTES_TO_READ`,
+    /// `CLICKHOUSE_READ_MAX_ROWS_TO_READ`, `CLICKHOUSE_READ_MAX_RESULT_ROWS`;
+    /// none by default).
+    pub read_ceilings: Vec<(&'static str, u64)>,
 }
+
+/// Requests other than inserts open at once, by default (Node's 100).
+pub const DEFAULT_MAX_OPEN_CONNECTIONS: usize = 100;
+
+/// How long an idle connection is kept, by default.
+pub const DEFAULT_IDLE_CONNECTION_TTL: Duration = Duration::from_millis(8_000);
+
+/// The settings a read may carry as ceilings, with the setting of
+/// OneUptime's that sets each.
+const READ_CEILING_SETTINGS: [(&str, &str); 3] = [
+    ("max_bytes_to_read", "CLICKHOUSE_READ_MAX_BYTES_TO_READ"),
+    ("max_rows_to_read", "CLICKHOUSE_READ_MAX_ROWS_TO_READ"),
+    ("max_result_rows", "CLICKHOUSE_READ_MAX_RESULT_ROWS"),
+];
 
 impl std::fmt::Debug for ClickHouseConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -114,6 +151,14 @@ impl std::fmt::Debug for ClickHouseConfig {
             .field("tls_ca_pem", &self.tls_ca_pem.is_some())
             .field("tls_client_pem", &self.tls_client_pem.is_some())
             .field("insert_settings", &self.insert_settings)
+            .field("insert_compression", &self.insert_compression)
+            .field("max_open_connections", &self.max_open_connections)
+            .field(
+                "ingest_max_open_connections",
+                &self.ingest_max_open_connections,
+            )
+            .field("idle_connection_ttl", &self.idle_connection_ttl)
+            .field("read_ceilings", &self.read_ceilings)
             .finish()
     }
 }
@@ -154,7 +199,61 @@ impl ClickHouseConfig {
             tls_ca_pem: None,
             tls_client_pem: None,
             insert_settings: ClickHouseInsertSettings::default(),
+            insert_compression: InsertCompression::default(),
+            max_open_connections: DEFAULT_MAX_OPEN_CONNECTIONS,
+            ingest_max_open_connections: DEFAULT_MAX_OPEN_CONNECTIONS,
+            idle_connection_ttl: DEFAULT_IDLE_CONNECTION_TTL,
+            read_ceilings: Vec::new(),
         }
+    }
+
+    /// Reads how this client compresses its inserts, how many requests it
+    /// keeps open, how long it keeps an idle connection, and the ceilings
+    /// of its reads from `env`, as the Node.js release did (#14400), and
+    /// answers the warnings for values it could not use.
+    pub fn apply_env(&mut self, env: &EnvSource) -> Vec<ConfigWarning> {
+        let mut warnings = Vec::new();
+        self.insert_compression = InsertCompression::from_env(env, &mut warnings);
+        // A whole number above 0, else `default`.
+        let whole = |name: &str, default: u64, warnings: &mut Vec<ConfigWarning>| {
+            u64::try_from(env.parse_int(
+                name,
+                i64::try_from(default).unwrap_or(i64::MAX),
+                Some(1),
+                None,
+                warnings,
+            ))
+            .unwrap_or(default)
+        };
+        let max_open = whole(
+            "CLICKHOUSE_MAX_OPEN_CONNECTIONS",
+            u64::try_from(DEFAULT_MAX_OPEN_CONNECTIONS).unwrap_or(u64::MAX),
+            &mut warnings,
+        );
+        let ingest_max_open = whole(
+            "CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS",
+            max_open,
+            &mut warnings,
+        );
+        self.max_open_connections = usize::try_from(max_open).unwrap_or(usize::MAX);
+        self.ingest_max_open_connections = usize::try_from(ingest_max_open).unwrap_or(usize::MAX);
+        self.idle_connection_ttl = Duration::from_millis(whole(
+            "CLICKHOUSE_KEEP_ALIVE_IDLE_SOCKET_TTL_MS",
+            u64::try_from(DEFAULT_IDLE_CONNECTION_TTL.as_millis()).unwrap_or(u64::MAX),
+            &mut warnings,
+        ));
+        self.read_ceilings = READ_CEILING_SETTINGS
+            .iter()
+            .filter(|(_, name)| env.get_non_empty(name).is_some())
+            .filter_map(|&(setting, name)| {
+                let read = env.parse_int(name, 0, Some(1), None, &mut warnings);
+                u64::try_from(read)
+                    .ok()
+                    .filter(|value| *value > 0)
+                    .map(|value| (setting, value))
+            })
+            .collect();
+        warnings
     }
 }
 
@@ -1016,6 +1115,8 @@ pub struct JsonRowStream {
     response: reqwest::Response,
     buffer: Vec<u8>,
     is_done: bool,
+    // The client's turn for a request, held while the answer is read.
+    _turn: OwnedSemaphorePermit,
 }
 
 impl JsonRowStream {
@@ -1076,6 +1177,25 @@ fn read_streamed_row(line: &[u8]) -> Result<Option<Value>, ClickHouseError> {
     Ok(Some(row))
 }
 
+/// An insert's body, compressed as `compression` says.
+fn compress_insert_body(
+    ndjson_bytes: &[u8],
+    compression: InsertCompression,
+) -> Result<Vec<u8>, ClickHouseError> {
+    match compression {
+        InsertCompression::Gzip => {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(ndjson_bytes)?;
+            Ok(encoder.finish()?)
+        }
+        InsertCompression::Zstd => Ok(ruzstd::encoding::compress_to_vec(
+            ndjson_bytes,
+            ruzstd::encoding::CompressionLevel::Fastest,
+        )),
+        InsertCompression::None => Ok(ndjson_bytes.to_vec()),
+    }
+}
+
 /// Async ClickHouse HTTP client supporting parameterized `Statement` execution,
 /// gzip-compressed batch inserts, `JSONEachRow` queries, lightweight row deletion
 /// with mutation fallback, schema verification, and idempotent data migrations.
@@ -1084,6 +1204,10 @@ pub struct ClickHouseClient {
     config: ClickHouseConfig,
     http: Client,
     lightweight_delete_refused_until: Arc<Mutex<BTreeMap<String, Instant>>>,
+    // Turns for requests other than inserts (`max_open_connections`).
+    request_turns: Arc<Semaphore>,
+    // Turns for inserts (`ingest_max_open_connections`).
+    insert_turns: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -1098,14 +1222,50 @@ impl std::fmt::Debug for ClickHouseClient {
 impl ClickHouseClient {
     /// Creates a new `ClickHouseClient`.
     pub fn new(config: ClickHouseConfig) -> Result<Self, ClickHouseError> {
-        let http =
-            crate::tls::with_tls(Client::builder().timeout(config.request_timeout), &config)?
-                .build()?;
+        let max_open = config.max_open_connections.max(1);
+        let ingest_max_open = config.ingest_max_open_connections.max(1);
+        let http = crate::tls::with_tls(
+            Client::builder()
+                .timeout(config.request_timeout)
+                .pool_idle_timeout(config.idle_connection_ttl)
+                .pool_max_idle_per_host(max_open.saturating_add(ingest_max_open)),
+            &config,
+        )?
+        .build()?;
         Ok(Self {
             config,
             http,
             lightweight_delete_refused_until: Arc::new(Mutex::new(BTreeMap::new())),
+            request_turns: Arc::new(Semaphore::new(max_open)),
+            insert_turns: Arc::new(Semaphore::new(ingest_max_open)),
         })
+    }
+
+    /// This client's turn for a request other than an insert, waiting while
+    /// `max_open_connections` are open.
+    async fn request_turn(&self) -> Result<OwnedSemaphorePermit, ClickHouseError> {
+        Arc::clone(&self.request_turns)
+            .acquire_owned()
+            .await
+            .map_err(|_| ClickHouseError::Http("the ClickHouse client was closed".to_string()))
+    }
+
+    /// This client's turn for an insert, waiting while
+    /// `ingest_max_open_connections` are open.
+    async fn insert_turn(&self) -> Result<OwnedSemaphorePermit, ClickHouseError> {
+        Arc::clone(&self.insert_turns)
+            .acquire_owned()
+            .await
+            .map_err(|_| ClickHouseError::Http("the ClickHouse client was closed".to_string()))
+    }
+
+    /// The ceilings a read carries as HTTP settings.
+    fn read_ceiling_params(&self) -> Vec<(&'static str, String)> {
+        self.config
+            .read_ceilings
+            .iter()
+            .map(|&(setting, value)| (setting, value.to_string()))
+            .collect()
     }
 
     /// Returns the configured target database name.
@@ -1155,6 +1315,7 @@ impl ClickHouseClient {
     }
 
     async fn post(&self, url: String, sql: &str) -> Result<String, ClickHouseError> {
+        let _turn = self.request_turn().await?;
         let resp = self
             .apply_auth(self.http.post(url))
             .body(sql.to_string())
@@ -1267,6 +1428,7 @@ impl ClickHouseClient {
         statement: &Statement,
         settings: &QuerySettings,
     ) -> Result<JsonRowStream, ClickHouseError> {
+        let turn = self.request_turn().await?;
         let response = self
             .statement_request(statement, settings, Some("JSONEachRow"), &[])
             .send()
@@ -1284,6 +1446,7 @@ impl ClickHouseClient {
             response,
             buffer: Vec::new(),
             is_done: false,
+            _turn: turn,
         })
     }
 
@@ -1306,8 +1469,14 @@ impl ClickHouseClient {
         }
 
         let mut query_pairs: Vec<(String, String)> =
-            Vec::with_capacity(statement.params.len() + extra_http_params.len() + 1);
+            Vec::with_capacity(statement.params.len() + extra_http_params.len() + 4);
         query_pairs.push(("database".to_string(), self.config.database.clone()));
+        // A read carries the ceilings; its own SETTINGS win over them.
+        if format.is_some() {
+            for (setting, value) in self.read_ceiling_params() {
+                query_pairs.push((setting.to_string(), value));
+            }
+        }
         for &(k, v) in extra_http_params {
             query_pairs.push((k.to_string(), v.to_string()));
         }
@@ -1329,6 +1498,7 @@ impl ClickHouseClient {
         format: Option<&str>,
         extra_http_params: &[(&str, &str)],
     ) -> Result<String, ClickHouseError> {
+        let _turn = self.request_turn().await?;
         let resp = self
             .statement_request(statement, settings, format, extra_http_params)
             .send()
@@ -1369,6 +1539,8 @@ impl ClickHouseClient {
         let clean = sql.trim().trim_end_matches(';').trim();
         let query = format!("{clean} FORMAT JSONEachRow");
         let timeout_str = max_execution_time_secs.to_string();
+        let ceilings = self.read_ceiling_params();
+        let _turn = self.request_turn().await?;
         let resp = self
             .apply_auth(self.http.post(format!("{}/", self.config.url)))
             .query(&[
@@ -1376,6 +1548,7 @@ impl ClickHouseClient {
                 ("readonly", "1"),
                 ("max_execution_time", timeout_str.as_str()),
             ])
+            .query(&ceilings)
             .body(query)
             .send()
             .await?;
@@ -1410,6 +1583,7 @@ impl ClickHouseClient {
         let mut pairs: Vec<(&str, &str)> = Vec::with_capacity(settings.len() + 1);
         pairs.push(("database", self.config.database.as_str()));
         pairs.extend_from_slice(settings);
+        let _turn = self.request_turn().await?;
         let resp = self
             .apply_auth(self.http.post(format!("{}/", self.config.url)))
             .query(&pairs)
@@ -1450,9 +1624,8 @@ impl ClickHouseClient {
         ndjson_bytes: &[u8],
         insert_settings: &ClickHouseInsertSettings,
     ) -> Result<(), ClickHouseError> {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(ndjson_bytes)?;
-        let compressed = encoder.finish()?;
+        let compression = self.config.insert_compression;
+        let body = compress_insert_body(ndjson_bytes, compression)?;
 
         let query = format!("INSERT INTO {table} FORMAT JSONEachRow");
         let extra_settings = insert_settings.to_http_query_pairs();
@@ -1461,13 +1634,14 @@ impl ClickHouseClient {
         query_pairs.push(("query".to_string(), query));
         query_pairs.extend(extra_settings);
 
-        let resp = self
+        let _turn = self.insert_turn().await?;
+        let mut request = self
             .apply_auth(self.http.post(format!("{}/", self.config.url)))
-            .query(&query_pairs)
-            .header("Content-Encoding", "gzip")
-            .body(compressed)
-            .send()
-            .await?;
+            .query(&query_pairs);
+        if let Some(encoding) = compression.content_encoding() {
+            request = request.header("Content-Encoding", encoding);
+        }
+        let resp = request.body(body).send().await?;
         let status = resp.status();
         if status.is_success() {
             Ok(())
