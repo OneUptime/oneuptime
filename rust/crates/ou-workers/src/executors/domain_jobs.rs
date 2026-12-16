@@ -1,7 +1,10 @@
-//! Real production executors for Cloud, Infrastructure, Virtualization, Network,
-//! Data Observability, Data Security, SIEM, Detection Rules, Security Blocklist,
+//! Executors for Cloud, Infrastructure, Virtualization, Network, Data
+//! Observability, Data Security, SIEM, Detection Rules, Security Blocklist,
 //! Automatic Response, Security Cases, and Threat Intelligence jobs (`#14021`),
-//! eliminating every `count_active` / `count_enabled` placeholder from `domain_sweeps.rs`.
+//! registered over the `count_active` / `count_enabled` arms of
+//! `domain_sweeps.rs`. Many still do less than Node's jobs did:
+//! `crate::not_ported` names them with what is missing, and the server neither
+//! schedules nor runs those it says are not run.
 
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
