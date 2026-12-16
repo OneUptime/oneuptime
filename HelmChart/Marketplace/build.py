@@ -745,28 +745,65 @@ def plan_addon_images(
     repositories, read from the agent chart's values.yaml: a third-party image
     at the version the chart pins, and OneUptime's own, which the chart runs at
     the moving `release` tag, at the release.
+
+    Each image is planned once, with every values path that runs it: the agent
+    chart runs one OneUptime image (oneuptime/agent) as its log tailer, cost
+    poller and AI agent. OneUptime's images keep their own names in the add-on's
+    repositories (oneuptime/agent at <registry>/agent), so the add-on carries
+    the very image its chart runs, which the chart checks by name: it refuses to
+    run the removed Node images (kubernetes-log-tailer, kubernetes-cost-agent,
+    kubernetes-ai-agent) as the agent. A release from before the agent (18.7.0
+    and earlier) runs a Node image under each path instead, and ships each, as
+    it always did, to the repository named after it.
     """
     images: Dict[str, Any] = load_json(EKS_ADDON_DIR / "images.json")["images"]
     plan: List[Dict[str, Any]] = []
 
     for key, image in images.items():
-        path: List[str] = image["values"].split(".")
-        repository: str = values.get_value(path + ["repository"])
-        tag: str = version if image["oneuptime"] else values.get_value(path + ["tag"])
+        by_source: Dict[str, Dict[str, Any]] = {}
 
-        if not repository or not tag or tag == "latest":
-            raise ValueError(
-                f"The agent chart's values.yaml gives {image['values']} no repository or no pinned tag."
-            )
+        for values_path in image["values"]:
+            path: List[str] = values_path.split(".")
+            repository: str = values.get_value(path + ["repository"])
+            tag: str = version if image["oneuptime"] else values.get_value(path + ["tag"])
 
-        plan.append(
-            {
+            if not repository or not tag or tag == "latest":
+                raise ValueError(
+                    f"The agent chart's values.yaml gives {values_path} no repository or no pinned tag."
+                )
+
+            source: str = f"{docker_reference(repository)}:{tag}"
+
+            if source in by_source:
+                by_source[source]["values"].append(values_path)
+                continue
+
+            name: str = repository.rsplit("/", 1)[-1] if image["oneuptime"] else image["name"]
+            by_source[source] = {
                 "key": key,
-                "values": image["values"],
-                "source": f"{docker_reference(repository)}:{tag}",
-                "target": f"{edition['registry']}/{image['name']}:{tag}",
+                "values": [values_path],
+                "source": source,
+                "target": f"{edition['registry']}/{name}:{tag}",
                 "extraTags": [],
             }
+
+        entries: List[Dict[str, Any]] = list(by_source.values())
+
+        # Paths that run different images (a release from before the agent): each its own,
+        # keyed by its repository's name.
+        if len(entries) > 1:
+            for entry in entries:
+                entry["key"] = split_reference(entry["target"])[0].rsplit("/", 1)[-1]
+
+        plan.extend(entries)
+
+    targets: List[str] = [entry["target"] for entry in plan]
+    twice: List[str] = sorted({target for target in targets if targets.count(target) > 1})
+
+    if twice:
+        raise ValueError(
+            f"Different images of the agent chart would go to {', '.join(twice)}: "
+            "aws-eks-addon/images.json must give each its own repository."
         )
 
     return plan
@@ -983,9 +1020,10 @@ def build_aws_eks_addon(
     # form AWS checks, and the one it rewrites for every other Region.
     for entry in plan:
         repository, tag = split_reference(entry["target"])
-        path: List[str] = entry["values"].split(".")
-        editor.set(path + ["repository"], repository)
-        editor.set(path + ["tag"], tag)
+        for image_values in entry["values"]:
+            path: List[str] = image_values.split(".")
+            editor.set(path + ["repository"], repository)
+            editor.set(path + ["tag"], tag)
 
     # Off, and with no image to run: the add-on ships no image it does not offer.
     for feature in ("profiling", "debug"):

@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
-ou-workers = { version = "18.7.0", path = "../ou-workers" }
+ou-workers = { version = "18.8.0", path = "../ou-workers" }
 sqlx.workspace = true
 tracing.workspace = true
 
