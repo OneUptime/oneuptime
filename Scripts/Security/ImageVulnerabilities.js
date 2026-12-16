@@ -127,6 +127,7 @@ const PRODUCT_IMAGES = Object.freeze({
   "docker-agent": "agents/DockerAgent/Dockerfile.tpl",
   "podman-agent": "agents/PodmanAgent/Dockerfile.tpl",
   agent: "rust/Dockerfile.oneuptime-agent",
+  "resource-ai-agent": "rust/Dockerfile.resource-ai-agent",
 });
 
 // Shipped as binaries rather than an image: each release attaches an SBOM of

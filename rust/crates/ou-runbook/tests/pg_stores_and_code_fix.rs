@@ -13,6 +13,7 @@ use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::ValkeyCacheBackend;
 use ou_config::EnvSource;
+use ou_crypto::encrypt;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_jobs::PgJobQueue;
 use ou_runbook::{
@@ -1080,5 +1081,347 @@ async fn pg_runbook_resolve_step_runner_honours_use_global_runners_and_project_d
             .await?,
         StepRunnerResolution::Custom(default_id)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observability() -> TestResult
+{
+    let (_db, pool) = match ou_db_pg::testing::fresh_pool().await {
+        Ok(Some(pair)) => pair,
+        Ok(None) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Ok(None) => return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+        Err(err) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            eprintln!("skipping live PG test: {err}");
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    let project_id = Uuid::new_v4();
+    let other_project_id = Uuid::new_v4();
+    for pid in [project_id, other_project_id] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+               VALUES ($1, NOW(), NOW(), 1, 'W3 Project', $2)"#,
+        )
+        .bind(pid)
+        .bind(format!("w3-{}", pid.simple()))
+        .execute(&pool)
+        .await?;
+    }
+
+    let current_secret = "w3-current-encryption-secret-0123456789";
+    let previous_secret = "w3-previous-encryption-secret-9876543210";
+    let store = Arc::new(
+        PgRunbookStore::new(pool.clone())
+            .with_encryption_secrets(current_secret, Some(previous_secret.to_string())),
+    );
+    let server = PgRunbookServerState::with_store(
+        store.clone(),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook-w3:",
+    );
+    let router = server.router();
+
+    // 1. Encrypted TelemetryIngestionKey (encrypted with previous_secret, secretKeyHash = NULL)
+    //    authenticates across all 3 AI agent registration routes.
+    let raw_ingest_key = format!("tik-enc-{}", Uuid::new_v4().simple());
+    let encrypted_key = encrypt(&raw_ingest_key, previous_secret);
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey"
+             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "secretKey", "secretKeyHash", "isEnabled")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Encrypted Key', $3, NULL, TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(&encrypted_key)
+    .execute(&pool)
+    .await?;
+
+    let (st_k8s, k8s_reg) = send_json(
+        &router,
+        Method::POST,
+        "/kubernetes-ai-agent-ingest/register",
+        &[("x-oneuptime-token", &raw_ingest_key)],
+        json!({ "clusterName": "pg-eks-prod" }),
+    )
+    .await?;
+    assert_eq!(st_k8s, StatusCode::OK, "k8s reg failed: {k8s_reg}");
+    let k8s_agent_id = Uuid::parse_str(k8s_reg["agentId"].as_str().ok_or("no agentId")?)?;
+    let k8s_agent_key = k8s_reg["agentKey"].as_str().ok_or("no key")?.to_string();
+    let k8s_cluster_uuid =
+        Uuid::parse_str(k8s_reg["clusterId"].as_str().ok_or("no clusterId UUID")?)?;
+
+    // Verify Postgres-first + 40s silent takeover even when in-memory cache still holds fresh timestamp.
+    sqlx::query(
+        r#"UPDATE "KubernetesAiAgent" SET "lastAliveAt" = NOW() - INTERVAL '60 seconds' WHERE "_id" = $1"#,
+    )
+    .bind(k8s_agent_id)
+    .execute(&pool)
+    .await?;
+    let (st_takeover, k8s_takeover) = send_json(
+        &router,
+        Method::POST,
+        "/kubernetes-ai-agent-ingest/register",
+        &[("x-oneuptime-token", &raw_ingest_key)],
+        json!({ "clusterName": "pg-eks-prod" }),
+    )
+    .await?;
+    assert_eq!(
+        st_takeover,
+        StatusCode::OK,
+        "40s silent takeover failed: {k8s_takeover}"
+    );
+    assert_eq!(k8s_takeover["agentId"], json!(k8s_agent_id));
+    let k8s_agent_key_2 = k8s_takeover["agentKey"]
+        .as_str()
+        .ok_or("no rotated key")?
+        .to_string();
+    assert_ne!(k8s_agent_key_2, k8s_agent_key);
+
+    // 2. `ouca_` CloudAccount key with pending -> current promotion in Postgres.
+    let cloud_account_id = Uuid::new_v4();
+    let ouca_key = format!("ouca_{}_{}", cloud_account_id, "b".repeat(64));
+    let ouca_hash = sha256_hex(&ouca_key);
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount"
+             ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "provider", "accountId", "aiAgentKeys")
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Prod AWS', 'AWS', '123456789012', $3)"#,
+    )
+    .bind(cloud_account_id)
+    .bind(project_id)
+    .bind(json!({
+        "current": null,
+        "pending": [{ "hash": ouca_hash, "madeAt": Utc::now().to_rfc3339() }],
+        "isOwnKeyRequired": false
+    }))
+    .execute(&pool)
+    .await?;
+
+    let (st_cloud, cloud_reg) = send_json(
+        &router,
+        Method::POST,
+        "/resource-ai-agent-ingest/register",
+        &[("x-oneuptime-token", &ouca_key)],
+        json!({ "resourceType": "CloudAccount", "resourceIdentifier": "123456789012" }),
+    )
+    .await?;
+    assert_eq!(st_cloud, StatusCode::OK, "ouca reg failed: {cloud_reg}");
+    assert_eq!(cloud_reg["resourceId"], json!(cloud_account_id));
+
+    let keys_after: Value =
+        sqlx::query_scalar(r#"SELECT "aiAgentKeys" FROM "CloudAccount" WHERE "_id" = $1"#)
+            .bind(cloud_account_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(keys_after["isOwnKeyRequired"], json!(true));
+    assert_eq!(keys_after["current"]["hash"], json!(ouca_hash));
+
+    // Also verify `/host-ai-agent-ingest/register` accepts encrypted telemetry ingestion key.
+    let (st_host, host_reg) = send_json(
+        &router,
+        Method::POST,
+        "/host-ai-agent-ingest/register",
+        &[("x-oneuptime-token", &raw_ingest_key)],
+        json!({ "hostName": "pg-host-01" }),
+    )
+    .await?;
+    assert_eq!(st_host, StatusCode::OK, "host reg failed: {host_reg}");
+    assert!(Uuid::parse_str(host_reg["resourceId"].as_str().ok_or("no resourceId")?).is_ok());
+
+    // 3. Job claim SQL guards: expired claimDeadlineAt, cross-project, and Runbook origin are NEVER claimed by K8s AI agent.
+    let insert_k8s_job = |job_id: Uuid,
+                          pid: Uuid,
+                          origin: &'static str,
+                          deadline_offset_secs: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "RunnerJob" (
+                     "_id", "createdAt", "updatedAt", "version", "projectId",
+                     "targetKubernetesAiAgentId", "kubernetesClusterId", "origin",
+                     "stepId", "stepType", "status", "script", "payload",
+                     "timeoutInMs", "claimDeadlineAt"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, 's1', 'Kubectl', 'Pending', '', '{}'::jsonb, 30000, $6)"#,
+            )
+            .bind(job_id)
+            .bind(pid)
+            .bind(k8s_agent_id)
+            .bind(k8s_cluster_uuid)
+            .bind(origin)
+            .bind(Utc::now() + ChronoDuration::seconds(deadline_offset_secs))
+            .execute(&pool)
+            .await
+        }
+    };
+    // Expired AI job -> must NOT be claimed.
+    insert_k8s_job(Uuid::new_v4(), project_id, "AiInvestigation", -60).await?;
+    // Cross-project AI job -> must NOT be claimed.
+    insert_k8s_job(Uuid::new_v4(), other_project_id, "AiInvestigation", 300).await?;
+    // Runbook-origin job -> must NOT be claimed by dedicated AI agent.
+    insert_k8s_job(Uuid::new_v4(), project_id, "Runbook", 300).await?;
+
+    let (st_empty, empty_claim) = send_json(
+        &router,
+        Method::POST,
+        "/kubernetes-ai-agent-ingest/claim-next-job",
+        &[],
+        json!({ "agentId": k8s_agent_id, "agentKey": k8s_agent_key_2 }),
+    )
+    .await?;
+    assert_eq!(st_empty, StatusCode::OK);
+    assert_eq!(empty_claim["job"], Value::Null);
+
+    // Valid live AI job in the right project IS claimed and completes with `"status": "Succeeded"`.
+    let good_job_id = Uuid::new_v4();
+    insert_k8s_job(good_job_id, project_id, "AiRemediation", 300).await?;
+    let (st_good, good_claim) = send_json(
+        &router,
+        Method::POST,
+        "/kubernetes-ai-agent-ingest/claim-next-job",
+        &[],
+        json!({ "agentId": k8s_agent_id, "agentKey": k8s_agent_key_2 }),
+    )
+    .await?;
+    assert_eq!(st_good, StatusCode::OK);
+    assert_eq!(good_claim["job"]["jobId"], json!(good_job_id));
+
+    let (st_done, _) = send_json(
+        &router,
+        Method::POST,
+        &format!("/kubernetes-ai-agent-ingest/job/{good_job_id}/result"),
+        &[],
+        json!({
+            "agentId": k8s_agent_id,
+            "agentKey": k8s_agent_key_2,
+            "status": "Succeeded",
+            "output": "pod restarted",
+            "exitCode": 0
+        }),
+    )
+    .await?;
+    assert_eq!(st_done, StatusCode::OK);
+    let final_status: String =
+        sqlx::query_scalar(r#"SELECT "status" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(good_job_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(final_status, "Succeeded");
+
+    // 4. Data Observability work claim & report persistence in Postgres.
+    let db_server_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DatabaseServer" (
+             "_id", "createdAt", "updatedAt", "version", "projectId",
+             "name", "slug", "databaseIdentifier", "dbSystem"
+           )
+           VALUES ($1, NOW(), NOW(), 1, $2, 'Primary PG', $3, 'pg-primary-01', 'postgresql')"#,
+    )
+    .bind(db_server_id)
+    .bind(project_id)
+    .bind(format!("primary-pg-{}", db_server_id.simple()))
+    .execute(&pool)
+    .await?;
+    let (st_db_reg, db_reg) = send_json(
+        &router,
+        Method::POST,
+        "/resource-ai-agent-ingest/register",
+        &[("x-oneuptime-token", &raw_ingest_key)],
+        json!({
+            "resourceType": "Database",
+            "resourceIdentifier": "pg-primary-01",
+            "resourceId": db_server_id.to_string(),
+        }),
+    )
+    .await?;
+    assert_eq!(st_db_reg, StatusCode::OK, "db reg failed: {db_reg}");
+    let db_agent_id = Uuid::parse_str(db_reg["agentId"].as_str().ok_or("no db agentId")?)?;
+    let db_agent_key = db_reg["agentKey"].as_str().ok_or("no db key")?.to_string();
+    assert_eq!(db_reg["resourceId"], json!(db_server_id));
+
+    let data_store_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore" (
+             "_id", "createdAt", "updatedAt", "version", "projectId",
+             "storeKey", "name", "kind", "isTableHealthEnabled", "isArchived",
+             "tableHealthDatabaseServerId", "tableHealthDatabaseName", "nextTableHealthCollectionAt"
+           )
+           VALUES ($1, NOW(), NOW(), 1, $2, 'postgres:pg-primary-01:orders', 'Orders DB', 'PostgreSQL', TRUE, FALSE, $3, 'orders', NOW() - INTERVAL '5 minutes')"#,
+    )
+    .bind(data_store_id)
+    .bind(project_id)
+    .bind(db_server_id)
+    .execute(&pool)
+    .await?;
+
+    let (st_work, work_resp) = send_json(
+        &router,
+        Method::POST,
+        "/resource-ai-agent-ingest/data-observability/work",
+        &[],
+        json!({ "agentId": db_agent_id, "agentKey": db_agent_key }),
+    )
+    .await?;
+    assert_eq!(st_work, StatusCode::OK, "work failed: {work_resp}");
+    let stores = work_resp["stores"].as_array().ok_or("expected stores")?;
+    assert_eq!(stores.len(), 1);
+    assert_eq!(stores[0]["dataStoreId"], json!(data_store_id));
+    assert_eq!(stores[0]["engine"], json!("postgres"));
+
+    // Second immediate poll sees nothing due (claim moved nextTableHealthCollectionAt forward).
+    let (st_work2, work_resp2) = send_json(
+        &router,
+        Method::POST,
+        "/resource-ai-agent-ingest/data-observability/work",
+        &[],
+        json!({ "agentId": db_agent_id, "agentKey": db_agent_key }),
+    )
+    .await?;
+    assert_eq!(st_work2, StatusCode::OK);
+    assert_eq!(work_resp2["stores"], json!([]));
+
+    // Submit report -> updates DataStore & upserts DataAsset in Postgres.
+    let (st_rep, _) = send_json(
+        &router,
+        Method::POST,
+        "/resource-ai-agent-ingest/data-observability/result",
+        &[],
+        json!({
+            "agentId": db_agent_id,
+            "agentKey": db_agent_key,
+            "dataStoreId": data_store_id.to_string(),
+            "succeeded": true,
+            "tables": [
+                { "schemaName": "public", "tableName": "orders", "rowCount": 4200, "sizeInBytes": 1048576 }
+            ]
+        }),
+    )
+    .await?;
+    assert_eq!(st_rep, StatusCode::OK);
+
+    let (th_status, th_count): (Option<String>, Option<i32>) = sqlx::query_as(
+        r#"SELECT "tableHealthStatus", "tableHealthAssetCount" FROM "DataStore" WHERE "_id" = $1"#,
+    )
+    .bind(data_store_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(th_status.as_deref(), Some("Healthy"));
+    assert_eq!(th_count, Some(1));
+
+    let asset_rows: Option<i64> = sqlx::query_scalar(
+        r#"SELECT "rowCount" FROM "DataAsset" WHERE "dataStoreId" = $1 AND "assetKey" = 'public.orders' AND "deletedAt" IS NULL"#,
+    )
+    .bind(data_store_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(asset_rows, Some(4200));
+
     Ok(())
 }

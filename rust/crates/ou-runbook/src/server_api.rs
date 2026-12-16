@@ -14,7 +14,10 @@ use crate::governance::{
 };
 use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
-use crate::pg_store::{PgRunbookStore, PgRunbookStoreError};
+use crate::pg_store::{
+    deterministic_cluster_uuid, deterministic_resource_uuid, parse_cloud_ai_agent_key,
+    CloudAiAgentAuthResult, PgRunbookStore, PgRunbookStoreError, DATABASE_AGENT_STORES_PER_POLL,
+};
 use crate::variables::{
     get_runbook_job_variable_references, job_uses_runbook_variables, prepare_job_variables,
     PreparedJobVariables, RunbookVariableAccess, RunbookVariableScope,
@@ -71,6 +74,10 @@ pub const MAX_INGEST_DECOMPRESSED_BODY_BYTES: usize = 50 * 1024 * 1024;
 /// `KUBERNETES_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS` and
 /// `RESOURCE_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS`).
 const AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS: u64 = 40;
+/// Longest a `claim-next-job` long-poll may wait for a pending job (`AgentClaimLongPoll.ts`).
+pub const MAX_AGENT_CLAIM_WAIT_SECONDS: u64 = 25;
+/// Polling sleep slice while waiting on `waitSeconds` long-poll.
+const CLAIM_LONG_POLL_SLICE: Duration = Duration::from_millis(100);
 /// Reverse proxies assumed in front of the server (Node's `TRUSTED_PROXY_HOPS` default).
 pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;
 /// Longest text read as an address (Node's `MAX_IP_CANDIDATE_LENGTH`, ClientIp.ts).
@@ -459,6 +466,8 @@ pub struct RunbookServerState {
     external_mcp_servers: RwLock<HashMap<Uuid, ExternalMcpServerConfig>>,
     /// Telemetry ingestion keys for agent registration.
     telemetry_ingest_keys: RwLock<Vec<TelemetryIngestKeyRecord>>,
+    /// In-memory Cloud AI Agent (`ouca_`) keys for unit tests without PostgreSQL.
+    cloud_ai_agent_keys: RwLock<Vec<(String, CloudAiAgentAuthResult)>>,
     /// Raised diagnostic log level for Global Runners.
     raised_log_level: RwLock<Option<String>>,
     /// Pending DB-agent data-observability work items per agent ID.
@@ -512,6 +521,7 @@ impl RunbookServerState {
             resource_ai_agents: RwLock::new(HashMap::new()),
             external_mcp_servers: RwLock::new(HashMap::new()),
             telemetry_ingest_keys: RwLock::new(Vec::new()),
+            cloud_ai_agent_keys: RwLock::new(Vec::new()),
             raised_log_level: RwLock::new(None),
             db_agent_work: RwLock::new(HashMap::new()),
             db_agent_results: RwLock::new(Vec::new()),
@@ -607,6 +617,24 @@ impl RunbookServerState {
             });
     }
 
+    /// Registers an in-memory `ouca_` Cloud AI Agent key for unit tests without PostgreSQL.
+    pub fn add_cloud_ai_agent_key(
+        &self,
+        key: impl Into<String>,
+        project_id: Uuid,
+        cloud_account_id: Uuid,
+    ) {
+        self.cloud_ai_agent_keys.write().push((
+            key.into(),
+            CloudAiAgentAuthResult {
+                project_id,
+                cloud_account_id,
+                provider: "AWS".to_string(),
+                account_id: cloud_account_id.to_string(),
+            },
+        ));
+    }
+
     /// Sets the raised diagnostic log level returned to Global Runners.
     pub fn set_raised_log_level(&self, level: Option<String>) {
         *self.raised_log_level.write() = level;
@@ -627,14 +655,14 @@ impl RunbookServerState {
         self.legacy_agents_seen.read().clone()
     }
 
-    /// The project whose telemetry ingestion key a registration presents,
-    /// as Node's `TelemetryIngest` middleware reads it: the first of
-    /// `x-oneuptime-token`, `x-oneuptime-service-token` and
-    /// `x-oneuptime-ingestion-key` that is not empty, and nothing else.
-    async fn resolve_telemetry_ingest_project(
+    /// Resolves registration credentials presented in `x-oneuptime-token`,
+    /// `x-oneuptime-service-token`, or `x-oneuptime-ingestion-key`, accepting both
+    /// telemetry ingestion keys (including `ou_crypto`-encrypted keys) and `ouca_`
+    /// Cloud AI Agent keys (`#14470` #1/#2).
+    async fn resolve_registration_auth(
         &self,
         headers: &HeaderMap,
-    ) -> Result<Uuid, Response> {
+    ) -> Result<(Uuid, Option<CloudAiAgentAuthResult>), Response> {
         let presented = [
             "x-oneuptime-token",
             "x-oneuptime-service-token",
@@ -653,6 +681,32 @@ impl RunbookServerState {
                 "Missing ingestion token. Send your OneUptime telemetry ingestion key in the x-oneuptime-token header.",
             )
         })?;
+
+        // Check `ouca_<cloudAccountId>_<64-hex>` Cloud AI Agent key first when formatted as one.
+        if parse_cloud_ai_agent_key(&presented).is_some() {
+            if let Some(found) = self
+                .cloud_ai_agent_keys
+                .read()
+                .iter()
+                .find(|(k, _)| timing_safe_equal(presented.trim(), k.trim()))
+                .map(|(_, auth)| auth.clone())
+            {
+                return Ok((found.project_id, Some(found)));
+            }
+            if let Some(ref store) = self.pg_store {
+                if let Ok(Some(found)) = store
+                    .resolve_cloud_ai_agent_key(&presented, Utc::now())
+                    .await
+                {
+                    return Ok((found.project_id, Some(found)));
+                }
+            }
+            return Err(json_error(
+                StatusCode::UNAUTHORIZED,
+                "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
+            ));
+        }
+
         if let Some(project_id) = self
             .telemetry_ingest_keys
             .read()
@@ -660,20 +714,33 @@ impl RunbookServerState {
             .find(|rec| timing_safe_equal(&presented, &rec.key))
             .map(|rec| rec.project_id)
         {
-            return Ok(project_id);
+            return Ok((project_id, None));
         }
         if let Some(ref store) = self.pg_store {
             if let Ok(Some(project_id)) = store
                 .resolve_telemetry_ingest_project(&presented, Utc::now())
                 .await
             {
-                return Ok(project_id);
+                return Ok((project_id, None));
             }
         }
         Err(json_error(
             StatusCode::UNAUTHORIZED,
             "Invalid ingestion token. Send a valid OneUptime telemetry ingestion key in the x-oneuptime-token header.",
         ))
+    }
+
+    /// The project whose telemetry ingestion key a registration presents,
+    /// as Node's `TelemetryIngest` middleware reads it: the first of
+    /// `x-oneuptime-token`, `x-oneuptime-service-token` and
+    /// `x-oneuptime-ingestion-key` that is not empty, and nothing else.
+    async fn resolve_telemetry_ingest_project(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Uuid, Response> {
+        self.resolve_registration_auth(headers)
+            .await
+            .map(|(project_id, _)| project_id)
     }
 
     /// Reads a runbook from PostgreSQL (if configured) and hydrates the engine, falling back to memory.
@@ -925,12 +992,27 @@ pub fn build_router(state: Arc<RunbookServerState>) -> Router {
         .route("/data-observability/result", post(handle_db_agent_result))
         .layer(DefaultBodyLimit::max(MAX_INGEST_DECOMPRESSED_BODY_BYTES));
 
+    let host_ai_ingest = Router::new()
+        .route("/register", post(handle_host_ai_register))
+        .route("/heartbeat", post(handle_resource_ai_heartbeat))
+        .route("/claim-next-job", post(handle_resource_ai_claim_next_job))
+        .route(
+            "/job/{jobId}/heartbeat",
+            post(handle_resource_ai_job_heartbeat),
+        )
+        .route("/job/{jobId}/result", post(handle_resource_ai_job_result))
+        .route("/disconnect", post(handle_resource_ai_disconnect))
+        .route("/data-observability/work", post(handle_db_agent_work))
+        .route("/data-observability/result", post(handle_db_agent_result))
+        .layer(DefaultBodyLimit::max(MAX_INGEST_DECOMPRESSED_BODY_BYTES));
+
     Router::new()
         .nest("/runbook", runbook_routes)
         .nest("/runner-ingest", runner_ingest)
         .nest("/runbook-agent-ingest", legacy_runner_ingest)
         .nest("/kubernetes-ai-agent-ingest", k8s_ai_ingest)
         .nest("/resource-ai-agent-ingest", resource_ai_ingest)
+        .nest("/host-ai-agent-ingest", host_ai_ingest)
         .with_state(state)
 }
 
@@ -2690,6 +2772,45 @@ async fn hydrate_job_secrets_from_pg(
         .resolve_secrets_for_claim(job, is_kubernetes_agent)
 }
 
+/// Reads `waitSeconds` from a `claim-next-job` request body, floored and clamped to
+/// `0..=MAX_AGENT_CLAIM_WAIT_SECONDS` (`AgentClaimLongPoll.readWaitSeconds`).
+fn read_claim_wait_seconds(body: &Value) -> u64 {
+    let Some(raw) = body.get("waitSeconds").and_then(Value::as_f64) else {
+        return 0;
+    };
+    if !raw.is_finite() || raw <= 0.0 {
+        return 0;
+    }
+    (raw.floor() as u64).min(MAX_AGENT_CLAIM_WAIT_SECONDS)
+}
+
+/// Builds the empty `claim-next-job` response (`{ "job": null }`, adding `"pollAfterSeconds": 0`
+/// after a `waitSeconds` long-poll timeout per `AgentClaimLongPoll.toResponseBody`).
+fn empty_claim_response(waited: bool) -> Response {
+    if waited {
+        (
+            StatusCode::OK,
+            Json(json!({ "job": null, "pollAfterSeconds": 0 })),
+        )
+            .into_response()
+    } else {
+        (StatusCode::OK, Json(json!({ "job": null }))).into_response()
+    }
+}
+
+/// Returns `true` when an online agent has been silent for at least
+/// `AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS` (40s), allowing a restarted instance to take over
+/// seamlessly without `previousAgentKey`.
+fn is_silent_takeover_allowed(last_alive: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    match last_alive {
+        None => true,
+        Some(ts) => {
+            now.signed_duration_since(ts)
+                >= ChronoDuration::seconds(AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS as i64)
+        }
+    }
+}
+
 async fn handle_runner_claim_next_job(
     State(state): State<Arc<RunbookServerState>>,
     client: ClientAddress,
@@ -2706,11 +2827,10 @@ async fn handle_runner_claim_next_job(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let now = Utc::now();
 
     let (allowed_origins, allowed_step_types) = match claim_filters(&runner, &body) {
         Ok(Some(filters)) => filters,
-        Ok(None) => return (StatusCode::OK, Json(json!({ "job": null }))).into_response(),
+        Ok(None) => return empty_claim_response(false),
         Err(refusal) => return refusal,
     };
 
@@ -2730,80 +2850,100 @@ async fn handle_runner_claim_next_job(
         .and_then(Value::as_str)
         .or(runner.cluster_identifier.as_deref());
 
-    let claimed: Option<(RunnerJob, ResolvedJobSecrets)> = if let Some(ref store) = state.pg_store {
-        let mut selected = None;
-        for _ in 0..8 {
-            match store
-                .claim_next_runner_job(
-                    runner.id,
-                    runner.is_global_runner,
-                    &allowed_origins,
-                    &allowed_step_types,
-                    cluster_identifier,
-                    now,
-                )
-                .await
-            {
-                Ok(Some(mut job)) => {
-                    if state
-                        .engine
-                        .kill_switch
-                        .check_allowed(job.project_id, job.origin)
-                        .is_err()
-                    {
-                        state.engine.upsert_job(job.clone(), Some(runner.id));
-                        fail_claimed_job(
+    let wait_seconds = read_claim_wait_seconds(&body);
+    let waited = wait_seconds > 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
+
+    let claimed: Option<(RunnerJob, ResolvedJobSecrets)> = loop {
+        let now = Utc::now();
+        let attempt: Option<(RunnerJob, ResolvedJobSecrets)> = if let Some(ref store) =
+            state.pg_store
+        {
+            let mut selected = None;
+            for _ in 0..8 {
+                match store
+                    .claim_next_runner_job(
+                        runner.id,
+                        runner.project_id,
+                        runner.is_global_runner,
+                        &allowed_origins,
+                        &allowed_step_types,
+                        cluster_identifier,
+                        now,
+                    )
+                    .await
+                {
+                    Ok(Some(mut job)) => {
+                        if state
+                            .engine
+                            .kill_switch
+                            .check_allowed(job.project_id, job.origin)
+                            .is_err()
+                        {
+                            state.engine.upsert_job(job.clone(), Some(runner.id));
+                            fail_claimed_job(
+                                &state,
+                                &job,
+                                runner.id,
+                                &runner.key,
+                                "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
+                                now,
+                            )
+                            .await;
+                            continue;
+                        }
+                        let resolved = hydrate_job_secrets_from_pg(
                             &state,
                             &job,
-                            runner.id,
-                            &runner.key,
-                            "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
-                            now,
+                            runner.is_global_runner,
+                            runner.is_kubernetes_agent,
                         )
                         .await;
-                        continue;
+                        job.resolved_secret_values = resolved.secret_values.clone();
+                        state.engine.upsert_job(job.clone(), Some(runner.id));
+                        selected = Some((job, resolved));
+                        break;
                     }
-                    let resolved = hydrate_job_secrets_from_pg(
-                        &state,
-                        &job,
-                        runner.is_global_runner,
-                        runner.is_kubernetes_agent,
-                    )
-                    .await;
-                    job.resolved_secret_values = resolved.secret_values.clone();
-                    state.engine.upsert_job(job.clone(), Some(runner.id));
-                    selected = Some((job, resolved));
-                    break;
-                }
-                Ok(None) => break,
-                Err(err) => {
-                    tracing::error!(
-                        runner_id = %runner.id,
-                        error = %err,
-                        "failed to claim next runner job from PostgreSQL"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to claim next runner job.",
-                    );
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::error!(
+                            runner_id = %runner.id,
+                            error = %err,
+                            "failed to claim next runner job from PostgreSQL"
+                        );
+                        return json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to claim next runner job.",
+                        );
+                    }
                 }
             }
+            selected
+        } else {
+            state.engine.claim_next_runner_job(
+                runner.id,
+                runner.is_global_runner,
+                runner.is_kubernetes_agent,
+                &allowed_origins,
+                &allowed_step_types,
+                cluster_identifier,
+                now,
+            )
+        };
+
+        if attempt.is_some() {
+            break attempt;
         }
-        selected
-    } else {
-        state.engine.claim_next_runner_job(
-            runner.id,
-            runner.is_global_runner,
-            runner.is_kubernetes_agent,
-            &allowed_origins,
-            &allowed_step_types,
-            cluster_identifier,
-            now,
-        )
+        let now_instant = tokio::time::Instant::now();
+        if !waited || now_instant >= deadline {
+            break None;
+        }
+        let sleep_for = (deadline - now_instant).min(CLAIM_LONG_POLL_SLICE);
+        tokio::time::sleep(sleep_for).await;
     };
 
     let Some((job, resolved)) = claimed else {
-        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+        return empty_claim_response(waited);
     };
 
     // Node's `RunnerIngressAPI.claimNextJob`: a job that still names a removed runbook
@@ -2825,7 +2965,7 @@ async fn handle_runner_claim_next_job(
             runner.id,
             &runner.key,
             refusal.to_string(),
-            now,
+            Utc::now(),
         )
         .await;
         return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
@@ -2838,7 +2978,7 @@ async fn handle_runner_claim_next_job(
             runner.id,
             &runner.key,
             refusal.to_string(),
-            now,
+            Utc::now(),
         )
         .await;
         return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
@@ -2922,7 +3062,8 @@ async fn handle_runner_claim_next_job(
             match prepare_job_variables(&job_for_prep, job.project_id, runbook_id, access, &records)
             {
                 PreparedJobVariables::Refused { refusal } => {
-                    fail_claimed_job(&state, &job, runner.id, &runner.key, refusal, now).await;
+                    fail_claimed_job(&state, &job, runner.id, &runner.key, refusal, Utc::now())
+                        .await;
                     return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
                 }
                 PreparedJobVariables::Ready {
@@ -2957,7 +3098,7 @@ async fn handle_runner_claim_next_job(
                 runner.id,
                 &runner.key,
                 "Runner cannot proxy ExternalMcpServer calls.".to_string(),
-                now,
+                Utc::now(),
             )
             .await;
             return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
@@ -3167,44 +3308,50 @@ async fn handle_register_kubernetes_agent(
         );
     }
 
-    // Check for an existing live kubernetes-agent Runner for this cluster.
+    // Check for an existing live kubernetes-agent Runner for this cluster (PostgreSQL-first).
     let now = Utc::now();
-    let mut existing = state
-        .runners
-        .read()
-        .values()
-        .find(|r| {
-            r.project_id == Some(project_id)
-                && r.is_kubernetes_agent
-                && r.cluster_identifier.as_deref() == Some(cluster_name)
-        })
-        .cloned();
-    if existing.is_none() {
-        if let Some(ref store) = state.pg_store {
-            existing = match store
-                .find_kubernetes_agent_runner(project_id, cluster_name)
-                .await
-            {
-                Ok(found) => found,
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        cluster = %cluster_name,
-                        error = %err,
-                        "failed to query existing kubernetes-agent Runner in PostgreSQL"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to load kubernetes-agent Runner registration.",
-                    );
-                }
-            };
+    let mut existing = if let Some(ref store) = state.pg_store {
+        match store
+            .find_kubernetes_agent_runner(project_id, cluster_name)
+            .await
+        {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    cluster = %cluster_name,
+                    error = %err,
+                    "failed to query existing kubernetes-agent Runner in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to load kubernetes-agent Runner registration.",
+                );
+            }
         }
+    } else {
+        None
+    };
+    if existing.is_none() {
+        existing = state
+            .runners
+            .read()
+            .values()
+            .find(|r| {
+                r.project_id == Some(project_id)
+                    && r.is_kubernetes_agent
+                    && r.cluster_identifier.as_deref() == Some(cluster_name)
+            })
+            .cloned();
     }
 
     if let Some(mut ex) = existing {
         let continuity_ok = prev_key.is_some_and(|pk| timing_safe_equal(pk, &ex.key));
-        if ex.connection_status == RunnerConnectionStatus::Connected && !continuity_ok {
+        let silent_takeover = is_silent_takeover_allowed(ex.last_alive, now);
+        if ex.connection_status == RunnerConnectionStatus::Connected
+            && !continuity_ok
+            && !silent_takeover
+        {
             return json_error_with_retry_after(
                 StatusCode::FORBIDDEN,
                 json!({
@@ -3380,8 +3527,8 @@ async fn handle_k8s_ai_register(
             Ok(v) => v,
             Err(resp) => return resp,
         };
-    let project_id = match state.resolve_telemetry_ingest_project(&headers).await {
-        Ok(project_id) => project_id,
+    let (project_id, _cloud_auth) = match state.resolve_registration_auth(&headers).await {
+        Ok(auth) => auth,
         Err(refusal) => return refusal,
     };
     let cluster_name = match valid_k8s_ai_agent_cluster_name(&body) {
@@ -3399,41 +3546,49 @@ async fn handle_k8s_ai_register(
         .map(ToOwned::to_owned);
     let now = Utc::now();
 
-    let mut existing = state
-        .k8s_ai_agents
-        .read()
-        .values()
-        .find(|a| a.project_id == project_id && a.cluster_identifier == cluster_name)
-        .cloned();
-    if existing.is_none() {
-        if let Some(ref store) = state.pg_store {
-            existing = match store
-                .find_kubernetes_ai_agent_by_cluster(project_id, cluster_name)
-                .await
-            {
-                Ok(found) => found,
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        cluster = %cluster_name,
-                        error = %err,
-                        "failed to query existing Kubernetes AI agent in PostgreSQL"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to load Kubernetes AI agent registration.",
-                    );
-                }
-            };
+    // PostgreSQL-first read so restarts/other replicas always observe authoritative liveness (#14471).
+    let mut existing = if let Some(ref store) = state.pg_store {
+        match store
+            .find_kubernetes_ai_agent_by_cluster(project_id, cluster_name)
+            .await
+        {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    cluster = %cluster_name,
+                    error = %err,
+                    "failed to query existing Kubernetes AI agent in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to load Kubernetes AI agent registration.",
+                );
+            }
         }
+    } else {
+        None
+    };
+    if existing.is_none() {
+        existing = state
+            .k8s_ai_agents
+            .read()
+            .values()
+            .find(|a| a.project_id == project_id && a.cluster_identifier == cluster_name)
+            .cloned();
     }
 
     // Node's KubernetesAiAgentService.register: the cluster's agent is
     // re-keyed in place, so the key it held stops letting anyone in; while
-    // it is online only a registration presenting that key is admitted.
+    // it is online only a registration presenting that key is admitted,
+    // unless the previous instance has been silent for >= 40 seconds.
     if let Some(mut ex) = existing {
         let continuity = prev_key.is_some_and(|pk| PgRunbookStore::verify_agent_key(pk, &ex.key));
-        if ex.connection_status == RunnerConnectionStatus::Connected && !continuity {
+        let silent_takeover = is_silent_takeover_allowed(ex.last_alive, now);
+        if ex.connection_status == RunnerConnectionStatus::Connected
+            && !continuity
+            && !silent_takeover
+        {
             return json_error_with_retry_after(
                 StatusCode::FORBIDDEN,
                 json!({
@@ -3453,23 +3608,28 @@ async fn handle_k8s_ai_register(
         if version.is_some() {
             ex.version = version;
         }
-        if let Some(ref store) = state.pg_store {
-            if let Err(err) = store.upsert_kubernetes_ai_agent(&ex, &agent_key).await {
-                tracing::error!(
-                    agent_id = %ex.id,
-                    project_id = %project_id,
-                    cluster = %cluster_name,
-                    error = %err,
-                    "failed to persist rotated Kubernetes AI agent key in PostgreSQL"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to save Kubernetes AI agent registration.",
-                );
+        let cluster_id = if let Some(ref store) = state.pg_store {
+            match store.upsert_kubernetes_ai_agent(&ex, &agent_key).await {
+                Ok(cid) => cid,
+                Err(err) => {
+                    tracing::error!(
+                        agent_id = %ex.id,
+                        project_id = %project_id,
+                        cluster = %cluster_name,
+                        error = %err,
+                        "failed to persist rotated Kubernetes AI agent key in PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to save Kubernetes AI agent registration.",
+                    );
+                }
             }
-        }
+        } else {
+            deterministic_cluster_uuid(project_id, cluster_name)
+        };
         state.upsert_kubernetes_ai_agent(ex.clone());
-        return k8s_ai_agent_identity(ex.id, &agent_key, cluster_name);
+        return k8s_ai_agent_identity(ex.id, &agent_key, cluster_id);
     }
 
     let agent_id = Uuid::new_v4();
@@ -3483,32 +3643,37 @@ async fn handle_k8s_ai_register(
         last_alive: Some(now),
         version,
     };
-    if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.upsert_kubernetes_ai_agent(&created, &agent_key).await {
-            tracing::error!(
-                agent_id = %agent_id,
-                project_id = %project_id,
-                cluster = %cluster_name,
-                error = %err,
-                "failed to persist new Kubernetes AI agent in PostgreSQL"
-            );
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to save Kubernetes AI agent registration.",
-            );
+    let cluster_id = if let Some(ref store) = state.pg_store {
+        match store.upsert_kubernetes_ai_agent(&created, &agent_key).await {
+            Ok(cid) => cid,
+            Err(err) => {
+                tracing::error!(
+                    agent_id = %agent_id,
+                    project_id = %project_id,
+                    cluster = %cluster_name,
+                    error = %err,
+                    "failed to persist new Kubernetes AI agent in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to save Kubernetes AI agent registration.",
+                );
+            }
         }
-    }
+    } else {
+        deterministic_cluster_uuid(project_id, cluster_name)
+    };
     state.upsert_kubernetes_ai_agent(created);
-    k8s_ai_agent_identity(agent_id, &agent_key, cluster_name)
+    k8s_ai_agent_identity(agent_id, &agent_key, cluster_id)
 }
 
-fn k8s_ai_agent_identity(agent_id: Uuid, agent_key: &str, cluster_name: &str) -> Response {
+fn k8s_ai_agent_identity(agent_id: Uuid, agent_key: &str, cluster_id: Uuid) -> Response {
     (
         StatusCode::OK,
         Json(json!({
             "agentId": agent_id,
             "agentKey": agent_key,
-            "clusterId": cluster_name,
+            "clusterId": cluster_id,
         })),
     )
         .into_response()
@@ -3563,61 +3728,82 @@ async fn handle_k8s_ai_claim_next_job(
         Ok(a) => a,
         Err(r) => return r,
     };
-    let now = Utc::now();
-    let job = if let Some(ref store) = state.pg_store {
-        let mut selected = None;
-        for _ in 0..8 {
-            match store
-                .claim_next_dedicated_ai_agent_job(agent.id, true, &agent.cluster_identifier, now)
-                .await
-            {
-                Ok(Some(job)) => {
-                    state.engine.upsert_job(job.clone(), Some(agent.id));
-                    if state
-                        .engine
-                        .kill_switch
-                        .check_allowed(job.project_id, job.origin)
-                        .is_err()
-                    {
-                        fail_claimed_job(
-                            &state,
-                            &job,
-                            agent.id,
-                            &agent_key,
-                            "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
-                            now,
-                        )
-                        .await;
-                        continue;
+    let wait_seconds = read_claim_wait_seconds(&body);
+    let waited = wait_seconds > 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
+
+    let job = loop {
+        let now = Utc::now();
+        let attempt = if let Some(ref store) = state.pg_store {
+            let mut selected = None;
+            for _ in 0..8 {
+                match store
+                    .claim_next_dedicated_ai_agent_job(
+                        agent.id,
+                        agent.project_id,
+                        true,
+                        &agent.cluster_identifier,
+                        now,
+                    )
+                    .await
+                {
+                    Ok(Some(job)) => {
+                        state.engine.upsert_job(job.clone(), Some(agent.id));
+                        if state
+                            .engine
+                            .kill_switch
+                            .check_allowed(job.project_id, job.origin)
+                            .is_err()
+                        {
+                            fail_claimed_job(
+                                &state,
+                                &job,
+                                agent.id,
+                                &agent_key,
+                                "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
+                                now,
+                            )
+                            .await;
+                            continue;
+                        }
+                        selected = Some(job);
+                        break;
                     }
-                    selected = Some(job);
-                    break;
-                }
-                Ok(None) => break,
-                Err(err) => {
-                    tracing::error!(
-                        agent_id = %agent.id,
-                        error = %err,
-                        "failed to claim next Kubernetes AI agent job from PostgreSQL"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to claim next Kubernetes AI agent job.",
-                    );
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::error!(
+                            agent_id = %agent.id,
+                            error = %err,
+                            "failed to claim next Kubernetes AI agent job from PostgreSQL"
+                        );
+                        return json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to claim next Kubernetes AI agent job.",
+                        );
+                    }
                 }
             }
+            selected
+        } else {
+            state.engine.claim_next_dedicated_ai_agent_job(
+                agent.id,
+                true,
+                &agent.cluster_identifier,
+                now,
+            )
+        };
+        if attempt.is_some() {
+            break attempt;
         }
-        selected
-    } else {
-        state.engine.claim_next_dedicated_ai_agent_job(
-            agent.id,
-            true,
-            &agent.cluster_identifier,
-            now,
-        )
+        let now_instant = tokio::time::Instant::now();
+        if !waited || now_instant >= deadline {
+            break None;
+        }
+        let sleep_for = (deadline - now_instant).min(CLAIM_LONG_POLL_SLICE);
+        tokio::time::sleep(sleep_for).await;
     };
     let Some(job) = job else {
-        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+        return empty_claim_response(waited);
     };
 
     (
@@ -3730,41 +3916,97 @@ async fn authenticate_resource_ai_agent(
     Ok((agent, key))
 }
 
+async fn handle_host_ai_register(
+    State(state): State<Arc<RunbookServerState>>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    register_resource_ai_agent_inner(state, headers, raw_body, Some("Host")).await
+}
+
 async fn handle_resource_ai_register(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
     raw_body: Bytes,
+) -> Response {
+    register_resource_ai_agent_inner(state, headers, raw_body, None).await
+}
+
+async fn register_resource_ai_agent_inner(
+    state: Arc<RunbookServerState>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+    default_resource_type: Option<&str>,
 ) -> Response {
     let body =
         match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
             Ok(v) => v,
             Err(resp) => return resp,
         };
-    let project_id = match state.resolve_telemetry_ingest_project(&headers).await {
-        Ok(project_id) => project_id,
+    let (project_id, cloud_auth) = match state.resolve_registration_auth(&headers).await {
+        Ok(auth) => auth,
         Err(refusal) => return refusal,
     };
-    let Some(resource_type) = body
+
+    let resource_type_owned: String = match body
         .get("resourceType")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    else {
-        return json_error(StatusCode::BAD_REQUEST, "resourceType is required.");
+    {
+        Some(rt) => rt.to_string(),
+        None => match default_resource_type {
+            Some(rt) => rt.to_string(),
+            None if cloud_auth.is_some() => "CloudAccount".to_string(),
+            None => return json_error(StatusCode::BAD_REQUEST, "resourceType is required."),
+        },
     };
-    let Some(resource_identifier) = body
+    let resource_type = resource_type_owned.as_str();
+
+    let resource_identifier_owned: String = match body
         .get("resourceIdentifier")
+        .or_else(|| body.get("hostIdentifier"))
+        .or_else(|| body.get("hostName"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    else {
-        return json_error(StatusCode::BAD_REQUEST, "resourceIdentifier is required.");
+    {
+        Some(ident) => ident.to_string(),
+        None => match cloud_auth.as_ref() {
+            Some(ca) => ca.account_id.clone(),
+            None => {
+                return json_error(StatusCode::BAD_REQUEST, "resourceIdentifier is required.");
+            }
+        },
     };
+    let resource_identifier = resource_identifier_owned.as_str();
     let resource_name = body
         .get("resourceName")
+        .or_else(|| body.get("hostName"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or(resource_identifier)
         .to_string();
+
+    // Determine explicit resource UUID (CloudAccount key binds to its own cloudAccountId).
+    let body_resource_id = body
+        .get("resourceId")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let explicit_resource_id = if let Some(ref ca) = cloud_auth {
+        if let Some(req_rid) = body_resource_id {
+            if req_rid != ca.cloud_account_id {
+                return json_error(
+                    StatusCode::FORBIDDEN,
+                    "This Cloud AI agent key only registers its own cloud account.",
+                );
+            }
+        }
+        Some(ca.cloud_account_id)
+    } else {
+        body_resource_id
+    };
 
     let prev_key = body
         .get("previousAgentKey")
@@ -3778,44 +4020,50 @@ async fn handle_resource_ai_register(
     let now = Utc::now();
 
     // Node's ResourceAiAgentService.register: one agent per resource,
-    // re-keyed in place, so the key it held stops letting anyone in; while
-    // it is online only a registration presenting that key is admitted.
-    let mut existing = state
-        .resource_ai_agents
-        .read()
-        .values()
-        .find(|a| {
-            a.project_id == project_id
-                && a.resource_type == resource_type
-                && a.resource_identifier == resource_identifier
-        })
-        .cloned();
-    if existing.is_none() {
-        if let Some(ref store) = state.pg_store {
-            existing = match store
-                .find_resource_ai_agent(project_id, resource_type, resource_identifier)
-                .await
-            {
-                Ok(found) => found,
-                Err(err) => {
-                    tracing::error!(
-                        project_id = %project_id,
-                        resource_type = %resource_type,
-                        resource_identifier = %resource_identifier,
-                        error = %err,
-                        "failed to query existing Resource AI agent in PostgreSQL"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to load Resource AI agent registration.",
-                    );
-                }
-            };
+    // re-keyed in place, so the key it held stops letting anyone in;
+    // PostgreSQL-first read + 40s silent reconnect takeover (#14471).
+    let mut existing = if let Some(ref store) = state.pg_store {
+        match store
+            .find_resource_ai_agent(project_id, resource_type, resource_identifier)
+            .await
+        {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::error!(
+                    project_id = %project_id,
+                    resource_type = %resource_type,
+                    resource_identifier = %resource_identifier,
+                    error = %err,
+                    "failed to query existing Resource AI agent in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to load Resource AI agent registration.",
+                );
+            }
         }
+    } else {
+        None
+    };
+    if existing.is_none() {
+        existing = state
+            .resource_ai_agents
+            .read()
+            .values()
+            .find(|a| {
+                a.project_id == project_id
+                    && a.resource_type == resource_type
+                    && a.resource_identifier == resource_identifier
+            })
+            .cloned();
     }
     if let Some(mut ex) = existing {
         let continuity = prev_key.is_some_and(|pk| PgRunbookStore::verify_agent_key(pk, &ex.key));
-        if ex.connection_status == RunnerConnectionStatus::Connected && !continuity {
+        let silent_takeover = is_silent_takeover_allowed(ex.last_alive, now);
+        if ex.connection_status == RunnerConnectionStatus::Connected
+            && !continuity
+            && !silent_takeover
+        {
             return json_error_with_retry_after(
                 StatusCode::FORBIDDEN,
                 json!({
@@ -3836,24 +4084,34 @@ async fn handle_resource_ai_register(
         if version.is_some() {
             ex.version = version;
         }
-        if let Some(ref store) = state.pg_store {
-            if let Err(err) = store.upsert_resource_ai_agent(&ex, &agent_key).await {
-                tracing::error!(
-                    agent_id = %ex.id,
-                    project_id = %project_id,
-                    resource_type = %resource_type,
-                    resource_identifier = %resource_identifier,
-                    error = %err,
-                    "failed to persist rotated Resource AI agent key in PostgreSQL"
-                );
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to save Resource AI agent registration.",
-                );
+        let resource_id = if let Some(ref store) = state.pg_store {
+            match store
+                .upsert_resource_ai_agent(&ex, &agent_key, explicit_resource_id)
+                .await
+            {
+                Ok(rid) => rid,
+                Err(err) => {
+                    tracing::error!(
+                        agent_id = %ex.id,
+                        project_id = %project_id,
+                        resource_type = %resource_type,
+                        resource_identifier = %resource_identifier,
+                        error = %err,
+                        "failed to persist rotated Resource AI agent key in PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to save Resource AI agent registration.",
+                    );
+                }
             }
-        }
+        } else {
+            explicit_resource_id.unwrap_or_else(|| {
+                deterministic_resource_uuid(project_id, resource_type, resource_identifier)
+            })
+        };
         state.upsert_resource_ai_agent(ex.clone());
-        return resource_ai_agent_identity(ex.id, &agent_key, resource_identifier, &resource_name);
+        return resource_ai_agent_identity(ex.id, &agent_key, resource_id, &resource_name);
     }
 
     let agent_id = Uuid::new_v4();
@@ -3869,30 +4127,40 @@ async fn handle_resource_ai_register(
         last_alive: Some(now),
         version,
     };
-    if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.upsert_resource_ai_agent(&created, &agent_key).await {
-            tracing::error!(
-                agent_id = %agent_id,
-                project_id = %project_id,
-                resource_type = %resource_type,
-                resource_identifier = %resource_identifier,
-                error = %err,
-                "failed to persist new Resource AI agent in PostgreSQL"
-            );
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to save Resource AI agent registration.",
-            );
+    let resource_id = if let Some(ref store) = state.pg_store {
+        match store
+            .upsert_resource_ai_agent(&created, &agent_key, explicit_resource_id)
+            .await
+        {
+            Ok(rid) => rid,
+            Err(err) => {
+                tracing::error!(
+                    agent_id = %agent_id,
+                    project_id = %project_id,
+                    resource_type = %resource_type,
+                    resource_identifier = %resource_identifier,
+                    error = %err,
+                    "failed to persist new Resource AI agent in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to save Resource AI agent registration.",
+                );
+            }
         }
-    }
+    } else {
+        explicit_resource_id.unwrap_or_else(|| {
+            deterministic_resource_uuid(project_id, resource_type, resource_identifier)
+        })
+    };
     state.upsert_resource_ai_agent(created);
-    resource_ai_agent_identity(agent_id, &agent_key, resource_identifier, &resource_name)
+    resource_ai_agent_identity(agent_id, &agent_key, resource_id, &resource_name)
 }
 
 fn resource_ai_agent_identity(
     agent_id: Uuid,
     agent_key: &str,
-    resource_identifier: &str,
+    resource_id: Uuid,
     resource_name: &str,
 ) -> Response {
     (
@@ -3900,7 +4168,7 @@ fn resource_ai_agent_identity(
         Json(json!({
             "agentId": agent_id,
             "agentKey": agent_key,
-            "resourceId": resource_identifier,
+            "resourceId": resource_id,
             "resourceName": resource_name,
         })),
     )
@@ -3956,61 +4224,82 @@ async fn handle_resource_ai_claim_next_job(
         Ok(a) => a,
         Err(r) => return r,
     };
-    let now = Utc::now();
-    let job = if let Some(ref store) = state.pg_store {
-        let mut selected = None;
-        for _ in 0..8 {
-            match store
-                .claim_next_dedicated_ai_agent_job(agent.id, false, &agent.resource_identifier, now)
-                .await
-            {
-                Ok(Some(job)) => {
-                    state.engine.upsert_job(job.clone(), Some(agent.id));
-                    if state
-                        .engine
-                        .kill_switch
-                        .check_allowed(job.project_id, job.origin)
-                        .is_err()
-                    {
-                        fail_claimed_job(
-                            &state,
-                            &job,
-                            agent.id,
-                            &agent_key,
-                            "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
-                            now,
-                        )
-                        .await;
-                        continue;
+    let wait_seconds = read_claim_wait_seconds(&body);
+    let waited = wait_seconds > 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_seconds);
+
+    let job = loop {
+        let now = Utc::now();
+        let attempt = if let Some(ref store) = state.pg_store {
+            let mut selected = None;
+            for _ in 0..8 {
+                match store
+                    .claim_next_dedicated_ai_agent_job(
+                        agent.id,
+                        agent.project_id,
+                        false,
+                        &agent.resource_identifier,
+                        now,
+                    )
+                    .await
+                {
+                    Ok(Some(job)) => {
+                        state.engine.upsert_job(job.clone(), Some(agent.id));
+                        if state
+                            .engine
+                            .kill_switch
+                            .check_allowed(job.project_id, job.origin)
+                            .is_err()
+                        {
+                            fail_claimed_job(
+                                &state,
+                                &job,
+                                agent.id,
+                                &agent_key,
+                                "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
+                                now,
+                            )
+                            .await;
+                            continue;
+                        }
+                        selected = Some(job);
+                        break;
                     }
-                    selected = Some(job);
-                    break;
-                }
-                Ok(None) => break,
-                Err(err) => {
-                    tracing::error!(
-                        agent_id = %agent.id,
-                        error = %err,
-                        "failed to claim next Resource AI agent job from PostgreSQL"
-                    );
-                    return json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Failed to claim next Resource AI agent job.",
-                    );
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::error!(
+                            agent_id = %agent.id,
+                            error = %err,
+                            "failed to claim next Resource AI agent job from PostgreSQL"
+                        );
+                        return json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to claim next Resource AI agent job.",
+                        );
+                    }
                 }
             }
+            selected
+        } else {
+            state.engine.claim_next_dedicated_ai_agent_job(
+                agent.id,
+                false,
+                &agent.resource_identifier,
+                now,
+            )
+        };
+        if attempt.is_some() {
+            break attempt;
         }
-        selected
-    } else {
-        state.engine.claim_next_dedicated_ai_agent_job(
-            agent.id,
-            false,
-            &agent.resource_identifier,
-            now,
-        )
+        let now_instant = tokio::time::Instant::now();
+        if !waited || now_instant >= deadline {
+            break None;
+        }
+        let sleep_for = (deadline - now_instant).min(CLAIM_LONG_POLL_SLICE);
+        tokio::time::sleep(sleep_for).await;
     };
     let Some(job) = job else {
-        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+        return empty_claim_response(waited);
     };
 
     // Refuse any ResourceCommand payload that carries credential fields.
@@ -4021,7 +4310,7 @@ async fn handle_resource_ai_claim_next_job(
             agent.id,
             &agent_key,
             RESOURCE_AGENT_CREDENTIAL_REFUSAL.to_string(),
-            now,
+            Utc::now(),
         )
         .await;
         return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
@@ -4127,12 +4416,61 @@ async fn handle_db_agent_work(
         Ok(a) => a,
         Err(r) => return r,
     };
-    let stores = state
-        .db_agent_work
-        .read()
-        .get(&agent.id)
-        .cloned()
-        .unwrap_or_default();
+    let limit = body
+        .get("limit")
+        .and_then(Value::as_i64)
+        .filter(|&n| n >= 1)
+        .unwrap_or(DATABASE_AGENT_STORES_PER_POLL)
+        .min(DATABASE_AGENT_STORES_PER_POLL);
+
+    let mut stores: Vec<Value> = Vec::new();
+    if let Some(ref store) = state.pg_store {
+        let resource_id = match store.get_resource_ai_agent_resource_id(agent.id).await {
+            Ok(Some(rid)) => rid,
+            Ok(None) => deterministic_resource_uuid(
+                agent.project_id,
+                &agent.resource_type,
+                &agent.resource_identifier,
+            ),
+            Err(err) => {
+                tracing::error!(
+                    agent_id = %agent.id,
+                    error = %err,
+                    "failed to resolve Database Agent resourceId in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to claim Data Observability work.",
+                );
+            }
+        };
+        match store
+            .claim_due_data_observability_stores(agent.project_id, resource_id, limit, Utc::now())
+            .await
+        {
+            Ok(pg_stores) => stores.extend(pg_stores),
+            Err(err) => {
+                tracing::error!(
+                    agent_id = %agent.id,
+                    error = %err,
+                    "failed to claim due Data Observability stores from PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to claim Data Observability work.",
+                );
+            }
+        }
+    }
+    if stores.is_empty() {
+        if let Some(mem_items) = state.db_agent_work.read().get(&agent.id).cloned() {
+            for item in mem_items {
+                if let Ok(val) = serde_json::to_value(item) {
+                    stores.push(val);
+                }
+            }
+        }
+    }
     (StatusCode::OK, Json(json!({ "stores": stores }))).into_response()
 }
 
@@ -4150,16 +4488,66 @@ async fn handle_db_agent_result(
         Ok(a) => a,
         Err(r) => return r,
     };
+
+    if let Some(ref store) = state.pg_store {
+        let resource_id = match store.get_resource_ai_agent_resource_id(agent.id).await {
+            Ok(Some(rid)) => rid,
+            Ok(None) => deterministic_resource_uuid(
+                agent.project_id,
+                &agent.resource_type,
+                &agent.resource_identifier,
+            ),
+            Err(err) => {
+                tracing::error!(
+                    agent_id = %agent.id,
+                    error = %err,
+                    "failed to resolve Database Agent resourceId in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to persist Data Observability result.",
+                );
+            }
+        };
+        let now = Utc::now();
+        let reports: Vec<&Value> = body
+            .get("results")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().collect())
+            .unwrap_or_else(|| vec![&body]);
+        for report in reports {
+            if let Err(err) = store
+                .record_data_observability_report(agent.project_id, resource_id, report, now)
+                .await
+            {
+                tracing::error!(
+                    agent_id = %agent.id,
+                    error = %err,
+                    "failed to persist Data Observability report in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to persist Data Observability result.",
+                );
+            }
+        }
+    }
     state.db_agent_results.write().push((agent.id, body));
     (StatusCode::OK, Json(json!({ "accepted": true }))).into_response()
 }
 
 fn parse_job_result_payload(body: &Value) -> RunnerJobResult {
+    let success = body
+        .get("success")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            body.get("status")
+                .and_then(Value::as_str)
+                .map(|s| s.eq_ignore_ascii_case("Succeeded") || s.eq_ignore_ascii_case("Completed"))
+        })
+        .unwrap_or(false);
     RunnerJobResult {
-        success: body
-            .get("success")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        success,
         output: body
             .get("output")
             .and_then(Value::as_str)
@@ -4171,6 +4559,7 @@ fn parse_job_result_payload(body: &Value) -> RunnerJobResult {
             .and_then(|v| i32::try_from(v).ok()),
         error_message: body
             .get("errorMessage")
+            .or_else(|| body.get("error"))
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
     }

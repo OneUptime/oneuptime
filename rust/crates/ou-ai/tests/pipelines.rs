@@ -352,19 +352,35 @@ async fn records_that_do_not_exist_are_left_alone() -> TestResult {
 
 #[tokio::test]
 async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
-    let (app, _) = app();
-    // No command: recorded. A non-string annotation is skipped.
+    let (app, state) = app();
+    // Missing suggestionId is refused (400), never inserts a stray row (#14463 #2).
     let (status, _) = post(
         &app,
         "/auto-remediation/approve",
         json!({"projectId": "p1"}),
     )
     .await?;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let mut sug = AutoRemediationSuggestionRecord::new("sug-p1", "p1", "Suggested");
+    sug.suggestion_type = "CommandPlan".to_string();
+    sug.command_plan = Some(json!({"commands": [{"sequence": 1, "command": "kubectl get pods"}]}));
+    state
+        .pipeline_store
+        .create_remediation_suggestion(sug)
+        .await?;
+
     let (status, _) = post(
         &app,
         "/auto-remediation/dry-run",
-        json!({"projectId": "p1", "command": "kubectl get pods", "annotations": {"n": 1}}),
+        json!({"projectId": "p1", "suggestionId": "sug-p1", "command": "kubectl get pods", "annotations": {"n": 1}}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post(
+        &app,
+        "/auto-remediation/approve",
+        json!({"projectId": "p1", "suggestionId": "sug-p1"}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK);

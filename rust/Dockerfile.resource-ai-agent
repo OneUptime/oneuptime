@@ -1,0 +1,101 @@
+# syntax=docker/dockerfile:1.7
+# Multi-arch image for `oneuptime/resource-ai-agent` running the unified Rust
+# `oneuptime-agent` binary with `--collector=resource-ai` on health port 3877.
+#
+# Ships the exact CLIs its resource executors spawn (docker, govc, ceph,
+# nsenter) plus wget (for Compose health checks) and tini, and runs as numeric
+# nonroot 1000:1000 by default (Compose files that mount a Docker/Podman socket
+# or enter host namespaces override `user: root`, matching the legacy image).
+ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
+ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+
+FROM ${RUST_IMAGE} AS builder
+WORKDIR /src
+COPY rust/ ./rust/
+WORKDIR /src/rust
+ARG APP_VERSION=unknown
+RUN APP_VERSION="${APP_VERSION}" cargo build --release --bin oneuptime-agent
+
+# Pinned govc release (version + per-arch sha256) matching the legacy
+# ResourceAIAgent Dockerfile so curl never ships in the runtime image.
+FROM ${RUST_IMAGE} AS govc
+ARG TARGETARCH
+ARG GOVC_VERSION=v0.56.2
+ARG GOVC_SHA256_AMD64=12889f30e42e868487041f6628e9789606c80e13a194fb37c099abffc92d5a59
+ARG GOVC_SHA256_ARM64=9c34a018300fbb02b943e48f277b9cee8f90ab7a6e6936427ef9f48c1e93af50
+RUN set -eu \
+    && arch="${TARGETARCH:-amd64}" \
+    && case "${arch}" in \
+         amd64) asset=govc_Linux_x86_64.tar.gz; sha256="${GOVC_SHA256_AMD64}" ;; \
+         arm64) asset=govc_Linux_arm64.tar.gz; sha256="${GOVC_SHA256_ARM64}" ;; \
+         *) echo "unsupported TARGETARCH ${arch}" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL --retry 6 --retry-all-errors -o /tmp/govc.tar.gz \
+         "https://github.com/vmware/govmomi/releases/download/${GOVC_VERSION}/${asset}" \
+    && echo "${sha256}  /tmp/govc.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/govc.tar.gz -C /tmp govc \
+    && install -o root -g root -m 0755 /tmp/govc /usr/bin/govc \
+    && rm -f /tmp/govc.tar.gz /tmp/govc \
+    && /usr/bin/govc version
+
+# Pinned static Docker CLI (version + per-arch sha256) matching the legacy
+# ResourceAIAgent Dockerfile.
+FROM ${RUST_IMAGE} AS docker-cli
+ARG TARGETARCH
+ARG DOCKER_VERSION=29.10.0
+ARG DOCKER_SHA256_AMD64=7c1ebadc65c716cdc6d35fc78759ed0e4317debf43c21dd12f066f2006999def
+ARG DOCKER_SHA256_ARM64=6e5159e8b5615e0c0c2954a2a1a2a12bc65f5d9b603595dba24a10cb367408cd
+RUN set -eu \
+    && arch="${TARGETARCH:-amd64}" \
+    && case "${arch}" in \
+         amd64) platform=x86_64; sha256="${DOCKER_SHA256_AMD64}" ;; \
+         arm64) platform=aarch64; sha256="${DOCKER_SHA256_ARM64}" ;; \
+         *) echo "unsupported TARGETARCH ${arch}" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL --retry 6 --retry-all-errors -o /tmp/docker.tgz \
+         "https://download.docker.com/linux/static/stable/${platform}/docker-${DOCKER_VERSION}.tgz" \
+    && echo "${sha256}  /tmp/docker.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/docker.tgz -C /tmp docker/docker \
+    && install -o root -g root -m 0755 /tmp/docker/docker /usr/bin/docker \
+    && rm -rf /tmp/docker.tgz /tmp/docker \
+    && /usr/bin/docker --version
+
+FROM ${DEBIAN_IMAGE} AS runtime
+LABEL org.opencontainers.image.title="OneUptime Resource AI Agent"
+LABEL org.opencontainers.image.description="OneUptime resource AI agent — runs the commands OneUptime AI asks for on Docker, Podman, Swarm, Proxmox, VMware, Ceph, databases, hosts, or cloud accounts."
+LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
+LABEL org.opencontainers.image.url="https://oneuptime.com"
+LABEL org.opencontainers.image.vendor="OneUptime"
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+
+RUN set -eu \
+    && apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
+         ca-certificates \
+         tini \
+         ceph-common \
+         util-linux \
+         wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 65532 oneuptime \
+    && useradd --uid 65532 --gid 65532 --no-create-home --shell /usr/sbin/nologin oneuptime
+
+WORKDIR /app
+COPY --from=builder /src/rust/target/release/oneuptime-agent /usr/local/bin/oneuptime-agent
+COPY --from=docker-cli /usr/bin/docker /usr/bin/docker
+COPY --from=govc /usr/bin/govc /usr/bin/govc
+
+ARG GIT_SHA=unknown
+ARG APP_VERSION=unknown
+ENV GIT_SHA=${GIT_SHA} \
+    APP_VERSION=${APP_VERSION} \
+    HEALTH_HOST=0.0.0.0 \
+    HEALTH_PORT=3877
+LABEL org.opencontainers.image.revision="${GIT_SHA}"
+LABEL org.opencontainers.image.version="${APP_VERSION}"
+
+EXPOSE 3877
+USER 65532:65532
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/oneuptime-agent"]
+CMD ["--collector=resource-ai"]

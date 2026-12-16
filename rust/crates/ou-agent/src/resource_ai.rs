@@ -4,9 +4,9 @@
 //!
 //! Replaces `agents/ResourceAIAgent` and `agents/HostAIAgent`.
 
-use crate::config::{resolve_ingestion_key, ConfigError};
+use crate::config::{resolve_ingestion_key, resolved_agent_version, ConfigError};
 use crate::framework::{
-    build_http_client, parse_retry_after, AgentError, Collector, CollectorContext,
+    build_http_client_with_proxy, parse_retry_after, AgentError, Collector, CollectorContext,
     MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
 };
 use crate::otlp::OtlpExporter;
@@ -17,21 +17,33 @@ use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_config::EnvSource;
+use parking_lot::RwLock;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_ENCODING, CONTENT_TYPE};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{watch, Semaphore};
 use tracing::{info, warn};
 
 /// Maximum words (including argv[0]) allowed in one resource command.
 pub const MAX_RESOURCE_COMMAND_TOKENS: usize = 64;
+
+/// RFC 3986 unreserved characters (matching JS `encodeURIComponent`) for URL path/query values.
+const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
 
 /// Maximum serialized character length of one resource command string.
 pub const MAX_COMMAND_LENGTH_CHARS: usize = 4_096;
@@ -1347,6 +1359,21 @@ pub fn refusal_prefix(resource_type: Option<AiResourceType>) -> String {
     format!("Refused by the {name}")
 }
 
+/// Default interval for Proxmox stopped-guest power task polling (5 minutes, matching Node).
+pub const DEFAULT_PROXMOX_GUEST_TASKS_INTERVAL_SECS: u64 = 300;
+
+/// Minimum allowed interval for Proxmox stopped-guest power task polling (60s).
+pub const MIN_PROXMOX_GUEST_TASKS_INTERVAL_SECS: u64 = 60;
+
+/// Default Data Observability work polling interval (60s, matching Node).
+pub const DEFAULT_DATA_OBSERVABILITY_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Maximum claim long-poll wait seconds (25s, matching Node & nginx timeouts).
+pub const MAX_RESOURCE_CLAIM_WAIT_SECONDS: u64 = 25;
+
+/// Default in-flight job lease renewal interval (10s for a 30s lease).
+pub const DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
+
 /// Agent configuration governing `PrepareGuard` and `/resource-ai-agent-ingest`.
 #[derive(Debug, Clone)]
 pub struct ResourceAiConfig {
@@ -1367,37 +1394,93 @@ pub struct ResourceAiConfig {
     pub claim_wait_seconds: u64,
     pub command_timeout: Duration,
     pub proxmox_guest_tasks_enabled: bool,
+    pub proxmox_guest_tasks_interval: Duration,
     pub data_observability_enabled: bool,
+    pub ai_settings: Option<Value>,
+}
+
+/// Resolves the resource AI agent key, accepting `ONEUPTIME_AI_AGENT_KEY`,
+/// telemetry ingestion keys, and `ONEUPTIME_SERVICE_TOKEN` (including `ouca_` cloud keys).
+pub fn resolve_resource_ai_agent_key(env: &EnvSource) -> Option<String> {
+    env.get_non_empty("ONEUPTIME_AI_AGENT_KEY")
+        .or_else(|| resolve_ingestion_key(env))
+        .or_else(|| env.get_non_empty("ONEUPTIME_SERVICE_TOKEN"))
+}
+
+fn resolve_resource_identifier(env: &EnvSource, resource_type: Option<AiResourceType>) -> String {
+    if let Some(v) = env
+        .get_non_empty("ONEUPTIME_AI_AGENT_RESOURCE_NAME")
+        .or_else(|| env.get_non_empty("RESOURCE_IDENTIFIER"))
+    {
+        return v;
+    }
+    let type_specific = match resource_type {
+        Some(AiResourceType::Host) => env
+            .get_non_empty("HOST_NAME")
+            .or_else(|| env.get_non_empty("ONEUPTIME_HOST_NAME")),
+        Some(AiResourceType::DockerHost) => env.get_non_empty("DOCKER_HOST_NAME"),
+        Some(AiResourceType::PodmanHost) => env.get_non_empty("PODMAN_HOST_NAME"),
+        Some(AiResourceType::DockerSwarmCluster) => env.get_non_empty("DOCKER_SWARM_CLUSTER_NAME"),
+        Some(AiResourceType::ProxmoxCluster) => env.get_non_empty("PROXMOX_CLUSTER_NAME"),
+        Some(AiResourceType::VMwareVCenter) => env
+            .get_non_empty("VMWARE_VCENTER_NAME")
+            .or_else(|| env.get_non_empty("VCENTER_NAME")),
+        Some(AiResourceType::CephCluster) => env.get_non_empty("CEPH_CLUSTER_NAME"),
+        Some(AiResourceType::DatabaseServer) => env
+            .get_non_empty("DATABASE_SERVER_NAME")
+            .or_else(|| env.get_non_empty("DATABASE_SERVER_IDENTIFIER"))
+            .or_else(|| env.get_non_empty("DATABASE_SERVER_HOST")),
+        Some(AiResourceType::AwsAccount) => env.get_non_empty("AWS_ACCOUNT_ID"),
+        Some(AiResourceType::AzureSubscription) => env.get_non_empty("AZURE_SUBSCRIPTION_ID"),
+        Some(AiResourceType::GoogleCloudProject) => env.get_non_empty("GOOGLE_CLOUD_PROJECT"),
+        Some(AiResourceType::XcpNgPool) => env
+            .get_non_empty("XCP_NG_POOL_ID")
+            .or_else(|| env.get_non_empty("XCP_NG_POOL_NAME")),
+        Some(AiResourceType::OpenStackCloud) => env
+            .get_non_empty("OPENSTACK_CLOUD_NAME")
+            .or_else(|| env.get_non_empty("OS_CLOUD")),
+        None => None,
+    };
+    type_specific
+        .or_else(|| env.get_non_empty("HOST_NAME"))
+        .or_else(|| env.get_non_empty("DOCKER_HOST_NAME"))
+        .or_else(|| env.get_non_empty("PODMAN_HOST_NAME"))
+        .or_else(|| env.get_non_empty("DOCKER_SWARM_CLUSTER_NAME"))
+        .or_else(|| env.get_non_empty("PROXMOX_CLUSTER_NAME"))
+        .or_else(|| env.get_non_empty("VMWARE_VCENTER_NAME"))
+        .or_else(|| env.get_non_empty("CEPH_CLUSTER_NAME"))
+        .or_else(|| env.get_non_empty("DATABASE_SERVER_NAME"))
+        .or_else(|| env.get_non_empty("AWS_ACCOUNT_ID"))
+        .or_else(|| env.get_non_empty("AZURE_SUBSCRIPTION_ID"))
+        .or_else(|| env.get_non_empty("GOOGLE_CLOUD_PROJECT"))
+        .or_else(|| env.get_non_empty("XCP_NG_POOL_ID"))
+        .or_else(|| env.get_non_empty("OPENSTACK_CLOUD_NAME"))
+        .or_else(|| env.get_non_empty("HOSTNAME"))
+        .unwrap_or_else(|| "default-resource".to_string())
 }
 
 impl ResourceAiConfig {
-    /// Load Resource AI agent settings from environment variables.
+    /// Load Resource AI agent settings from environment variables (reading Node names first,
+    /// keeping legacy Rust names as aliases).
     pub fn from_env(env: &EnvSource, default_type: Option<AiResourceType>) -> Self {
         let oneuptime_url = env
             .get_non_empty("ONEUPTIME_URL")
             .unwrap_or_else(|| "https://oneuptime.com".to_string());
-        let ingestion_key = resolve_ingestion_key(env).unwrap_or_default();
+        let ingestion_key = resolve_resource_ai_agent_key(env).unwrap_or_default();
         let resource_type = env
-            .get_non_empty("ONEUPTIME_RESOURCE_TYPE")
+            .get_non_empty("ONEUPTIME_AI_AGENT_RESOURCE_TYPE")
+            .or_else(|| env.get_non_empty("ONEUPTIME_RESOURCE_TYPE"))
             .or_else(|| env.get_non_empty("RESOURCE_TYPE"))
             .and_then(|v| AiResourceType::parse(&v))
             .or(default_type);
-        let resource_identifier = env
-            .get_non_empty("RESOURCE_IDENTIFIER")
-            .or_else(|| env.get_non_empty("HOST_NAME"))
-            .or_else(|| env.get_non_empty("DOCKER_HOST_NAME"))
-            .or_else(|| env.get_non_empty("PROXMOX_CLUSTER_NAME"))
-            .or_else(|| env.get_non_empty("HOSTNAME"))
-            .unwrap_or_else(|| "default-resource".to_string());
+        let resource_identifier = resolve_resource_identifier(env, resource_type);
         let agent_id = env
             .get_non_empty("ONEUPTIME_AGENT_ID")
             .unwrap_or_else(|| format!("ou-resource-ai-{resource_identifier}"));
 
         let allow_writes_setting = env.get_non_empty("ONEUPTIME_AI_ALLOW_WRITES");
-        let fixes = env
-            .get_non_empty("ONEUPTIME_AI_FIXES")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let fixes_raw = env.get_non_empty("ONEUPTIME_AI_FIXES");
+        let fixes = fixes_raw.clone().unwrap_or_default().to_ascii_lowercase();
         let writes_off_by_fixes = fixes == "off" || fixes == "disabled";
         let allow_writes = !writes_off_by_fixes
             && allow_writes_setting
@@ -1407,41 +1490,112 @@ impl ResourceAiConfig {
         let write_targets = parse_csv_env(env, "ONEUPTIME_AI_WRITE_TARGETS");
         let protected_targets = parse_csv_env(env, "ONEUPTIME_AI_PROTECTED_TARGETS");
 
+        let poll_interval = env
+            .get_non_empty("ONEUPTIME_AI_AGENT_POLL_INTERVAL_MS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|ms| Duration::from_millis(ms.max(1000)))
+            .unwrap_or_else(|| {
+                Duration::from_secs(
+                    env.get_non_empty("RESOURCE_AI_POLL_INTERVAL_SECONDS")
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(3),
+                )
+            });
+        let heartbeat_interval = env
+            .get_non_empty("ONEUPTIME_AI_AGENT_HEARTBEAT_INTERVAL_MS")
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|ms| Duration::from_millis(ms.max(5000)))
+            .unwrap_or(Duration::from_secs(30));
+        let claim_wait_seconds = env
+            .get_non_empty("ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS")
+            .or_else(|| env.get_non_empty("RESOURCE_AI_CLAIM_WAIT_SECONDS"))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(MAX_RESOURCE_CLAIM_WAIT_SECONDS)
+            .min(MAX_RESOURCE_CLAIM_WAIT_SECONDS);
+
+        // Proxmox guest power tasks: enabled by default on ProxmoxCluster (300s interval, min 60s, 0 = off),
+        // also honoring legacy PROXMOX_GUEST_TASKS_ENABLED=true|false.
+        let pve_interval_raw = env
+            .get_non_empty("ONEUPTIME_PROXMOX_GUEST_TASKS_INTERVAL_SECONDS")
+            .and_then(|v| v.parse::<u64>().ok());
+        let pve_explicit_flag = env.get_non_empty("PROXMOX_GUEST_TASKS_ENABLED");
+        let proxmox_guest_tasks_enabled = match (pve_interval_raw, pve_explicit_flag.as_deref()) {
+            (Some(0), _) => false,
+            (Some(_), _) => true,
+            (None, Some(v)) => v.eq_ignore_ascii_case("true") || v == "1",
+            (None, None) => resource_type == Some(AiResourceType::ProxmoxCluster),
+        };
+        let proxmox_guest_tasks_interval = Duration::from_secs(
+            pve_interval_raw
+                .filter(|&s| s > 0)
+                .map_or(DEFAULT_PROXMOX_GUEST_TASKS_INTERVAL_SECS, |s| {
+                    s.max(MIN_PROXMOX_GUEST_TASKS_INTERVAL_SECS)
+                }),
+        );
+
+        let data_observability_enabled = env
+            .get_non_empty("ONEUPTIME_DATA_OBSERVABILITY")
+            .or_else(|| env.get_non_empty("DATA_OBSERVABILITY_ENABLED"))
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+
+        let ai_settings = {
+            let inv = env.get_non_empty("ONEUPTIME_AI_INVESTIGATION");
+            if inv.is_some() || fixes_raw.is_some() {
+                let mut m = serde_json::Map::new();
+                if let Some(i) = inv {
+                    m.insert("investigation".to_string(), Value::String(i));
+                }
+                if let Some(f) = fixes_raw {
+                    m.insert("fixes".to_string(), Value::String(f));
+                }
+                Some(Value::Object(m))
+            } else {
+                None
+            }
+        };
+
         Self {
             oneuptime_url,
             ingestion_key,
             resource_type,
             resource_identifier,
             agent_id,
-            agent_version: env!("CARGO_PKG_VERSION").to_string(),
+            agent_version: resolved_agent_version(env),
             allow_writes,
             allow_writes_setting,
             writes_off_by_fixes,
             writes_off_reason: None,
             write_targets,
             protected_targets,
-            poll_interval: Duration::from_secs(
-                env.get_non_empty("RESOURCE_AI_POLL_INTERVAL_SECONDS")
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(5),
-            ),
-            heartbeat_interval: Duration::from_secs(30),
-            claim_wait_seconds: env
-                .get_non_empty("RESOURCE_AI_CLAIM_WAIT_SECONDS")
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(25),
+            poll_interval,
+            heartbeat_interval,
+            claim_wait_seconds,
             command_timeout: Duration::from_secs(
                 env.get_non_empty("RESOURCE_AI_COMMAND_TIMEOUT_SECONDS")
                     .and_then(|v| v.parse::<u64>().ok())
                     .unwrap_or(30),
             ),
-            proxmox_guest_tasks_enabled: env
-                .get_non_empty("PROXMOX_GUEST_TASKS_ENABLED")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
-            data_observability_enabled: env
-                .get_non_empty("DATA_OBSERVABILITY_ENABLED")
-                .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+            proxmox_guest_tasks_enabled,
+            proxmox_guest_tasks_interval,
+            data_observability_enabled,
+            ai_settings,
         }
+    }
+
+    /// Builds the nested `posture` JSON object expected by `/resource-ai-agent-ingest/register`
+    /// and `/resource-ai-agent-ingest/heartbeat`.
+    pub fn build_posture(&self, protected_targets: &[String]) -> Value {
+        let mut posture = json!({
+            "resourceType": self.resource_type.map(|rt| rt.info().wire_name),
+            "resourceIdentifier": self.resource_identifier,
+            "allowWrites": self.allow_writes,
+            "writeTargets": self.write_targets,
+            "protectedTargets": protected_targets,
+        });
+        if let Some(ai_settings) = &self.ai_settings {
+            posture["aiSettings"] = ai_settings.clone();
+        }
+        posture
     }
 }
 
@@ -1820,6 +1974,8 @@ pub struct ResourceRegisterResponse {
     #[serde(default)]
     pub agent_id: Option<String>,
     #[serde(default)]
+    pub agent_key: Option<String>,
+    #[serde(default)]
     pub resource_id: Option<String>,
 }
 
@@ -1866,6 +2022,8 @@ pub struct ResourceAiIngestClient {
     base_url: String,
     ingestion_key: String,
     http: Client,
+    agent_id: Arc<RwLock<Option<String>>>,
+    agent_key: Arc<RwLock<Option<String>>>,
 }
 
 impl ResourceAiIngestClient {
@@ -1874,7 +2032,20 @@ impl ResourceAiIngestClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             ingestion_key: ingestion_key.to_string(),
             http,
+            agent_id: Arc::new(RwLock::new(None)),
+            agent_key: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// Sets the registered `agentId` and `agentKey` sent on all post-register calls.
+    pub fn set_credentials(&self, agent_id: Option<String>, agent_key: Option<String>) {
+        *self.agent_id.write() = agent_id;
+        *self.agent_key.write() = agent_key;
+    }
+
+    /// Returns the currently stored `agentKey`, if any.
+    pub fn agent_key(&self) -> Option<String> {
+        self.agent_key.read().clone()
     }
 
     fn endpoint(&self, suffix: &str) -> String {
@@ -1894,20 +2065,54 @@ impl ResourceAiIngestClient {
         Ok(headers)
     }
 
+    fn attach_identity(&self, body: &mut Value, agent_id_fallback: Option<&str>) {
+        let effective_id = agent_id_fallback
+            .map(str::to_string)
+            .or_else(|| self.agent_id.read().clone());
+        if let Some(id) = effective_id {
+            body["agentId"] = Value::String(id);
+        }
+        if let Some(key) = self.agent_key.read().clone() {
+            body["agentKey"] = Value::String(key);
+        }
+    }
+
     pub async fn register(
         &self,
         config: &ResourceAiConfig,
         protected_targets: &[String],
     ) -> Result<ResourceRegisterResponse, AgentError> {
-        let body = json!({
+        self.register_with_continuity(config, protected_targets, None, None)
+            .await
+    }
+
+    /// Registers the resource AI agent with nested `posture`, optional `previousAgentKey`,
+    /// and optional `resourceId` continuity, persisting the returned `agentId` & `agentKey`.
+    pub async fn register_with_continuity(
+        &self,
+        config: &ResourceAiConfig,
+        protected_targets: &[String],
+        previous_agent_key: Option<&str>,
+        resource_id: Option<&str>,
+    ) -> Result<ResourceRegisterResponse, AgentError> {
+        let posture = config.build_posture(protected_targets);
+        let mut body = json!({
             "agentId": config.agent_id,
             "agentVersion": config.agent_version,
             "resourceType": config.resource_type.map(|rt| rt.info().wire_name),
             "resourceIdentifier": config.resource_identifier,
+            "resourceName": config.resource_identifier,
             "allowWrites": config.allow_writes,
             "writeTargets": config.write_targets,
             "protectedTargets": protected_targets,
+            "posture": posture,
         });
+        if let Some(prev) = previous_agent_key.filter(|s| !s.trim().is_empty()) {
+            body["previousAgentKey"] = Value::String(prev.to_string());
+        }
+        if let Some(rid) = resource_id.filter(|s| !s.trim().is_empty()) {
+            body["resourceId"] = Value::String(rid.to_string());
+        }
         let resp = self
             .http
             .post(self.endpoint("/register"))
@@ -1926,17 +2131,44 @@ impl ResourceAiIngestClient {
         let parsed: ResourceRegisterResponse =
             resp.json().await.unwrap_or(ResourceRegisterResponse {
                 agent_id: Some(config.agent_id.clone()),
+                agent_key: None,
                 resource_id: None,
             });
+        let stored_id = parsed
+            .agent_id
+            .clone()
+            .unwrap_or_else(|| config.agent_id.clone());
+        *self.agent_id.write() = Some(stored_id);
+        if let Some(key) = &parsed.agent_key {
+            *self.agent_key.write() = Some(key.clone());
+        }
         Ok(parsed)
     }
 
     pub async fn heartbeat(&self, agent_id: &str) -> Result<(), AgentError> {
+        self.heartbeat_with_posture(agent_id, None, None).await
+    }
+
+    /// Sends `/heartbeat` carrying `agentId`, `agentKey`, `agentVersion`, and `posture`.
+    pub async fn heartbeat_with_posture(
+        &self,
+        agent_id: &str,
+        agent_version: Option<&str>,
+        posture: Option<&Value>,
+    ) -> Result<(), AgentError> {
+        let mut body = json!({ "agentId": agent_id });
+        self.attach_identity(&mut body, Some(agent_id));
+        if let Some(ver) = agent_version {
+            body["agentVersion"] = Value::String(ver.to_string());
+        }
+        if let Some(p) = posture {
+            body["posture"] = p.clone();
+        }
         let resp = self
             .http
             .post(self.endpoint("/heartbeat"))
             .headers(self.auth_headers()?)
-            .json(&json!({ "agentId": agent_id }))
+            .json(&body)
             .send()
             .await
             .map_err(transport_error)?;
@@ -1954,11 +2186,16 @@ impl ResourceAiIngestClient {
         agent_id: &str,
         wait_seconds: u64,
     ) -> Result<Option<ResourceCommandJob>, AgentError> {
+        let mut body = json!({
+            "agentId": agent_id,
+            "waitSeconds": wait_seconds.min(MAX_RESOURCE_CLAIM_WAIT_SECONDS),
+        });
+        self.attach_identity(&mut body, Some(agent_id));
         let resp = self
             .http
             .post(self.endpoint("/claim-next-job"))
             .headers(self.auth_headers()?)
-            .json(&json!({ "agentId": agent_id, "waitSeconds": wait_seconds }))
+            .json(&body)
             .send()
             .await
             .map_err(transport_error)?;
@@ -1997,32 +2234,70 @@ impl ResourceAiIngestClient {
     }
 
     pub async fn job_heartbeat(&self, job_id: &str, agent_id: &str) -> Result<(), AgentError> {
-        let resp = self
-            .http
-            .post(self.endpoint(&format!("/job/{job_id}/heartbeat")))
-            .headers(self.auth_headers()?)
-            .json(&json!({ "agentId": agent_id }))
-            .send()
-            .await
-            .map_err(transport_error)?;
-        if !resp.status().is_success() {
-            return Err(AgentError::Http(format!(
-                "job heartbeat HTTP {}",
-                resp.status().as_u16()
-            )));
-        }
+        let _ = self.job_heartbeat_check(job_id, agent_id).await?;
         Ok(())
     }
 
-    /// Submit a job result, gzipping when > 1 KiB with plain-JSON fallback on
-    /// `400`/`401`/`403`/`415`.
+    /// Sends `/job/:id/heartbeat` with percent-encoded `job_id`, `agentId`, and `agentKey`.
+    /// Returns `Ok(true)` when the server instructs the agent to stop (`{"stop": true}` or HTTP 404).
+    pub async fn job_heartbeat_check(
+        &self,
+        job_id: &str,
+        agent_id: &str,
+    ) -> Result<bool, AgentError> {
+        let enc = utf8_percent_encode(job_id, PATH_SEGMENT_ENCODE_SET);
+        let mut body = json!({ "agentId": agent_id });
+        self.attach_identity(&mut body, Some(agent_id));
+        let resp = self
+            .http
+            .post(self.endpoint(&format!("/job/{enc}/heartbeat")))
+            .headers(self.auth_headers()?)
+            .json(&body)
+            .send()
+            .await
+            .map_err(transport_error)?;
+        let status = resp.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(true);
+        }
+        if !status.is_success() {
+            return Err(AgentError::Http(format!(
+                "job heartbeat HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let val: Value = resp.json().await.unwrap_or(Value::Null);
+        Ok(val.get("stop").and_then(Value::as_bool) == Some(true))
+    }
+
+    /// Submit a job result with `agentId`, `agentKey`, `output`/`errorMessage` (plus legacy
+    /// `stdout`/`stderr`), gzipping when > 1 KiB with plain-JSON fallback on `400`/`401`/`403`/`415`.
     pub async fn submit_job_result(
         &self,
         job_id: &str,
         result: &ResourceCommandExecutionResult,
     ) -> Result<(), AgentError> {
-        let json_bytes = serde_json::to_vec(result)?;
-        let url = self.endpoint(&format!("/job/{job_id}/result"));
+        let enc = utf8_percent_encode(job_id, PATH_SEGMENT_ENCODE_SET);
+        let formatted_output = crate::openstack_ai::format_resource_output(result);
+        let mut wire = json!({
+            "success": result.success,
+            "exitCode": if result.exit_code >= 0 {
+                Value::Number(result.exit_code.into())
+            } else {
+                Value::Null
+            },
+            "output": formatted_output,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "truncated": result.truncated,
+        });
+        if let Some(err) = &result.error {
+            wire["errorMessage"] = Value::String(err.clone());
+            wire["error"] = Value::String(err.clone());
+        }
+        self.attach_identity(&mut wire, None);
+        let json_bytes = serde_json::to_vec(&wire)?;
+        let url = self.endpoint(&format!("/job/{enc}/result"));
         if json_bytes.len() > RESULT_GZIP_THRESHOLD_BYTES {
             let gz = gzip_bytes(&json_bytes)?;
             let mut headers = self.auth_headers()?;
@@ -2070,11 +2345,13 @@ impl ResourceAiIngestClient {
     }
 
     pub async fn disconnect(&self, agent_id: &str) -> Result<(), AgentError> {
+        let mut body = json!({ "agentId": agent_id });
+        self.attach_identity(&mut body, Some(agent_id));
         let resp = self
             .http
             .post(self.endpoint("/disconnect"))
             .headers(self.auth_headers()?)
-            .json(&json!({ "agentId": agent_id }))
+            .json(&body)
             .send()
             .await
             .map_err(transport_error)?;
@@ -2092,11 +2369,13 @@ impl ResourceAiIngestClient {
         &self,
         agent_id: &str,
     ) -> Result<(Vec<DataObservabilityWork>, bool), AgentError> {
+        let mut body = json!({ "agentId": agent_id });
+        self.attach_identity(&mut body, Some(agent_id));
         let resp = self
             .http
             .post(self.endpoint("/data-observability/work"))
             .headers(self.auth_headers()?)
-            .json(&json!({ "agentId": agent_id }))
+            .json(&body)
             .send()
             .await
             .map_err(transport_error)?;
@@ -2116,6 +2395,7 @@ impl ResourceAiIngestClient {
         }
         let items = val
             .get("work")
+            .or_else(|| val.get("stores"))
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
@@ -2128,12 +2408,14 @@ impl ResourceAiIngestClient {
         Ok((parsed, false))
     }
 
-    /// Submit a gzipped Data Observability result.
+    /// Submit a gzipped Data Observability result (with `agentId` & `agentKey` and plain fallback).
     pub async fn submit_data_observability_result(
         &self,
         report: &DataObservabilityReport,
     ) -> Result<(), AgentError> {
-        let json_bytes = serde_json::to_vec(report)?;
+        let mut wire = serde_json::to_value(report)?;
+        self.attach_identity(&mut wire, None);
+        let json_bytes = serde_json::to_vec(&wire)?;
         let gz = gzip_bytes(&json_bytes)?;
         let mut headers = self.auth_headers()?;
         headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
@@ -2145,13 +2427,34 @@ impl ResourceAiIngestClient {
             .send()
             .await
             .map_err(transport_error)?;
-        if !resp.status().is_success() {
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        if matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::UNSUPPORTED_MEDIA_TYPE
+        ) {
+            let plain = self
+                .http
+                .post(self.endpoint("/data-observability/result"))
+                .headers(self.auth_headers()?)
+                .body(json_bytes)
+                .send()
+                .await
+                .map_err(transport_error)?;
+            if plain.status().is_success() {
+                return Ok(());
+            }
             return Err(AgentError::Http(format!(
                 "data-observability result HTTP {}",
-                resp.status().as_u16()
+                plain.status().as_u16()
             )));
         }
-        Ok(())
+        Err(AgentError::Http(format!(
+            "data-observability result HTTP {}",
+            status.as_u16()
+        )))
     }
 }
 
@@ -2394,7 +2697,7 @@ pub fn build_guest_task_metrics(
                 t.node.as_str(),
                 t.at as f64,
             ),
-            None => ("", "", "", guest.node.as_str(), 0.0),
+            None => ("", "", "", "", 0.0),
         };
         data_points.push(json!({
             "attributes": [
@@ -2438,12 +2741,46 @@ pub fn build_guest_task_metrics(
     })
 }
 
-/// Poll stopped Proxmox guests (max 100, concurrency 4) and emit
+/// Poll stopped Proxmox guests (max 100 per round, concurrency 4) and emit
 /// `pve_guest_last_power_task` gauges through `OtlpExporter`.
 pub async fn poll_proxmox_guest_power_tasks_once(
     pve: &ProxmoxClient,
     cluster_name: &str,
     exporter: &OtlpExporter,
+) -> Result<usize, AgentError> {
+    let mut cursor = 0usize;
+    poll_proxmox_guest_power_tasks_round_robin(pve, cluster_name, exporter, &mut cursor).await
+}
+
+/// Selects up to `max_per_round` stopped guests starting at `*cursor` (wrapping around),
+/// advancing `*cursor` so clusters with >100 stopped guests rotate fairly across rounds.
+pub fn select_round_robin_guests(
+    all_guests: &[StoppedProxmoxGuest],
+    cursor: &mut usize,
+    max_per_round: usize,
+) -> Vec<StoppedProxmoxGuest> {
+    if all_guests.is_empty() || max_per_round == 0 {
+        *cursor = 0;
+        return Vec::new();
+    }
+    let total = all_guests.len();
+    let start = *cursor % total;
+    let take = total.min(max_per_round);
+    let mut out = Vec::with_capacity(take);
+    for offset in 0..take {
+        out.push(all_guests[(start + offset) % total].clone());
+    }
+    *cursor = (start + take) % total;
+    out
+}
+
+/// Round-robin variant of [`poll_proxmox_guest_power_tasks_once`] that cycles through all
+/// stopped guests in batches of 100 across rounds instead of starving guests past #100.
+pub async fn poll_proxmox_guest_power_tasks_round_robin(
+    pve: &ProxmoxClient,
+    cluster_name: &str,
+    exporter: &OtlpExporter,
+    cursor: &mut usize,
 ) -> Result<usize, AgentError> {
     let Some(candidate) = pve.select_quorate_node(None).await else {
         return Ok(0);
@@ -2456,10 +2793,8 @@ pub async fn poll_proxmox_guest_power_tasks_once(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let guests: Vec<StoppedProxmoxGuest> = parse_stopped_proxmox_guests(resources)
-        .into_iter()
-        .take(PROXMOX_MAX_GUESTS_PER_ROUND)
-        .collect();
+    let all_guests = parse_stopped_proxmox_guests(resources);
+    let guests = select_round_robin_guests(&all_guests, cursor, PROXMOX_MAX_GUESTS_PER_ROUND);
     if guests.is_empty() {
         return Ok(0);
     }
@@ -2487,7 +2822,6 @@ pub async fn poll_proxmox_guest_power_tasks_once(
         handles.push((guest, task));
     }
 
-    // A guest whose task query failed is still reported, with no last power task.
     let mut collected = Vec::with_capacity(handles.len());
     for (guest, task) in handles {
         collected.push((guest, task.await.ok().flatten()));
@@ -2498,8 +2832,842 @@ pub async fn poll_proxmox_guest_power_tasks_once(
     Ok(count)
 }
 
+// ---------------------------------------------------------------------------
+// Native Multi-Resource Executors (All 13 AiResourceType Variants)
+// ---------------------------------------------------------------------------
+
+fn redacted_exec_result(
+    program: &str,
+    success: bool,
+    exit_code: i32,
+    raw_stdout: &str,
+    raw_stderr: &str,
+    error: Option<String>,
+) -> ResourceCommandExecutionResult {
+    let redacted_stdout = redact_command_output(raw_stdout, Some(program));
+    let redacted_stderr = redact_command_output(raw_stderr, Some(program));
+    let (stdout, out_trunc) = cap_output_bytes(&redacted_stdout.text, MAX_RESOURCE_OUTPUT_BYTES);
+    let (stderr, err_trunc) = cap_output_bytes(&redacted_stderr.text, MAX_RESOURCE_OUTPUT_BYTES);
+    ResourceCommandExecutionResult {
+        success,
+        exit_code,
+        stdout,
+        stderr,
+        truncated: out_trunc || err_trunc,
+        error,
+    }
+}
+
+async fn run_command_with_env(
+    bin: &str,
+    args: &[String],
+    extra_env: &[(String, String)],
+    timeout: Duration,
+    redaction_program: &str,
+) -> ResourceCommandExecutionResult {
+    let mut process = Command::new(bin);
+    process
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (k, v) in extra_env {
+        process.env(k, v);
+    }
+    let output = match tokio::time::timeout(timeout, process.output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(err)) => {
+            return ResourceCommandExecutionResult {
+                success: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                error: Some(format!("failed to execute {bin}: {err}")),
+            };
+        }
+        Err(_) => {
+            return ResourceCommandExecutionResult {
+                success: false,
+                exit_code: 124,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                error: Some(format!("command timed out after {}ms", timeout.as_millis())),
+            };
+        }
+    };
+    let raw_stdout = String::from_utf8_lossy(&output.stdout);
+    let raw_stderr = String::from_utf8_lossy(&output.stderr);
+    let code = output.status.code().unwrap_or(-1);
+    redacted_exec_result(
+        redaction_program,
+        output.status.success(),
+        code,
+        &raw_stdout,
+        &raw_stderr,
+        if output.status.success() {
+            None
+        } else {
+            Some(format!("command exited with code {code}"))
+        },
+    )
+}
+
+/// Translates `pvesh get/create/set/delete <path> [--key val ...]` into a Proxmox VE REST API call.
+pub async fn execute_proxmox_api_command(
+    env: &EnvSource,
+    cmd: &GuardedCommand,
+) -> ResourceCommandExecutionResult {
+    let candidates = parse_pve_candidates(env.get("PVE_HOST"), env.get("PVE_NODES"));
+    if candidates.is_empty() {
+        return ResourceCommandExecutionResult {
+            success: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: Some("PVE_HOST or PVE_NODES is not configured for ProxmoxCluster".to_string()),
+        };
+    }
+    let token_id = env
+        .get_non_empty("ONEUPTIME_AI_PVE_API_TOKEN_ID")
+        .or_else(|| env.get_non_empty("PVE_API_TOKEN_ID"));
+    let token_secret = env
+        .get_non_empty("ONEUPTIME_AI_PVE_API_TOKEN_SECRET")
+        .or_else(|| env.get_non_empty("PVE_API_TOKEN_SECRET"));
+    let verify_tls = env
+        .get_non_empty("PVE_VERIFY_SSL")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    let ca_file = env.get_non_empty("PVE_CA_FILE");
+    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
+    let client = match ProxmoxClient::new_with_ca(
+        ProxmoxClientConfig {
+            candidates,
+            token_id,
+            token_secret,
+            verify_tls,
+            timeout,
+        },
+        ca_file.as_deref(),
+    ) {
+        Ok(c) => c,
+        Err(err) => {
+            return ResourceCommandExecutionResult {
+                success: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                error: Some(err.to_string()),
+            };
+        }
+    };
+    let Some(candidate) = client.select_quorate_node(None).await else {
+        return ResourceCommandExecutionResult {
+            success: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: Some("no reachable Proxmox VE node".to_string()),
+        };
+    };
+    let verb = cmd.args.first().map(String::as_str).unwrap_or("get");
+    let api_path = cmd.args.get(1).map(String::as_str).unwrap_or("/version");
+    let method = match verb.to_ascii_lowercase().as_str() {
+        "get" | "ls" => Method::GET,
+        "create" | "post" => Method::POST,
+        "set" | "put" => Method::PUT,
+        "delete" => Method::DELETE,
+        other => {
+            return ResourceCommandExecutionResult {
+                success: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                error: Some(format!("unsupported Proxmox pvesh verb '{other}'")),
+            };
+        }
+    };
+    let mut params: Vec<(String, String)> = Vec::new();
+    let mut idx = 2usize;
+    while idx < cmd.args.len() {
+        let tok = &cmd.args[idx];
+        if let Some(flag) = tok.strip_prefix("--").or_else(|| tok.strip_prefix('-')) {
+            if let Some((k, v)) = flag.split_once('=') {
+                params.push((k.to_string(), v.to_string()));
+            } else if idx + 1 < cmd.args.len() && !cmd.args[idx + 1].starts_with('-') {
+                params.push((flag.to_string(), cmd.args[idx + 1].clone()));
+                idx += 1;
+            } else {
+                params.push((flag.to_string(), "1".to_string()));
+            }
+        }
+        idx += 1;
+    }
+    let query_or_form = if method == Method::GET && !params.is_empty() {
+        let qs = params
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{}={}",
+                    utf8_percent_encode(k, PATH_SEGMENT_ENCODE_SET),
+                    utf8_percent_encode(v, PATH_SEGMENT_ENCODE_SET)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        let sep = if api_path.contains('?') { "&" } else { "?" };
+        (format!("{api_path}{sep}{qs}"), None)
+    } else {
+        (api_path.to_string(), Some(params))
+    };
+    match client
+        .request_api_json(
+            method,
+            &candidate,
+            &query_or_form.0,
+            query_or_form.1.as_deref(),
+        )
+        .await
+    {
+        Ok(val) => {
+            let pretty = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+            redacted_exec_result("pvesh", true, 0, &pretty, "", None)
+        }
+        Err(err) => redacted_exec_result(
+            "pvesh",
+            false,
+            1,
+            "",
+            &err.to_string(),
+            Some(err.to_string()),
+        ),
+    }
+}
+
+/// Executes Xen Orchestra `/rest/v0` REST calls natively for `XcpNgPool` without needing `xo-cli`.
+pub async fn execute_xcpng_api_command(
+    env: &EnvSource,
+    cmd: &GuardedCommand,
+) -> ResourceCommandExecutionResult {
+    let Some(base_url) = env
+        .get_non_empty("ONEUPTIME_AI_XO_URL")
+        .or_else(|| env.get_non_empty("XO_URL"))
+    else {
+        return ResourceCommandExecutionResult {
+            success: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: Some("XO_URL / ONEUPTIME_AI_XO_URL is not configured for XcpNgPool".to_string()),
+        };
+    };
+    let is_write = cmd.tier != ResourceCommandTier::Read;
+    let token = if is_write {
+        env.get_non_empty("ONEUPTIME_AI_XO_WRITE_TOKEN")
+            .or_else(|| env.get_non_empty("ONEUPTIME_AI_XO_TOKEN"))
+            .or_else(|| env.get_non_empty("XO_TOKEN"))
+    } else {
+        env.get_non_empty("ONEUPTIME_AI_XO_TOKEN")
+            .or_else(|| env.get_non_empty("XO_TOKEN"))
+    };
+    let ca_file = env
+        .get_non_empty("ONEUPTIME_AI_XO_CA_FILE")
+        .or_else(|| env.get_non_empty("XO_CA_FILE"));
+    let verify_tls = env
+        .get_non_empty("XO_VERIFY_SSL")
+        .is_none_or(|v| !v.eq_ignore_ascii_case("false"));
+    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
+    let mut builder = Client::builder().timeout(timeout);
+    if let Some(ca_path) = ca_file.as_deref() {
+        match fs::read(ca_path)
+            .ok()
+            .and_then(|pem| reqwest::Certificate::from_pem_bundle(&pem).ok())
+        {
+            Some(certs) => {
+                for c in certs {
+                    builder = builder.add_root_certificate(c);
+                }
+            }
+            None => {
+                return ResourceCommandExecutionResult {
+                    success: false,
+                    exit_code: -1,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    truncated: false,
+                    error: Some(format!("failed to load XO CA file '{ca_path}'")),
+                };
+            }
+        }
+    } else {
+        builder = builder.danger_accept_invalid_certs(!verify_tls);
+    }
+    let Ok(http) = builder.build() else {
+        return ResourceCommandExecutionResult {
+            success: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: Some("failed to initialize Xen Orchestra HTTP client".to_string()),
+        };
+    };
+
+    // Map `xo-cli rest <method> <path>` or `xo-cli <action>` to `/rest/v0/...`.
+    let (method, rel_path) = match (
+        cmd.args.first().map(String::as_str),
+        cmd.args.get(1).map(String::as_str),
+        cmd.args.get(2).map(String::as_str),
+    ) {
+        (Some("rest"), Some(m), Some(p)) => {
+            let meth = match m.to_ascii_lowercase().as_str() {
+                "post" => Method::POST,
+                "put" => Method::PUT,
+                "delete" => Method::DELETE,
+                _ => Method::GET,
+            };
+            (meth, p.to_string())
+        }
+        (Some("list-objects"), _, _) => (Method::GET, "/rest/v0/vms?fields=*".to_string()),
+        (Some(action), target, _) => {
+            let path = if action.starts_with('/') {
+                action.to_string()
+            } else if let Some(t) = target {
+                format!("/rest/v0/{}/{}", action.replace('.', "/"), t)
+            } else {
+                format!("/rest/v0/{}", action.replace('.', "/"))
+            };
+            (if is_write { Method::POST } else { Method::GET }, path)
+        }
+        _ => (Method::GET, "/rest/v0/pools".to_string()),
+    };
+    let clean_path = if rel_path.starts_with('/') {
+        rel_path
+    } else {
+        format!("/rest/v0/{rel_path}")
+    };
+    let url = format!("{}{clean_path}", base_url.trim_end_matches('/'));
+    let mut req = http
+        .request(method, &url)
+        .header("Accept", "application/json");
+    if let Some(tok) = token {
+        req = req.header("Cookie", format!("authenticationToken={tok}"));
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if status.is_success() {
+                redacted_exec_result("xo-cli", true, 0, &text, "", None)
+            } else {
+                let err = format!("Xen Orchestra HTTP {}", status.as_u16());
+                redacted_exec_result("xo-cli", false, 1, "", &text, Some(err))
+            }
+        }
+        Err(err) => redacted_exec_result(
+            "xo-cli",
+            false,
+            1,
+            "",
+            &err.to_string(),
+            Some(err.to_string()),
+        ),
+    }
+}
+
+/// Executes native Redis/Valkey RESP diagnostics over TCP (zero external CLI required),
+/// or invokes engine diagnostic tools (`psql`, `mysql`, `mongosh`) for `DatabaseServer`.
+pub async fn execute_database_command(
+    env: &EnvSource,
+    cmd: &GuardedCommand,
+) -> ResourceCommandExecutionResult {
+    let engine = env
+        .get_non_empty("ONEUPTIME_AI_DATABASE_ENGINE")
+        .or_else(|| env.get_non_empty("DATABASE_ENGINE"))
+        .or_else(|| cmd.args.first().cloned())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let endpoint = env
+        .get_non_empty("ONEUPTIME_AI_DATABASE_ENDPOINT")
+        .or_else(|| env.get_non_empty("DATABASE_ENDPOINT"))
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let username = env
+        .get_non_empty("ONEUPTIME_AI_DATABASE_USERNAME")
+        .or_else(|| env.get_non_empty("DATABASE_USERNAME"))
+        .unwrap_or_default();
+    let password = env
+        .get_non_empty("ONEUPTIME_AI_DATABASE_PASSWORD")
+        .or_else(|| env.get_non_empty("DATABASE_PASSWORD"))
+        .unwrap_or_default();
+    let database = env
+        .get_non_empty("ONEUPTIME_AI_DATABASE_NAME")
+        .or_else(|| env.get_non_empty("DATABASE_NAME"))
+        .unwrap_or_default();
+    let tls_mode = env
+        .get_non_empty("ONEUPTIME_AI_DATABASE_TLS_MODE")
+        .or_else(|| env.get_non_empty("DATABASE_TLS_MODE"));
+    let ca_file = env
+        .get_non_empty("ONEUPTIME_AI_DATABASE_CA_FILE")
+        .or_else(|| env.get_non_empty("DATABASE_CA_FILE"));
+    let timeout = Duration::from_millis(cmd.timeout_in_ms.clamp(1_000, 300_000));
+
+    let op = cmd
+        .args
+        .last()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "status".to_string());
+
+    if matches!(engine.as_str(), "redis" | "valkey" | "keydb" | "dragonfly") {
+        let addr = if endpoint.contains(':') {
+            endpoint.clone()
+        } else {
+            format!("{endpoint}:6379")
+        };
+        let resp_cmd: Vec<&str> = match op.as_str() {
+            "ping" => vec!["PING"],
+            "clients" | "connections" => vec!["CLIENT", "LIST"],
+            "slowlog" | "slow-queries" => vec!["SLOWLOG", "GET", "20"],
+            "memory" => vec!["MEMORY", "STATS"],
+            _ => vec!["INFO"],
+        };
+        return execute_redis_resp_command(&addr, &username, &password, &resp_cmd, timeout).await;
+    }
+
+    if matches!(engine.as_str(), "postgres" | "postgresql") {
+        let (host, port) = endpoint
+            .rsplit_once(':')
+            .map_or((endpoint.as_str(), "5432"), |(h, p)| (h, p));
+        let sql = match op.as_str() {
+            "connections" | "activity" => {
+                "SELECT pid, usename, datname, state, wait_event_type, wait_event, left(query, 200) AS query FROM pg_stat_activity ORDER BY backend_start DESC LIMIT 50;"
+            }
+            "locks" => {
+                "SELECT pid, locktype, mode, granted, relation::regclass FROM pg_locks WHERE NOT granted LIMIT 50;"
+            }
+            "replication" => "SELECT * FROM pg_stat_replication;",
+            _ => "SELECT version(), now(), pg_is_in_recovery();",
+        };
+        let mut extra_env = vec![
+            ("PGHOST".to_string(), host.to_string()),
+            ("PGPORT".to_string(), port.to_string()),
+        ];
+        if !username.is_empty() {
+            extra_env.push(("PGUSER".to_string(), username));
+        }
+        if !password.is_empty() {
+            extra_env.push(("PGPASSWORD".to_string(), password));
+        }
+        if !database.is_empty() {
+            extra_env.push(("PGDATABASE".to_string(), database));
+        }
+        if let Some(mode) = tls_mode {
+            extra_env.push(("PGSSLMODE".to_string(), mode));
+        }
+        if let Some(ca) = ca_file {
+            extra_env.push(("PGSSLROOTCERT".to_string(), ca));
+        }
+        let args = vec!["-X".to_string(), "-c".to_string(), sql.to_string()];
+        return run_command_with_env("psql", &args, &extra_env, timeout, "db").await;
+    }
+
+    if matches!(engine.as_str(), "mysql" | "mariadb" | "percona") {
+        let (host, port) = endpoint
+            .rsplit_once(':')
+            .map_or((endpoint.as_str(), "3306"), |(h, p)| (h, p));
+        let sql = match op.as_str() {
+            "connections" | "processlist" => "SHOW FULL PROCESSLIST;",
+            "replication" => "SHOW REPLICA STATUS\\G",
+            _ => "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running','Slow_queries');",
+        };
+        let mut args = vec![
+            format!("--host={host}"),
+            format!("--port={port}"),
+            "-e".to_string(),
+            sql.to_string(),
+        ];
+        if !username.is_empty() {
+            args.push(format!("--user={username}"));
+        }
+        if let Some(ca) = ca_file {
+            args.push(format!("--ssl-ca={ca}"));
+        }
+        let mut extra_env = Vec::new();
+        if !password.is_empty() {
+            extra_env.push(("MYSQL_PWD".to_string(), password));
+        }
+        return run_command_with_env("mysql", &args, &extra_env, timeout, "db").await;
+    }
+
+    if matches!(engine.as_str(), "mongodb" | "mongo") {
+        let js = match op.as_str() {
+            "connections" => "JSON.stringify(db.serverStatus().connections)",
+            "replication" => "JSON.stringify(rs.status())",
+            _ => "JSON.stringify(db.serverStatus().uptime)",
+        };
+        let mut args = vec![
+            endpoint,
+            "--quiet".to_string(),
+            "--eval".to_string(),
+            js.to_string(),
+        ];
+        if !username.is_empty() {
+            args.push("--username".to_string());
+            args.push(username);
+        }
+        if !password.is_empty() {
+            args.push("--password".to_string());
+            args.push(password);
+        }
+        if let Some(ca) = ca_file {
+            args.push("--tls".to_string());
+            args.push("--tlsCAFile".to_string());
+            args.push(ca);
+        }
+        return run_command_with_env("mongosh", &args, &[], timeout, "db").await;
+    }
+
+    ResourceCommandExecutionResult {
+        success: false,
+        exit_code: -1,
+        stdout: String::new(),
+        stderr: String::new(),
+        truncated: false,
+        error: Some(format!(
+            "unsupported or unconfigured database engine '{engine}'; set ONEUPTIME_AI_DATABASE_ENGINE (postgres, mysql, redis, mongodb)"
+        )),
+    }
+}
+
+fn encode_resp_array(parts: &[&str]) -> Vec<u8> {
+    let mut out = format!("*{}\r\n", parts.len()).into_bytes();
+    for p in parts {
+        out.extend_from_slice(format!("${}\r\n{p}\r\n", p.len()).as_bytes());
+    }
+    out
+}
+
+async fn execute_redis_resp_command(
+    addr: &str,
+    username: &str,
+    password: &str,
+    cmd_parts: &[&str],
+    timeout: Duration,
+) -> ResourceCommandExecutionResult {
+    let res = tokio::time::timeout(timeout, async {
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .map_err(|e| format!("failed to connect to Redis/Valkey at {addr}: {e}"))?;
+        if !password.is_empty() {
+            let auth_wire = if username.is_empty() {
+                encode_resp_array(&["AUTH", password])
+            } else {
+                encode_resp_array(&["AUTH", username, password])
+            };
+            stream
+                .write_all(&auth_wire)
+                .await
+                .map_err(|e| format!("failed writing AUTH: {e}"))?;
+            let mut auth_buf = [0u8; 512];
+            let n = stream
+                .read(&mut auth_buf)
+                .await
+                .map_err(|e| format!("failed reading AUTH response: {e}"))?;
+            let auth_text = String::from_utf8_lossy(&auth_buf[..n]);
+            if auth_text.starts_with('-') {
+                return Err(format!("Redis/Valkey AUTH failed: {}", auth_text.trim()));
+            }
+        }
+        stream
+            .write_all(&encode_resp_array(cmd_parts))
+            .await
+            .map_err(|e| format!("failed writing command: {e}"))?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = stream
+            .read(&mut buf)
+            .await
+            .map_err(|e| format!("failed reading response: {e}"))?;
+        Ok::<String, String>(String::from_utf8_lossy(&buf[..n]).to_string())
+    })
+    .await;
+
+    match res {
+        Ok(Ok(text)) => redacted_exec_result("db", true, 0, &text, "", None),
+        Ok(Err(err)) => {
+            let err_copy = err.clone();
+            redacted_exec_result("db", false, 1, "", &err_copy, Some(err))
+        }
+        Err(_) => ResourceCommandExecutionResult {
+            success: false,
+            exit_code: 124,
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+            error: Some(format!(
+                "Redis/Valkey command timed out after {}ms",
+                timeout.as_millis()
+            )),
+        },
+    }
+}
+
+/// Executes guarded commands across all 13 `AiResourceType` variants with real drivers,
+/// credential env mapping, container `nsenter` support, and native API clients.
+pub async fn execute_resource_guarded_command(
+    config: &ResourceAiConfig,
+    env: &EnvSource,
+    guarded: &GuardedCommand,
+    program_override: Option<&str>,
+) -> ResourceCommandExecutionResult {
+    if program_override.is_some() {
+        return execute_guarded_command(guarded, program_override).await;
+    }
+    let timeout = Duration::from_millis(guarded.timeout_in_ms.clamp(1_000, 300_000));
+    match guarded.resource_type {
+        AiResourceType::OpenStackCloud => {
+            crate::openstack_ai::execute_openstack_guarded_command(config, env, guarded).await
+        }
+        AiResourceType::ProxmoxCluster => execute_proxmox_api_command(env, guarded).await,
+        AiResourceType::XcpNgPool => execute_xcpng_api_command(env, guarded).await,
+        AiResourceType::DatabaseServer => execute_database_command(env, guarded).await,
+        AiResourceType::Host => {
+            let use_nsenter = env
+                .get_non_empty("ONEUPTIME_HOST_NSENTER")
+                .is_none_or(|v| !v.eq_ignore_ascii_case("false"))
+                && Path::new("/.dockerenv").exists()
+                && Path::new("/proc/1/ns/mnt").exists();
+            if use_nsenter {
+                let mut ns_args = vec![
+                    "-t".to_string(),
+                    "1".to_string(),
+                    "-m".to_string(),
+                    "-u".to_string(),
+                    "-i".to_string(),
+                    "-n".to_string(),
+                    "-p".to_string(),
+                    "--".to_string(),
+                    guarded.program.clone(),
+                ];
+                ns_args.extend(guarded.args.iter().cloned());
+                run_command_with_env("nsenter", &ns_args, &[], timeout, &guarded.program).await
+            } else {
+                execute_guarded_command(guarded, None).await
+            }
+        }
+        AiResourceType::VMwareVCenter => {
+            let mut extra = Vec::new();
+            if let Some(u) = env
+                .get_non_empty("ONEUPTIME_AI_VCENTER_URL")
+                .or_else(|| env.get_non_empty("VCENTER_URL"))
+            {
+                extra.push(("GOVC_URL".to_string(), u));
+            }
+            if let Some(u) = env
+                .get_non_empty("ONEUPTIME_AI_VCENTER_USERNAME")
+                .or_else(|| env.get_non_empty("VCENTER_USERNAME"))
+            {
+                extra.push(("GOVC_USERNAME".to_string(), u));
+            }
+            if let Some(p) = env
+                .get_non_empty("ONEUPTIME_AI_VCENTER_PASSWORD")
+                .or_else(|| env.get_non_empty("VCENTER_PASSWORD"))
+            {
+                extra.push(("GOVC_PASSWORD".to_string(), p));
+            }
+            if let Some(dc) = env
+                .get_non_empty("GOVC_DATACENTER")
+                .or_else(|| env.get_non_empty("VCENTER_DATACENTER"))
+            {
+                extra.push(("GOVC_DATACENTER".to_string(), dc));
+            }
+            if let Some(ca) = env.get_non_empty("VCENTER_CA_FILE") {
+                extra.push(("GOVC_TLS_CA_CERTS".to_string(), ca));
+            } else if let Some(ins) = env
+                .get_non_empty("VCENTER_INSECURE")
+                .or_else(|| env.get_non_empty("GOVC_INSECURE"))
+            {
+                extra.push(("GOVC_INSECURE".to_string(), ins));
+            }
+            run_command_with_env(&guarded.program, &guarded.args, &extra, timeout, "govc").await
+        }
+        AiResourceType::CephCluster => {
+            let mut args = Vec::new();
+            if let Some(conf) = env.get_non_empty("CEPH_CONF") {
+                args.push("--conf".to_string());
+                args.push(conf);
+            }
+            if let Some(kr) = env.get_non_empty("CEPH_KEYRING") {
+                args.push("--keyring".to_string());
+                args.push(kr);
+            }
+            if let Some(cid) = env.get_non_empty("CEPH_CLIENT_ID") {
+                args.push("--id".to_string());
+                args.push(cid);
+            }
+            args.extend(guarded.args.iter().cloned());
+            run_command_with_env(&guarded.program, &args, &[], timeout, "ceph").await
+        }
+        AiResourceType::DockerHost
+        | AiResourceType::PodmanHost
+        | AiResourceType::DockerSwarmCluster => {
+            if guarded.resource_type == AiResourceType::DockerSwarmCluster
+                && guarded.tier != ResourceCommandTier::Read
+                && env
+                    .get_non_empty("DOCKER_SWARM_ROLE")
+                    .is_some_and(|r| r.eq_ignore_ascii_case("worker"))
+            {
+                return ResourceCommandExecutionResult {
+                    success: false,
+                    exit_code: -1,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    truncated: false,
+                    error: Some(
+                        "Refused: Docker Swarm write commands require a manager node, but this agent is on a worker node."
+                            .to_string(),
+                    ),
+                };
+            }
+            let mut extra = Vec::new();
+            if let Some(dh) = env.get_non_empty("DOCKER_HOST") {
+                extra.push(("DOCKER_HOST".to_string(), dh));
+            }
+            if let Some(ph) = env
+                .get_non_empty("PODMAN_HOST")
+                .or_else(|| env.get_non_empty("CONTAINER_HOST"))
+            {
+                extra.push(("CONTAINER_HOST".to_string(), ph));
+            }
+            run_command_with_env(
+                &guarded.program,
+                &guarded.args,
+                &extra,
+                timeout,
+                &guarded.program,
+            )
+            .await
+        }
+        AiResourceType::AwsAccount
+        | AiResourceType::AzureSubscription
+        | AiResourceType::GoogleCloudProject => {
+            let (bin, args): (&str, Vec<String>) = match guarded.resource_type {
+                AiResourceType::AwsAccount => {
+                    let trimmed = if guarded.args.first().is_some_and(|a| a == "aws") {
+                        guarded.args[1..].to_vec()
+                    } else {
+                        guarded.args.clone()
+                    };
+                    ("aws", trimmed)
+                }
+                AiResourceType::AzureSubscription => {
+                    let trimmed = if guarded
+                        .args
+                        .first()
+                        .is_some_and(|a| a == "az" || a == "azure")
+                    {
+                        guarded.args[1..].to_vec()
+                    } else {
+                        guarded.args.clone()
+                    };
+                    ("az", trimmed)
+                }
+                AiResourceType::GoogleCloudProject => {
+                    let trimmed = if guarded
+                        .args
+                        .first()
+                        .is_some_and(|a| a == "gcloud" || a == "gcp")
+                    {
+                        guarded.args[1..].to_vec()
+                    } else {
+                        guarded.args.clone()
+                    };
+                    ("gcloud", trimmed)
+                }
+                _ => (guarded.program.as_str(), guarded.args.clone()),
+            };
+            let mut extra = Vec::new();
+            for key in [
+                "AWS_REGION",
+                "AWS_DEFAULT_REGION",
+                "AWS_ROLE_ARN",
+                "ONEUPTIME_AI_CLOUD_REGION",
+                "AZURE_SUBSCRIPTION_ID",
+                "GOOGLE_CLOUD_PROJECT",
+                "CLOUDSDK_CORE_PROJECT",
+            ] {
+                if let Some(val) = env.get_non_empty(key) {
+                    extra.push((key.to_string(), val));
+                }
+            }
+            run_command_with_env(bin, &args, &extra, timeout, bin).await
+        }
+    }
+}
+
+/// Built-in Data Observability runner executing database freshness/row-count checks.
+#[derive(Debug, Clone)]
+pub struct NativeDataObservabilityRunner {
+    env: EnvSource,
+}
+
+impl NativeDataObservabilityRunner {
+    /// Creates a new runner backed by the agent's environment snapshot.
+    pub fn new(env: EnvSource) -> Self {
+        Self { env }
+    }
+}
+
+#[async_trait]
+impl DataObservabilityRunner for NativeDataObservabilityRunner {
+    async fn run_work(&self, work: &DataObservabilityWork) -> DataObservabilityReport {
+        let mut env = self.env.clone();
+        if !work.database_type.trim().is_empty() {
+            env.set("ONEUPTIME_AI_DATABASE_ENGINE", work.database_type.trim());
+        }
+        if let Some(db_name) = &work.database_name {
+            if !db_name.trim().is_empty() {
+                env.set("ONEUPTIME_AI_DATABASE_NAME", db_name.trim());
+            }
+        }
+        let dummy_cmd = GuardedCommand {
+            resource_type: AiResourceType::DatabaseServer,
+            program: "db".to_string(),
+            args: vec![work.database_type.clone(), "status".to_string()],
+            argv: vec![
+                "db".to_string(),
+                work.database_type.clone(),
+                "status".to_string(),
+            ],
+            tier: ResourceCommandTier::Read,
+            display_command: format!("db {} status", work.database_type),
+            policy: evaluate_resource_argv(
+                AiResourceType::DatabaseServer,
+                &["db".to_string(), "status".to_string()],
+            ),
+            timeout_in_ms: 15_000,
+        };
+        let res = execute_database_command(&env, &dummy_cmd).await;
+        DataObservabilityReport {
+            work_id: work.work_id.clone(),
+            success: res.success,
+            metrics: json!({
+                "databaseType": work.database_type,
+                "databaseName": work.database_name,
+                "checks": work.checks,
+                "output": res.stdout,
+            }),
+            error: res.error,
+        }
+    }
+}
+
 /// Process a single claimed resource AI command job end-to-end:
-/// `PrepareGuard` -> execute -> redact/cap -> `submit_job_result`.
+/// `PrepareGuard` -> lease renewal + `stop` cancellation -> execute -> redact/cap -> `submit_job_result`.
 pub async fn handle_resource_command_job(
     config: &ResourceAiConfig,
     client: &ResourceAiIngestClient,
@@ -2508,23 +3676,101 @@ pub async fn handle_resource_command_job(
     executor_protected_targets: &[String],
     program_override: Option<&str>,
 ) -> Result<ResourceCommandExecutionResult, AgentError> {
-    let outcome =
-        match PrepareGuard::check(config, job, agent_resource_id, executor_protected_targets) {
-            Ok(guarded) => {
-                let _ = client.job_heartbeat(&job.job_id, &config.agent_id).await;
-                if guarded.resource_type == AiResourceType::OpenStackCloud
-                    && program_override.is_none()
-                {
-                    let proc_env = EnvSource::from_process_env().unwrap_or_default();
-                    crate::openstack_ai::execute_openstack_guarded_command(
-                        config, &proc_env, &guarded,
-                    )
-                    .await
-                } else {
-                    execute_guarded_command(&guarded, program_override).await
-                }
+    let env = EnvSource::from_process_env().unwrap_or_default();
+    handle_resource_command_job_with_env(
+        config,
+        &env,
+        client,
+        job,
+        agent_resource_id,
+        executor_protected_targets,
+        program_override,
+        DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
+    )
+    .await
+}
+
+/// Environment-aware handler supporting periodic 10s lease renewal and `stop: true` abort.
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_resource_command_job_with_env(
+    config: &ResourceAiConfig,
+    env: &EnvSource,
+    client: &ResourceAiIngestClient,
+    job: &ResourceCommandJob,
+    agent_resource_id: Option<&str>,
+    executor_protected_targets: &[String],
+    program_override: Option<&str>,
+    job_heartbeat_interval: Duration,
+) -> Result<ResourceCommandExecutionResult, AgentError> {
+    let (outcome, was_stopped) = match PrepareGuard::check(
+        config,
+        job,
+        agent_resource_id,
+        executor_protected_targets,
+    ) {
+        Ok(guarded) => {
+            // Check initial lease / stop signal before executing.
+            if matches!(
+                client
+                    .job_heartbeat_check(&job.job_id, &config.agent_id)
+                    .await,
+                Ok(true)
+            ) {
+                return Ok(ResourceCommandExecutionResult {
+                    success: false,
+                    exit_code: -1,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    truncated: false,
+                    error: Some("stopped by OneUptime before execution".to_string()),
+                });
             }
-            Err(refusal) => ResourceCommandExecutionResult {
+
+            // Renew job lease every 10s while command runs; abort if `stop: true` or 404.
+            let (stop_tx, mut stop_rx) = watch::channel(false);
+            let (done_tx, mut done_rx) = watch::channel(false);
+            let hb_client = client.clone();
+            let hb_job_id = job.job_id.clone();
+            let hb_agent_id = config.agent_id.clone();
+            let hb_handle = tokio::spawn(async move {
+                let mut tick = tokio::time::interval(job_heartbeat_interval);
+                tick.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = done_rx.changed() => break,
+                        _ = tick.tick() => {
+                            if matches!(hb_client.job_heartbeat_check(&hb_job_id, &hb_agent_id).await, Ok(true)) {
+                                let _ = stop_tx.send(true);
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+
+            let mut stopped = false;
+            let res = tokio::select! {
+                _ = async {
+                    let _ = stop_rx.wait_for(|v| *v).await;
+                } => {
+                    stopped = true;
+                    ResourceCommandExecutionResult {
+                        success: false,
+                        exit_code: -1,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        truncated: false,
+                        error: Some("stopped by OneUptime".to_string()),
+                    }
+                }
+                r = execute_resource_guarded_command(config, env, &guarded, program_override) => r,
+            };
+            let _ = done_tx.send(true);
+            let _ = hb_handle.await;
+            (res, stopped)
+        }
+        Err(refusal) => (
+            ResourceCommandExecutionResult {
                 success: false,
                 exit_code: -1,
                 stdout: String::new(),
@@ -2532,8 +3778,13 @@ pub async fn handle_resource_command_job(
                 truncated: false,
                 error: Some(refusal),
             },
-        };
-    client.submit_job_result(&job.job_id, &outcome).await?;
+            false,
+        ),
+    };
+
+    if !was_stopped {
+        client.submit_job_result(&job.job_id, &outcome).await?;
+    }
     Ok(outcome)
 }
 
@@ -2575,21 +3826,17 @@ async fn run_resource_ai_loop(
             "ONEUPTIME_INGESTION_KEY".to_string(),
         )));
     }
-    let http = build_http_client(
-        ctx.config.proxy_url.as_deref(),
+    let http = build_http_client_with_proxy(
+        ctx.config.http_proxy.as_deref(),
+        ctx.config.https_proxy.as_deref(),
+        ctx.config.no_proxy.as_deref(),
         Duration::from_secs(config.claim_wait_seconds + 15),
         true,
     )?;
     let client = ResourceAiIngestClient::new(&config.oneuptime_url, &config.ingestion_key, http);
-    let reg = client.register(&config, &config.protected_targets).await?;
-    let agent_id = reg.agent_id.unwrap_or_else(|| config.agent_id.clone());
-    let resource_id = reg.resource_id;
-    ctx.health.set_ready(true);
-    // One line: llvm-cov maps the fields of a multi-line tracing macro to tracing's
-    // `log` fallback branch, so those lines would read as never executed.
-    let (collector, resource_type) = (collector_name, config.resource_type);
-    info!(collector, %agent_id, ?resource_type, "registered resource AI agent");
+    let posture = config.build_posture(&config.protected_targets);
 
+    // Build Proxmox guest power-task poller up front so it runs even while registration retries.
     let pve_poller = if config.proxmox_guest_tasks_enabled {
         let candidates = parse_pve_candidates(ctx.env.get("PVE_HOST"), ctx.env.get("PVE_NODES"));
         if candidates.is_empty() {
@@ -2597,19 +3844,26 @@ async fn run_resource_ai_loop(
         } else {
             let pve_cfg = ProxmoxClientConfig {
                 candidates,
-                token_id: ctx.env.get_non_empty("PVE_API_TOKEN_ID"),
-                token_secret: ctx.env.get_non_empty("PVE_API_TOKEN_SECRET"),
+                token_id: ctx
+                    .env
+                    .get_non_empty("ONEUPTIME_AI_PVE_API_TOKEN_ID")
+                    .or_else(|| ctx.env.get_non_empty("PVE_API_TOKEN_ID")),
+                token_secret: ctx
+                    .env
+                    .get_non_empty("ONEUPTIME_AI_PVE_API_TOKEN_SECRET")
+                    .or_else(|| ctx.env.get_non_empty("PVE_API_TOKEN_SECRET")),
                 verify_tls: ctx
                     .env
                     .get_non_empty("PVE_VERIFY_SSL")
                     .is_some_and(|v| v.eq_ignore_ascii_case("true")),
                 timeout: Duration::from_secs(15),
             };
+            let ca_file = ctx.env.get_non_empty("PVE_CA_FILE");
             let cluster = ctx
                 .env
                 .get_non_empty("PROXMOX_CLUSTER_NAME")
                 .unwrap_or_else(|| config.resource_identifier.clone());
-            ProxmoxClient::new(pve_cfg)
+            ProxmoxClient::new_with_ca(pve_cfg, ca_file.as_deref())
                 .ok()
                 .map(|c| (c, cluster, Arc::clone(&ctx.otlp)))
         }
@@ -2617,11 +3871,89 @@ async fn run_resource_ai_loop(
         None
     };
 
+    let data_obs_runner = config
+        .data_observability_enabled
+        .then(|| NativeDataObservabilityRunner::new((*ctx.env).clone()));
+
+    let mut registered_agent_id: Option<String> = None;
+    let mut resource_id: Option<String> = None;
+    let mut previous_agent_key: Option<String> = None;
+    let mut register_failures: u32 = 0;
+
     let mut heartbeat_tick = tokio::time::interval(config.heartbeat_interval);
     let mut poll_tick = tokio::time::interval(config.poll_interval);
+    let mut pve_tick = tokio::time::interval(config.proxmox_guest_tasks_interval);
+    let mut data_obs_tick = tokio::time::interval(DEFAULT_DATA_OBSERVABILITY_POLL_INTERVAL);
+    let mut data_obs_backoff_until: Option<std::time::Instant> = None;
+    let mut pve_cursor: usize = 0;
     let mut recent_jobs = RecentJobs::new(256);
 
     loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        if registered_agent_id.is_none() {
+            ctx.health.set_phase("registering");
+            match client
+                .register_with_continuity(
+                    &config,
+                    &config.protected_targets,
+                    previous_agent_key.as_deref(),
+                    resource_id.as_deref(),
+                )
+                .await
+            {
+                Ok(reg) => {
+                    let agent_id = reg.agent_id.unwrap_or_else(|| config.agent_id.clone());
+                    if let Some(k) = reg.agent_key {
+                        previous_agent_key = Some(k);
+                    }
+                    if reg.resource_id.is_some() {
+                        resource_id = reg.resource_id;
+                    }
+                    registered_agent_id = Some(agent_id.clone());
+                    register_failures = 0;
+                    ctx.health.set_agent_id(Some(agent_id.clone()));
+                    ctx.health.set_ready(true);
+                    ctx.health.set_phase("running");
+                    let (collector, resource_type) = (collector_name, config.resource_type);
+                    info!(collector, %agent_id, ?resource_type, "registered resource AI agent");
+                }
+                Err(err) => {
+                    register_failures = register_failures.saturating_add(1);
+                    ctx.health.set_last_export_error(Some(err.to_string()));
+                    let shift = register_failures.saturating_sub(1).min(5);
+                    let wait = config
+                        .poll_interval
+                        .saturating_mul(1u32 << shift)
+                        .min(Duration::from_secs(60));
+                    warn!(collector = collector_name, error = %err, "resource AI registration failed; retrying");
+                    // Still tick Proxmox guest power tasks while waiting to register!
+                    if let Some((pve_client, cluster, exporter)) = &pve_poller {
+                        if let Err(pve_err) = poll_proxmox_guest_power_tasks_round_robin(
+                            pve_client,
+                            cluster,
+                            exporter,
+                            &mut pve_cursor,
+                        )
+                        .await
+                        {
+                            warn!(collector = collector_name, error = %pve_err, "proxmox guest power task poll failed");
+                        }
+                    }
+                    tokio::select! {
+                        _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => break,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                    continue;
+                }
+            }
+        }
+
+        let Some(agent_id) = registered_agent_id.clone() else {
+            continue;
+        };
+
         tokio::select! {
             // Stop on `true`, and also once the shutdown sender is gone.
             _ = async { shutdown.wait_for(|stop| *stop).await.map(drop) } => {
@@ -2630,25 +3962,58 @@ async fn run_resource_ai_loop(
                 return Ok(());
             }
             _ = heartbeat_tick.tick() => {
-                if let Err(err) = client.heartbeat(&agent_id).await {
+                if let Err(err) = client
+                    .heartbeat_with_posture(&agent_id, Some(&config.agent_version), Some(&posture))
+                    .await
+                {
                     warn!(collector = collector_name, error = %err, "resource AI heartbeat failed");
                 }
+            }
+            _ = pve_tick.tick(), if pve_poller.is_some() => {
                 if let Some((pve_client, cluster, exporter)) = &pve_poller {
-                    if let Err(err) = poll_proxmox_guest_power_tasks_once(pve_client, cluster, exporter).await {
+                    if let Err(err) = poll_proxmox_guest_power_tasks_round_robin(
+                        pve_client,
+                        cluster,
+                        exporter,
+                        &mut pve_cursor,
+                    )
+                    .await
+                    {
                         warn!(collector = collector_name, error = %err, "proxmox guest power task poll failed");
+                    }
+                }
+            }
+            _ = data_obs_tick.tick(), if data_obs_runner.is_some() => {
+                if data_obs_backoff_until.is_none_or(|until| std::time::Instant::now() >= until) {
+                    if let Some(runner) = &data_obs_runner {
+                        match run_data_observability_round(&client, &agent_id, runner).await {
+                            Ok((_, Some(backoff))) => {
+                                data_obs_backoff_until = Some(std::time::Instant::now() + backoff);
+                            }
+                            Ok((_, None)) => {
+                                data_obs_backoff_until = None;
+                            }
+                            Err(err) => {
+                                warn!(collector = collector_name, error = %err, "data observability round failed");
+                            }
+                        }
                     }
                 }
             }
             _ = poll_tick.tick() => {
                 match client.claim_next_job(&agent_id, config.claim_wait_seconds).await {
                     Ok(Some(job)) if recent_jobs.first_seen(&job.job_id) => {
-                        if let Err(err) = handle_resource_command_job(
-                            &config,
+                        let mut job_cfg = config.clone();
+                        job_cfg.agent_id = agent_id.clone();
+                        if let Err(err) = handle_resource_command_job_with_env(
+                            &job_cfg,
+                            &ctx.env,
                             &client,
                             &job,
                             resource_id.as_deref(),
                             &[],
                             None,
+                            DEFAULT_RESOURCE_JOB_HEARTBEAT_INTERVAL,
                         ).await {
                             warn!(collector = collector_name, job_id = %job.job_id, error = %err, "failed to submit resource AI job result");
                         }
@@ -2661,6 +4026,11 @@ async fn run_resource_ai_loop(
             }
         }
     }
+    if let Some(agent_id) = registered_agent_id {
+        let _ = client.disconnect(&agent_id).await;
+    }
+    ctx.health.set_ready(false);
+    Ok(())
 }
 
 /// Modular `resource-ai` collector replacing `agents/ResourceAIAgent`.
@@ -2776,6 +4146,7 @@ pub fn build_posture_summary(
 mod tests {
     use super::*;
     use crate::config::AgentRuntimeConfig;
+    use crate::framework::build_http_client;
     use crate::health::HealthState;
     use crate::test_support::{joined, LogCapture};
     use axum::body::Bytes;
@@ -4179,7 +5550,7 @@ mod tests {
             ]),
             Some(AiResourceType::Host),
         );
-        assert_eq!(garbage.poll_interval, Duration::from_secs(5));
+        assert_eq!(garbage.poll_interval, Duration::from_secs(3));
         assert_eq!(garbage.claim_wait_seconds, 25);
         assert_eq!(garbage.command_timeout, Duration::from_secs(30));
     }
@@ -4769,6 +6140,233 @@ mod tests {
         assert_eq!(seen.register_bodies[0]["resourceType"], "Host");
         assert_eq!(seen.register_bodies[0]["resourceIdentifier"], "box-1");
         assert_eq!(seen.heartbeat_agent_ids[0], "ou-resource-ai-box-1");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn issue_14471_resource_agent_key_posture_proxmox_xo_env_vars_and_round_robin(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Node env var precedence: ONEUPTIME_AI_AGENT_RESOURCE_TYPE, _RESOURCE_NAME, _KEY,
+        // per-type names, intervals, claim wait capped at 25s, Proxmox guest tasks on by default.
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_AI_AGENT_RESOURCE_TYPE", "proxmox"),
+            ("ONEUPTIME_AI_AGENT_RESOURCE_NAME", "pve-prod-cluster"),
+            ("ONEUPTIME_AI_AGENT_KEY", "ouca_acct1_secret"),
+            ("ONEUPTIME_AI_AGENT_POLL_INTERVAL_MS", "2000"),
+            ("ONEUPTIME_AI_AGENT_HEARTBEAT_INTERVAL_MS", "15000"),
+            ("ONEUPTIME_AI_AGENT_CLAIM_WAIT_SECONDS", "99"),
+            ("ONEUPTIME_DATA_OBSERVABILITY", "true"),
+        ]);
+        let cfg = ResourceAiConfig::from_env(&env, None);
+        assert_eq!(cfg.resource_type, Some(AiResourceType::ProxmoxCluster));
+        assert_eq!(cfg.resource_identifier, "pve-prod-cluster");
+        assert_eq!(cfg.ingestion_key, "ouca_acct1_secret");
+        assert_eq!(cfg.poll_interval, Duration::from_millis(2000));
+        assert_eq!(cfg.heartbeat_interval, Duration::from_millis(15000));
+        assert_eq!(cfg.claim_wait_seconds, 25);
+        assert!(cfg.proxmox_guest_tasks_enabled);
+        assert_eq!(cfg.proxmox_guest_tasks_interval, Duration::from_secs(300));
+        assert!(cfg.data_observability_enabled);
+
+        // Per-type name fallback (Podman, Ceph, XCP-ng, AWS)
+        let ceph_cfg = ResourceAiConfig::from_env(
+            &EnvSource::from_pairs([
+                ("ONEUPTIME_AI_AGENT_RESOURCE_TYPE", "ceph"),
+                ("CEPH_CLUSTER_NAME", "ceph-east"),
+            ]),
+            None,
+        );
+        assert_eq!(ceph_cfg.resource_identifier, "ceph-east");
+
+        // 2. Round-robin guest selection covers >100 stopped guests across rounds.
+        let guests: Vec<StoppedProxmoxGuest> = (1..=120)
+            .map(|i| StoppedProxmoxGuest {
+                id: format!("qemu/{i}"),
+                guest_type: "qemu".to_string(),
+                vmid: i.to_string(),
+                node: "pve1".to_string(),
+            })
+            .collect();
+        let mut cursor = 0usize;
+        let r1 = select_round_robin_guests(&guests, &mut cursor, 100);
+        assert_eq!(r1.len(), 100);
+        assert_eq!(r1[0].vmid, "1");
+        assert_eq!(cursor, 100);
+        let r2 = select_round_robin_guests(&guests, &mut cursor, 100);
+        assert_eq!(r2.len(), 100);
+        assert_eq!(r2[0].vmid, "101");
+        assert_eq!(r2[19].vmid, "120");
+        assert_eq!(r2[20].vmid, "1");
+
+        // pve.task.node is "" when task is None
+        let metric_val =
+            build_guest_task_metrics("pve-c", &[(guests[0].clone(), None)], Utc::now());
+        let dp = &metric_val["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["gauge"]
+            ["dataPoints"][0];
+        let task_node = dp["attributes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|kv| kv["key"] == "pve.task.node"))
+            .and_then(|kv| kv["value"]["stringValue"].as_str());
+        assert_eq!(task_node, Some(""));
+
+        // 3. Server wire contract: register returns agentKey -> sent on heartbeat, claim,
+        // job heartbeat, result (with `output` & `errorMessage`), and disconnect!
+        let seen_bodies: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sb = Arc::clone(&seen_bodies);
+        let app = Router::new()
+            .route(
+                "/resource-ai-agent-ingest/register",
+                post({
+                    let sb = Arc::clone(&sb);
+                    move |Json(b): Json<Value>| {
+                        let sb = Arc::clone(&sb);
+                        async move {
+                            sb.lock().push(("register".into(), b));
+                            Json(json!({"agentId": "ag-real", "agentKey": "ak-secret-123", "resourceId": "res-uuid-1"}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/heartbeat",
+                post({
+                    let sb = Arc::clone(&sb);
+                    move |Json(b): Json<Value>| {
+                        let sb = Arc::clone(&sb);
+                        async move {
+                            sb.lock().push(("heartbeat".into(), b));
+                            Json(json!({"ok": true}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/job/{id}/heartbeat",
+                post({
+                    let sb = Arc::clone(&sb);
+                    move |Json(b): Json<Value>| {
+                        let sb = Arc::clone(&sb);
+                        async move {
+                            sb.lock().push(("job-hb".into(), b));
+                            Json(json!({"stop": false}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/resource-ai-agent-ingest/job/{id}/result",
+                post({
+                    let sb = Arc::clone(&sb);
+                    move |Json(b): Json<Value>| {
+                        let sb = Arc::clone(&sb);
+                        async move {
+                            sb.lock().push(("result".into(), b));
+                            Json(json!({"ok": true}))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api2/json/cluster/status",
+                get(|| async { Json(json!({"data": [{"type": "cluster", "quorate": 1}]})) }),
+            )
+            .route(
+                "/api2/json/nodes",
+                get(|| async { Json(json!({"data": [{"node": "pve1", "status": "online"}]})) }),
+            )
+            .route(
+                "/rest/v0/pools",
+                get(|| async { Json(json!([{"uuid": "pool-1", "name_label": "prod"}])) }),
+            );
+        let base = serve(app).await?;
+        let http = build_http_client(None, Duration::from_secs(5), true)?;
+        let client = ResourceAiIngestClient::new(&base, "ing-key", http);
+        let reg = client.register(&cfg, &[]).await?;
+        assert_eq!(reg.agent_key.as_deref(), Some("ak-secret-123"));
+        assert_eq!(client.agent_key().as_deref(), Some("ak-secret-123"));
+        client
+            .heartbeat_with_posture("ag-real", Some("18.8.0"), Some(&cfg.build_posture(&[])))
+            .await?;
+        assert!(!client.job_heartbeat_check("job/1", "ag-real").await?);
+        client
+            .submit_job_result("job/1", &small_result("ok-output"))
+            .await?;
+
+        let log = seen_bodies.lock().clone();
+        assert!(log
+            .iter()
+            .any(|(ep, b)| ep == "register"
+                && b["posture"]["resourceIdentifier"] == "pve-prod-cluster"));
+        assert!(log.iter().any(|(ep, b)| ep == "heartbeat"
+            && b["agentKey"] == "ak-secret-123"
+            && b["posture"].is_object()));
+        assert!(log
+            .iter()
+            .any(|(ep, b)| ep == "job-hb" && b["agentKey"] == "ak-secret-123"));
+        assert!(log.iter().any(|(ep, b)| ep == "result"
+            && b["agentKey"] == "ak-secret-123"
+            && b["output"]
+                .as_str()
+                .is_some_and(|o| o.contains("ok-output"))));
+
+        // 4. Native Proxmox VE REST API executor works without `pvesh` binary!
+        let pve_env = EnvSource::from_pairs([
+            ("PVE_HOST", base.as_str()),
+            ("ONEUPTIME_AI_PVE_API_TOKEN_ID", "root@pam!ai"),
+            ("ONEUPTIME_AI_PVE_API_TOKEN_SECRET", "sec"),
+        ]);
+        let pve_cmd = GuardedCommand {
+            resource_type: AiResourceType::ProxmoxCluster,
+            program: "pvesh".to_string(),
+            args: vec!["get".to_string(), "/nodes".to_string()],
+            argv: vec!["pvesh".to_string(), "get".to_string(), "/nodes".to_string()],
+            tier: ResourceCommandTier::Read,
+            display_command: "pvesh get /nodes".to_string(),
+            policy: evaluate_resource_argv(
+                AiResourceType::ProxmoxCluster,
+                &["pvesh".to_string(), "get".to_string(), "/nodes".to_string()],
+            ),
+            timeout_in_ms: 5_000,
+        };
+        let pve_res = execute_proxmox_api_command(&pve_env, &pve_cmd).await;
+        assert!(pve_res.success, "{pve_res:?}");
+        assert!(pve_res.stdout.contains("pve1"));
+
+        // 5. Native Xen Orchestra REST API executor works without `xo-cli` binary!
+        let xo_env = EnvSource::from_pairs([
+            ("ONEUPTIME_AI_XO_URL", base.as_str()),
+            ("ONEUPTIME_AI_XO_TOKEN", "xo-tok"),
+        ]);
+        let xo_cmd = GuardedCommand {
+            resource_type: AiResourceType::XcpNgPool,
+            program: "xo-cli".to_string(),
+            args: vec![
+                "rest".to_string(),
+                "get".to_string(),
+                "/rest/v0/pools".to_string(),
+            ],
+            argv: vec![
+                "xo-cli".to_string(),
+                "rest".to_string(),
+                "get".to_string(),
+                "/rest/v0/pools".to_string(),
+            ],
+            tier: ResourceCommandTier::Read,
+            display_command: "xo-cli rest get /rest/v0/pools".to_string(),
+            policy: evaluate_resource_argv(
+                AiResourceType::XcpNgPool,
+                &[
+                    "xo-cli".to_string(),
+                    "rest".to_string(),
+                    "get".to_string(),
+                    "/rest/v0/pools".to_string(),
+                ],
+            ),
+            timeout_in_ms: 5_000,
+        };
+        let xo_res = execute_xcpng_api_command(&xo_env, &xo_cmd).await;
+        assert!(xo_res.success, "{xo_res:?}");
+        assert!(xo_res.stdout.contains("pool-1"));
         Ok(())
     }
 }

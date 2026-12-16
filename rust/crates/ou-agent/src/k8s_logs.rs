@@ -96,6 +96,10 @@ pub struct K8sLogsConfig {
     pub min_severity: u8,
     /// `sinceSeconds` sent on initial container stream open (default 10).
     pub since_seconds_on_start: u64,
+    /// Maximum retries for OTLP log export (`EXPORT_MAX_RETRIES`, default 5).
+    pub export_max_retries: u32,
+    /// Seconds of sustained export failure before `/healthz` returns 503 (`HEALTH_EXPORT_FAIL_SECONDS`, default 300).
+    pub health_export_fail_seconds: u64,
     /// Optional Kubernetes API base URL override (defaults to in-cluster `KUBERNETES_SERVICE_HOST:PORT`).
     pub kubernetes_api_url: Option<String>,
     /// Path to ServiceAccount bearer token.
@@ -129,8 +133,16 @@ impl K8sLogsConfig {
             .get_non_empty("NAMESPACE_INCLUDE")
             .map(|s| parse_csv_list(&s))
             .unwrap_or_default();
-        let namespace_exclude = match env.get("NAMESPACE_EXCLUDE") {
-            Some(raw) => parse_csv_list(raw),
+        // Blank or unset NAMESPACE_EXCLUDE falls back to ["kube-system"] (matching Node).
+        let namespace_exclude = match env.get_non_empty("NAMESPACE_EXCLUDE") {
+            Some(raw) => {
+                let list = parse_csv_list(&raw);
+                if list.is_empty() {
+                    vec!["kube-system".to_string()]
+                } else {
+                    list
+                }
+            }
             None => vec!["kube-system".to_string()],
         };
         let node_os_include = env
@@ -158,6 +170,11 @@ impl K8sLogsConfig {
             .get_non_empty("MIN_SEVERITY")
             .map_or(0, |v| parse_min_severity(&v));
         let since_seconds_on_start = parse_u64_env(env, "SINCE_SECONDS_ON_START", 10);
+        let export_max_retries = env
+            .get_non_empty("EXPORT_MAX_RETRIES")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(5);
+        let health_export_fail_seconds = parse_u64_env(env, "HEALTH_EXPORT_FAIL_SECONDS", 300);
         let kubernetes_api_url = env
             .get_non_empty("KUBERNETES_API_URL")
             .map(|u| u.trim_end_matches('/').to_string());
@@ -185,6 +202,8 @@ impl K8sLogsConfig {
             recombine_max_bytes,
             min_severity,
             since_seconds_on_start,
+            export_max_retries,
+            health_export_fail_seconds,
             kubernetes_api_url,
             kubernetes_token_path,
             kubernetes_ca_path,
@@ -289,6 +308,25 @@ pub struct K8sOwnerReference {
     pub name: String,
 }
 
+/// Container lifecycle metadata parsed from `status.*ContainerStatuses`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct K8sContainerState {
+    /// Container name.
+    pub name: String,
+    /// Cumulative Kubernetes restart count.
+    #[serde(default)]
+    pub restart_count: u32,
+    /// Whether `lastState.terminated` is populated (indicates a prior container crash/exit).
+    #[serde(default)]
+    pub has_last_terminated: bool,
+    /// Whether `state.waiting.reason` is `CrashLoopBackOff` or `Error`.
+    #[serde(default)]
+    pub is_waiting_crash: bool,
+    /// Whether `state.terminated` is currently populated.
+    #[serde(default)]
+    pub is_terminated: bool,
+}
+
 /// Minimal Kubernetes Pod representation parsed from `/api/v1/pods`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct K8sPodSummary {
@@ -310,9 +348,12 @@ pub struct K8sPodSummary {
     /// Owner references.
     #[serde(default)]
     pub owner_references: Vec<K8sOwnerReference>,
-    /// Started/running/terminated container names ready to tail.
+    /// Started/running/terminated/crashed container names ready to tail.
     #[serde(default)]
     pub active_containers: Vec<String>,
+    /// Per-container crash/restart status used for `previous=true` crash durability.
+    #[serde(default)]
+    pub container_states: Vec<K8sContainerState>,
 }
 
 /// Returns `true` when the pod carries `oneuptime.com/pod-logs: "false"`.
@@ -675,6 +716,7 @@ pub fn parse_k8s_pod_list(raw: &Value) -> Vec<K8sPodSummary> {
             })
             .unwrap_or_default();
         let mut active = Vec::new();
+        let mut container_states = Vec::new();
         for status_path in [
             "/status/containerStatuses",
             "/status/initContainerStatuses",
@@ -691,8 +733,31 @@ pub fn parse_k8s_pod_list(raw: &Value) -> Vec<K8sPodSummary> {
                     let terminated = st
                         .pointer("/state/terminated")
                         .is_some_and(|v| !v.is_null());
-                    if started || running || terminated {
+                    let restart_count = st
+                        .get("restartCount")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .unwrap_or(0);
+                    let has_last_terminated = st
+                        .pointer("/lastState/terminated")
+                        .is_some_and(|v| !v.is_null());
+                    let waiting_reason = str_ptr(st, "/state/waiting/reason");
+                    let is_waiting_crash = matches!(waiting_reason, "CrashLoopBackOff" | "Error");
+                    if started
+                        || running
+                        || terminated
+                        || has_last_terminated
+                        || restart_count > 0
+                        || is_waiting_crash
+                    {
                         active.push(cname.to_string());
+                        container_states.push(K8sContainerState {
+                            name: cname.to_string(),
+                            restart_count,
+                            has_last_terminated,
+                            is_waiting_crash,
+                            is_terminated: terminated,
+                        });
                     }
                 }
             }
@@ -706,6 +771,7 @@ pub fn parse_k8s_pod_list(raw: &Value) -> Vec<K8sPodSummary> {
             annotations,
             owner_references: owners,
             active_containers: active,
+            container_states,
         });
     }
     pods
@@ -727,6 +793,14 @@ fn map_ptr(v: &Value, ptr: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// Buffered multiline recombiner state held across polls until `LOG_RECOMBINE_FLUSH_MS` elapses.
+#[derive(Debug)]
+struct PendingRecombiner {
+    recombiner: MultilineRecombiner<String>,
+    newest_nanos: Option<i64>,
+    last_line_nanos: i64,
+}
+
 /// What the tailer carries from one poll to the next.
 #[derive(Debug)]
 struct TailState {
@@ -738,6 +812,14 @@ struct TailState {
     node_os_retry: Duration,
     /// Timestamp (Unix nanos) of the newest line handed off, per `pod_uid/container`.
     cursors: HashMap<String, i64>,
+    /// Last observed `restartCount` per `pod_uid/container` (detects container restarts).
+    restart_counts: HashMap<String, u32>,
+    /// Restart count for which `previous=true` crash logs have already been fetched.
+    previous_fetched_for_restart: HashMap<String, u32>,
+    /// In-flight multiline stack trace buffers held across polls up to `LOG_RECOMBINE_FLUSH_MS`.
+    pending_recombiners: HashMap<String, PendingRecombiner>,
+    /// Timestamp when sustained OTLP export failures started (drives `/healthz` 503).
+    export_failing_since: Option<Instant>,
 }
 
 impl TailState {
@@ -747,6 +829,10 @@ impl TailState {
             node_os_failed_at: HashMap::new(),
             node_os_retry: NODE_OS_RETRY,
             cursors: HashMap::new(),
+            restart_counts: HashMap::new(),
+            previous_fetched_for_restart: HashMap::new(),
+            pending_recombiners: HashMap::new(),
+            export_failing_since: None,
         }
     }
 
@@ -761,18 +847,39 @@ impl TailState {
     }
 }
 
+/// Evaluates whether the log tailer is healthy (`200`) or degraded (`503`) based on sustained
+/// OTLP export failures (`agents/KubernetesLogTailer/Health.ts:14-31`).
+pub fn assess_logs_health(
+    export_failing_since: Option<Instant>,
+    max_fail_duration: Duration,
+    last_error: Option<&str>,
+) -> (bool, Vec<String>) {
+    match export_failing_since {
+        Some(since) if since.elapsed() >= max_fail_duration => (
+            false,
+            vec![format!(
+                "log export has been failing for {}s{}",
+                since.elapsed().as_secs(),
+                last_error.map(|e| format!(": {e}")).unwrap_or_default()
+            )],
+        ),
+        _ => (true, Vec::new()),
+    }
+}
+
 /// Adds the ServiceAccount bearer token, when there is one.
 /// The Kubernetes API client: it trusts the PEM certificates in the file at `cluster_ca_path`
-/// (none when it is missing or holds none) on top of the bundled public roots, and checks the
-/// API server's certificate against them. A certificate block that is not a certificate is an
-/// error, not ignored.
+/// (none when it is missing or holds none) on top of the bundled public roots, checks the
+/// API server's certificate against them, and explicitly bypasses egress proxies for in-cluster calls.
 fn kubernetes_api_client(cluster_ca_path: &str) -> AgentResult<Client> {
     let cluster_ca = fs::read(cluster_ca_path).unwrap_or_default();
     let builder = reqwest::Certificate::from_pem_bundle(&cluster_ca)
         .unwrap_or_default()
         .into_iter()
         .fold(
-            Client::builder().timeout(Duration::from_secs(15)),
+            Client::builder()
+                .timeout(Duration::from_secs(15))
+                .no_proxy(),
             reqwest::ClientBuilder::add_root_certificate,
         );
     builder.build().map_err(|e| {
@@ -820,16 +927,27 @@ async fn read_node_os(
     Ok(os.unwrap_or_default().to_string())
 }
 
-/// GETs a container log, or `None` when the request, its status or the body read fails.
-async fn fetch_log_text(req: RequestBuilder) -> Option<String> {
-    let resp = req.send().await.ok().filter(|r| r.status().is_success())?;
-    resp.text().await.ok()
+/// GETs a container log, returning an operator-diagnostic error string when the read fails.
+async fn fetch_log_text(req: RequestBuilder) -> Result<String, String> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("request error: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let snippet: String = body.chars().take(160).collect();
+        return Err(format!("HTTP {}: {snippet}", status.as_u16()));
+    }
+    resp.text()
+        .await
+        .map_err(|e| format!("body read error: {e}"))
 }
 
 /// Native Kubernetes Log Tailer collector (`--collector=k8s-logs`).
 #[derive(Debug)]
 pub struct K8sLogsCollector {
-    poll_interval: Duration,
+    poll_interval_override: Option<Duration>,
 }
 
 impl Default for K8sLogsCollector {
@@ -839,16 +957,16 @@ impl Default for K8sLogsCollector {
 }
 
 impl K8sLogsCollector {
-    /// Creates a `K8sLogsCollector` with default 5s poll cadence.
+    /// Creates a `K8sLogsCollector` using `BATCH_MAX_MS` (default 5s) as its cadence.
     pub fn new() -> Self {
         Self {
-            poll_interval: Duration::from_secs(5),
+            poll_interval_override: None,
         }
     }
 
     /// Overrides the polling interval (for tests).
     pub fn with_interval(mut self, interval: Duration) -> Self {
-        self.poll_interval = interval;
+        self.poll_interval_override = Some(interval);
         self
     }
 
@@ -917,22 +1035,108 @@ impl K8sLogsCollector {
             .map(|(pod, container)| stream_key(pod, container))
             .collect();
         state.cursors.retain(|key, _| live.contains(key));
+        state.restart_counts.retain(|key, _| live.contains(key));
+        state
+            .previous_fetched_for_restart
+            .retain(|key, _| live.contains(key));
+        state
+            .pending_recombiners
+            .retain(|key, _| live.contains(key));
 
         let now_nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0);
         let mut batch = Vec::new();
         let mut shipped = 0usize;
         for (pod, container) in streams {
-            let since = state.cursors.get(&stream_key(pod, container)).copied();
+            let key = stream_key(pod, container);
+            let cstate = pod.container_states.iter().find(|s| s.name == container);
+            let restart_count = cstate.map_or(0, |s| s.restart_count);
+            let prev_restarts = state.restart_counts.get(&key).copied().unwrap_or(0);
+            let already_fetched_prev = state
+                .previous_fetched_for_restart
+                .get(&key)
+                .copied()
+                .unwrap_or(0);
+            let needs_previous = cstate.is_some_and(|s| {
+                (s.restart_count > prev_restarts && s.restart_count > already_fetched_prev)
+                    || ((s.is_waiting_crash || s.has_last_terminated)
+                        && s.restart_count > already_fetched_prev)
+            });
+
+            // Capture the last lines of a crashed container via `previous=true` before reading the new instance.
+            if needs_previous {
+                let prev_since = state.cursors.get(&key).copied();
+                let prev_url = format!(
+                    "{api_base}/api/v1/namespaces/{}/pods/{}/log?container={container}&timestamps=true&previous=true",
+                    pod.namespace, pod.pod_name
+                );
+                match fetch_log_text(authorized(k8s_http.get(&prev_url), bearer)).await {
+                    Ok(prev_text) => {
+                        state
+                            .previous_fetched_for_restart
+                            .insert(key.clone(), restart_count.max(1));
+                        // Terminated previous instance: force flush any pending multiline stack trace.
+                        for record in read_records_with_state(
+                            &prev_text, pod, container, prev_since, cfg, now_nanos, state, true,
+                        ) {
+                            batch.push(record);
+                            if batch.len() >= cfg.batch_max_records.max(1) {
+                                shipped +=
+                                    hand_off(std::mem::take(&mut batch), cfg, state, ctx).await?;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        warn!(
+                            namespace = %pod.namespace,
+                            pod = %pod.pod_name,
+                            container = %container,
+                            error = %err,
+                            "failed to fetch previous crash logs for restarted container"
+                        );
+                    }
+                }
+            }
+            if restart_count > 0 {
+                state.restart_counts.insert(key.clone(), restart_count);
+            }
+
+            // Skip querying current log if the container is purely CrashLoopBackOff waiting
+            // (no current running instance yet — previous=true already captured the crash).
+            let waiting_only = cstate.is_some_and(|s| s.is_waiting_crash && !s.is_terminated);
+            if waiting_only {
+                continue;
+            }
+
+            let since = state.cursors.get(&key).copied();
             let window = read_window(since, cfg.since_seconds_on_start, now_nanos);
             let log_url = format!(
                 "{api_base}/api/v1/namespaces/{}/pods/{}/log?container={container}&timestamps=true&{window}",
                 pod.namespace, pod.pod_name
             );
-            // A failed read ships nothing and keeps the position, so it is read next poll.
-            let text = fetch_log_text(authorized(k8s_http.get(&log_url), bearer))
-                .await
-                .unwrap_or_default();
-            for record in read_records(&text, pod, container, since, cfg, now_nanos) {
+            let text = match fetch_log_text(authorized(k8s_http.get(&log_url), bearer)).await {
+                Ok(t) => t,
+                Err(err) => {
+                    warn!(
+                        namespace = %pod.namespace,
+                        pod = %pod.pod_name,
+                        container = %container,
+                        error = %err,
+                        "failed to read container log; will retry on next poll"
+                    );
+                    continue;
+                }
+            };
+            let is_terminated = cstate.is_some_and(|s| s.is_terminated);
+            for record in read_records_with_state(
+                &text,
+                pod,
+                container,
+                since,
+                cfg,
+                now_nanos,
+                state,
+                is_terminated,
+            ) {
                 batch.push(record);
                 // Shipped as they fill, so a poll holds one container's read and one batch.
                 if batch.len() >= cfg.batch_max_records.max(1) {
@@ -973,40 +1177,71 @@ struct ReadRecord {
     position: Option<(String, i64)>,
 }
 
-/// Splits a container's log, read from `since`, into records. Lines up to `since` were read
-/// before (`sinceTime` is whole seconds) and are skipped. Each record carries the position
-/// after it: the newest timestamp of its lines and those before it.
-fn read_records(
+/// Splits a container's log, read from `since`, into records while preserving an in-flight
+/// [`MultilineRecombiner`] across polls up to `LOG_RECOMBINE_FLUSH_MS` so stack traces caught
+/// mid-print are never torn into two records.
+#[allow(clippy::too_many_arguments)]
+fn read_records_with_state(
     text: &str,
     pod: &K8sPodSummary,
     container: &str,
     since: Option<i64>,
     cfg: &K8sLogsConfig,
     now_nanos: i64,
+    state: &mut TailState,
+    force_flush: bool,
 ) -> Vec<ReadRecord> {
+    let key = stream_key(pod, container);
     let mut splitter = BoundedLineSplitter::new(cfg.max_line_bytes());
     let mut lines = splitter.push_chunk(text);
     lines.extend(splitter.finish());
-    let mut rec = MultilineRecombiner::new(cfg.recombine_enabled, cfg.recombine_max_bytes);
+
+    let mut pending = state
+        .pending_recombiners
+        .remove(&key)
+        .unwrap_or_else(|| PendingRecombiner {
+            recombiner: MultilineRecombiner::new(cfg.recombine_enabled, cfg.recombine_max_bytes),
+            newest_nanos: since,
+            last_line_nanos: 0,
+        });
+    let effective_since = since.max(pending.newest_nanos);
     let mut done = Vec::new();
-    let mut newest = since;
+    let mut newest = effective_since;
+
     for raw_line in &lines {
         let (nanos, ts, body) = match parse_timestamped_line(raw_line) {
-            Some((nanos, _)) if since.is_some_and(|last| nanos <= last) => continue,
+            Some((nanos, _)) if effective_since.is_some_and(|last| nanos <= last) => continue,
             Some((nanos, body)) => (Some(nanos), nanos, body),
-            // A line without a timestamp ships but cannot move the position.
             None => (None, now_nanos, raw_line.as_str()),
         };
         let before = newest;
         newest = newest.max(nanos);
-        if let Some(record) = rec.push(body.to_string(), ts.to_string()) {
-            // A record this line completes ends before it, unless it is this very line
-            // (recombination off).
-            done.push((record, if rec.has_pending() { before } else { newest }));
+        pending.last_line_nanos = nanos.unwrap_or(0);
+        if let Some(record) = pending.recombiner.push(body.to_string(), ts.to_string()) {
+            done.push((
+                record,
+                if pending.recombiner.has_pending() {
+                    before
+                } else {
+                    newest
+                },
+            ));
         }
     }
-    done.extend(rec.flush().map(|record| (record, newest)));
-    let key = stream_key(pod, container);
+
+    let flush_threshold_nanos = (cfg.recombine_flush_ms as i64).saturating_mul(1_000_000);
+    let age_nanos = now_nanos.saturating_sub(pending.last_line_nanos);
+    let should_flush = force_flush
+        || !cfg.recombine_enabled
+        || !pending.recombiner.has_pending()
+        || age_nanos >= flush_threshold_nanos;
+    if should_flush {
+        done.extend(pending.recombiner.flush().map(|record| (record, newest)));
+    } else {
+        pending.newest_nanos = newest;
+        state.pending_recombiners.insert(key.clone(), pending);
+    }
+
     let service_name = derive_service_name(pod);
     done.into_iter()
         .map(|((body, timestamp_nanos), position)| ReadRecord {
@@ -1101,7 +1336,11 @@ impl Collector for K8sLogsCollector {
 
         let ns_filter = NamespaceFilter::new(&cfg.namespace_include, &cfg.namespace_exclude);
         let mut state = TailState::new(&cfg.node_os_include);
-        let mut tick = tokio::time::interval(self.poll_interval);
+        let cadence = self
+            .poll_interval_override
+            .unwrap_or_else(|| Duration::from_millis(cfg.batch_max_ms));
+        let max_export_fail = Duration::from_secs(cfg.health_export_fail_seconds);
+        let mut tick = tokio::time::interval(cadence);
         loop {
             tokio::select! {
                 _ = shutdown.changed() => {
@@ -1113,7 +1352,7 @@ impl Collector for K8sLogsCollector {
                     // Read on every poll: the kubelet rotates projected ServiceAccount
                     // tokens on disk, and one read at start stops working once it expires.
                     let bearer = read_bearer_token(&cfg.kubernetes_token_path);
-                    if let Err(err) = self.poll_once(
+                    match self.poll_once(
                         &k8s_http,
                         &api_base,
                         bearer.as_deref(),
@@ -1122,8 +1361,23 @@ impl Collector for K8sLogsCollector {
                         &mut state,
                         &ctx,
                     ).await {
-                        ctx.health.set_last_export_error(Some(err.to_string()));
-                        warn!(error = %err, "k8s-logs poll iteration failed");
+                        Ok(_) => {
+                            state.export_failing_since = None;
+                            ctx.health.set_last_export_error(None);
+                            ctx.health.set_health(true, Vec::new());
+                        }
+                        Err(err) => {
+                            let err_str = err.to_string();
+                            state.export_failing_since.get_or_insert_with(Instant::now);
+                            ctx.health.set_last_export_error(Some(err_str.clone()));
+                            let (healthy, reasons) = assess_logs_health(
+                                state.export_failing_since,
+                                max_export_fail,
+                                Some(&err_str),
+                            );
+                            ctx.health.set_health(healthy, reasons);
+                            warn!(error = %err_str, "k8s-logs poll iteration failed");
+                        }
                     }
                 }
             }
@@ -2178,6 +2432,7 @@ mod tests {
                 name: "checkout-7f9b8c7d6e".to_string(),
             }],
             active_containers: vec!["web".to_string()],
+            container_states: Vec::new(),
         };
         assert!(is_pod_logs_opted_out(&pod));
         assert!(matches_agent_selector(
@@ -2577,6 +2832,7 @@ mod tests {
             annotations: BTreeMap::new(),
             owner_references: Vec::new(),
             active_containers: vec!["c".into()],
+            container_states: Vec::new(),
         };
         assert!(!matches_agent_selector(&bare_pod, "ns", ""));
         assert!(matches_agent_selector(&bare_pod, "ns", "agent-flag"));
@@ -2651,6 +2907,161 @@ mod tests {
             )
             .await?;
         assert_eq!(shipped2, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn issue_14471_captures_crashloop_previous_logs_multiline_across_polls_and_503_health(
+    ) -> TestResult {
+        // 1. Blank NAMESPACE_EXCLUDE="" falls back to ["kube-system"], EXPORT_MAX_RETRIES parsed.
+        let cfg = K8sLogsConfig::from_env(&EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("ONEUPTIME_INGESTION_KEY", "k"),
+            ("CLUSTER_NAME", "c"),
+            ("NAMESPACE_EXCLUDE", "   "),
+            ("EXPORT_MAX_RETRIES", "2"),
+            ("BATCH_MAX_MS", "2500"),
+        ]))?;
+        assert_eq!(cfg.namespace_exclude, vec!["kube-system"]);
+        assert_eq!(cfg.export_max_retries, 2);
+        assert_eq!(cfg.batch_max_ms, 2500);
+
+        // 2. CrashLoopBackOff container is collected via previous=true so stack traces survive crashes.
+        let t0 = Utc::now().timestamp() - 30;
+        let crash_log = format!(
+            "{}\n{}\n",
+            at(t0 + 1, 0, "FATAL panic: out of memory"),
+            at(t0 + 2, 0, "    at main.rs:42")
+        );
+        let queries = Arc::new(Mutex::new(Vec::<String>::new()));
+        let q_sink = Arc::clone(&queries);
+        let crash_pod = json!({
+            "items": [{
+                "metadata": {"namespace": "app", "name": "crasher", "uid": "uid-crasher"},
+                "spec": {"nodeName": "n1"},
+                "status": {
+                    "containerStatuses": [{
+                        "name": "worker",
+                        "started": false,
+                        "restartCount": 3,
+                        "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                        "lastState": {"terminated": {"exitCode": 137, "reason": "OOMKilled"}}
+                    }]
+                }
+            }]
+        });
+        let app = Router::new()
+            .route(
+                "/api/v1/pods",
+                get(move || async move { axum::Json(crash_pod.clone()) }),
+            )
+            .route(
+                "/api/v1/namespaces/app/pods/crasher/log",
+                get(move |uri: axum::http::Uri| {
+                    let q_sink = Arc::clone(&q_sink);
+                    let body = crash_log.clone();
+                    async move {
+                        let q = uri.query().unwrap_or_default().to_string();
+                        q_sink.lock().push(q.clone());
+                        if q.contains("previous=true") {
+                            body
+                        } else {
+                            String::new()
+                        }
+                    }
+                }),
+            );
+        let api_base = format!("http://{}", serve(app).await?);
+        let (otlp_base, accepted) = scripted_otlp(&[200, 200]).await?;
+        let mut state = TailState::new(&[]);
+        let shipped = poll(
+            &api_base,
+            OtlpExporterConfig::new(&otlp_base, "k"),
+            &mut state,
+            &[],
+        )
+        .await??;
+        assert_eq!(shipped, 1);
+        assert!(queries.lock().iter().any(|q| q.contains("previous=true")));
+        let bodies = bodies_of(&accepted.lock());
+        assert_eq!(bodies.len(), 1);
+        assert!(bodies[0].contains("FATAL panic: out of memory"));
+        assert!(bodies[0].contains("at main.rs:42"));
+
+        // Second poll at same restartCount=3 does NOT re-fetch previous=true.
+        let prev_count = queries.lock().len();
+        let shipped_again = poll(
+            &api_base,
+            OtlpExporterConfig::new(&otlp_base, "k"),
+            &mut state,
+            &[],
+        )
+        .await??;
+        assert_eq!(shipped_again, 0);
+        assert_eq!(queries.lock().len(), prev_count);
+
+        // 3. Multiline stack trace caught mid-print across two polls is combined into ONE record.
+        let now_secs = Utc::now().timestamp();
+        let part1 = format!("{}\n", at(now_secs, 100, "ERROR NullPointerException"));
+        let part2 = format!(
+            "{}\n{}\n",
+            at(now_secs, 200, "    at com.example.App.run(App.java:10)"),
+            at(now_secs, 300, "INFO next unrelated request")
+        );
+        let step = Arc::new(Mutex::new(0u32));
+        let step_c = Arc::clone(&step);
+        let app_ml = Router::new()
+            .route(
+                "/api/v1/pods",
+                get(|| async { axum::Json(json!({"items": [pod_json("ml-pod", "n1")]})) }),
+            )
+            .route(
+                "/api/v1/namespaces/app/pods/ml-pod/log",
+                get(move || {
+                    let mut n = step_c.lock();
+                    *n += 1;
+                    let text = if *n == 1 {
+                        part1.clone()
+                    } else {
+                        part2.clone()
+                    };
+                    async move { text }
+                }),
+            );
+        let ml_base = format!("http://{}", serve(app_ml).await?);
+        let (ml_otlp, ml_accepted) = scripted_otlp(&[200, 200]).await?;
+        let mut ml_state = TailState::new(&[]);
+        // Poll 1 holds the fresh line (< 5000ms old) waiting for continuation frames.
+        let s1 = poll(
+            &ml_base,
+            OtlpExporterConfig::new(&ml_otlp, "k"),
+            &mut ml_state,
+            &[("LOG_RECOMBINE_FLUSH_MS", "5000")],
+        )
+        .await??;
+        assert_eq!(s1, 0);
+        // Poll 2 brings the continuation line + next top-level line -> emits ONE combined stack trace!
+        let s2 = poll(
+            &ml_base,
+            OtlpExporterConfig::new(&ml_otlp, "k"),
+            &mut ml_state,
+            &[("LOG_RECOMBINE_FLUSH_MS", "5000")],
+        )
+        .await??;
+        assert_eq!(s2, 1);
+        let ml_bodies = bodies_of(&ml_accepted.lock());
+        assert_eq!(ml_bodies.len(), 1);
+        assert!(ml_bodies[0].contains("ERROR NullPointerException"));
+        assert!(ml_bodies[0].contains("at com.example.App.run(App.java:10)"));
+
+        // 4. Sustained export failure degrades /healthz to 503.
+        let old_failure = Instant::now().checked_sub(Duration::from_secs(301));
+        let (healthy, reasons) =
+            assess_logs_health(old_failure, Duration::from_secs(300), Some("503"));
+        assert!(!healthy);
+        assert!(reasons.iter().any(|r| r.contains("503")));
+        let (ok, _) = assess_logs_health(None, Duration::from_secs(300), None);
+        assert!(ok);
         Ok(())
     }
 }

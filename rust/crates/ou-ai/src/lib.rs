@@ -37,16 +37,19 @@ pub mod daily_usage;
 pub mod external_mcp_tools;
 pub mod governance;
 pub mod hooks;
+pub mod investigation;
 pub mod llm;
 pub mod notifications;
 pub mod pipelines;
 pub mod prompt_text;
 pub mod redaction;
 pub mod rejected_parameter;
+pub mod remediation;
 pub mod service;
 pub mod store;
 pub mod telemetry;
 pub mod tokens;
+pub mod toolbox;
 pub mod usage;
 
 use axum::http::StatusCode;
@@ -105,6 +108,14 @@ pub use governance::{
     RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
 };
 pub use hooks::ProjectAiDailyLimitsHooks;
+pub use investigation::{
+    decide_ai_first_responder_hold, execute_queued_ai_run, extract_ruled_out_causes,
+    release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
+    run_agentic_investigation, trigger_investigation_on_create, AiFirstResponderHoldDecision,
+    ExecutedInvestigationResult, InvestigationTriggerOutcome, AI_HOLD_OUTAGE_RECORD_COUNT,
+    AI_HOLD_OUTAGE_WINDOW_MINUTES, AI_HOLD_PAGE_NOW_PRESSED, AI_HOLD_RECURRENCE_WINDOW_HOURS,
+    DEFAULT_AI_HOLD_MINUTES, MAX_AI_HOLD_MINUTES, MIN_AI_HOLD_MINUTES,
+};
 pub use llm::{
     anthropic_adaptation_for_error, azure_endpoint_uses_v1_api, build_llm_ssrf_policy,
     build_openai_compatible_models_url, build_provider_request_body, describe_anthropic_failure,
@@ -151,6 +162,17 @@ pub use pipelines::{
     RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
+pub use remediation::{
+    approve_and_execute_suggestion_pg, command_plan_is_risky, compute_approval_step,
+    compute_remediation_plan_fingerprint, determine_approvals_needed, enqueue_ou_job,
+    evaluate_adaptive_autonomy_policy, evaluate_rules_for_alert, evaluate_rules_for_incident,
+    is_valid_plan_fingerprint, post_remediation_feed, start_runbook_execution_in_pg,
+    AdaptiveAutonomyEvaluation, ApproveSuggestionOutcome, RuleEvaluationOutcome,
+    ADAPTIVE_AUTONOMY_COOLDOWN_HOURS, ADAPTIVE_AUTONOMY_MIN_SETTLED_RUNS,
+    ADAPTIVE_AUTONOMY_MIN_VERIFIED_RATIO, ALREADY_APPROVED_FIRST_MESSAGE,
+    MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR, MAX_SUGGESTIONS_PER_SUBJECT, PLAN_CHANGED_MESSAGE,
+    REMEDIATION_PLAN_FINGERPRINT_LENGTH,
+};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightRecord, AiPipelineStore, AiRunEventRecord,
@@ -171,6 +193,14 @@ pub use telemetry::{
     LlmCallTelemetry, RecordedOperationDuration, RecordedTokenUsage, TelemetryAttributeValue,
     TracingGenAiTelemetrySink, CAPTURE_MESSAGE_CONTENT_ENV_VAR, LLM_CALL_CONTENT_LIMITS,
     MAX_GEN_AI_METRIC_MODEL_LENGTH,
+};
+pub use toolbox::{
+    build_all_tool_metadata, build_full_toolbox_definitions, enqueue_kubectl_job,
+    enqueue_resource_command_job, test_resource_ai_access, AiToolMetadata, ClickHouseQueryClient,
+    EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest, EnqueuedAgentJob,
+    HttpClickHouseQueryClient, PgClickHouseToolExecutor, ResourceAiAccessTestResult,
+    ToolCallerContext, ALL_AI_READ_TOOL_NAMES, ALL_AI_WRITE_TOOL_NAMES, RUN_ONLY_AI_TOOL_NAMES,
+    TOOL_EXECUTION_TIMEOUT,
 };
 
 /// Wire-compliant HTTP error type for `ou-ai` routes.

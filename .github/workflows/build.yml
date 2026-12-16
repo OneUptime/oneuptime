@@ -499,6 +499,31 @@ jobs:
           image: oneuptime-agent:ci
           name: agent
 
+  docker-build-resource-ai-agent:
+    runs-on: ubuntu-latest
+    env:
+      CI_PIPELINE_ID: ${{github.run_number}}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Warm base images
+        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.resource-ai-agent
+
+      - name: build docker image
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 45
+          max_attempts: 3
+          command: docker build --no-cache -t oneuptime-resource-ai-agent:ci -f ./rust/Dockerfile.resource-ai-agent .
+
+      - name: SBOM for the vulnerability gate
+        if: env.VULNERABILITY_GATE == 'true'
+        uses: ./.github/actions/image-sbom
+        with:
+          image: oneuptime-resource-ai-agent:ci
+          name: resource-ai-agent
+
   docker-build-test-server:
     runs-on: ubuntu-latest
     env:
@@ -712,6 +737,7 @@ jobs:
       - docker-build-runner
       - docker-build-sip-voice-gateway
       - docker-build-agent
+      - docker-build-resource-ai-agent
       - docker-build-nginx
       - docker-build-docker-agent
       - docker-build-podman-agent

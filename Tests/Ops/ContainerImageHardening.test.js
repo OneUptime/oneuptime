@@ -167,7 +167,10 @@ describe("which templates build Node images", () => {
   });
 
   test("SipVoiceGateway copies only the node binary onto Debian and ships no npm or global node_modules", () => {
-    const stages = stagesOf("packages/SipVoiceGateway/Dockerfile.tpl", "production");
+    const stages = stagesOf(
+      "packages/SipVoiceGateway/Dockerfile.tpl",
+      "production",
+    );
     const runtime = stages[stages.length - 1];
     expect(runtime.from).toMatch(/debian:bookworm-slim$/);
     expect(runtime.instructions).toContain(
@@ -2404,6 +2407,7 @@ describe("the Rust images run as a numeric non-root user", () => {
     "rust/Dockerfile.oneuptime-agent",
     "rust/Dockerfile.oneuptime-home",
     "rust/Dockerfile.probe",
+    "rust/Dockerfile.resource-ai-agent",
     "rust/Dockerfile.runner",
   ];
 

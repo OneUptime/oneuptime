@@ -1049,6 +1049,47 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
+  # Resource AI Agent image (`oneuptime/resource-ai-agent`), running the
+  # unified Rust `oneuptime-agent --collector=resource-ai` alongside the CLIs
+  # its resource executors spawn (docker, govc, ceph, nsenter, wget) so every
+  # resource agent's docker-compose.yml and install.sh keeps pulling a matching
+  # release image (#14470).
+  resource-ai-agent-docker-image-build:
+    needs: [read-version]
+    strategy:
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      CI_PIPELINE_ID: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        run: |
+          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+
+      - name: Login to GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+
+      - name: Build and push
+        run: |
+          bash ./Scripts/GHA/build_docker_images.sh \
+            --image resource-ai-agent \
+            --version "${{needs.read-version.outputs.major_minor}}" \
+            --dockerfile ./rust/Dockerfile.resource-ai-agent \
+            --context . \
+            --platforms ${{ matrix.platform }} \
+            --git-sha "${{ github.sha }}"
+
   # The SIP Voice Gateway (packages/SipVoiceGateway), which docker-compose.yml
   # runs at APP_TAG under the sip-voice-gateway profile, and the Helm chart
   # with sipVoiceGateway.enabled (#13432). It is tagged like the Probe and the
@@ -1180,6 +1221,7 @@ jobs:
       - runner-docker-image-build
       - sip-voice-gateway-docker-image-build
       - agent-docker-image-build
+      - resource-ai-agent-docker-image-build
       - app-docker-image-build
     runs-on: ubuntu-latest
     steps:
@@ -1232,6 +1274,7 @@ jobs:
           run_merge runner bash ./Scripts/GHA/merge_docker_manifests.sh --image runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge sip-voice-gateway bash ./Scripts/GHA/merge_docker_manifests.sh --image sip-voice-gateway --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge agent bash ./Scripts/GHA/merge_docker_manifests.sh --image agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge resource-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image resource-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge app bash ./Scripts/GHA/merge_docker_manifests.sh --image app --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           wait
           failed=()
@@ -1913,6 +1956,7 @@ jobs:
         runner
         sip-voice-gateway
         agent
+        resource-ai-agent
         app
     steps:
       # Needed for ./Scripts/GHA/docker_login.sh below — without a checkout the
@@ -3880,13 +3924,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
+          - target: x86_64-unknown-linux-musl
             runner: ubuntu-latest
             os: linux
             arch: amd64
             bin_name: oneuptime-agent
             native_smoke: "true"
-          - target: aarch64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
             os: linux
             arch: arm64
@@ -3939,8 +3983,14 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ matrix.target }}-agent-
 
+      - name: Install musl toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
       - name: Build native oneuptime-agent binary
         working-directory: rust
+        env:
+          APP_VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: cargo build --release --locked --bin oneuptime-agent --target ${{ matrix.target }}
 
       - name: Verify built binary (Unix)

@@ -728,6 +728,7 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       "runner",
       "sip-voice-gateway",
       "agent",
+      "resource-ai-agent",
       "app",
     ]);
     expect(step).toBeDefined();

@@ -1602,23 +1602,30 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(inc_lookup["investigation"]["verdict"], json!("Confirmed"));
 
-    // 3. Auto-Remediation HTTP routes persisted to AutoRemediationSuggestion.
+    // 3. Auto-Remediation HTTP routes persisted to AutoRemediationSuggestion (#14463 #2:
+    //    must require an existing suggestionId and never insert a stray row).
+    let rem_id = Uuid::new_v4().to_string();
+    let mut seeded_sug =
+        AutoRemediationSuggestionRecord::new(rem_id.clone(), project_id.to_string(), "Suggested");
+    seeded_sug.incident_id = Some(incident_id.to_string());
+    seeded_sug.suggestion_type = "CommandPlan".to_string();
+    seeded_sug.command_plan = Some(json!({
+        "commands": [{"sequence": 1, "command": "kubectl rollout restart deploy/api"}]
+    }));
+    pg_store.create_remediation_suggestion(seeded_sug).await?;
+
     let (st, rem_resp) = send_json(
         &app,
         Method::POST,
         "/auto-remediation/approve",
         Some(json!({
             "projectId": project_id.to_string(),
-            "incidentId": incident_id.to_string(),
-            "command": "kubectl rollout restart deploy/api"
+            "suggestionId": rem_id
         })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{rem_resp}");
-    let rem_id = rem_resp["remediationId"]
-        .as_str()
-        .ok_or("rem_id")?
-        .to_string();
+    assert_eq!(rem_resp["suggestionId"], json!(rem_id));
     assert_eq!(
         pg_store
             .get_remediation_suggestion(&rem_id)
@@ -1627,20 +1634,31 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         Some("Approved".to_string())
     );
 
+    // Seed a second suggestion to test dismiss (only Suggested/Planning can be dismissed).
+    let dismiss_id = Uuid::new_v4().to_string();
+    let mut seeded_dismiss = AutoRemediationSuggestionRecord::new(
+        dismiss_id.clone(),
+        project_id.to_string(),
+        "Suggested",
+    );
+    seeded_dismiss.incident_id = Some(incident_id.to_string());
+    pg_store
+        .create_remediation_suggestion(seeded_dismiss)
+        .await?;
     let (st, _) = send_json(
         &app,
         Method::POST,
         "/auto-remediation/dismiss",
         Some(json!({
             "projectId": project_id.to_string(),
-            "remediationId": rem_id
+            "suggestionId": dismiss_id
         })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         pg_store
-            .get_remediation_suggestion(&rem_id)
+            .get_remediation_suggestion(&dismiss_id)
             .await?
             .map(|s| s.status),
         Some("Dismissed".to_string())

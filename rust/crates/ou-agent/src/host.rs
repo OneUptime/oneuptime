@@ -24,8 +24,9 @@ use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -83,10 +84,20 @@ pub fn is_always_full_filesystem(fstype: &str) -> bool {
     )
 }
 
-/// Pseudo/virtual filesystems excluded when reading `/proc/mounts` (physical partitions only).
+/// Default timeout for a single mountpoint `stat -f` call so a hung mount never stalls reports.
+pub const DEFAULT_STATFS_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Default initial CPU sampling window before the first report (matches Go `cpu.go:139`).
+pub const DEFAULT_INITIAL_CPU_SAMPLE_DELAY: Duration = Duration::from_secs(1);
+
+/// Pseudo, virtual, and network filesystems excluded when `/proc/filesystems` is unavailable.
 fn is_pseudo_filesystem(fstype: &str) -> bool {
+    let lower = fstype.trim().to_ascii_lowercase();
+    if lower.starts_with("fuse.") || lower == "fuse" {
+        return true;
+    }
     matches!(
-        fstype.trim().to_ascii_lowercase().as_str(),
+        lower.as_str(),
         "proc"
             | "sysfs"
             | "tmpfs"
@@ -109,10 +120,129 @@ fn is_pseudo_filesystem(fstype: &str) -> bool {
             | "bpf"
             | "ramfs"
             | "efivarfs"
-            | "fuse.lxcfs"
-            | "fuse.portal"
             | "autofs"
+            | "nfs"
+            | "nfs4"
+            | "cifs"
+            | "smb3"
+            | "smbfs"
+            | "sshfs"
+            | "glusterfs"
+            | "ceph"
+            | "lustre"
+            | "davfs"
+            | "9p"
+            | "vboxsf"
+            | "virtiofs"
     )
+}
+
+/// Parses `/proc/filesystems`, returning physical (non-`nodev`) filesystems plus `"zfs"`,
+/// matching Go gopsutil `disk.Partitions(false)`.
+pub fn parse_proc_filesystems(content: &str) -> HashSet<String> {
+    let mut allowed = HashSet::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if first.eq_ignore_ascii_case("nodev") {
+            if let Some(fs_name) = parts.next() {
+                if fs_name.eq_ignore_ascii_case("zfs") {
+                    allowed.insert("zfs".to_string());
+                }
+            }
+        } else {
+            allowed.insert(first.to_ascii_lowercase());
+        }
+    }
+    allowed
+}
+
+/// Maps a Linux single-character process state from `/proc/<pid>/stat` to the
+/// word reported by Go's gopsutil `Process.Status()`.
+pub fn linux_process_state_word(state: char) -> String {
+    match state {
+        'R' => "running".to_string(),
+        'S' => "sleep".to_string(),
+        'D' => "wait".to_string(),
+        'Z' => "zombie".to_string(),
+        'T' | 't' => "stop".to_string(),
+        'I' => "idle".to_string(),
+        'L' => "lock".to_string(),
+        'W' => "paging".to_string(),
+        'X' | 'x' => "dead".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Parses Linux `/proc/self/auxv` binary pairs into `(page_size, clk_tck)` without `unsafe`.
+pub fn parse_linux_auxv(bytes: &[u8]) -> (Option<u64>, Option<u64>) {
+    const AT_NULL: usize = 0;
+    const AT_PAGESZ: usize = 6;
+    const AT_CLKTCK: usize = 17;
+
+    let word = std::mem::size_of::<usize>();
+    let mut page_size = None;
+    let mut clk_tck = None;
+    let mut idx = 0usize;
+    while idx.saturating_add(word.saturating_mul(2)) <= bytes.len() {
+        let key = usize::from_ne_bytes(match bytes[idx..idx + word].try_into() {
+            Ok(arr) => arr,
+            Err(_) => break,
+        });
+        let val = usize::from_ne_bytes(match bytes[idx + word..idx + word * 2].try_into() {
+            Ok(arr) => arr,
+            Err(_) => break,
+        });
+        if key == AT_NULL {
+            break;
+        }
+        if key == AT_PAGESZ && val > 0 {
+            page_size = Some(val as u64);
+        } else if key == AT_CLKTCK && val > 0 {
+            clk_tck = Some(val as u64);
+        }
+        idx += word * 2;
+    }
+    (page_size, clk_tck)
+}
+
+fn detect_system_page_size_and_clk_tck(proc_root: &Path) -> (u64, u64) {
+    let (mut page_size, mut clk_tck) = fs::read(proc_root.join("self/auxv"))
+        .ok()
+        .map(|bytes| parse_linux_auxv(&bytes))
+        .unwrap_or((None, None));
+
+    let is_real_proc = proc_root == Path::new("/proc");
+    if is_real_proc {
+        if page_size.is_none() {
+            page_size = Command::new("getconf")
+                .arg("PAGESIZE")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|&v| v > 0);
+        }
+        if clk_tck.is_none() {
+            clk_tck = Command::new("getconf")
+                .arg("CLK_TCK")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|&v| v > 0);
+        }
+    }
+
+    (page_size.unwrap_or(4096), clk_tck.unwrap_or(100))
 }
 
 // ============================================================================
@@ -329,6 +459,12 @@ pub struct HostMetrics {
     /// Stable host ID (`/etc/machine-id`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host_id: String,
+    /// Virtualization system (e.g., `"kvm"`, `"docker"`, `"vmware"`, `"xen"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub virtualization_system: String,
+    /// Virtualization role (`"guest"` or `"host"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub virtualization_role: String,
     /// Total running process count.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub num_processes: u64,
@@ -661,7 +797,10 @@ pub fn parse_proc_meminfo(content: &str) -> Option<MemoryMetrics> {
             .saturating_add(cached)
             .min(total)
     });
-    let used = total.saturating_sub(available);
+    let used = total
+        .saturating_sub(mem_free)
+        .saturating_sub(buffers)
+        .saturating_sub(cached);
     let percent_used = (used as f64 / total as f64) * 100.0;
     let percent_free = 100.0 - percent_used;
 
@@ -676,7 +815,7 @@ pub fn parse_proc_meminfo(content: &str) -> Option<MemoryMetrics> {
 
     Some(MemoryMetrics {
         total,
-        free: available,
+        free: mem_free,
         used,
         percent_used,
         percent_free,
@@ -743,6 +882,13 @@ pub fn parse_proc_net_dev(content: &str) -> NetworkMetrics {
             errors_out: cols[10],
             drops_out: cols[11],
         };
+        if item.bytes_received == 0
+            && item.bytes_sent == 0
+            && item.packets_received == 0
+            && item.packets_sent == 0
+        {
+            continue;
+        }
         metrics.total_bytes_received = metrics
             .total_bytes_received
             .saturating_add(item.bytes_received);
@@ -835,10 +981,19 @@ pub struct MountEntry {
     pub fstype: String,
 }
 
-/// Parses `/proc/mounts`, filtering out always-full and pseudo filesystems and deduplicating mountpoints.
+/// Parses `/proc/mounts`, filtering out always-full and pseudo/network filesystems and deduplicating mountpoints.
 pub fn parse_proc_mounts(content: &str) -> Vec<MountEntry> {
+    parse_proc_mounts_with_filesystems(content, None)
+}
+
+/// Parses `/proc/mounts` using `/proc/filesystems` physical-filesystem allowlist when provided.
+pub fn parse_proc_mounts_with_filesystems(
+    content: &str,
+    allowed_fs: Option<&HashSet<String>>,
+) -> Vec<MountEntry> {
     let mut entries = Vec::new();
     let mut seen_mounts = HashSet::new();
+    let use_allowlist = allowed_fs.is_some_and(|set| !set.is_empty());
     for line in content.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         if fields.len() < 3 {
@@ -847,9 +1002,15 @@ pub fn parse_proc_mounts(content: &str) -> Vec<MountEntry> {
         let device = fields[0];
         let mountpoint = fields[1].replace("\\040", " ");
         let fstype = fields[2];
+        let fstype_lower = fstype.trim().to_ascii_lowercase();
+        let allowed = if use_allowlist {
+            allowed_fs.is_some_and(|set| set.contains(&fstype_lower))
+        } else {
+            !is_pseudo_filesystem(fstype)
+        };
         if mountpoint.is_empty()
+            || !allowed
             || is_always_full_filesystem(fstype)
-            || is_pseudo_filesystem(fstype)
             || !seen_mounts.insert(mountpoint.clone())
         {
             continue;
@@ -861,6 +1022,52 @@ pub fn parse_proc_mounts(content: &str) -> Vec<MountEntry> {
         });
     }
     entries
+}
+
+/// Parses `/proc/self/mountinfo` into a `mountpoint -> "major:minor"` device ID map,
+/// enabling `/dev/root` and device-mapper resolution against `/proc/diskstats`.
+pub fn parse_proc_mountinfo_dev_ids(content: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        let maj_min = fields[2];
+        let mountpoint = fields[4].replace("\\040", " ");
+        if maj_min.contains(':') && !mountpoint.is_empty() {
+            map.insert(mountpoint, maj_min.to_string());
+        }
+    }
+    map
+}
+
+/// Parses `/proc/diskstats` keyed by `"major:minor"` in addition to kernel device name.
+pub fn parse_proc_diskstats_by_dev_id(content: &str) -> HashMap<String, DiskIoStat> {
+    let mut map = HashMap::new();
+    for line in content.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 13 {
+            continue;
+        }
+        let dev_id = format!("{}:{}", f[0], f[1]);
+        let read_count = f[3].parse::<u64>().unwrap_or(0);
+        let sectors_read = f[5].parse::<u64>().unwrap_or(0);
+        let write_count = f[7].parse::<u64>().unwrap_or(0);
+        let sectors_written = f[9].parse::<u64>().unwrap_or(0);
+        let io_time_ms = f[12].parse::<u64>().unwrap_or(0);
+        map.insert(
+            dev_id,
+            DiskIoStat {
+                read_count,
+                read_bytes: sectors_read.saturating_mul(512),
+                write_count,
+                write_bytes: sectors_written.saturating_mul(512),
+                io_time_ms,
+            },
+        );
+    }
+    map
 }
 
 /// Block device I/O counters parsed from `/proc/diskstats`.
@@ -906,7 +1113,8 @@ pub fn parse_proc_diskstats(content: &str) -> HashMap<String, DiskIoStat> {
     map
 }
 
-/// Looks up I/O counters for a partition device (full path or basename after `/` or `\`).
+/// Looks up I/O counters for a partition device (full path, symlink target such as
+/// `/dev/mapper/* -> /dev/dm-*`, or basename after `/` or `\`).
 pub fn lookup_disk_io<'a>(
     counters: &'a HashMap<String, DiskIoStat>,
     device: &str,
@@ -919,9 +1127,508 @@ pub fn lookup_disk_io<'a>(
         return Some(io);
     }
     if let Some(pos) = trimmed.rfind(['/', '\\']) {
-        return counters.get(&trimmed[pos + 1..]);
+        if let Some(io) = counters.get(&trimmed[pos + 1..]) {
+            return Some(io);
+        }
+    }
+    // Resolve symlinks (e.g. /dev/mapper/vg-root -> /dev/dm-0, /dev/disk/by-uuid/* -> /dev/nvme0n1p1)
+    if trimmed.starts_with('/') {
+        if let Ok(real_path) = fs::canonicalize(trimmed) {
+            if let Some(base) = real_path.file_name().and_then(|s| s.to_str()) {
+                if let Some(io) = counters.get(base) {
+                    return Some(io);
+                }
+            }
+        }
     }
     None
+}
+
+/// Runs `stat -f` for `mountpoint` with a hard wall-clock timeout so a hung network
+/// or stale mount can never stall metric reporting.
+pub fn statfs_mount_with_timeout(
+    mountpoint: &str,
+    timeout: Duration,
+) -> Option<(u64, u64, u64, f64, f64)> {
+    let mut child = Command::new("stat")
+        .args(["-f", "-c", "%S %b %f %a", mountpoint])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let mut stdout = String::new();
+                if let Some(mut pipe) = child.stdout.take() {
+                    let _ = pipe.read_to_string(&mut stdout);
+                }
+                return parse_statfs_line(&stdout);
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    warn!(
+                        mountpoint = %mountpoint,
+                        timeout_secs = timeout.as_secs(),
+                        "timed out reading filesystem usage; skipping mount"
+                    );
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+/// Detects virtualization system and role on Linux from DMI/cgroup/cpuinfo markers.
+pub fn detect_linux_virtualization(
+    cgroup: Option<&str>,
+    dmi_product: Option<&str>,
+    sys_vendor: Option<&str>,
+    cpuinfo: Option<&str>,
+    has_dockerenv: bool,
+) -> (String, String) {
+    if has_dockerenv {
+        return ("docker".to_string(), "guest".to_string());
+    }
+    if let Some(cg) = cgroup {
+        let lower = cg.to_ascii_lowercase();
+        if lower.contains("docker") {
+            return ("docker".to_string(), "guest".to_string());
+        }
+        if lower.contains("kubepods") {
+            return ("kubernetes".to_string(), "guest".to_string());
+        }
+        if lower.contains("lxc") {
+            return ("lxc".to_string(), "guest".to_string());
+        }
+    }
+    let combined_dmi = format!(
+        "{} {}",
+        dmi_product.unwrap_or_default(),
+        sys_vendor.unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+    if combined_dmi.contains("kvm")
+        || combined_dmi.contains("qemu")
+        || combined_dmi.contains("bochs")
+        || combined_dmi.contains("openstack")
+    {
+        return ("kvm".to_string(), "guest".to_string());
+    }
+    if combined_dmi.contains("vmware") {
+        return ("vmware".to_string(), "guest".to_string());
+    }
+    if combined_dmi.contains("virtualbox") || combined_dmi.contains("innotek") {
+        return ("vbox".to_string(), "guest".to_string());
+    }
+    if combined_dmi.contains("hyper-v")
+        || combined_dmi.contains("microsoft corporation")
+        || combined_dmi.contains("virtual machine")
+    {
+        return ("hyperv".to_string(), "guest".to_string());
+    }
+    if combined_dmi.contains("xen") || combined_dmi.contains("amazon ec2") {
+        return ("xen".to_string(), "guest".to_string());
+    }
+    if combined_dmi.contains("google") {
+        return ("gce".to_string(), "guest".to_string());
+    }
+    if let Some(cpu) = cpuinfo {
+        if cpu.contains("hypervisor") {
+            return ("kvm".to_string(), "guest".to_string());
+        }
+    }
+    (String::new(), String::new())
+}
+
+// ============================================================================
+// Cross-platform (macOS & Windows) pure parsers + native readers
+// ============================================================================
+
+/// Parses macOS `vm_stat` output given `total_bytes` (`sysctl -n hw.memsize`).
+pub fn parse_macos_vm_stat(content: &str, total_bytes: u64) -> Option<MemoryMetrics> {
+    if total_bytes == 0 {
+        return None;
+    }
+    let mut page_size = 4096u64;
+    let mut pages_free = 0u64;
+    let mut pages_inactive = 0u64;
+    let mut pages_speculative = 0u64;
+    let mut pages_purgeable = 0u64;
+    for line in content.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(pos) = lower.find("page size of ") {
+            let rest = &lower[pos + "page size of ".len()..];
+            if let Some(num) = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                if num > 0 {
+                    page_size = num;
+                }
+            }
+            continue;
+        }
+        let Some((key, val_raw)) = line.split_once(':') else {
+            continue;
+        };
+        let count = val_raw
+            .trim()
+            .trim_end_matches('.')
+            .parse::<u64>()
+            .unwrap_or(0);
+        match key.trim().to_ascii_lowercase().as_str() {
+            "pages free" => pages_free = count,
+            "pages inactive" => pages_inactive = count,
+            "pages speculative" => pages_speculative = count,
+            "pages purgeable" => pages_purgeable = count,
+            _ => {}
+        }
+    }
+    let free = pages_free.saturating_mul(page_size);
+    let available = pages_free
+        .saturating_add(pages_inactive)
+        .saturating_add(pages_speculative)
+        .saturating_add(pages_purgeable)
+        .saturating_mul(page_size)
+        .min(total_bytes);
+    let used = total_bytes.saturating_sub(available);
+    let percent_used = (used as f64 / total_bytes as f64) * 100.0;
+    let percent_free = 100.0 - percent_used;
+    Some(MemoryMetrics {
+        total: total_bytes,
+        free,
+        used,
+        percent_used,
+        percent_free,
+        available,
+        ..MemoryMetrics::default()
+    })
+}
+
+/// Parses macOS `sysctl -n vm.loadavg` output (e.g. `"{ 1.25 0.90 0.55 }"`).
+pub fn parse_macos_loadavg(content: &str) -> Option<LoadMetrics> {
+    let cleaned = content.trim().trim_matches(|c| c == '{' || c == '}');
+    parse_proc_loadavg(cleaned)
+}
+
+/// Parses macOS `top -l 1 -n 0` `CPU usage:` line into [`CpuMetrics`].
+pub fn parse_macos_top_cpu(content: &str, cores: usize) -> Option<CpuMetrics> {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("CPU usage:") else {
+            continue;
+        };
+        let mut user = 0.0f64;
+        let mut sys = 0.0f64;
+        let mut idle = 0.0f64;
+        for part in rest.split(',') {
+            let p = part.trim();
+            let pct = p
+                .split('%')
+                .next()
+                .and_then(|n| n.trim().parse::<f64>().ok())
+                .unwrap_or(0.0);
+            if p.contains("user") {
+                user = pct;
+            } else if p.contains("sys") {
+                sys = pct;
+            } else if p.contains("idle") {
+                idle = pct;
+            }
+        }
+        let used = (user + sys).clamp(0.0, 100.0);
+        return Some(CpuMetrics {
+            percent_used: used,
+            cores: cores.max(1),
+            time_user_percent: user,
+            time_system_percent: sys,
+            time_idle_percent: idle,
+            ..CpuMetrics::default()
+        });
+    }
+    None
+}
+
+/// Parses POSIX `df -kP` output into [`BasicDiskMetrics`] (used on macOS).
+pub fn parse_df_posix_disks(content: &str) -> Vec<BasicDiskMetrics> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for line in content.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let device = fields[0];
+        if !device.starts_with('/') {
+            continue;
+        }
+        let Ok(blocks_kb) = fields[1].parse::<u64>() else {
+            continue;
+        };
+        let Ok(used_kb) = fields[2].parse::<u64>() else {
+            continue;
+        };
+        let Ok(avail_kb) = fields[3].parse::<u64>() else {
+            continue;
+        };
+        let mountpoint = fields[5..].join(" ");
+        if mountpoint.is_empty() || !seen.insert(mountpoint.clone()) {
+            continue;
+        }
+        let total = blocks_kb.saturating_mul(1024);
+        let used = used_kb.saturating_mul(1024);
+        let free = avail_kb.saturating_mul(1024);
+        let usable = used.saturating_add(free);
+        let (percent_used, percent_free) = if usable > 0 {
+            let pu = (used as f64 / usable as f64) * 100.0;
+            (pu, 100.0 - pu)
+        } else {
+            (0.0, 0.0)
+        };
+        out.push(BasicDiskMetrics {
+            total,
+            free,
+            used,
+            disk_path: mountpoint,
+            percent_used,
+            percent_free,
+            device: device.to_string(),
+            ..BasicDiskMetrics::default()
+        });
+    }
+    out
+}
+
+/// Parses `ps -axo pid=,pcpu=,rss=,state=,user=,comm=,args=` output (used on macOS).
+pub fn parse_ps_processes(content: &str, total_memory_bytes: u64) -> Vec<ServerProcess> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let Ok(pid) = fields[0].parse::<i32>() else {
+            continue;
+        };
+        if pid <= 0 {
+            continue;
+        }
+        let cpu_percent = fields[1].parse::<f64>().unwrap_or(0.0);
+        let rss_kb = fields[2].parse::<u64>().unwrap_or(0);
+        let memory_bytes = rss_kb.saturating_mul(1024);
+        let memory_percent = if total_memory_bytes > 0 {
+            (100.0 * (memory_bytes as f64) / (total_memory_bytes as f64)) as f32
+        } else {
+            0.0
+        };
+        let state_ch = fields[3].chars().next().unwrap_or('S');
+        let username = fields[4].to_string();
+        let name = fields[5]
+            .rsplit('/')
+            .next()
+            .unwrap_or(fields[5])
+            .to_string();
+        let raw_cmd = if fields.len() > 6 {
+            fields[6..].join(" ")
+        } else {
+            name.clone()
+        };
+        let command = truncate_utf8_bytes(&raw_cmd, MAX_PROCESS_CMDLINE_BYTES).to_string();
+        out.push(ServerProcess {
+            pid,
+            name,
+            command,
+            cpu_percent,
+            memory_bytes,
+            memory_percent,
+            status: linux_process_state_word(state_ch),
+            threads: 1,
+            create_time_ms: 0,
+            username,
+        });
+    }
+    out
+}
+
+/// Parses a structured JSON snapshot produced by the Windows PowerShell CIM probe.
+pub fn parse_windows_cim_snapshot(
+    content: &str,
+) -> Option<(String, BasicInfrastructureMetrics, Vec<ServerProcess>)> {
+    let val: serde_json::Value = serde_json::from_str(content).ok()?;
+    let hostname = val
+        .get("hostname")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown")
+        .to_string();
+    let cpu_metrics = val.get("cpu").map(|c| CpuMetrics {
+        percent_used: c
+            .get("percentUsed")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0),
+        cores: c.get("cores").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize,
+        ..CpuMetrics::default()
+    });
+    let memory_metrics = val.get("memory").and_then(|m| {
+        let total = m.get("total").and_then(|v| v.as_u64())?;
+        if total == 0 {
+            return None;
+        }
+        let free = m.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
+        let used = total.saturating_sub(free);
+        let percent_used = (used as f64 / total as f64) * 100.0;
+        Some(MemoryMetrics {
+            total,
+            free,
+            used,
+            percent_used,
+            percent_free: 100.0 - percent_used,
+            available: free,
+            ..MemoryMetrics::default()
+        })
+    });
+    let disk_metrics = val.get("disks").and_then(|d| d.as_array()).map(|arr| {
+        arr.iter()
+            .filter_map(|item| {
+                let total = item.get("total").and_then(|v| v.as_u64())?;
+                if total == 0 {
+                    return None;
+                }
+                let free = item.get("free").and_then(|v| v.as_u64()).unwrap_or(0);
+                let used = total.saturating_sub(free);
+                let percent_used = (used as f64 / total as f64) * 100.0;
+                let disk_path = item
+                    .get("diskPath")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let fstype = item
+                    .get("fstype")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                Some(BasicDiskMetrics {
+                    total,
+                    free,
+                    used,
+                    disk_path: disk_path.clone(),
+                    percent_used,
+                    percent_free: 100.0 - percent_used,
+                    device: disk_path,
+                    fstype,
+                    ..BasicDiskMetrics::default()
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    let total_mem = memory_metrics.as_ref().map_or(0, |m| m.total);
+    let processes: Vec<ServerProcess> = val
+        .get("processes")
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let pid = item.get("pid").and_then(|v| v.as_i64())? as i32;
+                    if pid <= 0 {
+                        return None;
+                    }
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let command = truncate_utf8_bytes(
+                        item.get("command")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&name),
+                        MAX_PROCESS_CMDLINE_BYTES,
+                    )
+                    .to_string();
+                    let mem = item
+                        .get("memoryBytes")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let mem_pct = if total_mem > 0 {
+                        (100.0 * (mem as f64) / (total_mem as f64)) as f32
+                    } else {
+                        0.0
+                    };
+                    Some(ServerProcess {
+                        pid,
+                        name,
+                        command,
+                        cpu_percent: item
+                            .get("cpuPercent")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0),
+                        memory_bytes: mem,
+                        memory_percent: mem_pct,
+                        status: "running".to_string(),
+                        threads: item.get("threads").and_then(|v| v.as_i64()).unwrap_or(1) as i32,
+                        create_time_ms: 0,
+                        username: String::new(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let host_metrics = Some(HostMetrics {
+        platform: val
+            .get("platform")
+            .and_then(|v| v.as_str())
+            .unwrap_or("windows")
+            .to_string(),
+        platform_family: "Standalone Workstation".to_string(),
+        platform_version: val
+            .get("platformVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        kernel_version: val
+            .get("kernelVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        kernel_arch: std::env::consts::ARCH.to_string(),
+        os: "windows".to_string(),
+        uptime_seconds: val
+            .get("uptimeSeconds")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        boot_time: 0,
+        host_id: String::new(),
+        virtualization_system: String::new(),
+        virtualization_role: String::new(),
+        num_processes: processes.len() as u64,
+    });
+    Some((
+        hostname,
+        BasicInfrastructureMetrics {
+            cpu_metrics,
+            memory_metrics,
+            disk_metrics,
+            network_metrics: None,
+            load_metrics: None,
+            host_metrics,
+        },
+        processes,
+    ))
 }
 
 /// Parses `stat -f -c '%S %b %f %a'` output (`frsize`, `blocks`, `bfree`, `bavail`)
@@ -1091,28 +1798,68 @@ impl Default for LinuxMetricsReader {
 impl LinuxMetricsReader {
     /// Creates a metrics reader rooted at `proc_root` and `etc_root` (allowing synthetic test fixtures).
     pub fn new(proc_root: impl Into<PathBuf>, etc_root: impl Into<PathBuf>) -> Self {
+        let proc_path = proc_root.into();
         let etc_path = etc_root.into();
+        let (page_size, clock_ticks_per_sec) = detect_system_page_size_and_clk_tck(&proc_path);
         let passwd_cache = fs::read_to_string(etc_path.join("passwd"))
             .map(|c| parse_etc_passwd(&c))
             .unwrap_or_default();
         Self {
-            proc_root: proc_root.into(),
+            proc_root: proc_path,
             etc_root: etc_path,
-            clock_ticks_per_sec: 100,
-            page_size: 4096,
+            clock_ticks_per_sec,
+            page_size,
             prev_cpu: Mutex::new(None),
             prev_procs: Mutex::new(HashMap::new()),
             passwd_cache,
         }
     }
 
-    /// Reads hostname from `/proc/sys/kernel/hostname` (fallback `"unknown"`).
+    /// Creates a metrics reader with explicit `page_size` and `clock_ticks_per_sec` (for tests).
+    pub fn with_system_params(
+        proc_root: impl Into<PathBuf>,
+        etc_root: impl Into<PathBuf>,
+        page_size: u64,
+        clock_ticks_per_sec: u64,
+    ) -> Self {
+        let mut reader = Self::new(proc_root, etc_root);
+        reader.page_size = page_size.max(1);
+        reader.clock_ticks_per_sec = clock_ticks_per_sec.max(1);
+        reader
+    }
+
+    /// Returns the detected OS page size in bytes.
+    pub const fn page_size(&self) -> u64 {
+        self.page_size
+    }
+
+    /// Returns the detected OS clock ticks per second (`CLK_TCK`).
+    pub const fn clock_ticks_per_sec(&self) -> u64 {
+        self.clock_ticks_per_sec
+    }
+
+    /// Reads hostname from `/proc/sys/kernel/hostname` (with OS command fallback on live host).
     pub fn read_hostname(&self) -> String {
-        fs::read_to_string(self.proc_root.join("sys/kernel/hostname"))
+        if let Some(name) = fs::read_to_string(self.proc_root.join("sys/kernel/hostname"))
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "unknown".to_string())
+        {
+            return name;
+        }
+        if self.proc_root == Path::new("/proc") {
+            if let Some(name) = Command::new("hostname")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                return name;
+            }
+        }
+        "unknown".to_string()
     }
 
     /// Reads interval CPU metrics from `/proc/stat`.
@@ -1163,37 +1910,52 @@ impl LinuxMetricsReader {
         Some(metrics)
     }
 
-    /// Reads disk partition usage and `/proc/diskstats` I/O counters.
+    /// Reads disk partition usage and `/proc/diskstats` I/O counters, honoring
+    /// `/proc/filesystems` (physical filesystems + zfs only), `/proc/self/mountinfo`
+    /// (for `/dev/root` and device-mapper), and a bounded timeout per mount.
     pub fn read_disks(&self) -> Option<Vec<BasicDiskMetrics>> {
+        self.read_disks_with_timeout(DEFAULT_STATFS_TIMEOUT)
+    }
+
+    /// Reads disk partition usage with an explicit per-mount `stat -f` timeout.
+    pub fn read_disks_with_timeout(&self, timeout: Duration) -> Option<Vec<BasicDiskMetrics>> {
         let mounts_raw = fs::read_to_string(self.proc_root.join("mounts")).ok()?;
-        let mounts = parse_proc_mounts(&mounts_raw);
-        let io_map = fs::read_to_string(self.proc_root.join("diskstats"))
-            .map(|c| parse_proc_diskstats(&c))
+        let allowed_fs = fs::read_to_string(self.proc_root.join("filesystems"))
+            .ok()
+            .map(|c| parse_proc_filesystems(&c));
+        let mounts = parse_proc_mounts_with_filesystems(&mounts_raw, allowed_fs.as_ref());
+        let diskstats_raw =
+            fs::read_to_string(self.proc_root.join("diskstats")).unwrap_or_default();
+        let io_map = parse_proc_diskstats(&diskstats_raw);
+        let io_by_dev_id = parse_proc_diskstats_by_dev_id(&diskstats_raw);
+        let mountinfo_dev_ids = fs::read_to_string(self.proc_root.join("self/mountinfo"))
+            .ok()
+            .map(|c| parse_proc_mountinfo_dev_ids(&c))
             .unwrap_or_default();
         let mut out = Vec::new();
         for mount in mounts {
-            let usage = Command::new("stat")
-                .args(["-f", "-c", "%S %b %f %a", &mount.mountpoint])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .and_then(|s| parse_statfs_line(&s));
-            let Some((total, free, used, percent_used, percent_free)) = usage else {
+            let Some((total, free, used, percent_used, percent_free)) =
+                statfs_mount_with_timeout(&mount.mountpoint, timeout)
+            else {
                 continue;
             };
             let mut item = BasicDiskMetrics {
                 total,
                 free,
                 used,
-                disk_path: mount.mountpoint,
+                disk_path: mount.mountpoint.clone(),
                 percent_used,
                 percent_free,
                 device: mount.device.clone(),
                 fstype: mount.fstype,
                 ..BasicDiskMetrics::default()
             };
-            if let Some(io) = lookup_disk_io(&io_map, &mount.device) {
+            let io_opt = lookup_disk_io(&io_map, &mount.device).or_else(|| {
+                mountinfo_dev_ids
+                    .get(&mount.mountpoint)
+                    .and_then(|dev_id| io_by_dev_id.get(dev_id))
+            });
+            if let Some(io) = io_opt {
                 item.read_bytes = io.read_bytes;
                 item.write_bytes = io.write_bytes;
                 item.read_count = io.read_count;
@@ -1222,6 +1984,27 @@ impl LinuxMetricsReader {
         let host_id = fs::read_to_string(self.etc_root.join("machine-id"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
+        let cgroup = fs::read_to_string(self.proc_root.join("1/cgroup")).ok();
+        let cpuinfo = fs::read_to_string(self.proc_root.join("cpuinfo")).ok();
+        let is_real_proc = self.proc_root == Path::new("/proc");
+        let dmi_product = if is_real_proc {
+            fs::read_to_string("/sys/class/dmi/id/product_name").ok()
+        } else {
+            None
+        };
+        let sys_vendor = if is_real_proc {
+            fs::read_to_string("/sys/class/dmi/id/sys_vendor").ok()
+        } else {
+            None
+        };
+        let has_dockerenv = is_real_proc && Path::new("/.dockerenv").exists();
+        let (virtualization_system, virtualization_role) = detect_linux_virtualization(
+            cgroup.as_deref(),
+            dmi_product.as_deref(),
+            sys_vendor.as_deref(),
+            cpuinfo.as_deref(),
+            has_dockerenv,
+        );
         HostMetrics {
             platform,
             platform_family,
@@ -1232,6 +2015,8 @@ impl LinuxMetricsReader {
             uptime_seconds,
             boot_time,
             host_id,
+            virtualization_system,
+            virtualization_role,
             num_processes,
         }
     }
@@ -1309,8 +2094,9 @@ impl LinuxMetricsReader {
             } else {
                 0.0
             };
-            let cmdline = fs::read(pid_dir.join("cmdline"))
-                .ok()
+            let raw_cmdline = fs::read(pid_dir.join("cmdline")).ok();
+            let name = resolve_process_name(&stat.comm, raw_cmdline.as_deref());
+            let cmdline = raw_cmdline
                 .map(|bytes| {
                     let text = String::from_utf8_lossy(&bytes)
                         .replace('\0', " ")
@@ -1326,12 +2112,12 @@ impl LinuxMetricsReader {
                 .unwrap_or_default();
             all_procs.push(ServerProcess {
                 pid,
-                name: stat.comm,
+                name,
                 command: cmdline,
                 cpu_percent,
                 memory_bytes,
                 memory_percent,
-                status: stat.state.to_string(),
+                status: linux_process_state_word(stat.state),
                 threads: stat.threads,
                 create_time_ms,
                 username,
@@ -1393,6 +2179,30 @@ impl LinuxMetricsReader {
             agent_version: agent_version.to_string(),
         }
     }
+}
+
+/// Linux `/proc/<pid>/stat` `comm` is capped at `TASK_COMM_LEN - 1` (15 bytes).
+/// When `comm` hits that 15-byte truncation boundary (e.g. `prometheus-node` for
+/// `prometheus-node-exporter`), recover the full executable basename from
+/// `/proc/<pid>/cmdline` `argv[0]` (or `argv[1]` for interpreted scripts) when
+/// it starts with `comm` (`#14430` #4).
+pub fn resolve_process_name(comm: &str, raw_cmdline: Option<&[u8]>) -> String {
+    const LINUX_TASK_COMM_TRUNCATED_LEN: usize = 15;
+    if comm.len() < LINUX_TASK_COMM_TRUNCATED_LEN {
+        return comm.to_string();
+    }
+    let Some(bytes) = raw_cmdline else {
+        return comm.to_string();
+    };
+    for raw_arg in bytes.split(|&b| b == 0).filter(|s| !s.is_empty()).take(2) {
+        let arg = String::from_utf8_lossy(raw_arg);
+        let first_word = arg.split_whitespace().next().unwrap_or_default();
+        let basename = first_word.rsplit('/').next().unwrap_or(first_word);
+        if basename.len() > comm.len() && basename.starts_with(comm) {
+            return basename.to_string();
+        }
+    }
+    comm.to_string()
 }
 
 /// Selects the top `max_reported` processes (already sorted by cpu desc / mem desc / pid asc)
@@ -1664,6 +2474,7 @@ pub struct HostCollector {
     report_interval: Duration,
     watched_refresh_interval: Duration,
     startup_jitter_max: Duration,
+    initial_cpu_sample_delay: Duration,
     reader: LinuxMetricsReader,
 }
 
@@ -1674,12 +2485,13 @@ impl Default for HostCollector {
 }
 
 impl HostCollector {
-    /// Creates a `HostCollector` with production intervals (30s report, 5m watched refresh, 10s jitter).
+    /// Creates a `HostCollector` with production intervals (30s report, 5m watched refresh, 10s jitter, 1s CPU prime).
     pub fn new() -> Self {
         Self {
             report_interval: DEFAULT_HOST_REPORT_INTERVAL,
             watched_refresh_interval: DEFAULT_WATCHED_REFRESH_INTERVAL,
             startup_jitter_max: Duration::from_secs(10),
+            initial_cpu_sample_delay: DEFAULT_INITIAL_CPU_SAMPLE_DELAY,
             reader: LinuxMetricsReader::default(),
         }
     }
@@ -1694,6 +2506,7 @@ impl HostCollector {
             report_interval,
             watched_refresh_interval,
             startup_jitter_max,
+            initial_cpu_sample_delay: Duration::ZERO,
             reader: LinuxMetricsReader::default(),
         }
     }
@@ -1798,8 +2611,25 @@ impl Collector for HostCollector {
             }
         }
 
-        // Prime initial CPU reading so the first report has a clean baseline.
-        let _ = self.reader.read_cpu();
+        // Honor HOST_PROC (and optional HOST_ETC) when configured.
+        let custom_reader = ctx.env.get_non_empty("HOST_PROC").map(|host_proc| {
+            let host_etc = ctx
+                .env
+                .get_non_empty("HOST_ETC")
+                .unwrap_or_else(|| "/etc".to_string());
+            LinuxMetricsReader::new(host_proc, host_etc)
+        });
+        let active_reader = custom_reader.as_ref().unwrap_or(&self.reader);
+
+        // Prime initial CPU reading and sample for 1s (matching Go cpu.go:139) so the first report
+        // carries a real CPU reading rather than ~0%.
+        let _ = active_reader.read_cpu();
+        if !self.initial_cpu_sample_delay.is_zero() {
+            tokio::select! {
+                _ = tokio::time::sleep(self.initial_cpu_sample_delay) => {}
+                _ = shutdown.changed() => return Ok(()),
+            }
+        }
         let mut backoff = IngestBackoff::default();
         let mut report_tick = tokio::time::interval(self.report_interval);
         let mut watched_tick = tokio::time::interval(self.watched_refresh_interval);
@@ -1824,7 +2654,8 @@ impl Collector for HostCollector {
                     if backoff.should_skip(now) {
                         continue;
                     }
-                    let report = self.reader.collect_report(
+                    let report = collect_platform_report(
+                        active_reader,
                         &host_cfg.secret_key,
                         &ctx.config.agent_version,
                         watched.as_ref(),
@@ -1855,6 +2686,203 @@ impl Collector for HostCollector {
             }
         }
         Ok(())
+    }
+}
+
+/// Collects a platform-appropriate [`ServerMonitorReport`]:
+/// - Linux: uses `reader` (`/proc` & `/etc`, honoring `HOST_PROC`).
+/// - macOS: uses native `sysctl`, `vm_stat`, `top`, `df -kP`, `ps`, `sw_vers`, and `hostname`.
+/// - Windows: uses PowerShell CIM (`Win32_*`) queries and `COMPUTERNAME`.
+pub fn collect_platform_report(
+    reader: &LinuxMetricsReader,
+    secret_key: &str,
+    agent_version: &str,
+    watched: Option<&WatchedProcesses>,
+) -> ServerMonitorReport {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = reader;
+        return collect_macos_report(secret_key, agent_version, watched);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = reader;
+        return collect_windows_report(secret_key, agent_version, watched);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        reader.collect_report(secret_key, agent_version, watched)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_text_cmd(program: &str, args: &[&str]) -> Option<String> {
+    Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+}
+
+#[cfg(target_os = "macos")]
+fn collect_macos_report(
+    secret_key: &str,
+    agent_version: &str,
+    watched: Option<&WatchedProcesses>,
+) -> ServerMonitorReport {
+    let hostname = run_text_cmd("hostname", &[])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string());
+    let cores = run_text_cmd("sysctl", &["-n", "hw.ncpu"])
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
+    let total_mem = run_text_cmd("sysctl", &["-n", "hw.memsize"])
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let memory_metrics =
+        run_text_cmd("vm_stat", &[]).and_then(|s| parse_macos_vm_stat(&s, total_mem));
+    let cpu_metrics =
+        run_text_cmd("top", &["-l", "1", "-n", "0"]).and_then(|s| parse_macos_top_cpu(&s, cores));
+    let load_metrics =
+        run_text_cmd("sysctl", &["-n", "vm.loadavg"]).and_then(|s| parse_macos_loadavg(&s));
+    let disk_metrics = run_text_cmd("df", &["-kP"]).map(|s| parse_df_posix_disks(&s));
+    let all_procs = run_text_cmd("ps", &["-axo", "pid=,pcpu=,rss=,state=,user=,comm=,args="])
+        .map(|s| parse_ps_processes(&s, total_mem))
+        .unwrap_or_default();
+    let proc_count = all_procs.len() as u64;
+    let processes = if all_procs.is_empty() {
+        None
+    } else {
+        let mut sorted = all_procs;
+        sorted.sort_by(|a, b| {
+            b.cpu_percent
+                .total_cmp(&a.cpu_percent)
+                .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+        Some(select_top_and_watched_processes(
+            sorted,
+            watched,
+            MAX_REPORTED_PROCESSES,
+        ))
+    };
+    let platform_version = run_text_cmd("sw_vers", &["-productVersion"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let kernel_version = run_text_cmd("uname", &["-r"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let host_metrics = Some(HostMetrics {
+        platform: "darwin".to_string(),
+        platform_family: "Standalone Workstation".to_string(),
+        platform_version,
+        kernel_version,
+        kernel_arch: std::env::consts::ARCH.to_string(),
+        os: "darwin".to_string(),
+        uptime_seconds: 0,
+        boot_time: 0,
+        host_id: String::new(),
+        virtualization_system: String::new(),
+        virtualization_role: String::new(),
+        num_processes: proc_count,
+    });
+    let watched_out = if processes.is_some() {
+        watched.cloned()
+    } else {
+        None
+    };
+    ServerMonitorReport {
+        secret_key: secret_key.to_string(),
+        basic_infrastructure_metrics: BasicInfrastructureMetrics {
+            cpu_metrics,
+            memory_metrics,
+            disk_metrics,
+            network_metrics: None,
+            load_metrics,
+            host_metrics,
+        },
+        request_received_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        only_check_request_received_at: false,
+        processes,
+        watched_processes: watched_out,
+        hostname,
+        agent_version: agent_version.to_string(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn collect_windows_report(
+    secret_key: &str,
+    agent_version: &str,
+    watched: Option<&WatchedProcesses>,
+) -> ServerMonitorReport {
+    const PS_SCRIPT: &str = r#"
+$os = Get-CimInstance Win32_OperatingSystem
+$cpu = Get-CimInstance Win32_Processor
+$cores = ($cpu | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
+$load = ($cpu | Measure-Object -Property LoadPercentage -Average).Average
+$disks = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object { @{ diskPath = $_.DeviceID; total = [uint64]$_.Size; free = [uint64]$_.FreeSpace; fstype = $_.FileSystem } }
+$procs = Get-Process | Select-Object -First 200 | ForEach-Object { @{ pid = [int]$_.Id; name = $_.ProcessName; command = $_.ProcessName; memoryBytes = [uint64]$_.WorkingSet64; threads = [int]$_.Threads.Count; cpuPercent = 0.0 } }
+$uptime = [uint64]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+@{
+  hostname = $env:COMPUTERNAME
+  platform = "windows"
+  platformVersion = $os.Version
+  kernelVersion = $os.BuildNumber
+  uptimeSeconds = $uptime
+  cpu = @{ percentUsed = [double]$load; cores = [int]$cores }
+  memory = @{ total = ([uint64]$os.TotalVisibleMemorySize * 1024); free = ([uint64]$os.FreePhysicalMemory * 1024) }
+  disks = @($disks)
+  processes = @($procs)
+} | ConvertTo-Json -Depth 4 -Compress
+"#;
+    let parsed = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", PS_SCRIPT])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| parse_windows_cim_snapshot(&s));
+    let (hostname, metrics, all_procs) = parsed.unwrap_or_else(|| {
+        let host = std::env::var("COMPUTERNAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        (host, BasicInfrastructureMetrics::default(), Vec::new())
+    });
+    let processes = if all_procs.is_empty() {
+        None
+    } else {
+        let mut sorted = all_procs;
+        sorted.sort_by(|a, b| {
+            b.cpu_percent
+                .total_cmp(&a.cpu_percent)
+                .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+        Some(select_top_and_watched_processes(
+            sorted,
+            watched,
+            MAX_REPORTED_PROCESSES,
+        ))
+    };
+    let watched_out = if processes.is_some() {
+        watched.cloned()
+    } else {
+        None
+    };
+    ServerMonitorReport {
+        secret_key: secret_key.to_string(),
+        basic_infrastructure_metrics: metrics,
+        request_received_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        only_check_request_received_at: false,
+        processes,
+        watched_processes: watched_out,
+        hostname,
+        agent_version: agent_version.to_string(),
     }
 }
 
@@ -2386,7 +3414,9 @@ mod tests {
             "MemTotal: 1000 kB\nMemFree: 200 kB\nBuffers: 100 kB\nCached: 300 kB\n",
         )
         .ok_or("meminfo without MemAvailable parses")?;
-        assert_eq!(mem_no_avail.free, 600 * 1024);
+        assert_eq!(mem_no_avail.free, 200 * 1024);
+        assert_eq!(mem_no_avail.available, 600 * 1024);
+        assert_eq!(mem_no_avail.used, 400 * 1024);
         assert!(parse_proc_loadavg("bad").is_none());
         assert!(parse_proc_uptime("bad").is_none());
         assert!(parse_proc_socket_counts("garbage\n", "", "Ip: Foo\nIp: 1\n").is_none());
@@ -2834,6 +3864,199 @@ mod tests {
         wait_until(|| !state.lock().reports.is_empty()).await?;
         drop(tx);
         tokio::time::timeout(Duration::from_secs(10), run).await???;
+        Ok(())
+    }
+
+    #[test]
+    fn issue_14469_host_metric_semantics_and_cross_os_parsers() -> TestResult {
+        // 1. Physical filesystems from /proc/filesystems + zfs exclude NFS/CIFS/FUSE.
+        let proc_fs = "nodev\tsysfs\nnodev\tproc\nnodev\tnfs4\nnodev\tcifs\nnodev\tfuse\nnodev\tzfs\n\text4\n\txfs\n";
+        let allowed = parse_proc_filesystems(proc_fs);
+        assert!(allowed.contains("ext4"));
+        assert!(allowed.contains("xfs"));
+        assert!(allowed.contains("zfs"));
+        assert!(!allowed.contains("nfs4"));
+        assert!(!allowed.contains("cifs"));
+        assert!(!allowed.contains("fuse"));
+        let mounts = "\
+/dev/sda1 / ext4 rw 0 0
+tank/data /data zfs rw 0 0
+10.0.0.5:/export /mnt/nfs nfs4 rw 0 0
+//nas/share /mnt/smb cifs rw 0 0
+sshfs#host:/ /mnt/ssh fuse.sshfs rw 0 0
+/dev/loop0 /snap/core squashfs ro 0 0
+";
+        let filtered = parse_proc_mounts_with_filesystems(mounts, Some(&allowed));
+        let paths: Vec<&str> = filtered.iter().map(|m| m.mountpoint.as_str()).collect();
+        assert_eq!(paths, vec!["/", "/data"]);
+        // Without /proc/filesystems, fallback still excludes NFS/CIFS/FUSE.
+        let fallback_filtered = parse_proc_mounts(mounts);
+        let fb_paths: Vec<&str> = fallback_filtered
+            .iter()
+            .map(|m| m.mountpoint.as_str())
+            .collect();
+        assert_eq!(fb_paths, vec!["/", "/data"]);
+
+        // 2. /proc/self/mountinfo resolves /dev/root major:minor against /proc/diskstats.
+        let root = tempdir()?;
+        write_file(&root.path().join("filesystems"), "\text4\n")?;
+        write_file(&root.path().join("mounts"), "/dev/root / ext4 rw 0 0\n")?;
+        write_file(
+            &root.path().join("self/mountinfo"),
+            "25 1 253:0 / / rw,relatime shared:1 - ext4 /dev/root rw\n",
+        )?;
+        write_file(
+            &root.path().join("diskstats"),
+            "253 0 dm-0 42 0 100 0 19 0 200 0 0 55 0\n",
+        )?;
+        let disks = LinuxMetricsReader::new(root.path(), root.path())
+            .read_disks()
+            .ok_or("disks readable")?;
+        assert_eq!(disks.len(), 1);
+        assert_eq!(disks[0].read_count, 42);
+        assert_eq!(disks[0].write_count, 19);
+        assert_eq!(disks[0].read_bytes, 100 * 512);
+
+        // 3. Real OS page size from /proc/self/auxv (e.g., 64 KiB ARM64 pages).
+        let mut auxv = Vec::new();
+        for (k, v) in [(6usize, 65536usize), (17usize, 250usize), (0usize, 0usize)] {
+            auxv.extend_from_slice(&k.to_ne_bytes());
+            auxv.extend_from_slice(&v.to_ne_bytes());
+        }
+        assert_eq!(parse_linux_auxv(&auxv), (Some(65536), Some(250)));
+        fs::create_dir_all(root.path().join("self"))?;
+        fs::write(root.path().join("self/auxv"), &auxv)?;
+        write_file(&root.path().join("42/stat"), &pid_stat(42, 100))?;
+        let arm_reader = LinuxMetricsReader::new(root.path(), root.path());
+        assert_eq!(arm_reader.page_size(), 65536);
+        assert_eq!(arm_reader.clock_ticks_per_sec(), 250);
+        let (arm_procs, _) = arm_reader.read_processes(1 << 34, None, 10);
+        let p42 = &arm_procs.ok_or("pid 42")?[0];
+        assert_eq!(p42.memory_bytes, 250 * 65536);
+        // 4. Process status reports words, not single letters.
+        assert_eq!(p42.status, "sleep");
+        assert_eq!(linux_process_state_word('R'), "running");
+        assert_eq!(linux_process_state_word('D'), "wait");
+        assert_eq!(linux_process_state_word('Z'), "zombie");
+        assert_eq!(linux_process_state_word('T'), "stop");
+
+        // 5. Zero-traffic network interfaces are skipped.
+        let net = parse_proc_net_dev(
+            "h1\nh2\n  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n  eth1: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+        );
+        assert_eq!(net.interfaces.len(), 1);
+        assert_eq!(net.interfaces[0].interface_name, "eth0");
+
+        // 6. Virtualization detection populates HostMetrics.
+        assert_eq!(
+            detect_linux_virtualization(None, Some("KVM"), Some("QEMU"), None, false),
+            ("kvm".to_string(), "guest".to_string())
+        );
+        assert_eq!(
+            detect_linux_virtualization(Some("0::/docker/abc"), None, None, None, false),
+            ("docker".to_string(), "guest".to_string())
+        );
+        write_file(&root.path().join("1/cgroup"), "0::/kubepods/pod123\n")?;
+        let host_meta = arm_reader.read_host(1);
+        assert_eq!(host_meta.virtualization_system, "kubernetes");
+        assert_eq!(host_meta.virtualization_role, "guest");
+
+        // 7. macOS and Windows parsers produce complete metrics.
+        let vm_stat = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 10000.\nPages inactive: 20000.\nPages speculative: 1000.\nPages purgeable: 2000.\n";
+        let mac_mem = parse_macos_vm_stat(vm_stat, 8 * 1024 * 1024 * 1024).ok_or("mac mem")?;
+        assert_eq!(mac_mem.free, 10000 * 16384);
+        assert!(mac_mem.used > 0 && mac_mem.percent_used > 0.0);
+        assert_eq!(
+            parse_macos_loadavg("{ 1.50 1.25 1.00 }"),
+            Some(LoadMetrics {
+                load1: 1.50,
+                load5: 1.25,
+                load15: 1.00,
+            })
+        );
+        let mac_cpu = parse_macos_top_cpu("CPU usage: 12.5% user, 7.5% sys, 80.0% idle\n", 8)
+            .ok_or("mac cpu")?;
+        assert!((mac_cpu.percent_used - 20.0).abs() < 0.01);
+        assert_eq!(mac_cpu.cores, 8);
+        let mac_disks = parse_df_posix_disks(
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1 100000 40000 60000 40% /\ndevfs 200 200 0 100% /dev\n",
+        );
+        assert_eq!(mac_disks.len(), 1);
+        assert_eq!(mac_disks[0].disk_path, "/");
+        let mac_procs = parse_ps_processes(
+            "  123 12.5 4096 R alice /usr/bin/node /usr/bin/node server.js\n",
+            1 << 30,
+        );
+        assert_eq!(mac_procs.len(), 1);
+        assert_eq!(mac_procs[0].name, "node");
+        assert_eq!(mac_procs[0].status, "running");
+
+        let win_json = r#"{"hostname":"WIN-SRV01","platform":"windows","platformVersion":"10.0.20348","kernelVersion":"20348","uptimeSeconds":3600,"cpu":{"percentUsed":25.5,"cores":4},"memory":{"total":8589934592,"free":2147483648},"disks":[{"diskPath":"C:","total":107374182400,"free":42949672960,"fstype":"NTFS"}],"processes":[{"pid":400,"name":"sqlservr","command":"sqlservr.exe","memoryBytes":536870912,"threads":24,"cpuPercent":8.5}]}"#;
+        let (win_host, win_metrics, win_procs) =
+            parse_windows_cim_snapshot(win_json).ok_or("win cim")?;
+        assert_eq!(win_host, "WIN-SRV01");
+        assert_eq!(win_metrics.cpu_metrics.as_ref().map(|c| c.cores), Some(4));
+        assert_eq!(win_metrics.disk_metrics.as_ref().map(Vec::len), Some(1));
+        assert_eq!(win_procs.len(), 1);
+        assert_eq!(win_procs[0].name, "sqlservr");
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_truncated_linux_comm_from_proc_cmdline() -> TestResult {
+        // Direct helper checks: 15-byte truncated comm recovered from argv[0].
+        assert_eq!(
+            resolve_process_name(
+                "prometheus-node",
+                Some(b"/usr/local/bin/prometheus-node-exporter\0--web.listen-address=:9100\0"),
+            ),
+            "prometheus-node-exporter"
+        );
+        // Script shebang case: argv[0] is interpreter, argv[1] is the script whose basename was truncated.
+        assert_eq!(
+            resolve_process_name(
+                "custom-metrics-",
+                Some(b"/usr/bin/python3\0/opt/scripts/custom-metrics-collector.py\0--daemon\0"),
+            ),
+            "custom-metrics-collector.py"
+        );
+        // Short (< 15 byte) comm is kept verbatim even if argv[0] starts with it.
+        assert_eq!(
+            resolve_process_name("node", Some(b"/usr/bin/node-exporter\0")),
+            "node"
+        );
+        // Unrelated argv[0] (e.g. symlink / prctl rename) does not overwrite comm.
+        assert_eq!(
+            resolve_process_name("worker-thread-1", Some(b"/usr/bin/java\0-jar\0app.jar\0")),
+            "worker-thread-1"
+        );
+        // Missing cmdline falls back to comm.
+        assert_eq!(
+            resolve_process_name("prometheus-node", None),
+            "prometheus-node"
+        );
+
+        // End-to-end LinuxMetricsReader::read_processes test on a fake /proc tree.
+        let root = tempdir()?;
+        let pid_stat_line =
+            "99 (prometheus-node) S 1 99 99 0 -1 4194304 0 0 0 0 10 5 0 0 20 0 1 0 100 0 250 0\n";
+        write_file(&root.path().join("99/stat"), pid_stat_line)?;
+        fs::write(
+            root.path().join("99/cmdline"),
+            b"/usr/bin/prometheus-node-exporter\0--collector.systemd\0",
+        )?;
+        let reader = LinuxMetricsReader::new(root.path(), root.path());
+        let watched = WatchedProcesses {
+            names: vec!["prometheus-node-exporter".to_string()],
+            ..WatchedProcesses::default()
+        };
+        let (procs, count) = reader.read_processes(1 << 30, Some(&watched), 10);
+        assert_eq!(count, 1);
+        let list = procs.ok_or("expected pid 99 process")?;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].pid, 99);
+        assert_eq!(list[0].name, "prometheus-node-exporter");
+        assert!(list[0].command.contains("prometheus-node-exporter"));
         Ok(())
     }
 }

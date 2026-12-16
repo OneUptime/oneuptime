@@ -29,10 +29,12 @@ fn check_config_succeeds_and_bad_input_fails() -> TestResult {
     Ok(())
 }
 
-/// Writes a host `config.json` at `path` through the `configure` subcommand.
-fn configure(path: &Path) -> TestResult {
+/// Writes a host `config.json` at `path` and installs the systemd unit through `configure`.
+fn configure(path: &Path, unit_dir: &Path) -> TestResult {
     let out = Command::new(BIN)
         .env("ONEUPTIME_AGENT_CONFIG_PATH", path)
+        .env("ONEUPTIME_AGENT_SYSTEMD_UNIT_DIR", unit_dir)
+        .env("ONEUPTIME_AGENT_SYSTEMCTL_BIN", "echo")
         .args([
             "configure",
             "--secret-key",
@@ -42,7 +44,22 @@ fn configure(path: &Path) -> TestResult {
         ])
         .output()?;
     assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(
+            "Service installed. Run the service using 'oneuptime-infrastructure-agent start'"
+        ),
+        "unexpected configure output: {stdout}"
+    );
     assert!(path.exists());
+    let unit_file = unit_dir.join("oneuptime-infrastructure-agent.service");
+    assert!(
+        unit_file.exists(),
+        "systemd unit file must be created by configure"
+    );
+    let unit_text = std::fs::read_to_string(&unit_file)?;
+    assert!(unit_text.contains("WantedBy=multi-user.target"));
+    assert!(unit_text.contains("RestartSec=120s"));
     Ok(())
 }
 
@@ -78,7 +95,8 @@ fn start_daemon(config: &Path) -> Result<Daemon, Box<dyn std::error::Error>> {
 fn stop_daemon_with(signal: &str) -> TestResult {
     let dir = tempfile::tempdir()?;
     let config = dir.path().join("config.json");
-    configure(&config)?;
+    let unit_dir = dir.path().join("systemd");
+    configure(&config, &unit_dir)?;
     let (mut child, lines) = start_daemon(&config)?;
     assert!(Command::new("kill")
         .args([signal, &child.id().to_string()])

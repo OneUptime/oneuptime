@@ -243,7 +243,7 @@ assert_eq "enterprise" "$(flag_values 2 --target)" "real App Dockerfile: builds 
 # Every other image template and Rust Dockerfile, as-is: the detection only
 # reads FROM lines, and the templates' own gomplate markers never produce one.
 OTHER_TEMPLATES=()
-for template in "${REPO_ROOT}"/packages/*/Dockerfile.tpl "${REPO_ROOT}"/agents/*/Dockerfile.tpl "${REPO_ROOT}"/Tests/Dockerfile.tpl "${REPO_ROOT}"/rust/Dockerfile.probe "${REPO_ROOT}"/rust/Dockerfile.runner "${REPO_ROOT}"/rust/Dockerfile.oneuptime-agent; do
+for template in "${REPO_ROOT}"/packages/*/Dockerfile.tpl "${REPO_ROOT}"/agents/*/Dockerfile.tpl "${REPO_ROOT}"/Tests/Dockerfile.tpl "${REPO_ROOT}"/rust/Dockerfile.probe "${REPO_ROOT}"/rust/Dockerfile.runner "${REPO_ROOT}"/rust/Dockerfile.oneuptime-agent "${REPO_ROOT}"/rust/Dockerfile.resource-ai-agent; do
 	[[ -f "$template" ]] || continue
 	OTHER_TEMPLATES+=("$template")
 done

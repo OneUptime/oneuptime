@@ -1,4 +1,8 @@
 {{- if and (eq (include "kubernetes-agent.costEnabled" .) "true") .Values.cost.agent.enabled }}
+{{- $costAgentImageRepo := toString ((.Values.cost.agent.image | default dict).repository | default "") -}}
+{{- if regexMatch "(^|/)kubernetes-cost-agent$" $costAgentImageRepo }}
+{{- fail (printf "cost.agent.image.repository (%s) names the removed Node kubernetes-cost-agent image, which crashes when passed --collector=k8s-cost. Switch cost.agent.image.repository to oneuptime/agent (or mirror oneuptime/agent) and upgrade with `helm upgrade --reset-then-reuse-values`." $costAgentImageRepo) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
