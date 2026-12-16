@@ -398,6 +398,12 @@ pub fn evaluate_metric_forecast(
 /// Checks whether a metric series has sufficient coverage across `[window_start_ms, window_end_ms]`
 /// before firing an `All Values` (enforces StartsLate + Hole + Stale) or `Average` (enforces Stale)
 /// filter. Skipped when `already_in_effect` is true.
+///
+/// Each data point is a time bucket stamped with its start, so it stands for `data_point_ms` from
+/// there (`WindowCoverage.ts`'s `readingSpanMs`): a series is stale once the end of its newest
+/// bucket lies more than the allowed gap before `freshness_ref_ms`, and two data points leave a
+/// hole when more than the allowed gap lies between the end of one bucket and the start of the
+/// next.
 #[allow(clippy::too_many_arguments)]
 pub fn check_metric_window_coverage(
     agg_type: &str,
@@ -445,7 +451,7 @@ pub fn check_metric_window_coverage(
     let last = sorted_times_ms[sorted_times_ms.len() - 1];
 
     // Stale check applies to both `All Values` and `Average`.
-    if freshness_ref_ms - last > allowed_gap_ms {
+    if freshness_ref_ms - (last + data_point_ms) > allowed_gap_ms {
         return false;
     }
 
@@ -459,7 +465,7 @@ pub fn check_metric_window_coverage(
             return false;
         }
         for pair in sorted_times_ms.windows(2) {
-            if pair[1] - pair[0] > allowed_gap_ms {
+            if pair[1] - (pair[0] + data_point_ms) > allowed_gap_ms {
                 return false;
             }
         }
@@ -476,6 +482,61 @@ pub fn parse_learned_baseline(val: Option<&Value>) -> Option<LearnedBaseline> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MINUTE_MS: i64 = 60_000;
+
+    /// Whether `agg_type` may be judged over minute buckets starting at `times_ms`, in a window
+    /// from 0 to `window_end_ms`, by the window's end.
+    fn covered(agg_type: &str, times_ms: &[i64], window_end_ms: i64) -> bool {
+        check_metric_window_coverage(
+            agg_type,
+            times_ms,
+            0,
+            window_end_ms,
+            MINUTE_MS,
+            None,
+            window_end_ms,
+            false,
+        )
+    }
+
+    /// A bucket stands for the minute after its start (`WindowCoverage.ts`), so a series is stale
+    /// once its newest bucket ended more than a minute and a half before the window's end. One
+    /// that started 100s before the end has data until 40s before it: a reading taken 55s into
+    /// its minute, judged 45s later.
+    #[test]
+    fn a_series_is_stale_from_the_end_of_its_newest_bucket() {
+        let end = 10 * MINUTE_MS;
+        assert!(covered("Average", &[end - 100_000], end));
+        assert!(covered("Average", &[end - 150_000], end));
+        assert!(!covered("Average", &[end - 151_000], end));
+        // Every minute from 0 to 7: the newest bucket ends at 8 minutes.
+        let every_minute: Vec<i64> = (0..8).map(|m| m * MINUTE_MS).collect();
+        assert!(covered("All Values", &every_minute, 8 * MINUTE_MS + 90_000));
+        assert!(!covered(
+            "All Values",
+            &every_minute,
+            8 * MINUTE_MS + 91_000
+        ));
+    }
+
+    /// Between two buckets, the time neither stands for may be a minute and a half: one missing
+    /// bucket is bridged, two are a hole. Average judges what arrived, holes and all.
+    #[test]
+    fn all_values_bridges_one_missing_bucket_and_not_two() {
+        let minutes = |at: &[i64]| at.iter().map(|m| m * MINUTE_MS).collect::<Vec<_>>();
+        assert!(covered(
+            "All Values",
+            &minutes(&[0, 1, 2, 4]),
+            5 * MINUTE_MS
+        ));
+        assert!(!covered(
+            "All Values",
+            &minutes(&[0, 1, 2, 5]),
+            6 * MINUTE_MS
+        ));
+        assert!(covered("Average", &minutes(&[0, 1, 2, 5]), 6 * MINUTE_MS));
+    }
 
     #[test]
     fn unit_conversion_handles_bytes_iec_time_percent_and_bits() {

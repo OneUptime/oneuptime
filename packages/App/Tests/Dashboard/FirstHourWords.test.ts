@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY } from "Common/Types/OnCallDutyPolicy/EveryNewEventRules";
 
 /*
  * WHO IS TOLD WHEN SOMETHING BREAKS - SAID IN A NEW PERSON'S FIRST HOUR.
@@ -342,8 +343,15 @@ describe("what makes the words true", () => {
       "export const readPageForEveryNewIncidentAndAlert",
     );
     expect(form).toContain("PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY");
+    expect(oncallHooks).toMatch(
+      /registry\.register\(\s*"OnCallDutyPolicy",\s*Arc::new\(PolicyHooks\b/,
+    );
+    // The hook reads the choice under the key the form sends it.
     expect(oncallHooks).toContain(
-      'registry.register("OnCallDutyPolicy", Arc::new(PolicyHooks))',
+      `const PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY: &str = "${PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY}";`,
+    );
+    expect(oncallHooks).toContain(
+      'for rule_table_name in ["IncidentOnCallRule", "AlertOnCallRule"] {',
     );
     expect(schema).toContain('CREATE TABLE public."IncidentOnCallRule"');
     expect(schema).toContain('CREATE TABLE public."AlertOnCallRule"');
