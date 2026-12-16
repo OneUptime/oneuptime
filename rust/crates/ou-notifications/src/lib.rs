@@ -36,6 +36,7 @@ pub mod voice_sms;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
 pub mod workspace_messaging;
+pub mod workspace_user_groups;
 
 pub use account_mailer::NotificationAccountMailer;
 pub use email::{
