@@ -22,6 +22,9 @@
 //! `ou_baseline_progress`: from then on the database is the one the Node
 //! release would have made.
 
+use crate::migration_progress::{
+    MigrationProgress, MIGRATION_HEARTBEAT_INTERVAL, SCHEMA_MIGRATION,
+};
 use crate::sql_script::split_statements;
 use crate::{validate_online_ddl, PgError};
 use serde::{Deserialize, Serialize};
@@ -506,7 +509,8 @@ pub async fn apply_bridge_migrations(
         return Ok(Vec::new());
     }
     let mut applied = Vec::new();
-    for bridge in pending {
+    let total = pending.len();
+    for (index, bridge) in pending.into_iter().enumerate() {
         let violations = validate_online_ddl(bridge.sql);
         if !violations.is_empty() {
             return Err(PgError::OnlineDdlViolation {
@@ -514,11 +518,16 @@ pub async fn apply_bridge_migrations(
                 violations,
             });
         }
-        apply_one_bridge_migration(conn, bridge).await?;
-        tracing::info!(
-            migration = bridge.name,
-            "applied post-18.7.0 bridge schema migration"
+        // Said as the Node release said each TypeORM migration it applied.
+        let progress = MigrationProgress::start(
+            SCHEMA_MIGRATION,
+            bridge.name,
+            index + 1,
+            total,
+            MIGRATION_HEARTBEAT_INTERVAL,
         );
+        apply_one_bridge_migration(conn, bridge).await?;
+        progress.finished();
         applied.push(bridge.name.to_string());
     }
     Ok(applied)

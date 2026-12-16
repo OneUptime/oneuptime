@@ -560,18 +560,6 @@ Click **Confirm Subscription** in the **Monitor Summary** card on the monitor's 
 The request says `Content-Type: application/json` but its body is not a JSON object or array. Send valid JSON, or a different content type.
 :::
 
-## Self-hosted notes
-
-A monitor that groups by a payload field keeps each request in Valkey until its turn comes. On a self-hosted installation, three settings bound that. With Docker Compose, set them in `config.env`; with Helm, under `incomingRequests` in the chart's values, which gives the app and worker pods the same ones:
-
-| Setting | Helm value | Default | Range | What it bounds |
-| --- | --- | --- | --- | --- |
-| `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | `incomingRequests.maxPendingRequestsPerMonitor` | `1000` | `10` to `100000` | The requests one monitor keeps waiting. Past it, the oldest waiting are skipped. |
-| `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` to `512` | The megabytes of requests one monitor keeps waiting. Past it, the oldest waiting are skipped. |
-| `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` to `1000` | The requests one job evaluates before the monitor's job is queued again, behind every job already waiting. |
-
-Raise the first two for senders that burst harder, such as a core switch that goes down and fires thousands of alerts at once, and lower the second for a small Valkey. When requests are skipped, the **Monitor Summary** card says which limit was reached. A value that is not a whole number in its range is not used: the default is, and the app logs a warning that names the setting.
-
 ## Next steps
 
 :::cards

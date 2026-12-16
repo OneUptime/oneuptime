@@ -13,6 +13,7 @@ pub mod instance_change_events;
 pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
+pub mod migration_progress;
 pub mod monitor_metric_retention;
 pub mod owned_scope;
 pub mod permission_refresh;
