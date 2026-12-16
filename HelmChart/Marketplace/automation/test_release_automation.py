@@ -953,7 +953,11 @@ class AwsCatalogEksAddonTest(unittest.TestCase):
             aws_catalog.load_json(aws_catalog.EKS_ADDON_IMAGES_FILE), aws_catalog.EKS_ADDON_CHART_REPOSITORY
         )
         self.assertEqual(names[0], "kubernetes-agent")
-        self.assertIn("kubernetes-ai-agent", names)
+        # The agent (oneuptime/agent), which runs the log tailer, the cost poller and the AI
+        # agent, has one repository; the chart refuses the removed Node images' names.
+        self.assertIn("agent", names)
+        for removed in ("kubernetes-log-tailer", "kubernetes-cost-agent", "kubernetes-ai-agent"):
+            self.assertNotIn(removed, names)
         self.assertEqual(len(names), len(set(names)))
 
         catalog = FakeCatalog(addon_product())

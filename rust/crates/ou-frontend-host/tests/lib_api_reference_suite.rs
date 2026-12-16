@@ -214,6 +214,29 @@ async fn a_page_is_drawn_once_and_kept() -> TestResult {
     Ok(())
 }
 
+/// A link in a page's running text (a paragraph, a list, a table) is underlined, not told
+/// apart by its colour alone: the accent on the text's colour is 2.83:1, under the 3:1 that a
+/// link with no other mark needs (WCAG 1.4.1, Lighthouse's `link-in-text-block`). The
+/// introduction links other pages from its paragraphs.
+#[tokio::test]
+async fn links_in_running_text_are_underlined() -> TestResult {
+    let introduction = reference(false)
+        .render_page_html("en", "introduction")
+        .await
+        .ok_or("the introduction is a page")?;
+    let content = introduction
+        .split_once("<div class=\"ref-content\">")
+        .ok_or("the introduction has content")?
+        .1;
+    assert!(content.contains("<a href=\"/reference/en/authentication\">"));
+    assert!(introduction.contains(
+        ".ref-main p a,.ref-main li a,.ref-main td a{text-decoration:underline;text-underline-offset:2px}"
+    ));
+    // The sidebar's, the header's and the cards' links stay as they are.
+    assert!(introduction.contains("a{color:var(--accent);text-decoration:none}"));
+    Ok(())
+}
+
 /// The code examples are drawn from a model's first six columns that are not secret: each a
 /// value of its type, and the columns the server sets left out of what is created.
 #[test]
