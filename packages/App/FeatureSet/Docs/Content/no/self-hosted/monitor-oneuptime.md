@@ -490,7 +490,7 @@ Loggene, målingene, tracene og resten som OneUptime tar inn for prosjektene sin
 
 Sondene registrerer disse, bortsett fra målingene `probe.scheduling.*`, `probe.dispatch.lag` og `probe.monitor_test.wait`, som `app`-serverne som deler ut arbeid til sondene, registrerer.
 
-This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Måling | Type | Enhet | Attributter | Hva den måler |
 | --- | --- | --- | --- | --- |

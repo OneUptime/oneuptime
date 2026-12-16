@@ -793,10 +793,8 @@ pub mod probe {
         &MONITOR_TEST_WAIT,
     ];
 
-    /// Those this release does not record: no probe holds a monitor to one check at a time
-    /// yet (#12298), so a monitor handed out again while its check runs is checked again,
-    /// uncounted.
-    pub static NOT_RECORDED: [&Metric; 1] = [&MONITOR_CHECK_OVERLAP_COUNT];
+    /// Those this release does not record: none. Each probe metric the page lists is recorded.
+    pub static NOT_RECORDED: [&Metric; 0] = [];
 }
 
 #[cfg(test)]
