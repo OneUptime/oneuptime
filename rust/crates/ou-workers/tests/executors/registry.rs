@@ -13,7 +13,7 @@ use ou_workers::catalog::{
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS;
-use ou_workers::not_ported::is_not_run;
+use ou_workers::not_ported::{is_not_run, not_ported_job, Gap};
 use ou_workers::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
 use ou_workers::{register_executors, WorkerConfig, WorkerRuntime};
 use serde_json::json;
@@ -137,7 +137,8 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
 /// Every `run_on_startup` core job completes cleanly and rapidly (<500ms) on
 /// an empty baseline PostgreSQL database with ZERO outbound internet calls,
 /// and all 351 core jobs execute against the live baseline schema without
-/// SQL errors or `NoRustExecutor` fallbacks.
+/// SQL errors or `NoRustExecutor` fallbacks, but those not run that refuse,
+/// naming their issue.
 #[tokio::test]
 async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres() -> TestResult {
     ou_testkit::trace_everything();
@@ -170,6 +171,21 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
         let res = registry.resolve(spec).execute(spec, &ctx).await;
         let elapsed = start.elapsed();
 
+        // A job the not-ported register says is not run is neither scheduled nor taken; one
+        // whose stand-in would write what is not true refuses instead, naming its issue.
+        if let (Err(err), Some(entry)) = (&res, not_ported_job(spec.name)) {
+            if entry.gap == Gap::NotRun {
+                assert!(
+                    err.to_string().contains(&format!("#{}", entry.issue)),
+                    "job {} refused without naming #{}: {err}",
+                    spec.name,
+                    entry.issue
+                );
+                assert!(!is_startup, "a start-up job {} refused", spec.name);
+                executed += 1;
+                continue;
+            }
+        }
         let ok = res.map_err(|err| format!("job {} ({}) failed: {err}", spec.name, spec.domain))?;
         assert!(
             !ok.summary.is_empty(),

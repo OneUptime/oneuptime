@@ -85,8 +85,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
-            // Cloud (11 of 13): `Cloud:EvaluateCloudBudgets` and `Cloud:EvaluateCloudCommitments`
-            // run in `ou-domain-core`, which registers them by name.
+            // Cloud (13)
             "Cloud:CleanupStaleResources" => {
                 cleanup_stale_cloud_resources(&self.deps, &ctx.deadline).await?
             }
@@ -96,6 +95,14 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "CloudConnection:Read" => {
                 mark_single_connection_read(&self.deps, "CloudConnection", ctx, "cloudConnectionId")
                     .await?
+            }
+            // The budget and commitment jobs raise alerts from the costs read: they are
+            // `ou_domain_core::cloud_budgets`'s, which the server registers over this one.
+            "Cloud:EvaluateCloudBudgets" | "Cloud:EvaluateCloudCommitments" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud budget executors (ou_domain_core::cloud_budgets), which this process did not register.",
+                    spec.name
+                )));
             }
             // Not ported: what they would write is not true yet, so they write nothing.
             "Cloud:MakeCloudCostGroups" | "Cloud:WatchCloudTags" => {
