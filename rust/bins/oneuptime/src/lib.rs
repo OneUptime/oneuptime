@@ -1,5 +1,6 @@
 //! Unified multi-role `oneuptime` server & migration CLI binary.
 
+mod boot_warnings;
 mod migrate;
 mod ops;
 
@@ -988,6 +989,13 @@ async fn run_args(
             probe_cfg, state, signal,
         ))
         .await;
+    }
+
+    // The secrets still at a value the repository ships, said once as the
+    // server starts (Node's StartServer.init and App/Index.ts); not by the
+    // marketing site or the docs-only server, which use none of them.
+    if config.role != AppRole::Home && !is_stateless_docs_only(&config) {
+        boot_warnings::log_shipped_secret_warnings(env);
     }
 
     serve_with_shutdown(&config, env, state, signal, enterprise).await
