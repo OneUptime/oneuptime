@@ -19,6 +19,7 @@ use super::common::{
     generated_texts, log_line, log_line_attrs, ssh_lines, sudo_lines, SeededRandom,
     NOT_SSH_SIGN_INS, NOT_SUDO_LINES,
 };
+use super::kubernetes_audit::audit_event;
 use super::security_device::device_lines;
 
 fn parse(body: &str) -> Vec<NormalizedEvent> {
@@ -64,7 +65,65 @@ fn event_lines() -> Vec<(SecurityLogFormat, String)> {
         lines.push((SecurityLogFormat::Leef, line.to_owned()));
     }
 
+    for record in kubernetes_lines() {
+        lines.push((SecurityLogFormat::KubernetesAudit, record));
+    }
+
     lines
+}
+
+// AUDIT_EXEC, AUDIT_PRIVILEGED_POD, AUDIT_CLUSTER_ADMIN and AUDIT_FORBIDDEN.
+fn kubernetes_lines() -> Vec<String> {
+    vec![
+        audit_event(json!({
+            "verb": "create",
+            "objectRef": { "resource": "pods", "namespace": "default", "name": "web-7d9", "subresource": "exec" },
+        }))
+        .to_string(),
+        audit_event(json!({
+            "verb": "create",
+            "user": { "username": "system:serviceaccount:kube-system:daemon-set-controller" },
+            "objectRef": { "resource": "pods", "namespace": "monitoring" },
+            "requestObject": { "spec": { "containers": [{ "securityContext": { "privileged": true } }] } },
+        }))
+        .to_string(),
+        audit_event(json!({
+            "verb": "create",
+            "objectRef": { "resource": "clusterrolebindings", "name": "ops-admin" },
+            "requestObject": { "roleRef": { "name": "cluster-admin" } },
+        }))
+        .to_string(),
+        audit_event(json!({
+            "verb": "list",
+            "user": { "username": "system:serviceaccount:kube-system:job-controller" },
+            "objectRef": { "resource": "secrets" },
+            "responseStatus": { "code": 403 },
+        }))
+        .to_string(),
+    ]
+}
+
+#[test]
+fn the_prefilter_keeps_the_control_planes_routine_audit_records_out_but_not_its_refusals_or_privileged_pods(
+) {
+    let lease = audit_event(json!({
+        "verb": "update",
+        "user": { "username": "system:node:node-1" },
+        "objectRef": { "resource": "leases" },
+    }))
+    .to_string();
+    let controller_secret_read = audit_event(json!({
+        "verb": "get",
+        "user": { "username": "system:kube-controller-manager" },
+        "objectRef": { "resource": "secrets" },
+    }))
+    .to_string();
+    let lines = kubernetes_lines();
+
+    assert!(!matches_security_log_prefilter(&lease));
+    assert!(!matches_security_log_prefilter(&controller_secret_read));
+    assert!(matches_security_log_prefilter(&lines[3]));
+    assert!(matches_security_log_prefilter(&lines[1]));
 }
 
 #[test]
@@ -82,6 +141,8 @@ fn a_line_becomes_events_of_its_format() {
 
 #[test]
 fn lines_that_hold_no_security_record_are_no_events() {
+    assert!(parse(&audit_event(json!({ "verb": "get" })).to_string()).is_empty());
+
     for line in NOT_SSH_SIGN_INS
         .iter()
         .chain(NOT_SUDO_LINES.iter())

@@ -1135,6 +1135,103 @@ pub fn mark_forwarded_by(attributes: &mut Map<String, Value>, reading: &ClientAd
     );
 }
 
+fn own_text<'a>(attributes: &'a Map<String, Value>, key: &str) -> &'a str {
+    attributes
+        .get(key)
+        .and_then(Value::as_str)
+        .map(js_trim)
+        .unwrap_or("")
+}
+
+/// `readClientAddressTrust`: how an event's client address was known, as it says.
+pub fn read_client_address_trust(attributes: &Map<String, Value>) -> Option<ClientAddressTrust> {
+    match own_text(attributes, CLIENT_ADDRESS_TRUST_ATTRIBUTE) {
+        "peer" => Some(ClientAddressTrust::Peer),
+        "trusted-proxy" => Some(ClientAddressTrust::TrustedProxy),
+        "claimed" => Some(ClientAddressTrust::Claimed),
+        _ => None,
+    }
+}
+
+/// An address a request claimed, as an event says it (`ClaimedClientAddress`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedClientAddress {
+    /// The address; empty when a scrub rule hid it.
+    pub address: String,
+    /// What a scrub rule left of it, when it hid it.
+    pub scrubbed_kind: Option<super::scrubbed::ScrubbedAddressKind>,
+    /// Where it was read: client.address, http.client_ip, x-forwarded-for, forwarded.
+    pub from: String,
+    /// Whether it is all the event has: no address of the event is verified.
+    pub is_only_address: bool,
+}
+
+/// `readClaimedClientAddress`: the address an event's request claimed beside the one it names.
+pub fn read_claimed_client_address(
+    principal_ip: &str,
+    attributes: &Map<String, Value>,
+) -> Option<ClaimedClientAddress> {
+    let value = own_text(attributes, CLAIMED_CLIENT_ADDRESS_ATTRIBUTE);
+
+    if value.is_empty() {
+        return None;
+    }
+
+    let address = read_address_text(value);
+    let scrubbed = if address.is_empty() {
+        super::scrubbed::read_scrubbed_value(value)
+    } else {
+        None
+    };
+
+    if address.is_empty() && scrubbed.is_none() {
+        return None;
+    }
+
+    let principal_ip = js_trim(principal_ip);
+
+    if !address.is_empty()
+        && !principal_ip.is_empty()
+        && canonical_address(&address) == canonical_address(principal_ip)
+    {
+        return None;
+    }
+
+    Some(ClaimedClientAddress {
+        address,
+        scrubbed_kind: scrubbed.map(|scrubbed| scrubbed.kind),
+        from: own_text(attributes, CLAIMED_CLIENT_ADDRESS_FROM_ATTRIBUTE).to_owned(),
+        is_only_address: principal_ip.is_empty()
+            && read_client_address_trust(attributes) == Some(ClientAddressTrust::Claimed),
+    })
+}
+
+/// `canNameResolvedClientAddress`: whether an address the address vault resolved may be named
+/// as the event's client - only the verified address's token is resolved, and a verified
+/// address that turns out to be a trusted proxy says only that the request came through it.
+pub fn can_name_resolved_client_address(
+    attributes: &Map<String, Value>,
+    address: &str,
+    proxies: Option<&TrustedProxies>,
+) -> bool {
+    let trust = read_client_address_trust(attributes);
+
+    if trust == Some(ClientAddressTrust::Claimed) {
+        return false;
+    }
+
+    let address = read_address_text(address);
+
+    if address.is_empty() {
+        return false;
+    }
+
+    let was_forwarded = trust == Some(ClientAddressTrust::TrustedProxy)
+        || !own_text(attributes, CLAIMED_CLIENT_ADDRESS_ATTRIBUTE).is_empty();
+
+    !was_forwarded || !is_trusted_proxy(&address, proxies)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,6 +7,8 @@ mod common;
 mod database_server;
 #[path = "log_parsers/dispatcher.rs"]
 mod dispatcher;
+#[path = "log_parsers/kubernetes_audit.rs"]
+mod kubernetes_audit;
 #[path = "log_parsers/log_line.rs"]
 mod log_line;
 #[path = "log_parsers/oracle.rs"]

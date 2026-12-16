@@ -47,10 +47,22 @@ fn check_corpus(text: &str) -> (usize, Vec<String>) {
             continue;
         }
 
-        // Every line a parser reads passes the prefilter the scan asks the database with.
-        if !events.is_empty() && !matches_security_log_prefilter(&line.body) {
+        // Every line a parser reads passes the prefilter the scan asks the database with,
+        // wherever Node's own prefilter does: the prefilter here holds only the ported
+        // parsers' words, so it lets through nothing Node's keeps out either.
+        let node_prefilter = case.get("prefilter").and_then(Value::as_bool);
+        let rust_prefilter = matches_security_log_prefilter(&line.body);
+
+        if !events.is_empty() && !rust_prefilter && node_prefilter != Some(false) {
             failures.push(format!(
                 "{name}: an event the prefilter keeps out: {:?}",
+                line.body
+            ));
+        }
+
+        if rust_prefilter && node_prefilter == Some(false) {
+            failures.push(format!(
+                "{name}: a line Node's prefilter keeps out is let through: {:?}",
                 line.body
             ));
         }

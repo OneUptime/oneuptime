@@ -21,6 +21,7 @@ pub mod format;
 pub mod helpers;
 pub mod js;
 pub mod json;
+pub mod kubernetes_audit;
 pub mod leef;
 pub mod log_line;
 pub mod ocsf;
@@ -46,7 +47,12 @@ type LogLineParser = fn(&SecurityLogLine) -> Vec<NormalizedEvent>;
 /// Kubernetes audit, CloudTrail, Google Cloud audit, Azure, OpenStack, Windows, CEF/LEEF, Palo
 /// Alto, FortiGate, Cisco ASA, SSH, sudo, web attacks; those not ported here are left out of
 /// it, never moved.
-const PARSERS: [LogLineParser; 3] = [security_device::parse, ssh::parse, sudo::parse];
+const PARSERS: [LogLineParser; 4] = [
+    kubernetes_audit::parse,
+    security_device::parse,
+    ssh::parse,
+    sudo::parse,
+];
 
 /// The formats [`parse_security_log_line`] reads. Lines of every other format make no event
 /// yet: the scan names them in its not-ported register.
@@ -54,6 +60,7 @@ pub fn ported_security_log_formats() -> &'static [SecurityLogFormat] {
     &[
         SecurityLogFormat::SshSignIn,
         SecurityLogFormat::Sudo,
+        SecurityLogFormat::KubernetesAudit,
         SecurityLogFormat::Cef,
         SecurityLogFormat::Leef,
     ]
@@ -128,6 +135,52 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
 
     let mut groups: Vec<SecurityLogPrefilterGroup> = Vec::new();
 
+    // Kubernetes audit: refusals and shells into pods, from anyone.
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "audit.k8s.io/".to_owned(),
+        any_of: words(&[
+            "\"code\":401",
+            "\"code\":403",
+            "\"subresource\":\"exec\"",
+            "\"subresource\":\"attach\"",
+            "\"subresource\":\"portforward\"",
+        ]),
+        ..SecurityLogPrefilterGroup::default()
+    });
+
+    // Kubernetes audit: what changes who may do what, by anyone but the control plane.
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "audit.k8s.io/".to_owned(),
+        any_of: words(&[
+            "\"resource\":\"secrets\"",
+            "\"resource\":\"pods\"",
+            "\"resource\":\"roles\"",
+            "\"resource\":\"rolebindings\"",
+            "\"resource\":\"clusterroles\"",
+            "\"resource\":\"clusterrolebindings\"",
+            "\"resource\":\"serviceaccounts\"",
+            "\"resource\":\"mutatingwebhookconfigurations\"",
+            "\"resource\":\"validatingwebhookconfigurations\"",
+            "\"resource\":\"customresourcedefinitions\"",
+            "\"resource\":\"networkpolicies\"",
+            "\"resource\":\"namespaces\"",
+            "\"resource\":\"nodes\"",
+        ]),
+        none_of: words(&[
+            "\"username\":\"system:node:",
+            "\"username\":\"system:kube-",
+            "\"username\":\"system:apiserver\"",
+            "\"username\":\"system:serviceaccount:kube-system:",
+        ]),
+        unless_any_of: words(&[
+            "\"privileged\":true",
+            "\"hostpid\":true",
+            "\"hostnetwork\":true",
+            "\"hostipc\":true",
+        ]),
+        ..SecurityLogPrefilterGroup::default()
+    });
+
     // A security product's CEF or LEEF record: a threat, something blocked or detected, a
     // sign-in, or a High severity - never an allowed connection.
     for requires in ["cef:", "leef:"] {
@@ -139,6 +192,10 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
     }
 
     SecurityLogPrefilter { any_of, groups }
+}
+
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(|word| (*word).to_owned()).collect()
 }
 
 fn holds_any(lower_text: &str, words: &[String]) -> bool {
