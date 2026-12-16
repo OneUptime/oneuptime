@@ -27,6 +27,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use ou_auth::HttpProtocol;
+use ou_base_api::session_token::is_uuid_text;
 use ou_base_api::HEADER_PROJECT_ID;
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
@@ -35,7 +36,13 @@ use ou_db_pg::server_products::{
     server_products_off, switchable_products, ProductKey, ServerProductsPreset,
     ServerProductsSettings, SERVER_PRODUCTS_ENV_VAR, TELEMETRY_INGESTION_PRODUCTS,
 };
-use ou_db_pg::{plan_required_message, InteractionProps, PlanType, UserType};
+use ou_db_pg::table_permission::{
+    check_model_permissions, check_table_level_permissions, ModelPermissions,
+};
+use ou_db_pg::{
+    find_table, plan_required_message, DatabaseRequestType, InteractionProps, PlanType, UserType,
+};
+use ou_notifications::node_url::refused_value;
 use ou_notifications::telephony_config::load_server_telephony_config_with_pool;
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
@@ -84,19 +91,26 @@ pub const CUSTOM_FIELD_RECORD_KINDS: &[&str] = &[
     "service",
 ];
 
-/// All 11 custom field definition tables mounted with `CustomFieldDefinitionAPI`.
-pub const CUSTOM_FIELD_DEFINITION_TABLES: &[&str] = &[
-    "/incident-custom-field",
-    "/alert-custom-field",
-    "/monitor-custom-field",
-    "/scheduled-maintenance-custom-field",
-    "/status-page-custom-field",
-    "/on-call-duty-policy-custom-field",
-    "/service-custom-field",
-    "/inventory-item-custom-field",
-    "/team-custom-field",
-    "/team-member-custom-field",
-    "/security-case-custom-field",
+/// All 11 custom field definition tables mounted with `CustomFieldDefinitionAPI`:
+/// each route's path, with the table of the fields it serves.
+pub const CUSTOM_FIELD_DEFINITION_TABLES: &[(&str, &str)] = &[
+    ("/incident-custom-field", "IncidentCustomField"),
+    ("/alert-custom-field", "AlertCustomField"),
+    ("/monitor-custom-field", "MonitorCustomField"),
+    (
+        "/scheduled-maintenance-custom-field",
+        "ScheduledMaintenanceCustomField",
+    ),
+    ("/status-page-custom-field", "StatusPageCustomField"),
+    (
+        "/on-call-duty-policy-custom-field",
+        "OnCallDutyPolicyCustomField",
+    ),
+    ("/service-custom-field", "ServiceCustomField"),
+    ("/inventory-item-custom-field", "InventoryItemCustomField"),
+    ("/team-custom-field", "TeamCustomField"),
+    ("/team-member-custom-field", "TeamMemberCustomField"),
+    ("/security-case-custom-field", "SecurityCaseCustomField"),
 ];
 
 /// The routes Node mounts on `/` as well as `/api`: `IPWhitelistAPI`'s.
@@ -248,8 +262,8 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
         );
 
     // Mount all 11 CustomFieldDefinitionAPI option-usage routes (GET & POST).
-    for &table_path in CUSTOM_FIELD_DEFINITION_TABLES {
-        let route_path = format!("{table_path}/{{id}}/option-usage");
+    for &fields in CUSTOM_FIELD_DEFINITION_TABLES {
+        let route_path = format!("{}/{{id}}/option-usage", fields.0);
         router = router.route(
             &route_path,
             get(
@@ -257,7 +271,7 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
                       Path(id): Path<String>,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>| async move {
-                    handle_option_usage(st, table_path, id, headers, qp).await
+                    handle_option_usage(st, fields, id, headers, qp).await
                 },
             )
             .post(
@@ -265,7 +279,7 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
                       Path(id): Path<String>,
                       headers: HeaderMap,
                       Query(qp): Query<HashMap<String, String>>| async move {
-                    handle_option_usage(st, table_path, id, headers, qp).await
+                    handle_option_usage(st, fields, id, headers, qp).await
                 },
             ),
         );
@@ -2422,35 +2436,86 @@ async fn get_ip_whitelist(
     Ok(Json(json!({ "ipWhitelist": list })))
 }
 
-/// Asking how often a custom field's options are used: whoever may not ask
-/// is refused first, and the counts are not served yet.
+/// What the option editor asks while a dropdown field is edited (Node's
+/// `CustomFieldDefinitionAPI.getOptionUsage`, `GET` or `POST
+/// /<field route>/:id/option-usage`): how many of the project's records hold
+/// each value of the field, the most held first - its options and any value
+/// that is no longer one - and which fields of other resources copy its
+/// value, so the editor can say what renaming or removing an option
+/// touches.
+///
+/// Asked as Node's `getCustomFieldOptionUsage` asks it: the field is read
+/// with the caller's own permissions, in their project (`findOneById`), and
+/// only then is the caller held to what editing the field takes
+/// (`ModelPermission.checkTableWritePermission`): a field of another project,
+/// or one they may not read, tells them nothing.
 async fn handle_option_usage(
     state: Arc<CoreDomainState>,
-    table_path: &'static str,
+    (table_path, table_name): (&'static str, &'static str),
     id: String,
     headers: HeaderMap,
     qp: HashMap<String, String>,
 ) -> Result<Response, DomainError> {
-    let field_id = parse_uuid(&id, "Invalid custom field definition ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    if !is_uuid_text(&id) {
+        return Err(DomainError::BadData(invalid_id_format(&id)));
+    }
     let project_id = assert_tenant_scoped(&props)?;
-    assert_reads_project_records(&props, &project_id)?;
-
-    state
+    let model = find_table(table_name)
+        .map(ModelPermissions::for_table)
+        .ok_or_else(|| DomainError::Internal(format!("No table is named {table_name}.")))?;
+    check_model_permissions(&model, &props, DatabaseRequestType::Read)?;
+    let found = state
         .store
-        .get_custom_field_definition(table_path, &field_id)
+        .get_custom_field_definition_project(table_path, &id)
+        .await?;
+    if !found.is_some_and(|project| project.eq_ignore_ascii_case(&project_id)) {
+        return Err(DomainError::NotFound(
+            CUSTOM_FIELD_NOT_FOUND_MESSAGE.to_string(),
+        ));
+    }
+    // What editing the project's fields of this kind takes: a credential that
+    // may make changes and, but for a master admin, a grant to update them,
+    // on the plan an update needs.
+    assert_credential_can_write(&props)?;
+    if !props.is_root && !props.is_master_admin {
+        check_table_level_permissions(&model, &props, DatabaseRequestType::Update)?;
+    }
+    let usage = state
+        .store
+        .get_custom_field_definition(table_path, &id)
         .await?
-        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Custom field definition not found.".to_string()))?;
-    Err(DomainError::BadData(
-        OPTION_USAGE_NOT_SERVED_MESSAGE.to_string(),
-    ))
+        .filter(|definition| definition.project_id.eq_ignore_ascii_case(&project_id))
+        .ok_or_else(|| DomainError::NotFound(CUSTOM_FIELD_NOT_FOUND_MESSAGE.to_string()))?;
+    let values: Vec<Value> = usage
+        .values
+        .iter()
+        .map(|held| json!({ "value": held.value, "count": held.count }))
+        .collect();
+    let copied_by: Vec<Value> = usage
+        .copied_by
+        .iter()
+        .map(|copier| json!({ "resource": copier.resource, "fieldName": copier.field_name }))
+        .collect();
+    Ok(no_cache_json(json!({
+        "values": values,
+        "copiedBy": copied_by,
+    })))
 }
 
-/// What asking how often a custom field's options are used answers: this
-/// server does not count them yet.
-pub const OPTION_USAGE_NOT_SERVED_MESSAGE: &str =
-    "Counting how often a custom field's options are used is not served by this OneUptime server yet.";
+/// What asking about a custom field that is not there answers (Node's
+/// `getCustomFieldOptionUsage`): one of another project, deleted or with no
+/// name is not there either.
+pub const CUSTOM_FIELD_NOT_FOUND_MESSAGE: &str = "Custom field not found.";
+
+/// Node's `ObjectID.validateUUID` refusal: the value as `refusedValue` shows
+/// it, at most 80 characters and then a mark.
+fn invalid_id_format(id: &str) -> String {
+    format!(
+        "Invalid ID format: \"{}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\").",
+        refused_value(id)
+    )
+}
 
 // ============================================================================
 // NotificationAPI (Recharge bounds 20..=1000 & Auto-Recharge State)

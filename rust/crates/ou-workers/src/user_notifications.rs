@@ -25,6 +25,7 @@ use ou_notifications::custom_channel::{
     CustomChannelReference, MqttChannelConfig, PersonalWebhookRecord,
     DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
+use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials, EmailAbout};
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
@@ -1227,6 +1228,19 @@ impl ChannelDispatcher {
         about: &NotificationAbout,
         email_server: Option<ou_notifications::email_settings::EmailServer>,
     ) -> ChannelDeliveryOutcome {
+        self.send_email_with_attachments(to_email, envelope, Vec::new(), about, email_server)
+            .await
+    }
+
+    /// [`Self::send_email`], with `attachments` - a report's CSV - on the email.
+    pub async fn send_email_with_attachments(
+        &self,
+        to_email: &str,
+        envelope: EmailEnvelope,
+        attachments: Vec<EmailFileAttachment>,
+        about: &NotificationAbout,
+        email_server: Option<ou_notifications::email_settings::EmailServer>,
+    ) -> ChannelDeliveryOutcome {
         let Some(mail) = &self.mail_service else {
             let msg = "Mail service is not configured.".to_string();
             if let Some(tid) = about.user_on_call_log_timeline_id {
@@ -1249,6 +1263,7 @@ impl ChannelDispatcher {
         let outgoing = OutgoingEmail {
             to_email: to_email.to_string(),
             envelope,
+            attachments,
             ..OutgoingEmail::default()
         };
         let options = EmailSendOptions {
@@ -4244,6 +4259,19 @@ impl UserNotificationService {
         &self,
         req: &SendUserNotificationRequest,
     ) -> Result<SendUserNotificationSummary, sqlx::Error> {
+        self.send_user_notification_with_attachments(req, &[]).await
+    }
+
+    /// [`Self::send_user_notification`], with `attachments` on each of its
+    /// emails. An email with an attachment is sent at once, never held back
+    /// for a rollup, whose rows have no room for a file (Node's
+    /// `NEVER_ROLLED_UP_EVENT_TYPES` keeps a cost report, which carries its
+    /// figures as a CSV, out of rollups for that reason).
+    pub async fn send_user_notification_with_attachments(
+        &self,
+        req: &SendUserNotificationRequest,
+        attachments: &[EmailFileAttachment],
+    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
         let pool = self.dispatcher.pool();
         let row = sqlx::query(
             r#"SELECT s."alertByEmail", s."alertBySMS", s."alertByCall", s."alertByPush",
@@ -4320,17 +4348,18 @@ impl UserNotificationService {
                     .entry("notificationPreferencesUrl".to_string())
                     .or_insert_with(|| Value::String(prefs_url.clone()));
 
-                if record_or_defer_owner_email(
-                    pool,
-                    req.project_id,
-                    req.user_id,
-                    &to_email,
-                    &req.event_type,
-                    &env,
-                    Utc::now(),
-                )
-                .await
-                    == EmailRollupDecision::DeferredToRollup
+                if attachments.is_empty()
+                    && record_or_defer_owner_email(
+                        pool,
+                        req.project_id,
+                        req.user_id,
+                        &to_email,
+                        &req.event_type,
+                        &env,
+                        Utc::now(),
+                    )
+                    .await
+                        == EmailRollupDecision::DeferredToRollup
                 {
                     record_outcome(&ChannelDeliveryOutcome {
                         sent: true,
@@ -4344,7 +4373,7 @@ impl UserNotificationService {
 
                 let out = self
                     .dispatcher
-                    .send_email(&to_email, env, &about, None)
+                    .send_email_with_attachments(&to_email, env, attachments.to_vec(), &about, None)
                     .await;
                 record_outcome(&out);
             }

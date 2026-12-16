@@ -6,10 +6,13 @@
 use crate::client::{AdminDoctorHealthResponse, ApiClient, ConnectionSettings};
 use crate::color::color_enabled;
 use crate::commander::{
-    read_command, read_group, split_operands, CommandSpec, Given, GroupReading, OptionSpec, Parsed,
-    Reading,
+    read_command, read_group, split_operands, ArgSpec, CommandSpec, Given, GroupReading,
+    OptionSpec, Parsed, Reading,
 };
 use crate::commandline::read_root_options;
+use crate::completion::{
+    completion_script, CompletionMetadata, STANDARD_RESOURCE_SUBCOMMANDS, SUPPORTED_SHELLS,
+};
 use crate::config::{
     mask_api_key, validate_instance_url, CliContext, ConfigManager, CredentialFlags,
 };
@@ -18,31 +21,36 @@ use crate::dsym::{
     read_dsym_files, DSYM_UPLOAD_LIMITS,
 };
 use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
+use crate::help::{self, HelpCommand};
 use crate::log_follow::{
     next_follow_cursor, next_follow_interval_seconds, parse_retry_after_seconds, parse_row_time,
     parse_server_date, LogFollowDeduper, FOLLOW_MAX_IDLE_INTERVAL_SECONDS, FOLLOW_SEEN_LIMIT,
 };
-use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
+use crate::output::{
+    box_table, cyan, format_json, format_value, shorten, DisplayOptions, OutputFormat,
+};
 use crate::prompt::SharedPrompter;
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
     default_select_for, describe_fields, field_flag_options_for, fields_left_out_note,
     find_person_id_by_email, friendly_id_query, groupable_columns_pg, is_valid_uuid,
     left_out_fields_warning, normalize_person_email, parse_dynamic_field_flags_for,
-    parse_group_by_flag, person_fields, read_with_auto_strip, ActionSpecKind, FieldFlagOperation,
-    FriendlyIdColumns, ResourceDescriptor, ResourceModelType, COUNT_BY_GROUP_MAX_GROUPS,
+    parse_group_by_flag, person_fields, read_with_auto_strip, with_indefinite_article,
+    ActionSpecKind, DescribedField, FieldFlagOperation, FriendlyIdColumns, ResourceDescriptor,
+    ResourceModelType, COUNT_BY_GROUP_MAX_COLUMNS, COUNT_BY_GROUP_MAX_GROUPS,
 };
+use crate::spinner::Spinner;
 use crate::telemetry::{
-    build_change_event, describe_recorded, dsym_upload_retry_wait_seconds,
-    generate_completion_script, normalize_log_severity, parse_key_value_attributes, parse_since,
-    trim_dbt_manifest, trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
+    build_change_event, describe_recorded, dsym_upload_retry_wait_seconds, normalize_log_severity,
+    parse_key_value_attributes, parse_since, trim_dbt_manifest, trim_dbt_run_results,
+    DSYM_UPLOAD_MAX_ATTEMPTS,
 };
 use crate::v8_json::json_parse_error;
 use chrono::Utc;
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -64,6 +72,21 @@ impl LiveStderr {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let kept = Some(Arc::clone(&lines));
         (Self { kept }, lines)
+    }
+
+    /// Writes `text` on standard error now, with no line end, or keeps it: what a spinner
+    /// shows.
+    pub fn write(&self, text: &str) {
+        match &self.kept {
+            Some(lines) => lines
+                .lock()
+                .map(|mut lines| lines.push(text.to_string()))
+                .unwrap_or_default(),
+            None => {
+                let mut err = std::io::stderr().lock();
+                let _ = write!(err, "{text}").and_then(|()| err.flush());
+            }
+        }
     }
 
     /// Prints `line` on standard error now, or keeps it.
@@ -166,6 +189,11 @@ pub struct CliRuntime {
     pub stdout_is_tty: bool,
     /// Whether stderr is an interactive TTY (`process.stderr.isTTY`).
     pub stderr_is_tty: bool,
+    /// How many columns wide standard output's terminal is (`process.stdout.columns`), when
+    /// it is one: what help is wrapped to.
+    pub stdout_columns: Option<usize>,
+    /// How many columns wide standard error's terminal is, when it is one.
+    pub stderr_columns: Option<usize>,
     /// Whether stdin is an interactive TTY: a command asks a question only when stdin and
     /// stdout both are (`isInteractiveTerminal`).
     pub stdin_is_tty: bool,
@@ -210,6 +238,8 @@ impl CliRuntime {
             config,
             stdout_is_tty,
             stderr_is_tty: false,
+            stdout_columns: None,
+            stderr_columns: None,
             stdin_is_tty: false,
             stdin_data: None,
             prompter: SharedPrompter::default(),
@@ -636,7 +666,7 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
         };
     }
     let catalog = build_resource_catalog();
-    let command = match walk_command_line(&line.rest, &catalog) {
+    let command = match walk_command_line(&line.rest, &catalog, HelpWidths::of(runtime)) {
         Walked::Printed(text, exit_code) => {
             let (stdout, stderr) = if exit_code == CliExitCode::Success {
                 (text, String::new())
@@ -677,13 +707,19 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
     }
 
     let options = line.options;
-    let display = DisplayOptions::resolve(
+    let mut display = DisplayOptions::resolve(
         options.output,
         options.json,
         options.quiet,
         use_color,
         runtime.stdout_is_tty,
     );
+    // `isSpinnerDisabled`: standard error is no terminal, `NO_COLOR` (even empty) or a
+    // `--no-color` anywhere turns colour off, or JSON was asked for.
+    display.spinner = runtime.stderr_is_tty
+        && runtime.env.get("NO_COLOR").is_none()
+        && !args.iter().any(|arg| arg == "--no-color")
+        && !raw_json_err;
 
     let cred_flags = CredentialFlags {
         api_key: options.api_key,
@@ -744,20 +780,71 @@ const ROOT_LONG_FLAGS: &[&str] = &[
     "--help",
 ];
 
-/// `createOutputOption` and `createJsonOption`, which every command that prints takes.
-const OUTPUT_OPTIONS: [&str; 2] = ["-o, --output <format>", "--json"];
+/// An option, with what its help says it does.
+fn opt(flags: &str, description: &str) -> OptionSpec {
+    OptionSpec::new(flags).describe(description)
+}
 
-/// A command that runs, with its arguments and options, and those every printing command has.
-fn runs(args: &[&str], options: &[&str]) -> CommandSpec {
-    CommandSpec::new(args, &[options, &OUTPUT_OPTIONS[..]].concat())
+/// An argument, with what its help says it is.
+fn arg(spec: &str, description: &str) -> ArgSpec {
+    ArgSpec::new(spec).describe(description)
+}
+
+/// `createOutputOption` and `createJsonOption`, which every command that prints takes.
+fn output_options() -> [OptionSpec; 2] {
+    [
+        opt(
+            "-o, --output <format>",
+            "Output format; defaults to table on a terminal, json when piped",
+        )
+        .choices(&["json", "table", "wide", "yaml"]),
+        opt("--json", "Print JSON, the same as -o json"),
+    ]
+}
+
+/// A command that runs, with its arguments and options, then those every printing command
+/// has, last.
+fn runs(description: &str, args: Vec<ArgSpec>, options: Vec<OptionSpec>) -> CommandSpec {
+    let mut options = options;
+    options.extend(output_options());
+    CommandSpec::described(description, args, options)
+}
+
+/// `--ingestion-key <key>`, which the commands that send telemetry take.
+fn ingestion_key_option() -> OptionSpec {
+    opt("--ingestion-key <key>", "A telemetry ingestion key")
+        .default_shown("ONEUPTIME_TELEMETRY_INGESTION_KEY")
 }
 
 /// One of the Node CLI's own commands, as `Program.ts` and its commands register it: one that
-/// runs, or one of subcommands.
+/// runs, or one of subcommands, with what it does.
 enum CommandTree {
     Runs(CommandSpec),
-    Of(Vec<(&'static str, CommandSpec)>),
+    Of(&'static str, Vec<(&'static str, CommandSpec)>),
 }
+
+/// The root program's options, as `Program.ts` declares them, for its help.
+fn root_options() -> Vec<OptionSpec> {
+    let mut options = vec![
+        opt("-V, --version", "output the version number"),
+        opt("--api-key <key>", "API key (overrides config)"),
+        opt("--url <url>", "OneUptime instance URL (overrides config)"),
+        opt("--context <name>", "Use a specific context"),
+    ];
+    options.extend(output_options());
+    options.extend([
+        opt(
+            "-q, --quiet",
+            "Print only resource IDs, one per line, for Unix piping",
+        ),
+        opt("--no-color", "Disable colored output"),
+    ]);
+    options
+}
+
+/// What the root program says it is.
+const PROGRAM_DESCRIPTION: &str =
+    "OneUptime CLI - Manage your OneUptime resources from the command line";
 
 /// The Node CLI's own commands, in the order `Program.ts` registers them, before its
 /// resources.
@@ -766,113 +853,272 @@ fn own_commands() -> Vec<(&'static str, CommandTree)> {
         (
             "login",
             CommandTree::Runs(runs(
-                &["[api-key]", "[instance-url]"],
-                &["--context-name <name>", "--api-key-stdin", "--skip-verify"],
+                "Authenticate with a OneUptime instance",
+                vec![
+                    arg(
+                        "[api-key]",
+                        "API key for authentication (omit to prompt securely or use --api-key-stdin)",
+                    ),
+                    arg(
+                        "[instance-url]",
+                        "OneUptime instance URL (e.g. https://oneuptime.com)",
+                    ),
+                ],
+                vec![
+                    opt("--context-name <name>", "Name for this context").default_shown("\"default\""),
+                    opt("--api-key-stdin", "Read the API key from standard input"),
+                    opt(
+                        "--skip-verify",
+                        "Save credentials without validating them against the server",
+                    ),
+                ],
             )),
         ),
         (
             "context",
-            CommandTree::Of(vec![
-                ("list", runs(&[], &[])),
-                ("use", runs(&["<name>"], &[])),
-                ("current", runs(&[], &[])),
-                ("delete", runs(&["<name>"], &[])),
-            ]),
+            CommandTree::Of(
+                "Manage CLI contexts (environments/projects)",
+                vec![
+                    ("list", runs("List all configured contexts", vec![], vec![])),
+                    (
+                        "use",
+                        runs(
+                            "Switch to a different context",
+                            vec![ArgSpec::new("<name>")],
+                            vec![],
+                        ),
+                    ),
+                    (
+                        "current",
+                        runs("Show the current active context", vec![], vec![]),
+                    ),
+                    (
+                        "delete",
+                        runs("Delete a context", vec![ArgSpec::new("<name>")], vec![]),
+                    ),
+                ],
+            ),
         ),
-        ("version", CommandTree::Runs(runs(&[], &[]))),
-        ("whoami", CommandTree::Runs(runs(&[], &["--check"]))),
+        (
+            "version",
+            CommandTree::Runs(runs("Print CLI version", vec![], vec![])),
+        ),
+        (
+            "whoami",
+            CommandTree::Runs(runs(
+                "Show current authentication info",
+                vec![],
+                vec![opt(
+                    "--check",
+                    "Ask OneUptime whether it takes the key, and show the key's project and OneUptime's version",
+                )],
+            )),
+        ),
         (
             "resources",
-            CommandTree::Runs(runs(&[], &["--type <type>", "--search <term>"])),
+            CommandTree::Runs(runs(
+                "List all available resource types",
+                vec![],
+                vec![
+                    opt("--type <type>", "Filter by model type: database, analytics"),
+                    opt(
+                        "--search <term>",
+                        "Filter resources matching name or API path",
+                    ),
+                ],
+            )),
         ),
         (
             "doctor",
-            CommandTree::Runs(runs(
-                &[],
-                &[
-                    "--compose [folder]",
-                    "--kubernetes",
-                    "-n, --namespace <namespace>",
-                    "-r, --release <release>",
-                    "--kube-context <context>",
-                    "--component <component>",
-                    "--all",
-                    "--logs",
-                    "--since <duration>",
-                    "--reference <reference>",
-                    "--fix",
-                    "--yes",
-                    "--bundle",
-                ],
+            // Its output options come first: `doctor` declares them before its own.
+            CommandTree::Runs(CommandSpec::described(
+                "Diagnose CLI configuration, server reachability, authentication, and installation health; with --compose or --kubernetes, check an installation itself",
+                vec![],
+                output_options()
+                    .into_iter()
+                    .chain([
+                        opt(
+                            "--compose [folder]",
+                            "Check the OneUptime installed with Docker Compose in this folder (the current one when not given), with npm run doctor's checks",
+                        ),
+                        opt(
+                            "--kubernetes",
+                            "Check the OneUptime Helm release kubectl reaches, with kubectl alone: no bash, jq or curl, on any OS",
+                        ),
+                        opt(
+                            "-n, --namespace <namespace>",
+                            "With --kubernetes: the namespace OneUptime runs in (found when not given)",
+                        ),
+                        opt(
+                            "-r, --release <release>",
+                            "With --kubernetes: the Helm release (found when not given)",
+                        ),
+                        opt(
+                            "--kube-context <context>",
+                            "With --kubernetes: the kubectl context to use instead of the current one (--context names it too)",
+                        ),
+                        opt(
+                            "--component <component>",
+                            "With --kubernetes: read the logs of this component only, such as app or nginx",
+                        ),
+                        opt(
+                            "--all",
+                            "With --compose or --kubernetes: list the checks that passed too",
+                        ),
+                        opt(
+                            "--logs",
+                            "With --compose or --kubernetes: show the errors each component logged in the last hour",
+                        ),
+                        opt(
+                            "--since <duration>",
+                            "With --logs: how far back to read the logs, such as 30m, 6h or 2d",
+                        ),
+                        opt(
+                            "--reference <reference>",
+                            "With --compose: show the log lines that name the reference an error message gave",
+                        ),
+                        opt(
+                            "--fix",
+                            "With --compose: offer each fix it can make, and make it when you answer yes",
+                        ),
+                        opt(
+                            "--yes",
+                            "With --fix: make every fix it offers without asking",
+                        ),
+                        opt(
+                            "--bundle",
+                            "With --compose: also write one archive of the report, logs and versions to attach to a support request",
+                        ),
+                    ])
+                    .collect(),
             )),
         ),
         (
             "logs",
             CommandTree::Runs(runs(
-                &[],
-                &[
-                    "--service <name>",
-                    "--severity <level>",
-                    "--since <duration>",
-                    "--search <text>",
-                    "--limit <n>",
-                    "-f, --follow",
-                    "--interval <seconds>",
+                "Query and stream application logs",
+                vec![],
+                vec![
+                    opt("--service <name>", "Filter by service name or ID"),
+                    opt(
+                        "--severity <level>",
+                        "Filter by severity: Trace, Debug, Information, Warning, Error, Fatal",
+                    ),
+                    opt(
+                        "--since <duration>",
+                        "Show logs since duration (e.g. 15m, 1h, 24h, 7d) or ISO timestamp",
+                    )
+                    .default_shown("\"1h\""),
+                    opt("--search <text>", "Filter logs whose body contains text"),
+                    opt("--limit <n>", "Maximum logs per fetch").default_shown("\"50\""),
+                    opt("-f, --follow", "Stream new logs continuously"),
+                    opt(
+                        "--interval <seconds>",
+                        "Polling interval in seconds when following; doubles after each poll that finds nothing new, up to 30 seconds",
+                    )
+                    .default_shown("\"2\""),
                 ],
             )),
         ),
-        ("completion", CommandTree::Runs(runs(&["<shell>"], &[]))),
+        (
+            "completion",
+            CommandTree::Runs(runs(
+                "Generate shell completion script for bash, zsh, fish, or powershell",
+                vec![ArgSpec::new("<shell>")],
+                vec![],
+            )),
+        ),
         (
             "deploy",
             CommandTree::Runs(runs(
-                &[],
-                &[
-                    "--service <name>",
-                    "--service-version <version>",
-                    "--previous-version <version>",
-                    "--commit <sha>",
-                    "--repository <url>",
-                    "--branch <name>",
-                    "--pull-request <number>",
-                    "--environment <name>",
-                    "--title <title>",
-                    "--description <text>",
-                    "--type <type>",
-                    "--time <time>",
-                    "--attribute <key=value...>",
-                    "--ingestion-key <key>",
+                "Record a deploy, or another change, on a service's charts and for OneUptime AI's investigations",
+                vec![],
+                vec![
+                    opt(
+                        "--service <name>",
+                        "The service deployed (none: a project-wide change)",
+                    ),
+                    opt("--service-version <version>", "The version deployed"),
+                    opt("--previous-version <version>", "The version it replaced"),
+                    opt("--commit <sha>", "The commit deployed"),
+                    opt("--repository <url>", "The repository of the commit"),
+                    opt("--branch <name>", "The branch deployed"),
+                    opt("--pull-request <number>", "The pull request deployed"),
+                    opt("--environment <name>", "The environment deployed to"),
+                    opt("--title <title>", "The change's title").default_shown("Deploy <version>"),
+                    opt("--description <text>", "Details of the change"),
+                    opt("--type <type>", "The kind of change").default_shown("\"deployment\""),
+                    opt("--time <time>", "When it happened").default_shown("now"),
+                    opt("--attribute <key=value...>", "More attributes, as key=value"),
+                    ingestion_key_option(),
                 ],
             )),
         ),
         (
             "dbt",
-            CommandTree::Of(vec![(
-                "upload",
-                runs(
-                    &[],
-                    &[
-                        "--target-path <dir>",
-                        "--manifest <file>",
-                        "--run-results <file>",
-                        "--project <name>",
-                        "--ingestion-key <key>",
-                    ],
-                ),
-            )]),
+            CommandTree::Of(
+                "Send a dbt project's artifacts to Data Observability",
+                vec![(
+                    "upload",
+                    runs(
+                        "Upload a dbt project's manifest and run results after a build: its models, lineage, tests and run",
+                        vec![],
+                        vec![
+                            opt("--target-path <dir>", "The folder dbt wrote its artifacts to")
+                                .default_shown("\"target\""),
+                            opt("--manifest <file>", "The manifest")
+                                .default_shown("manifest.json in the target folder"),
+                            opt("--run-results <file>", "The run results")
+                                .default_shown("run_results.json in the target folder"),
+                            opt(
+                                "--project <name>",
+                                "The dbt project's name, when no manifest is sent",
+                            ),
+                            ingestion_key_option(),
+                        ],
+                    ),
+                )],
+            ),
         ),
         (
             "dsym",
-            CommandTree::Of(vec![(
-                "upload",
-                runs(&["<paths...>"], &["--app <name>", "--ingestion-key <key>"]),
-            )]),
+            CommandTree::Of(
+                "Send an iOS app's dSYMs, so its crashes and hangs read by function",
+                vec![(
+                    "upload",
+                    runs(
+                        "Upload dSYMs after a build: .dSYM bundles, a folder or zip of them, or DWARF files",
+                        vec![arg("<paths...>", "The dSYMs to upload")],
+                        vec![
+                            opt(
+                                "--app <name>",
+                                "The app they are for, as its service.name, kept beside them",
+                            ),
+                            ingestion_key_option(),
+                        ],
+                    ),
+                )],
+            ),
         ),
         (
             "data-checks",
-            CommandTree::Of(vec![(
-                "apply",
-                runs(&["<file>"], &["--dry-run", "--prune"]),
-            )]),
+            CommandTree::Of(
+                "Keep Data Observability's checks in a file in your repository",
+                vec![(
+                    "apply",
+                    runs(
+                        "Make the project's data checks match a YAML file. Nothing is applied unless all of it can be.",
+                        vec![ArgSpec::new("<file>")],
+                        vec![
+                            opt("--dry-run", "Say what would change, and change nothing"),
+                            opt(
+                                "--prune",
+                                "Delete checks an earlier apply made that the file no longer names",
+                            ),
+                        ],
+                    ),
+                )],
+            ),
         ),
     ]
 }
@@ -918,23 +1164,86 @@ fn help_asked(text: String) -> Walked<'static> {
     Walked::Printed(text, CliExitCode::Success)
 }
 
-/// The help clap writes for the program, or for the command at `path`.
-fn clap_help(path: &[&str]) -> String {
-    let mut root = RootCli::command();
-    root.build();
-    let command = path.iter().fold(&root, |command, name| {
-        command.find_subcommand(name).unwrap_or(command)
-    });
-    command
-        .clone()
-        .render_help()
-        .to_string()
-        .trim_end()
-        .to_string()
+/// How wide commander lays out help: as wide as the terminal the help is written to, standard
+/// output's when asked for and standard error's on an error, or 80 columns when it is no
+/// terminal (`helpWidth || DEFAULT_HELP_WIDTH`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HelpWidths {
+    out: usize,
+    err: usize,
 }
 
-/// A resource's subcommands, in the order the API's requests go, and its usage line, which
-/// stands for its help.
+impl HelpWidths {
+    fn of(runtime: &CliRuntime) -> Self {
+        let width = |columns: Option<usize>| {
+            columns
+                .filter(|columns| *columns > 0)
+                .unwrap_or(help::DEFAULT_HELP_WIDTH)
+        };
+        Self {
+            out: width(runtime.stdout_columns),
+            err: width(runtime.stderr_columns),
+        }
+    }
+}
+
+/// A command of the CLI's own, as its help and its parent's show it.
+fn own_help_command(name: &str, tree: CommandTree) -> HelpCommand {
+    match tree {
+        CommandTree::Runs(spec) => HelpCommand::runs(name, spec),
+        CommandTree::Of(description, subcommands) => HelpCommand::of(
+            name,
+            description,
+            subcommands
+                .into_iter()
+                .map(|(sub, spec)| HelpCommand::runs(sub, spec))
+                .collect(),
+        ),
+    }
+}
+
+/// What a resource's command says it is: `Manage Incidents (database)`.
+fn resource_description(resource: &ResourceDescriptor) -> String {
+    let model_type = match resource.model_type {
+        ResourceModelType::Database => "database",
+        ResourceModelType::Analytics => "analytics",
+    };
+    format!("Manage {} ({model_type})", resource.plural_name)
+}
+
+/// The root program's help: its options, its commands in groups, and how many more there are.
+fn program_help(catalog: &[ResourceDescriptor], width: usize) -> String {
+    let mut subcommands: Vec<HelpCommand> = own_commands()
+        .into_iter()
+        .map(|(name, tree)| own_help_command(name, tree))
+        .collect();
+    subcommands.extend(
+        catalog.iter().map(|resource| {
+            HelpCommand::of(&resource.name, resource_description(resource), vec![])
+        }),
+    );
+    let program = HelpCommand {
+        subcommands,
+        ..HelpCommand::runs(
+            "oneuptime",
+            CommandSpec::described(PROGRAM_DESCRIPTION, vec![], root_options()),
+        )
+    };
+    help::format_help(&["oneuptime"], &program, width)
+}
+
+/// The help of one of the CLI's own commands, or of its subcommand `sub`.
+fn own_command_help(name: &str, tree: CommandTree, sub: Option<&str>, width: usize) -> String {
+    let command = own_help_command(name, tree);
+    match sub.and_then(|sub| command.subcommands.iter().find(|c| c.name == sub)) {
+        Some(subcommand) => {
+            help::format_help(&["oneuptime", name, &subcommand.name], subcommand, width)
+        }
+        None => help::format_help(&["oneuptime", name], &command, width),
+    }
+}
+
+/// A resource's subcommands, in the order the API's requests go.
 fn resource_subcommands(resource: &ResourceDescriptor) -> Vec<String> {
     let mut subcommands = resource.operations.clone();
     subcommands.push("fields".to_string());
@@ -945,19 +1254,51 @@ fn resource_subcommands(resource: &ResourceDescriptor) -> Vec<String> {
     subcommands
 }
 
-fn resource_usage(resource: &ResourceDescriptor) -> String {
-    format!(
-        "{}: oneuptime {} <{}>",
-        resource.plural_name,
-        resource.name,
-        resource_subcommands(resource).join("|")
-    )
+/// A resource's help: what it is, and its subcommands.
+fn resource_help(resource: &ResourceDescriptor, width: usize) -> String {
+    let command = HelpCommand::of(
+        &resource.name,
+        resource_description(resource),
+        resource_subcommands(resource)
+            .iter()
+            .map(|sub| HelpCommand::runs(sub, resource_command(resource, sub)))
+            .collect(),
+    );
+    help::format_help(&["oneuptime", &resource.name], &command, width)
+}
+
+/// The help of a resource's subcommand; a custom role's delete says after it what its flags
+/// are for, wrapped to standard output's width, wherever the help goes.
+fn resource_subcommand_help(
+    resource: &ResourceDescriptor,
+    sub: &str,
+    spec: CommandSpec,
+    width: usize,
+    widths: HelpWidths,
+) -> String {
+    let mut command = HelpCommand::runs(sub, spec);
+    if sub == "delete" && is_custom_role(resource) {
+        command.after = Some(custom_role_delete_help_after(widths.out));
+    }
+    help::format_help(&["oneuptime", &resource.name, sub], &command, width)
+}
+
+/// The command `help <name>` names, after the operands that read as `help`.
+fn named_by_help(operands: &[String]) -> Option<&str> {
+    operands
+        .get(1)
+        .filter(|_| operands[0] == "help")
+        .map(String::as_str)
 }
 
 /// Walks the command line, the root program's options taken out, as commander walks it
 /// down its commands: each command of subcommands sends it on, shows its help, or refuses
 /// it; the command that runs reads its options and arguments, or refuses them.
-fn walk_command_line<'a>(rest: &[String], catalog: &'a [ResourceDescriptor]) -> Walked<'a> {
+fn walk_command_line<'a>(
+    rest: &[String],
+    catalog: &'a [ResourceDescriptor],
+    widths: HelpWidths,
+) -> Walked<'a> {
     // `info`, which only this CLI has, is clap's alone.
     if rest.first().is_some_and(|name| name == "info") {
         return Walked::Clap(rest.to_vec());
@@ -974,28 +1315,47 @@ fn walk_command_line<'a>(rest: &[String], catalog: &'a [ResourceDescriptor]) -> 
         GroupReading::Help => {
             // `help <command>`: that command's help; for a command there is none of, the
             // program's, on standard error.
-            let named = operands.get(1).filter(|_| operands[0] == "help");
+            let named = named_by_help(&operands);
             return match named.map(|name| names.iter().position(|known| known == name)) {
-                None => help_asked(clap_help(&[])),
-                Some(None) => help_on_error(clap_help(&[])),
-                Some(Some(index)) if index < own.len() => help_asked(clap_help(&[&names[index]])),
-                Some(Some(index)) => help_asked(resource_usage(&catalog[index - own.len()])),
+                None => help_asked(program_help(catalog, widths.out)),
+                Some(None) => help_on_error(program_help(catalog, widths.err)),
+                Some(Some(index)) if index < own.len() => {
+                    let (name, tree) = own.swap_remove(index);
+                    help_asked(own_command_help(name, tree, None, widths.out))
+                }
+                Some(Some(index)) => {
+                    help_asked(resource_help(&catalog[index - own.len()], widths.out))
+                }
             };
         }
-        GroupReading::HelpOnError => return help_on_error(clap_help(&[])),
+        GroupReading::HelpOnError => return help_on_error(program_help(catalog, widths.err)),
         GroupReading::Refused(words) => return help_on_error(words),
     };
     let operands = &operands[1..];
     if index < own.len() {
         let (name, tree) = own.swap_remove(index);
-        return walk_own_command(name, tree, operands, &unknown);
+        return walk_own_command(name, tree, operands, &unknown, widths);
     }
     let resource = &catalog[index - own.len()];
     let subcommands = resource_subcommands(resource);
     let subcommand = match read_group(operands, &unknown, &subcommands, &guesses(Vec::new(), 1)) {
         GroupReading::Subcommand(index) => subcommands[index].as_str(),
-        GroupReading::Help => return help_asked(resource_usage(resource)),
-        GroupReading::HelpOnError => return help_on_error(resource_usage(resource)),
+        GroupReading::Help => {
+            return match named_by_help(operands) {
+                None => help_asked(resource_help(resource, widths.out)),
+                Some(sub) if subcommands.iter().any(|known| known == sub) => {
+                    help_asked(resource_subcommand_help(
+                        resource,
+                        sub,
+                        resource_command(resource, sub),
+                        widths.out,
+                        widths,
+                    ))
+                }
+                Some(_) => help_on_error(resource_help(resource, widths.err)),
+            }
+        }
+        GroupReading::HelpOnError => return help_on_error(resource_help(resource, widths.err)),
         GroupReading::Refused(words) => return help_on_error(words),
     };
     let spec = resource_command(resource, subcommand);
@@ -1009,7 +1369,9 @@ fn walk_command_line<'a>(rest: &[String], catalog: &'a [ResourceDescriptor]) -> 
             Walked::Clap(clap_words(&["cloud-cost", subcommand], &spec, &parsed))
         }
         Reading::Runs(parsed) => Walked::Resource(resource, subcommand.to_string(), parsed),
-        Reading::Help => help_asked(resource_usage(resource)),
+        Reading::Help => help_asked(resource_subcommand_help(
+            resource, subcommand, spec, widths.out, widths,
+        )),
         Reading::Refused(words) => help_on_error(words),
     }
 }
@@ -1020,18 +1382,35 @@ fn walk_own_command(
     tree: CommandTree,
     operands: &[String],
     unknown: &[String],
+    widths: HelpWidths,
 ) -> Walked<'static> {
     let (path, spec, operands, parents) = match tree {
         CommandTree::Runs(spec) => (vec![name], spec, operands, 0),
-        CommandTree::Of(mut subcommands) => {
+        CommandTree::Of(description, mut subcommands) => {
             let names: Vec<String> = subcommands
                 .iter()
                 .map(|(name, _)| name.to_string())
                 .collect();
             let index = match read_group(operands, unknown, &names, &guesses(Vec::new(), 1)) {
                 GroupReading::Subcommand(index) => index,
-                GroupReading::Help => return help_asked(clap_help(&[name])),
-                GroupReading::HelpOnError => return help_on_error(clap_help(&[name])),
+                GroupReading::Help => {
+                    let named = named_by_help(operands);
+                    let known = named.is_none_or(|sub| names.iter().any(|known| known == sub));
+                    let tree = CommandTree::Of(description, subcommands);
+                    return if known {
+                        help_asked(own_command_help(name, tree, named, widths.out))
+                    } else {
+                        help_on_error(own_command_help(name, tree, None, widths.err))
+                    };
+                }
+                GroupReading::HelpOnError => {
+                    return help_on_error(own_command_help(
+                        name,
+                        CommandTree::Of(description, subcommands),
+                        None,
+                        widths.err,
+                    ))
+                }
                 GroupReading::Refused(words) => return help_on_error(words),
             };
             let (sub, spec) = subcommands.swap_remove(index);
@@ -1045,7 +1424,12 @@ fn walk_own_command(
         &guesses(spec.long_flags(), parents),
     ) {
         Reading::Runs(parsed) => Walked::Clap(clap_words(&path, &spec, &parsed)),
-        Reading::Help => help_asked(clap_help(&path)),
+        Reading::Help => {
+            let command = HelpCommand::runs(path[path.len() - 1], spec);
+            let mut full_path = vec!["oneuptime"];
+            full_path.extend(&path);
+            help_asked(help::format_help(&full_path, &command, widths.out))
+        }
         Reading::Refused(words) => help_on_error(words),
     }
 }
@@ -1082,99 +1466,252 @@ fn clap_words(path: &[&str], spec: &CommandSpec, parsed: &Parsed) -> Vec<String>
 /// The cloud-cost periods `CloudCostCommands.ts` offers.
 const CLOUD_COST_PERIODS: [&str; 4] = ["this-month", "last-month", "last-week", "last-30-days"];
 
+/// `--fields <names>`, which a list and a get take (`FIELDS_OPTION_DESCRIPTION`).
+fn fields_option() -> OptionSpec {
+    opt(
+        "--fields <names>",
+        "The fields to return, separated by commas, such as name,createdAt",
+    )
+    .default_shown("every field the key may read")
+}
+
+/// What a state change's command says it does (`registerStateChangeCommand`).
+fn state_change_description(resource: &ResourceDescriptor, action: &str) -> String {
+    let (verb, change) = match action {
+        "acknowledge" => (
+            "Acknowledge",
+            "moves it to the project's acknowledged state, as the Acknowledge button does",
+        ),
+        "resolve" => (
+            "Resolve",
+            "moves it to the project's resolved state, as the Resolve button does",
+        ),
+        "start" => (
+            "Start",
+            "moves it to the project's ongoing state, as the Mark Ongoing button does",
+        ),
+        _ => (
+            "End",
+            "moves it to the project's ended state, as the End button does",
+        ),
+    };
+    let record = if resource.singular_name == resource.plural_name {
+        "it".to_string()
+    } else {
+        format!("the {}", resource.singular_name)
+    };
+    format!("{verb} {record}: {change}")
+}
+
+/// The flags a custom role's delete takes (`addDeleteChoiceFlags`), and what its help says
+/// after them.
+fn custom_role_delete_choice_options() -> [OptionSpec; 2] {
+    [
+        opt(
+            "--workflows-run-as <value>",
+            "What the workflows that run as this custom role run as once it is deleted: \"Default\", the default permissions, or \"CustomRole\", another custom role you could give a team, named in --workflows-run-as-custom-role-id. Never Project Owner: deleting a role never raises what a workflow can do.",
+        ),
+        opt(
+            "--workflows-run-as-custom-role-id <id>",
+            "The ID of the other custom role the workflows run as, when --workflows-run-as is \"CustomRole\": one you could give a team, and not the role being deleted. An ID from `oneuptime custom-role list`.",
+        ),
+    ]
+}
+
+/// What a custom role's delete's help says after its options, wrapped to `width`.
+fn custom_role_delete_help_after(width: usize) -> String {
+    [
+        String::new(),
+        help::wrap(
+            "OneUptime deletes a custom role that workflows run as only when the delete says what they run as instead, and refuses one that does not, naming the workflows.",
+            width,
+            0,
+        ),
+        String::new(),
+        "Examples:".to_string(),
+        "  oneuptime custom-role delete <id> --workflows-run-as Default".to_string(),
+        "  oneuptime custom-role delete <id> --workflows-run-as CustomRole --workflows-run-as-custom-role-id <custom-role-id>".to_string(),
+    ]
+    .join("\n")
+}
+
+fn is_custom_role(resource: &ResourceDescriptor) -> bool {
+    resource.pg_table.map(|table| table.table_name) == Some("CustomRole")
+}
+
 /// A resource's command, as `ResourceCommands.ts`, `ActionCommands.ts` and
-/// `CloudCostCommands.ts` register it: one of the resource's subcommands.
+/// `CloudCostCommands.ts` register it: one of the resource's subcommands, its options in the
+/// order its help lists them.
 fn resource_command(resource: &ResourceDescriptor, name: &str) -> CommandSpec {
     let is_database = resource.model_type == ResourceModelType::Database;
+    let singular = resource.singular_name.as_str();
+    let plural = resource.plural_name.as_str();
+    let query_option = || opt("--query <json>", "Filter query as JSON");
     match name {
         "list" => {
-            let spec = runs(
-                &[],
-                &[
-                    "--query <json>",
-                    "--limit <n>",
-                    "--skip <n>",
-                    "--sort <json>",
-                    "--fields <names>",
-                ],
-            );
+            let mut options = vec![
+                query_option(),
+                opt("--limit <n>", "Max results to return").default_shown("\"10\""),
+                opt("--skip <n>", "Number of results to skip").default_shown("\"0\""),
+                opt("--sort <json>", "Sort order as JSON"),
+                fields_option(),
+            ];
+            // Records only: a telemetry table is read a page at a time, filtered by time.
             if is_database {
-                spec.with(OptionSpec::new("--all").conflicts(&["--limit", "--skip"]))
-            } else {
-                spec
+                options.push(
+                    opt(
+                        "--all",
+                        "Every record that matches, page after page, in place of --limit and --skip",
+                    )
+                    .conflicts(&["--limit", "--skip"]),
+                );
             }
+            runs(&format!("List {plural}"), vec![], options)
         }
-        "get" => runs(&["<id>"], &["--fields <names>"]),
+        "get" => runs(
+            &format!("Get a single {singular} by ID"),
+            vec![ArgSpec::new("<id>")],
+            vec![fields_option()],
+        ),
         "create" | "update" => {
-            let (args, op): (&[&str], FieldFlagOperation) = if name == "update" {
-                (&["<id>"], FieldFlagOperation::Update)
+            let (description, args, op, data, file) = if name == "update" {
+                (
+                    format!("Update an existing {singular}"),
+                    vec![ArgSpec::new("<id>")],
+                    FieldFlagOperation::Update,
+                    "Fields to update as JSON",
+                    "Read the fields to update from a JSON file",
+                )
             } else {
-                (&[], FieldFlagOperation::Create)
+                (
+                    format!("Create a new {singular}"),
+                    vec![],
+                    FieldFlagOperation::Create,
+                    "Resource data as JSON",
+                    "Read resource data from a JSON file",
+                )
             };
-            field_flag_options_for(resource, op).iter().fold(
-                runs(args, &["--data <json>", "--file <path>"]),
-                |spec, flags| spec.with(OptionSpec::new(flags)),
-            )
+            // The field flags after `--data` and `--file`, the output options still last
+            // (`keepOutputOptionsLast`).
+            let mut options = vec![opt("--data <json>", data), opt("--file <path>", file)];
+            options.extend(field_flag_options_for(resource, op));
+            runs(&description, args, options)
         }
         "delete" => {
-            let mut options = vec!["--force", "-y, --yes"];
-            if resource.pg_table.map(|table| table.table_name) == Some("CustomRole") {
-                options.extend([
-                    "--workflows-run-as <value>",
-                    "--workflows-run-as-custom-role-id <id>",
-                ]);
+            let mut options = vec![
+                opt("--force", "Skip confirmation"),
+                opt("-y, --yes", "Skip confirmation (alias for --force)"),
+            ];
+            if is_custom_role(resource) {
+                options.extend(custom_role_delete_choice_options());
             }
-            runs(&["<id>"], &options)
+            runs(
+                &format!("Delete {}", with_indefinite_article(singular)),
+                vec![ArgSpec::new("<id>")],
+                options,
+            )
         }
-        "count" => runs(&[], &["--query <json>"]),
+        "count" => runs(&format!("Count {plural}"), vec![], vec![query_option()]),
         "count-by-group" => {
-            runs(&[], &["--query <json>"]).with(OptionSpec::new("--group-by <fields>").mandatory())
+            let groupable = resource
+                .pg_table
+                .map(groupable_columns_pg)
+                .unwrap_or_default();
+            runs(
+                &format!(
+                    "Count {plural} by the values of one to {COUNT_BY_GROUP_MAX_COLUMNS} fields"
+                ),
+                vec![],
+                vec![
+                    opt(
+                        "--group-by <fields>",
+                        &format!(
+                            "The fields to group by, separated by commas, from 1 to {COUNT_BY_GROUP_MAX_COLUMNS} of: {}",
+                            groupable.join(", ")
+                        ),
+                    )
+                    .mandatory(),
+                    query_option(),
+                ],
+            )
         }
-        "fields" => runs(&[], &[]),
+        "fields" => runs(
+            &format!(
+                "List the fields of {}: what each is for, and the flag that sets it",
+                with_indefinite_article(singular)
+            ),
+            vec![],
+            vec![],
+        ),
         "add-note" => {
             let public = resource
                 .action_spec
                 .is_some_and(ActionSpecKind::supports_public_note);
-            runs(&["<id>"], if public { &["--public"] } else { &[] })
-                .with(OptionSpec::new("--note <markdown>").mandatory())
+            let mut options =
+                vec![opt("--note <markdown>", "Required. The note, in Markdown").mandatory()];
+            let description = if public {
+                options.push(opt(
+                    "--public",
+                    "Post it on the status pages that show it, where its subscribers are told",
+                ));
+                format!("Add a note to the {singular}: internal, for the people who can see it, or --public, on its status pages")
+            } else {
+                format!("Add an internal note to the {singular}, for the people who can see it")
+            };
+            runs(&description, vec![ArgSpec::new("<id>")], options)
         }
         "breakdown" => runs(
-            &[],
-            &[
-                "--tag-key <key>",
-                "--view <id>",
-                "--start-date <date>",
-                "--end-date <date>",
-                "--account <id...>",
-                "--currency <code>",
-                "--no-compare",
-                "--csv",
+            "What the clouds cost in a period by service, Region, account, resource, environment, app, tag or cost group, with the period before",
+            vec![],
+            vec![
+                opt("--by <dimension>", "What to break the spend down by")
+                    .choices(&[
+                        "service",
+                        "region",
+                        "account",
+                        "resource",
+                        "environment",
+                        "app",
+                        "tag",
+                        "group",
+                    ])
+                    .default_shown("\"service\""),
+                opt("--tag-key <key>", "The tag, for --by tag, such as team"),
+                opt("--view <id>", "The cost view whose groups --by group is by"),
+                opt("--period <period>", "The days to read")
+                    .choices(&CLOUD_COST_PERIODS)
+                    .default_shown("\"this-month\""),
+                opt("--start-date <date>", "The first day, such as 2026-11-01"),
+                opt("--end-date <date>", "The last day, such as 2026-11-30"),
+                opt("--account <id...>", "Only these cloud accounts' costs"),
+                opt("--currency <code>", "The currency, such as USD"),
+                opt("--basis <basis>", "The cost basis").choices(&["billed", "amortized", "net"]),
+                opt("--no-compare", "Leave out the period before"),
+                opt("--csv", "Print the CSV the Costs page's Download CSV gives"),
             ],
-        )
-        .with(OptionSpec::new("--by <dimension>").choices(&[
-            "service",
-            "region",
-            "account",
-            "resource",
-            "environment",
-            "app",
-            "tag",
-            "group",
-        ]))
-        .with(OptionSpec::new("--period <period>").choices(&CLOUD_COST_PERIODS))
-        .with(OptionSpec::new("--basis <basis>").choices(&["billed", "amortized", "net"])),
+        ),
         "export" => runs(
-            &[],
-            &[
-                "--start-date <date>",
-                "--end-date <date>",
-                "--account <id...>",
-                "--file <path>",
+            "Every cost of a period as a FOCUS 1.2 file, for finance tools that read FOCUS",
+            vec![],
+            vec![
+                opt("--period <period>", "The days to export")
+                    .choices(&CLOUD_COST_PERIODS)
+                    .default_shown("\"last-month\""),
+                opt("--start-date <date>", "The first day, such as 2026-11-01"),
+                opt("--end-date <date>", "The last day, such as 2026-11-30"),
+                opt("--account <id...>", "Only these cloud accounts' costs"),
+                opt(
+                    "--file <path>",
+                    "Write the file here instead of to standard output",
+                ),
             ],
-        )
-        .with(OptionSpec::new("--period <period>").choices(&CLOUD_COST_PERIODS)),
+        ),
         // acknowledge, resolve, start and end
-        _ => runs(&["<id>"], &[]),
+        action => runs(
+            &state_change_description(resource, action),
+            vec![ArgSpec::new("<id>")],
+            vec![],
+        ),
     }
 }
 
@@ -1225,7 +1762,7 @@ async fn dispatch(
             Box::pin(cmd_doctor(args, cred_flags, display, runtime)).await
         }
         RootSubcommand::Logs(args) => cmd_logs(args, cred_flags, display, runtime).await,
-        RootSubcommand::Completion { shell } => cmd_completion(&shell, display, runtime),
+        RootSubcommand::Completion { shell } => cmd_completion(&shell, display),
         RootSubcommand::Deploy(args) => cmd_deploy(args, cred_flags, display, runtime).await,
         RootSubcommand::Dbt { action } => cmd_dbt(action, cred_flags, display, runtime).await,
         RootSubcommand::Dsym { action } => cmd_dsym(action, cred_flags, display, runtime).await,
@@ -1334,11 +1871,17 @@ async fn cmd_login(
     let mut verified = false;
     let mut project: Option<(String, String)> = None;
     if !args.skip_verify {
+        let spinner = Spinner::start(
+            &format!("Verifying credentials against {api_url}..."),
+            display.spinner && !display.is_structured_requested(),
+            &runtime.live_stderr,
+        );
         let client = runtime.api_client(&api_url, &api_key)?;
         project = client
             .read_key_project()
             .await?
             .map(|row| key_project(&row));
+        spinner.stop();
         verified = true;
     }
 
@@ -1450,7 +1993,13 @@ fn cmd_context(
                 ));
             }
             if cfg.contexts.is_empty() {
-                return Ok(("No contexts configured.".to_string(), CliExitCode::Success));
+                return Ok((
+                    crate::color::info(
+                        "No contexts configured. Run `oneuptime login` to create one.",
+                        display.use_color,
+                    ),
+                    CliExitCode::Success,
+                ));
             }
             let rows: Vec<Vec<String>> = cfg
                 .contexts
@@ -1467,10 +2016,11 @@ fn cmd_context(
                     ]
                 })
                 .collect();
-            Ok((
-                render_grid(&["", "Name", "URL"], &rows, display.use_color),
-                CliExitCode::Success,
-            ))
+            let head: Vec<String> = ["", "Name", "URL"]
+                .iter()
+                .map(|head| cyan(head, display.use_color))
+                .collect();
+            Ok((box_table(&head, &rows), CliExitCode::Success))
         }
         ContextSubcommand::Use { name } => {
             runtime
@@ -1492,20 +2042,21 @@ fn cmd_context(
         ContextSubcommand::Current => {
             let cfg = runtime.config.load();
             let current = cfg.contexts.get(&cfg.current_context);
-            if display.quiet {
-                return Ok((
-                    current.map(|c| c.name.clone()).unwrap_or_default(),
-                    CliExitCode::Success,
-                ));
-            }
             match current {
                 None => {
                     if display.is_structured_requested() {
                         Ok((format_value(&Value::Null, display), CliExitCode::Success))
                     } else {
-                        Ok(("No current context set.".to_string(), CliExitCode::Success))
+                        Ok((
+                            crate::color::info(
+                                "No current context set. Run `oneuptime login` to create one.",
+                                display.use_color,
+                            ),
+                            CliExitCode::Success,
+                        ))
                     }
                 }
+                Some(ctx) if display.quiet => Ok((ctx.name.clone(), CliExitCode::Success)),
                 Some(ctx) => {
                     let masked = mask_api_key(&ctx.api_key);
                     if display.is_structured_requested() {
@@ -1523,7 +2074,7 @@ fn cmd_context(
                     } else {
                         Ok((
                             format!(
-                                "Context: {}\nURL: {}\nAPI Key: {masked}",
+                                "Context: {}\nURL:     {}\nAPI Key: {masked}",
                                 ctx.name, ctx.api_url
                             ),
                             CliExitCode::Success,
@@ -1702,13 +2253,13 @@ fn cmd_resources(
             ]
         })
         .collect();
-    let table = render_grid(
-        &["Command", "Singular", "Plural", "Type", "API Path"],
-        &rows,
-        display.use_color,
-    );
+    let head: Vec<String> = ["Command", "Singular", "Plural", "Type", "API Path"]
+        .iter()
+        .map(|head| cyan(head, display.use_color))
+        .collect();
+    let table = box_table(&head, &rows);
     Ok((
-        format!("{table}\nTotal: {} resources", filtered.len()),
+        format!("{table}\n\nTotal: {} resources", filtered.len()),
         CliExitCode::Success,
     ))
 }
@@ -1769,6 +2320,11 @@ async fn cmd_doctor(
         }
     };
 
+    let spinner = Spinner::start(
+        &format!("Checking server reachability at {}...", creds.api_url),
+        display.spinner && !display.is_structured_requested(),
+        &runtime.live_stderr,
+    );
     let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     match client.get_server_version().await {
         Ok(Some(sv)) => {
@@ -1803,6 +2359,7 @@ async fn cmd_doctor(
         }
     }
 
+    spinner.update("Checking authentication...");
     match client.read_key_project().await {
         Ok(proj) => {
             let detail = proj
@@ -1825,6 +2382,7 @@ async fn cmd_doctor(
         }
     }
 
+    spinner.update("Checking installation health...");
     match client.get_admin_doctor_health().await {
         Ok(AdminDoctorHealthResponse::Ok(report)) => {
             // What OneUptime Health lists: fail on a finding to fix (#12810).
@@ -1856,6 +2414,8 @@ async fn cmd_doctor(
             }));
         }
     }
+
+    spinner.stop();
 
     let ok = exit_code == CliExitCode::Success;
     Ok((
@@ -2235,37 +2795,133 @@ async fn wait_for_follow_interval_or_stop(
     }
 }
 
-fn cmd_completion(
-    shell: &str,
-    display: DisplayOptions,
-    runtime: &CliRuntime,
-) -> Result<(String, CliExitCode), CliError> {
-    let mut cmds: Vec<String> = vec![
-        "login",
-        "context",
-        "version",
-        "whoami",
-        "resources",
-        "doctor",
-        "logs",
-        "completion",
-        "deploy",
-        "dbt",
-        "dsym",
-        "data-checks",
-        "cloud-cost",
-    ]
-    .into_iter()
-    .map(ToOwned::to_owned)
-    .collect();
-    for r in build_resource_catalog() {
-        cmds.push(r.name);
+/// What `completion` completes, read from the commands as `collectCompletionMetadata` reads
+/// Node's.
+fn completion_metadata(catalog: &[ResourceDescriptor]) -> CompletionMetadata {
+    let sorted = |flags: Vec<String>| -> Vec<String> {
+        flags
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    let program_options = root_options();
+    let global_flags = sorted(
+        program_options
+            .iter()
+            .filter_map(|option| option.long().map(str::to_string))
+            .chain(["--help".to_string(), "--version".to_string()])
+            .collect(),
+    );
+
+    let mut own_names: Vec<String> = Vec::new();
+    let mut built_in_subcommands = Vec::new();
+    let mut built_in_flags = Vec::new();
+    for (name, tree) in own_commands() {
+        own_names.push(name.to_string());
+        match tree {
+            CommandTree::Runs(spec) => {
+                built_in_flags.push((name.to_string(), sorted(spec.long_flags())));
+            }
+            CommandTree::Of(_, subcommands) => {
+                built_in_subcommands.push((
+                    name.to_string(),
+                    subcommands.iter().map(|(sub, _)| sub.to_string()).collect(),
+                ));
+                built_in_flags.push((name.to_string(), vec!["--help".to_string()]));
+            }
+        }
     }
-    let ctxs: Vec<String> = runtime.config.load().contexts.keys().cloned().collect();
-    let (norm, script) = generate_completion_script(shell, &cmds, &ctxs)?;
+    let top_level_commands = sorted(
+        own_names
+            .iter()
+            .cloned()
+            .chain(catalog.iter().map(|resource| resource.name.clone()))
+            .collect(),
+    );
+    let mut built_in_commands = own_names;
+    built_in_commands.push("help".to_string());
+    let built_in_commands = sorted(built_in_commands);
+
+    let mut resource_subcommands_by_special = Vec::new();
+    let mut resource_extra_actions = Vec::new();
+    for resource in catalog {
+        let subcommands = resource_subcommands(resource);
+        let extras: Vec<String> = subcommands
+            .iter()
+            .filter(|sub| !STANDARD_RESOURCE_SUBCOMMANDS.contains(&sub.as_str()))
+            .cloned()
+            .collect();
+        if !extras.is_empty() {
+            resource_subcommands_by_special.push((resource.name.clone(), subcommands));
+            resource_extra_actions.push((resource.name.clone(), extras));
+        }
+    }
+
+    // A resource's subcommands' flags, an incident's as Node read them: without the field
+    // flags, which Node gives `create` and `update` only as they run.
+    let resource_subcommand_flags = catalog
+        .iter()
+        .find(|resource| resource.name == "incident")
+        .map(|incident| {
+            resource_subcommands(incident)
+                .into_iter()
+                .map(|sub| {
+                    let field_flags: Vec<String> = match sub.as_str() {
+                        "create" => field_flag_options_for(incident, FieldFlagOperation::Create),
+                        "update" => field_flag_options_for(incident, FieldFlagOperation::Update),
+                        _ => Vec::new(),
+                    }
+                    .iter()
+                    .filter_map(|option| option.long().map(str::to_string))
+                    .collect();
+                    let flags = resource_command(incident, &sub)
+                        .long_flags()
+                        .into_iter()
+                        .filter(|flag| !field_flags.contains(flag))
+                        .collect();
+                    (sub, sorted(flags))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    CompletionMetadata {
+        top_level_commands,
+        built_in_commands,
+        global_flags,
+        output_formats: ["json", "table", "wide", "yaml"].map(String::from).to_vec(),
+        built_in_subcommands,
+        built_in_flags,
+        resource_subcommands_by_special,
+        resource_extra_actions,
+        resource_subcommand_flags,
+        program_options: program_options
+            .iter()
+            .map(|option| {
+                (
+                    option.short().map(str::to_string),
+                    option.long().map(str::to_string),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// `oneuptime completion <shell>`: the shell's completion script, which reads the saved
+/// contexts as it completes.
+fn cmd_completion(shell: &str, display: DisplayOptions) -> Result<(String, CliExitCode), CliError> {
+    let normalized = ou_config::js::trim(shell).to_lowercase();
+    if !SUPPORTED_SHELLS.contains(&normalized.as_str()) {
+        return Err(CliError::new(format!(
+            "Unsupported shell \"{shell}\". Supported shells: {}.",
+            SUPPORTED_SHELLS.join(", ")
+        )));
+    }
+    let script = completion_script(&normalized, &completion_metadata(&build_resource_catalog()));
     if display.is_structured_requested() {
         Ok((
-            format_value(&json!({ "shell": norm, "script": script }), display),
+            format_value(&json!({ "shell": normalized, "script": script }), display),
             CliExitCode::Success,
         ))
     } else {
@@ -3126,55 +3782,101 @@ async fn cmd_dynamic_resource(
     result.map_err(in_command)
 }
 
+/// Everything `oneuptime <resource> fields` says about a resource (`ResourceDescription` in
+/// `ResourceFields.ts`), its keys in Node's order.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResourceDescription {
+    resource: String,
+    singular_name: String,
+    plural_name: String,
+    #[serde(rename = "type")]
+    model_type: ResourceModelType,
+    api_path: String,
+    commands: Vec<String>,
+    fields: Vec<DescribedField>,
+}
+
+/// "create, update", "create", "update", or "read only" (`describeWrites`).
+fn describe_writes(field: &DescribedField) -> &'static str {
+    match (field.create, field.update) {
+        (true, true) => "create, update",
+        (true, false) => "create",
+        (false, true) => "update",
+        (false, false) => "read only",
+    }
+}
+
+/// The flag a field is set with: its own, its address's, or `--data` (`describeFlag`).
+fn describe_flag(field: &DescribedField) -> String {
+    match (&field.flag, &field.email_flag) {
+        (Some(flag), Some(email_flag)) => format!("{flag} or {email_flag}"),
+        (Some(flag), None) => flag.clone(),
+        _ if field.create || field.update => "in --data".to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `oneuptime <resource> fields`: what the resource's fields are, from the models, with no
+/// key and no request (`printResourceFields`): JSON for `-o json`, else a table.
 fn cmd_resource_fields(
     resource: &ResourceDescriptor,
     display: DisplayOptions,
 ) -> Result<(String, CliExitCode), CliError> {
-    let fields = describe_fields(resource);
+    let description = ResourceDescription {
+        resource: resource.name.clone(),
+        singular_name: resource.singular_name.clone(),
+        plural_name: resource.plural_name.clone(),
+        model_type: resource.model_type,
+        api_path: resource.api_path.clone(),
+        commands: resource_subcommands(resource),
+        fields: describe_fields(resource),
+    };
     if display.format == OutputFormat::Json {
-        return Ok((
-            format_json(&json!({
-                "name": resource.name,
-                "singularName": resource.singular_name,
-                "pluralName": resource.plural_name,
-                "apiPath": resource.api_path,
-                "operations": resource.operations,
-                "actions": resource.actions,
-                "fields": fields,
-            })),
-            CliExitCode::Success,
-        ));
+        let text = serde_json::to_string_pretty(&description)
+            .map_err(|err| CliError::new(err.to_string()))?;
+        return Ok((text, CliExitCode::Success));
     }
-    let rows: Vec<Vec<String>> = fields
+    let head: Vec<String> = ["Field", "Flag", "Type", "Required", "Writes", "Description"]
         .iter()
-        .map(|f| {
+        .map(|head| cyan(head, display.use_color))
+        .collect();
+    let rows: Vec<Vec<String>> = description
+        .fields
+        .iter()
+        .map(|field| {
             vec![
-                f.name.clone(),
-                f.flag.clone().unwrap_or_else(|| "-".to_string()),
-                f.column_type.clone(),
-                if f.required {
-                    "yes".to_string()
-                } else {
-                    "no".to_string()
-                },
-                f.writes.join(", "),
+                field.name.clone(),
+                describe_flag(field),
+                field.field_type.clone(),
+                if field.required { "yes" } else { "" }.to_string(),
+                describe_writes(field).to_string(),
+                shorten(&field.description, 60),
             ]
         })
         .collect();
-    let table = render_grid(
-        &["Field", "Flag", "Type", "Required", "Writes"],
-        &rows,
-        display.use_color,
-    );
-    Ok((
+    let mut lines = vec![
         format!(
-            "{}: oneuptime {} {}\n{table}",
-            resource.plural_name,
-            resource.name,
-            resource.operations.join(" | ")
+            "{}: oneuptime {} {}",
+            description.plural_name,
+            description.resource,
+            description.commands.join(", ")
         ),
-        CliExitCode::Success,
-    ))
+        String::new(),
+        box_table(&head, &rows),
+    ];
+    if description
+        .fields
+        .iter()
+        .any(|field| field.flag.is_none() && (field.create || field.update))
+    {
+        lines.push(String::new());
+        lines.push(
+            "A field without a flag is set in --data, such as --data '{\"<field>\": <value>}'."
+                .to_string(),
+        );
+    }
+    Ok((lines.join("\n"), CliExitCode::Success))
 }
 
 /// `--all`: the page size, and how many records it reads at most (`LIST_ALL_PAGE_SIZE`,
@@ -3211,6 +3913,11 @@ async fn cmd_resource_list(
     let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
 
     if fetch_all {
+        let spinner = Spinner::start(
+            &format!("Fetching {}...", resource.plural_name),
+            display.spinner && !display.is_structured_requested() && !display.quiet,
+            &runtime.live_stderr,
+        );
         let mut all_rows: Vec<Value> = Vec::new();
         let mut page_skip = 0u64;
         loop {
@@ -3240,6 +3947,11 @@ async fn cmd_resource_list(
                 .unwrap_or_default();
             let batch_len = batch.len();
             all_rows.extend(batch);
+            spinner.update(&format!(
+                "Fetching {}... ({} fetched)",
+                resource.plural_name,
+                all_rows.len()
+            ));
             // `listAll`: a short page is the last; past the most it reads, it stops and says so.
             if batch_len < LIST_ALL_PAGE_SIZE {
                 break;
@@ -3255,6 +3967,7 @@ async fn cmd_resource_list(
             }
             page_skip += LIST_ALL_PAGE_SIZE as u64;
         }
+        spinner.stop();
         return Ok((
             format_value(&Value::Array(all_rows), display),
             CliExitCode::Success,
@@ -4297,6 +5010,8 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdout_columns: None,
+            stderr_columns: None,
             stdin_is_tty: false,
             stdin_data: Some("live-api-key-123456\n".into()),
             prompter: SharedPrompter::default(),
@@ -4656,6 +5371,8 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: true,
             stderr_is_tty: false,
+            stdout_columns: None,
+            stderr_columns: None,
             stdin_is_tty: false,
             stdin_data: Some("y\n".into()),
             prompter: SharedPrompter::default(),
@@ -4680,13 +5397,13 @@ mod tests {
             run_cli(&args(&["oneuptime", "context", "list", "-o", "table"]), &rt)
                 .await
                 .stdout,
-            "No contexts configured."
+            "No contexts configured. Run `oneuptime login` to create one."
         );
         assert_eq!(
             run_cli(&args(&["oneuptime", "context", "current"]), &rt)
                 .await
                 .stdout,
-            "No current context set."
+            "No current context set. Run `oneuptime login` to create one."
         );
         assert_eq!(
             run_cli(&args(&["oneuptime", "context", "current", "--json"]), &rt)
@@ -4698,7 +5415,7 @@ mod tests {
             run_cli(&args(&["oneuptime", "context", "current", "-q"]), &rt)
                 .await
                 .stdout,
-            ""
+            "No current context set. Run `oneuptime login` to create one."
         );
 
         // Whoami unauthenticated plain
@@ -5071,7 +5788,9 @@ mod tests {
         // A resource alone: its help, on standard error, exit 1, as commander shows it.
         let bare = run_cli(&args(&["oneuptime", "incident"]), &rt).await;
         assert_eq!(bare.exit_code, CliExitCode::GeneralError);
-        assert!(bare.stderr.contains("oneuptime incident <"));
+        assert!(bare
+            .stderr
+            .starts_with("Usage: oneuptime incident [options] [command]\n"));
         assert_eq!(
             run_cli(&args(&["oneuptime", "not-a-resource", "list"]), &rt)
                 .await
@@ -5420,6 +6139,8 @@ mod tests {
             config: ConfigManager::from_home(dir.path()),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdout_columns: None,
+            stderr_columns: None,
             stdin_is_tty: false,
             stdin_data: None,
             prompter: SharedPrompter::default(),
@@ -5723,6 +6444,8 @@ mod tests {
             config: ConfigManager::from_home(home),
             stdout_is_tty: false,
             stderr_is_tty: false,
+            stdout_columns: None,
+            stderr_columns: None,
             stdin_is_tty: false,
             stdin_data: None,
             prompter: SharedPrompter::default(),
@@ -5917,7 +6640,7 @@ mod tests {
     async fn help_is_shown_where_commander_shows_it() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempdir()?;
         let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
-        let usage = "Incidents: oneuptime incident <list|";
+        let usage = "Usage: oneuptime incident [options] [command]\n\nManage Incidents (database)";
         for (argv, shows, exit_code) in [
             (vec!["--help"], "Usage: oneuptime", CliExitCode::Success),
             (vec!["help"], "Usage: oneuptime", CliExitCode::Success),
@@ -5936,7 +6659,16 @@ mod tests {
             (vec!["incident", "help"], usage, CliExitCode::Success),
             (
                 vec!["incident", "list", "--bogus", "-h"],
-                usage,
+                "Usage: oneuptime incident list [options]\n\nList Incidents",
+                CliExitCode::Success,
+            ),
+            // `help` shows the full help of what it names, as Node meant it to (its
+            // `help incident` left out the subcommands, its `incident help create` the field
+            // flags); the root's `help` reads only its first word.
+            (vec!["help", "incident", "create"], usage, CliExitCode::Success),
+            (
+                vec!["incident", "help", "create"],
+                "Usage: oneuptime incident create [options]\n\nCreate a new Incident\n\nOptions:\n  --data <json>",
                 CliExitCode::Success,
             ),
             (
@@ -5979,6 +6711,12 @@ mod tests {
             assert!(shown.0.contains(shows), "{argv:?}: {shown:?}");
             assert_eq!(shown.1, "", "{argv:?}");
         }
+        let create_help = run_cli(&args(&["oneuptime", "incident", "help", "create"]), &rt).await;
+        assert!(create_help.stdout.contains("\n  --title <text>"));
+        let resource_help = run_cli(&args(&["oneuptime", "help", "incident"]), &rt).await;
+        assert!(resource_help
+            .stdout
+            .contains("\n  acknowledge [options] <id>"));
         Ok(())
     }
 
@@ -5995,7 +6733,7 @@ mod tests {
                 other => vec![format!("{other:?}")],
             }
         };
-        let deploy = runs(&[], &["--attribute <key=value...>", "--since <duration>"]);
+        let deploy = CommandSpec::new(&[], &["--attribute <key=value...>", "--since <duration>"]);
         assert_eq!(
             read(
                 &[
@@ -6019,12 +6757,12 @@ mod tests {
                 "--"
             ]
         );
-        let login = runs(&["[api-key]", "[instance-url]"], &["--skip-verify"]);
+        let login = CommandSpec::new(&["[api-key]", "[instance-url]"], &["--skip-verify"]);
         assert_eq!(
             read(&["k", "u", "extra", "--skip-verify"], &["login"], &login),
             ["login", "--skip-verify", "--", "k", "u"]
         );
-        let upload = runs(&["<paths...>"], &[]);
+        let upload = CommandSpec::new(&["<paths...>"], &[]);
         assert_eq!(
             read(&["a", "b", "c"], &["dsym", "upload"], &upload),
             ["dsym", "upload", "--", "a", "b", "c"]
@@ -6573,6 +7311,8 @@ mod tests {
         let tty = CliRuntime {
             stdout_is_tty: true,
             stderr_is_tty: true,
+            stdout_columns: None,
+            stderr_columns: None,
             env: EnvSource::from_pairs([
                 (
                     "HOME",
@@ -6757,10 +7497,13 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "   Name     URL",
-                "-  -------  -----------------------",
-                "   prod     https://prod.example",
-                "*  staging  https://staging.example",
+                "┌───┬─────────┬─────────────────────────┐",
+                "│   │ Name    │ URL                     │",
+                "├───┼─────────┼─────────────────────────┤",
+                "│   │ prod    │ https://prod.example    │",
+                "├───┼─────────┼─────────────────────────┤",
+                "│ * │ staging │ https://staging.example │",
+                "└───┴─────────┴─────────────────────────┘",
             ]
         );
         Ok(())
@@ -6910,17 +7653,33 @@ mod tests {
         .await;
         assert_eq!(out.exit_code, CliExitCode::Success);
         let lines: Vec<&str> = out.stdout.lines().collect();
-        let rows = lines.get(2..lines.len() - 1).ok_or("table has no rows")?;
-        assert!(rows.iter().any(|row| row.starts_with("span ")), "{rows:?}");
+        // The rows under the header, then a blank line and the total.
+        let rows: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("│ "))
+            .skip(1)
+            .collect();
         assert!(
-            rows.iter()
-                .all(|row| row.split_whitespace().any(|cell| cell == "analytics")),
+            rows.iter().any(|row| row.starts_with("│ span ")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().all(|row| row.contains(" │ analytics │ ")),
             "{rows:?}"
         );
         assert_eq!(
-            lines.last().copied(),
-            Some(format!("Total: {} resources", rows.len()).as_str())
+            lines.get(lines.len() - 3..),
+            Some(
+                [
+                    lines[lines.len() - 3],
+                    "",
+                    format!("Total: {} resources", rows.len()).as_str()
+                ]
+                .as_slice()
+            )
         );
+        assert!(lines[lines.len() - 3].starts_with('└'));
         Ok(())
     }
 
@@ -8173,13 +8932,13 @@ mod tests {
         assert!(yaml.contains("zeta5: e"), "{yaml}");
         // A table keeps six columns; a wide table keeps them all.
         let table = list_with_root_format(&rt, "table").await;
-        let table_header = table.lines().next().ok_or("empty table")?;
+        let table_header = table.lines().nth(1).ok_or("empty table")?;
         assert!(
             table_header.contains("zeta4") && !table_header.contains("zeta5"),
             "{table}"
         );
         let wide = list_with_root_format(&rt, "wide").await;
-        let wide_header = wide.lines().next().ok_or("empty table")?;
+        let wide_header = wide.lines().nth(1).ok_or("empty table")?;
         assert!(wide_header.contains("zeta5"), "{wide}");
         Ok(())
     }
@@ -8900,9 +9659,11 @@ mod tests {
         assert_eq!(
             out.stdout.lines().collect::<Vec<_>>(),
             [
-                "count  currentIncidentStateId",
-                "-----  ----------------------",
-                "3      s1",
+                "┌───────┬────────────────────────┐",
+                "│ count │ currentIncidentStateId │",
+                "├───────┼────────────────────────┤",
+                "│ 3     │ s1                     │",
+                "└───────┴────────────────────────┘",
             ]
         );
         // Not truncated, so no warning.
@@ -9390,6 +10151,282 @@ mod tests {
         let cursors = seen_cursors.lock().map_err(|_| "lock")?.clone();
         assert_eq!(cursors.len(), 3);
         assert!(cursors[1].starts_with("2026-12-12T12:04:30"), "{cursors:?}");
+        Ok(())
+    }
+
+    /// The words bash's completion of `oneuptime` offers for `words`, the last of them the
+    /// word being completed, with `home` as the home folder.
+    fn bash_completes(
+        script: &str,
+        home: &std::path::Path,
+        words: &[&str],
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        let quoted: Vec<String> = words.iter().map(|word| format!("'{word}'")).collect();
+        let program = format!(
+            "{script}\nCOMP_WORDS=({}); COMP_CWORD={}; _oneuptime_completions; printf '%s\\n' \"${{COMPREPLY[@]}}\"",
+            quoted.join(" "),
+            words.len() - 1
+        );
+        let out = std::process::Command::new("bash")
+            .args(["--norc", "--noprofile", "-c", &program])
+            .env("HOME", home)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(String::from_utf8(out.stdout)?
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// `completion bash` completes each level of a command line, and the contexts saved
+    /// after the script was written.
+    #[tokio::test]
+    async fn bash_completion_offers_the_words_each_level_takes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let out = run_cli(&args(&["oneuptime", "completion", "bash"]), &rt).await;
+        assert_eq!(
+            (out.exit_code, out.stderr.as_str()),
+            (CliExitCode::Success, "")
+        );
+        let script = out.stdout;
+        let home = dir.path();
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "whoa"])?,
+            ["whoami"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "-o", "y"])?,
+            ["yaml"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "completion", "f"])?,
+            ["fish"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "context", "u"])?,
+            ["use"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "dbt", "u"])?,
+            ["upload"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "incident", "a"])?,
+            ["acknowledge", "add-note"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "label", "c"])?,
+            ["create", "count", "count-by-group"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "incident", "list", "--a"])?,
+            ["--all", "--api-key"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "login", "--s"])?,
+            ["--skip-verify"]
+        );
+
+        // The contexts are read from the config as bash completes, with jq or node.
+        let reader = std::process::Command::new("sh")
+            .args(["-c", "command -v jq || command -v node"])
+            .output()?;
+        if reader.stdout.is_empty() {
+            eprintln!("neither jq nor node is on PATH: the saved contexts are not completed");
+            return Ok(());
+        }
+        assert!(bash_completes(&script, home, &["oneuptime", "--context", ""])?.is_empty());
+        std::fs::create_dir_all(home.join(".oneuptime"))?;
+        std::fs::write(
+            home.join(".oneuptime").join("config.json"),
+            r#"{"currentContext":"prod","contexts":{"prod":{"name":"prod"},"staging":{"name":"staging"}},"defaults":{}}"#,
+        )?;
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "--context", ""])?,
+            ["prod", "staging"]
+        );
+        assert_eq!(
+            bash_completes(&script, home, &["oneuptime", "context", "use", "s"])?,
+            ["staging"]
+        );
+        Ok(())
+    }
+
+    /// `completion` refuses a shell it has no script for, naming it as given.
+    #[tokio::test]
+    async fn completion_refuses_other_shells() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let out = run_cli(&args(&["oneuptime", "completion", " CSH "]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        assert_eq!(
+            out.stderr,
+            "Error: Unsupported shell \" CSH \". Supported shells: bash, zsh, fish, powershell."
+        );
+        // Any case, and space around it, are read as the shell.
+        let out = run_cli(&args(&["oneuptime", "completion", " Fish "]), &rt).await;
+        assert!(out.stdout.starts_with("# Fish completion for oneuptime\n"));
+        Ok(())
+    }
+
+    /// `oneuptime <resource> create --help` and `update --help`: commander's help, wrapped
+    /// to 80 columns, with a line for every field flag, in Node's words.
+    #[tokio::test]
+    async fn create_and_update_help_list_every_field_flag() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let out = run_cli(&args(&["oneuptime", "incident", "create", "--help"]), &rt).await;
+        assert_eq!(
+            (out.exit_code, out.stderr.as_str()),
+            (CliExitCode::Success, "")
+        );
+        // As Node's `@oneuptime/cli` 18.7.0 printed them.
+        for lines in [
+            "Usage: oneuptime incident create [options]\n\nCreate a new Incident\n\nOptions:\n  --data <json>                         Resource data as JSON\n  --file <path>                         Read resource data from a JSON file\n  --title <text>                        Required. Title of this incident.\n",
+            "  --monitors <ids>                      List of monitors affected by this\n                                        incident. IDs separated by commas, from\n                                        `oneuptime monitor list`.\n",
+            "  -o, --output <format>                 Output format; defaults to table on a\n                                        terminal, json when piped (choices:\n                                        \"json\", \"table\", \"wide\", \"yaml\")\n  --json                                Print JSON, the same as -o json\n  -h, --help                            display help for command",
+        ] {
+            assert!(out.stdout.contains(lines), "missing {lines:?} in\n{}", out.stdout);
+        }
+        // A person's flag, and the flag of their email address.
+        let out = run_cli(
+            &args(&["oneuptime", "team-member", "create", "--help"]),
+            &rt,
+        )
+        .await;
+        assert!(out.stdout.contains("\n  --user-id <id> "), "{}", out.stdout);
+        assert!(
+            out.stdout.contains("\n  --user-email <email> "),
+            "{}",
+            out.stdout
+        );
+
+        // Every resource's create and update help names each of its field flags.
+        for resource in build_resource_catalog() {
+            for (sub, op) in [
+                ("create", FieldFlagOperation::Create),
+                ("update", FieldFlagOperation::Update),
+            ] {
+                if !resource.operations.iter().any(|operation| operation == sub) {
+                    continue;
+                }
+                let help = resource_subcommand_help(
+                    &resource,
+                    sub,
+                    resource_command(&resource, sub),
+                    80,
+                    HelpWidths { out: 80, err: 80 },
+                );
+                for option in field_flag_options_for(&resource, op) {
+                    assert!(
+                        help.contains(&format!("\n  {} ", option.flags))
+                            || help.contains(&format!("\n  {}\n", option.flags)),
+                        "{} {sub}: {} missing from\n{help}",
+                        resource.name,
+                        option.flags
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `oneuptime <resource> fields -o json` has the keys of Node's `ResourceDescription`,
+    /// in its order, for every resource.
+    #[tokio::test]
+    async fn fields_json_has_nodes_keys_for_every_resource(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), UNREACHABLE_URL)?;
+        let top = [
+            "resource",
+            "singularName",
+            "pluralName",
+            "type",
+            "apiPath",
+            "commands",
+            "fields",
+        ];
+        let field = [
+            "name",
+            "title",
+            "type",
+            "description",
+            "required",
+            "create",
+            "update",
+            "read",
+            "flag",
+            "emailFlag",
+            "relatedResource",
+        ];
+        // The keys at an indent, in the order they are written.
+        let keys_at = |text: &str, indent: usize| -> Vec<String> {
+            let prefix = format!("{}\"", " ".repeat(indent));
+            text.lines()
+                .filter_map(|line| line.strip_prefix(prefix.as_str()))
+                .filter_map(|rest| rest.split_once("\":").map(|(key, _)| key.to_string()))
+                .collect()
+        };
+        for resource in build_resource_catalog() {
+            let out = run_cli(
+                &args(&["oneuptime", &resource.name, "fields", "-o", "json"]),
+                &rt,
+            )
+            .await;
+            assert_eq!(out.exit_code, CliExitCode::Success, "{}", resource.name);
+            let value: Value = serde_json::from_str(&out.stdout)?;
+            let count = value["fields"].as_array().map_or(0, Vec::len);
+            assert!(count > 0, "{} has no fields", resource.name);
+            assert_eq!(keys_at(&out.stdout, 2), top, "{}", resource.name);
+            assert_eq!(
+                keys_at(&out.stdout, 6),
+                field.repeat(count),
+                "{}",
+                resource.name
+            );
+            assert_eq!(value["resource"], json!(resource.name));
+        }
+
+        // The table: what the resource's commands are, a row for each field, and how to
+        // set the fields with no flag.
+        let out = run_cli(&args(&["oneuptime", "label", "fields", "-o", "table"]), &rt).await;
+        let lines: Vec<&str> = out.stdout.lines().collect();
+        assert_eq!(
+            lines.get(..4),
+            Some(
+                [
+                    "Labels: oneuptime label list, get, create, update, delete, count, count-by-group, fields",
+                    "",
+                    lines[2],
+                    "│ Field                   │ Flag          │ Type      │ Required │ Writes         │ Description                                                  │",
+                ]
+                .as_slice()
+            )
+        );
+        assert!(out.stdout.contains("\n│ name                    │ --name        │ Text      │ yes      │ create, update │ Any friendly name of this object                             │\n"));
+        // Every field a label is written with has a flag.
+        assert!(lines.last().is_some_and(|line| line.starts_with('└')));
+        let out = run_cli(&args(&["oneuptime", "file", "fields", "-o", "table"]), &rt).await;
+        let lines: Vec<&str> = out.stdout.lines().collect();
+        assert_eq!(
+            lines.get(lines.len() - 2..),
+            Some(
+                [
+                    "",
+                    "A field without a flag is set in --data, such as --data '{\"<field>\": <value>}'."
+                ]
+                .as_slice()
+            )
+        );
         Ok(())
     }
 }

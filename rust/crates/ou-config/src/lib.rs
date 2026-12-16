@@ -64,6 +64,41 @@ pub struct ConfigWarning {
     pub message: String,
 }
 
+/// The settings this process found invalid, by name, as it read them
+/// (Node's `getEnvironmentConfigWarnings`): OneUptime Health says them
+/// (`invalid-environment-config`), never their values.
+static INVALID_SETTINGS: std::sync::Mutex<BTreeSet<String>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+/// Records that the setting `key` was found invalid, and its default used
+/// (`recordEnvironmentConfigWarning`).
+pub fn record_invalid_setting(key: &str) {
+    let key = key.trim();
+    if key.is_empty() {
+        return;
+    }
+    let mut settings = match INVALID_SETTINGS.lock() {
+        Ok(settings) => settings,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    settings.insert(key.to_string());
+}
+
+/// The settings this process found invalid so far, by name, sorted.
+pub fn invalid_settings() -> Vec<String> {
+    let settings = match INVALID_SETTINGS.lock() {
+        Ok(settings) => settings,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    settings.iter().cloned().collect()
+}
+
+/// `warning`, kept with the others and its setting recorded as invalid.
+fn push_warning(warnings: &mut Vec<ConfigWarning>, warning: ConfigWarning) {
+    record_invalid_setting(&warning.key);
+    warnings.push(warning);
+}
+
 /// Environment key-value store supporting dotenv loading and `*_FILE` secret expansion.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvSource {
@@ -260,31 +295,43 @@ impl EnvSource {
             return default;
         };
         if !is_strict_integer(&raw) {
-            warnings.push(ConfigWarning {
-                key: key.to_string(),
-                message: format!("invalid integer '{raw}', falling back to {default}"),
-            });
+            push_warning(
+                warnings,
+                ConfigWarning {
+                    key: key.to_string(),
+                    message: format!("invalid integer '{raw}', falling back to {default}"),
+                },
+            );
             return default;
         }
         let Ok(parsed) = raw.parse::<i64>() else {
-            warnings.push(ConfigWarning {
-                key: key.to_string(),
-                message: format!("integer out of range '{raw}', falling back to {default}"),
-            });
+            push_warning(
+                warnings,
+                ConfigWarning {
+                    key: key.to_string(),
+                    message: format!("integer out of range '{raw}', falling back to {default}"),
+                },
+            );
             return default;
         };
         if min.is_some_and(|lo| parsed < lo) {
-            warnings.push(ConfigWarning {
-                key: key.to_string(),
-                message: format!("value {parsed} below minimum, falling back to {default}"),
-            });
+            push_warning(
+                warnings,
+                ConfigWarning {
+                    key: key.to_string(),
+                    message: format!("value {parsed} below minimum, falling back to {default}"),
+                },
+            );
             return default;
         }
         if max.is_some_and(|hi| parsed > hi) {
-            warnings.push(ConfigWarning {
-                key: key.to_string(),
-                message: format!("value {parsed} above maximum, falling back to {default}"),
-            });
+            push_warning(
+                warnings,
+                ConfigWarning {
+                    key: key.to_string(),
+                    message: format!("value {parsed} above maximum, falling back to {default}"),
+                },
+            );
             return default;
         }
         parsed
@@ -297,12 +344,15 @@ impl EnvSource {
             return default;
         };
         if raw.contains("://") {
-            warnings.push(ConfigWarning {
-                key: key.to_string(),
-                message: format!(
-                    "ignoring service URI '{raw}' for port setting, falling back to {default}"
-                ),
-            });
+            push_warning(
+                warnings,
+                ConfigWarning {
+                    key: key.to_string(),
+                    message: format!(
+                        "ignoring service URI '{raw}' for port setting, falling back to {default}"
+                    ),
+                },
+            );
             return default;
         }
         let parsed = self.parse_int(key, i64::from(default), Some(1), Some(65535), warnings);
@@ -332,10 +382,13 @@ impl EnvSource {
             "true" | "1" | "yes" => true,
             "false" | "0" | "no" => false,
             _ => {
-                warnings.push(ConfigWarning {
-                    key: key.to_string(),
-                    message: format!("invalid boolean '{trimmed}', falling back to {default}"),
-                });
+                push_warning(
+                    warnings,
+                    ConfigWarning {
+                        key: key.to_string(),
+                        message: format!("invalid boolean '{trimmed}', falling back to {default}"),
+                    },
+                );
                 default
             }
         }
@@ -368,7 +421,7 @@ impl EnvSource {
                 } else {
                     "expected true or false"
                 };
-                warnings.push(ConfigWarning {
+                push_warning(warnings, ConfigWarning {
                     key: key.to_string(),
                     message: format!(
                         "Invalid environment variable {key}=\"{raw}\" ({reason}). Falling back to default {default}. Set {key}=true or {key}=false."
@@ -399,7 +452,7 @@ impl EnvSource {
             Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
             _ => choices.join(""),
         };
-        warnings.push(ConfigWarning {
+        push_warning(warnings, ConfigWarning {
             key: key.to_string(),
             message: format!(
                 "Invalid environment variable {key}=\"{raw}\" (expected {listed}, exactly as written). Falling back to default {default}."
@@ -425,10 +478,13 @@ impl EnvSource {
                 return candidate;
             }
         }
-        warnings.push(ConfigWarning {
-            key: key.to_string(),
-            message: format!("unrecognized value '{raw}', falling back to '{default}'"),
-        });
+        push_warning(
+            warnings,
+            ConfigWarning {
+                key: key.to_string(),
+                message: format!("unrecognized value '{raw}', falling back to '{default}'"),
+            },
+        );
         default
     }
 }
@@ -490,10 +546,13 @@ fn shutdown_timeout_ms(
             "GracefulShutdown: invalid {key}=\"{raw}\" (expected integer milliseconds). Using default {default}ms."
         )
     };
-    warnings.push(ConfigWarning {
-        key: key.to_string(),
-        message: invalid,
-    });
+    push_warning(
+        warnings,
+        ConfigWarning {
+            key: key.to_string(),
+            message: invalid,
+        },
+    );
     default
 }
 
@@ -749,12 +808,15 @@ impl AppConfig {
                 Some(raw) => match AppRole::parse(&raw) {
                     Some(parsed) => parsed,
                     None => {
-                        warnings.push(ConfigWarning {
-                            key: "APP_ROLE".to_string(),
-                            message: format!(
-                                "unrecognized APP_ROLE '{raw}', falling back to 'all'"
-                            ),
-                        });
+                        push_warning(
+                            &mut warnings,
+                            ConfigWarning {
+                                key: "APP_ROLE".to_string(),
+                                message: format!(
+                                    "unrecognized APP_ROLE '{raw}', falling back to 'all'"
+                                ),
+                            },
+                        );
                         AppRole::All
                     }
                 },
