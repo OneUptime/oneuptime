@@ -50,6 +50,7 @@ use crate::public_status_page_tools::run_public_status_page_tool;
 use crate::server::{
     ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore, ProjectEventAccessGuard,
 };
+use crate::telemetry_tools::run_telemetry_tool;
 use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
@@ -445,6 +446,14 @@ impl McpToolBackend for PgMcpBackend {
             {
                 return result;
             }
+        }
+
+        // Logs, metrics, spans and the other telemetry, from the model's analytics route, as the
+        // caller (#14465).
+        if let Some(result) =
+            run_telemetry_tool(self.api_client.as_deref(), tool, ctx, arguments).await
+        {
+            return result;
         }
 
         // A tool with neither a table nor a handler above did nothing, and says so (#14465).

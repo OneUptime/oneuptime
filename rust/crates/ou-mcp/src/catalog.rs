@@ -10,10 +10,7 @@
 //!   and 10-attempt restricted-column stripping on read retries.
 
 use async_trait::async_trait;
-use ou_schema_ir::{
-    ch_tables, find_pg_table, pg_tables, ChColumnDescriptor, ChTableDescriptor, PgColumnDescriptor,
-    PgTableDescriptor,
-};
+use ou_schema_ir::{ch_tables, find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -347,10 +344,6 @@ pub const TOOLS_NOT_OFFERED_YET_ISSUE: &str = "https://github.com/OneUptime/oneu
 /// Why a hand-written tool of Node's MCP server is not offered.
 const NOT_PORTED_YET: &str = "it has not been ported to this server yet.";
 
-/// Why the ClickHouse models' `list_*`/`count_*` tools are not offered.
-const READS_CLICKHOUSE: &str =
-    "this server's MCP tools cannot read telemetry stored in ClickHouse yet.";
-
 /// The hand-written tools Node's MCP server offered (`packages/App/FeatureSet/MCP/Tools`:
 /// `WorkflowTools`, `SetupTools`, `ClosedLoopTools`, `SreIntelligenceTools`,
 /// `DataSecurityTools`, `DocsTools`, `PublicStatusPageTools`, `CallReadTool`, `MoveInList`)
@@ -516,13 +509,19 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
             table.starts_with("Monitor")
                 || matches!(name, "set_up_website_monitoring" | "set_up_service_monitor")
         }
-        "telemetry" => {
-            tool.is_analytics
-                || matches!(
-                    table,
-                    "Service" | "ServiceLevelObjective" | "TelemetryException" | "Host"
-                )
-        }
+        "telemetry" => matches!(
+            table,
+            "LogItemV3"
+                | "MetricItemV3"
+                | "SpanItemV3"
+                | "ExceptionItemV3"
+                | "MonitorLogV4"
+                | "ChangeEventV1"
+                | "Service"
+                | "ServiceLevelObjective"
+                | "TelemetryException"
+                | "Host"
+        ),
         "on-call" => {
             table.starts_with("OnCallDuty")
                 || table == "Team"
@@ -549,7 +548,7 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
         "infrastructure" => {
             matches!(
                 table,
-                "Host" | "Service" | "Monitor" | "MonitorLog" | "KubernetesCluster"
+                "Host" | "Service" | "Monitor" | "MonitorLogV4" | "KubernetesCluster"
             )
         }
         "security" => {
@@ -564,7 +563,11 @@ fn in_domain_toolset(tool: &McpToolDescriptor, toolset: &str) -> bool {
                 || table.starts_with("DataProduct")
                 || table.starts_with("DataCheck")
         }
-        "cloud-costs" => table.starts_with("CloudCost") || table.starts_with("CloudBudget"),
+        "cloud-costs" => {
+            table.starts_with("CloudCost")
+                || table.starts_with("CloudBudget")
+                || table == "KubernetesCostAllocationV1"
+        }
         // `setup`: the toolsets above are every other domain toolset a request can name.
         _ => matches!(
             name,
@@ -618,8 +621,8 @@ pub enum ToolCallRefusal {
         suggestions: Vec<String>,
     },
     /// A tool OneUptime's MCP server offers that this server does not offer yet
-    /// ([`TOOLS_NOT_OFFERED_YET`], and the ClickHouse models' tools): answered in-band, as an
-    /// error result, so the agent reads that nothing was done and why.
+    /// ([`TOOLS_NOT_OFFERED_YET`]): answered in-band, as an error result, so the agent reads
+    /// that nothing was done and why.
     NotOfferedYet {
         /// The tool asked for.
         name: String,
@@ -905,30 +908,6 @@ fn pg_column_json_schema(col: &PgColumnDescriptor) -> Value {
     json!({ "type": pg_column_json_type(col.column_type, col.sql_type) })
 }
 
-/// The JSON Schema type of a ClickHouse column, from Common's analytics `TableColumnType` value.
-/// Not from its ClickHouse type: ou-schema-ir records the arrays, maps and big numbers' as
-/// `String` (ExtractSchemaIR.ts matches the enum's keys, not its values), and a `Decimal` is a
-/// `Double`.
-fn ch_column_json_type(column_type: &str) -> &'static str {
-    match column_type {
-        "Number" | "Long Number" | "Big Number" | "Decimal" | "UInt8" | "UInt64" | "Port" => {
-            "number"
-        }
-        "Boolean" => "boolean",
-        "JSON" | "Map(String, String)" => "object",
-        "JSON Array"
-        | "Array of Text"
-        | "Array of Numbers"
-        | "Array of Big Numbers"
-        | "Array of Decimals" => "array",
-        _ => "string",
-    }
-}
-
-fn ch_column_json_schema(col: &ChColumnDescriptor) -> Value {
-    json!({ "type": ch_column_json_type(col.column_type) })
-}
-
 fn is_column_readable(col: &PgColumnDescriptor) -> bool {
     !col.secret && !col.hashed && !col.read_permissions().is_empty()
 }
@@ -998,25 +977,22 @@ impl McpCatalog {
             }
         }
 
-        // 3. Dynamic ClickHouse AnalyticsModels (`enable_mcp == true`): not offered until this
-        // server's MCP tools can read ClickHouse, so a call is told so instead of failing on a
-        // table no Postgres model has (#14465).
-        let mut not_offered: BTreeMap<String, &'static str> = TOOLS_NOT_OFFERED_YET
-            .iter()
-            .map(|name| ((*name).to_string(), NOT_PORTED_YET))
-            .collect();
+        // 3. Dynamic ClickHouse AnalyticsModels (`enable_mcp == true`): the telemetry tools, a
+        // `list_` and a `count_` each, which read the model's analytics route as the caller.
         let mut ch_mcp_table_count = 0usize;
         for table in ch_tables() {
             if !table.enable_mcp || table.crud_api_path.is_none() {
                 continue;
             }
             ch_mcp_table_count += 1;
-            for tool in generate_ch_model_tools(table) {
-                if !by_name.contains_key(&tool.name) {
-                    not_offered.entry(tool.name).or_insert(READS_CLICKHOUSE);
-                }
+            for tool in crate::telemetry_tools::telemetry_tools_of(table) {
+                push_unique(tool);
             }
         }
+        let mut not_offered: BTreeMap<String, &'static str> = TOOLS_NOT_OFFERED_YET
+            .iter()
+            .map(|name| ((*name).to_string(), NOT_PORTED_YET))
+            .collect();
         // A tool this server offers is never also said to be missing.
         not_offered.retain(|name, _| !by_name.contains_key(name));
 
@@ -1177,7 +1153,7 @@ impl McpCatalog {
                 "crudApiPath": ch.crud_api_path,
                 "defaultSortColumn": ch.default_sort_column,
                 "enableMcp": ch.enable_mcp,
-                "toolsNotOfferedYet": format!("Its list_ and count_ tools are not offered: {READS_CLICKHOUSE} It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."),
+                "tools": telemetry_tool_names(ch.plural_name),
                 "columns": cols
             }));
         }
@@ -1248,24 +1224,28 @@ impl McpCatalog {
     }
 
     /// `oneuptime_list_resources`' answer: the resources whose tools this server offers, and the
-    /// telemetry whose tools it does not offer yet, with why.
+    /// telemetry, with the tools that read it.
     pub fn list_resources_answer(&self) -> Value {
         let pg: Vec<&str> = pg_tables()
             .iter()
             .filter(|t| t.enable_mcp)
             .map(|t| t.table_name)
             .collect();
-        let ch: Vec<&str> = ch_tables()
+        let telemetry: Vec<Value> = ch_tables()
             .iter()
-            .filter(|t| t.enable_mcp)
-            .map(|t| t.table_name)
+            .filter(|t| t.enable_mcp && t.crud_api_path.is_some())
+            .map(|t| {
+                json!({
+                    "name": t.table_name,
+                    "singularName": t.singular_name,
+                    "pluralName": t.plural_name,
+                    "tools": telemetry_tool_names(t.plural_name),
+                })
+            })
             .collect();
         json!({
             "postgresTables": pg,
-            "telemetryNotOfferedYet": {
-                "tables": ch,
-                "why": format!("Their list_ and count_ tools are not offered: {READS_CLICKHOUSE} It is tracked in {TOOLS_NOT_OFFERED_YET_ISSUE}."),
-            },
+            "telemetryTables": telemetry,
         })
     }
 
@@ -1519,72 +1499,10 @@ fn generate_pg_model_tools(table: &PgTableDescriptor) -> Vec<McpToolDescriptor> 
     tools
 }
 
-fn generate_ch_model_tools(table: &ChTableDescriptor) -> Vec<McpToolDescriptor> {
-    let plural_slug = sanitize_tool_suffix(table.plural_name);
-    let crud_path = table.crud_api_path.map(ToString::to_string);
-    let readable_cols: Vec<String> = table.columns().iter().map(|c| c.key.to_string()).collect();
-
-    let mut filter_props = Map::new();
-    for col in table.columns().iter().take(16) {
-        filter_props.insert(col.key.to_string(), ch_column_json_schema(col));
-    }
-
-    vec![
-        McpToolDescriptor {
-            name: format!("list_{plural_slug}"),
-            description: format!(
-                "List {} analytics records (default sort: {}).",
-                table.plural_name, table.default_sort_column
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "object", "properties": Value::Object(filter_props), "additionalProperties": true },
-                    "sort": { "type": "object", "additionalProperties": { "type": "string", "enum": ["ASC", "DESC"] } },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": LIST_MAX_LIMIT, "default": LIST_DEFAULT_LIMIT },
-                    "skip": { "type": "integer", "minimum": 0, "default": 0 }
-                }
-            }),
-            annotations: ToolAnnotations {
-                title: format!("List {}", table.plural_name),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-            access: McpToolAccess::Read,
-            operation: McpOperation::List,
-            table_name: Some(table.table_name.to_string()),
-            crud_api_path: crud_path.clone(),
-            required_permissions: vec!["ProjectMember".to_string()],
-            readable_columns: readable_cols.clone(),
-            is_analytics: true,
-        },
-        McpToolDescriptor {
-            name: format!("count_{plural_slug}"),
-            description: format!("Count {} analytics records.", table.plural_name),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "object", "additionalProperties": true }
-                }
-            }),
-            annotations: ToolAnnotations {
-                title: format!("Count {}", table.plural_name),
-                read_only_hint: true,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-            access: McpToolAccess::Read,
-            operation: McpOperation::Count,
-            table_name: Some(table.table_name.to_string()),
-            crud_api_path: crud_path,
-            required_permissions: vec!["ProjectMember".to_string()],
-            readable_columns: readable_cols,
-            is_analytics: true,
-        },
-    ]
+/// The tools that read a telemetry model, by what they do (`getResourceTools`).
+fn telemetry_tool_names(plural_name: &str) -> Value {
+    let plural = sanitize_tool_suffix(plural_name);
+    json!({ "list": format!("list_{plural}"), "count": format!("count_{plural}") })
 }
 
 fn static_tool(
@@ -1740,7 +1658,7 @@ where
 }
 
 /// Authenticated execution context passed to `McpToolBackend::execute_tool`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ToolExecutionContext {
     /// Acting project UUID (empty for public tools).
     pub project_id: Option<String>,
@@ -1754,6 +1672,9 @@ pub struct ToolExecutionContext {
     pub is_oauth: bool,
     /// 60-second signed delegation token (for OAuth calls; NEVER raw `oumcp_at_`).
     pub delegation_token: Option<String>,
+    /// The API key the call came with, as it came: what a tool that reads one of OneUptime's
+    /// routes sends as the caller, as Node's tools sent it (`McpCredential.getApiHeaders`).
+    pub api_key: Option<String>,
     /// OAuth client ID for audit logging.
     pub mcp_client_id: Option<String>,
     /// OAuth client name for audit logging.
@@ -1764,6 +1685,26 @@ pub struct ToolExecutionContext {
     pub can_write: bool,
     /// True if caller is an API key master admin.
     pub is_master_admin: bool,
+}
+
+impl std::fmt::Debug for ToolExecutionContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted = |secret: &Option<String>| secret.as_ref().map(|_| "[REDACTED]");
+        f.debug_struct("ToolExecutionContext")
+            .field("project_id", &self.project_id)
+            .field("user_id", &self.user_id)
+            .field("user_email", &self.user_email)
+            .field("user_name", &self.user_name)
+            .field("is_oauth", &self.is_oauth)
+            .field("delegation_token", &redacted(&self.delegation_token))
+            .field("api_key", &redacted(&self.api_key))
+            .field("mcp_client_id", &self.mcp_client_id)
+            .field("mcp_client_name", &self.mcp_client_name)
+            .field("permissions", &self.permissions)
+            .field("can_write", &self.can_write)
+            .field("is_master_admin", &self.is_master_admin)
+            .finish()
+    }
 }
 
 /// The arguments of a generated tool that are never a record's field (Node's `reservedFields`).
@@ -2041,6 +1982,14 @@ impl McpToolBackend for InMemoryMcpBackend {
         let Some(ref table_name) = tool.table_name else {
             return Err(not_run_message(&tool.name));
         };
+        // Telemetry is read from its analytics route, which this backend has none of: a
+        // telemetry tool says so rather than answer that there is none.
+        if tool.is_analytics {
+            return Err(format!(
+                "The '{}' tool reads telemetry, which this backend does not hold. Nothing was read.",
+                tool.name
+            ));
+        }
 
         let project_id = ctx
             .project_id
@@ -2215,52 +2164,5 @@ mod column_type_tests {
         assert_eq!(pg_column_json_type(None, "smallint"), "integer");
         assert_eq!(pg_column_json_type(None, "jsonb"), "object");
         assert_eq!(pg_column_json_type(Some("Entity Array"), "uuid"), "array");
-    }
-
-    #[test]
-    fn clickhouse_columns_are_typed_by_their_table_column_type_value() {
-        for (column_type, expected) in [
-            ("Number", "number"),
-            ("Long Number", "number"),
-            ("Big Number", "number"),
-            ("Decimal", "number"),
-            ("UInt64", "number"),
-            ("Boolean", "boolean"),
-            ("JSON", "object"),
-            ("Map(String, String)", "object"),
-            ("JSON Array", "array"),
-            ("Array of Text", "array"),
-            ("Array of Decimals", "array"),
-            ("DateTime64", "string"),
-            ("Object ID", "string"),
-        ] {
-            assert_eq!(ch_column_json_type(column_type), expected, "{column_type}");
-        }
-    }
-
-    #[test]
-    fn generated_tools_carry_the_column_types() {
-        // The ClickHouse models' tools, as they are generated for the day they are offered.
-        let generated: Vec<McpToolDescriptor> = ch_tables()
-            .iter()
-            .flat_map(generate_ch_model_tools)
-            .collect();
-        let logs = generated
-            .iter()
-            .find(|t| t.name == "list_logs")
-            .map(|t| &t.input_schema);
-        let filters = logs.map(|s| &s["properties"]["query"]["properties"]);
-        assert_eq!(
-            filters.map(|f| &f["attributes"]["type"]),
-            Some(&json!("object"))
-        );
-        assert_eq!(
-            filters.map(|f| &f["attributeKeys"]["type"]),
-            Some(&json!("array"))
-        );
-        assert_eq!(
-            filters.map(|f| &f["droppedAttributesCount"]["type"]),
-            Some(&json!("number"))
-        );
     }
 }
