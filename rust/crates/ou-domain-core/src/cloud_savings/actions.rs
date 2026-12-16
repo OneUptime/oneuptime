@@ -14,13 +14,13 @@
 //! one acts. Approve and undo claim the change leased to the request, then take its first
 //! step at once ([`Engine::advance`]); the step job takes the rest.
 //!
-//! This server makes an instance's stop (and an RDS database's) and takes it back; a change
-//! of another kind (a resize, a clean-up) is offered as Node offered it, and refused, before
-//! anything is written, when it is asked for, approved or undone.
+//! Every change a saving's plan offers is made, in each cloud, as Node made it: a stop, a
+//! resize, a volume type, a clean-up (a disk, a snapshot, an image, an address). A pull
+//! request for one declared in code is not opened by this server yet ([`fix_in_code`]).
 
 use super::clouds::NOT_PORTED_ISSUE;
 use super::environment::{self, Readings};
-use super::feed::{self, title_of, FeedEvent};
+use super::feed::{self, FeedEvent};
 use super::owners::{self, EditCheck, Owners};
 use super::plan::{self, Facts, NotOffered, Plan};
 use super::runner::{
@@ -53,22 +53,9 @@ pub(crate) fn read_failed(error: sqlx::Error) -> DomainError {
     DomainError::Internal(error.to_string())
 }
 
-/// What asking for, approving or undoing a change of a kind this server does not make yet
-/// answers (a resize, a clean-up): refused before anything is written.
-pub const CHANGE_NOT_SERVED_MESSAGE: &str =
-    "Making a change of this kind from OneUptime is not served by this OneUptime server yet.";
-
 /// What asking OneUptime AI for a saving's pull request answers.
 pub const PULL_REQUEST_NOT_SERVED_MESSAGE: &str =
     "Opening a pull request for a saving is not served by this OneUptime server yet.";
-
-/// A change of a kind this server does not make yet, refused before anything is written.
-pub fn not_made_here(kind: &str) -> DomainError {
-    DomainError::BadData(format!(
-        "{CHANGE_NOT_SERVED_MESSAGE} Make the {} change in your cloud's console; {NOT_PORTED_ISSUE} tracks it.",
-        title_of(kind)
-    ))
-}
 
 /// Who asks, about which project, and what reaches what they ask about.
 #[derive(Debug, Clone, Copy)]
@@ -626,9 +613,6 @@ pub async fn apply(
     {
         return Ok(result(id, &status));
     }
-    if !plan::is_made_here(&recommendation.provider, plan.kind) {
-        return Err(not_made_here(plan.kind));
-    }
     let id = Uuid::new_v4();
     let final_snapshot = plan.final_snapshot == Some("always")
         || (plan.final_snapshot == Some("offered") && final_snapshot);
@@ -746,9 +730,6 @@ async fn approve_as(
         action.cloud_resource_id,
     )
     .await?;
-    if !plan::is_made_here(&action.provider, &action.kind) {
-        return Err(not_made_here(&action.kind));
-    }
     let first = action.first_approved_by_user_id;
     if needs_two_approvals(ask.pool, ask.project_id, &action.undo).await? {
         match first {
@@ -898,9 +879,6 @@ pub async fn undo(ask: Ask<'_>, engine: &Engine, action_id: Uuid) -> Result<Valu
         action.cloud_resource_id,
     )
     .await?;
-    if !plan::is_made_here(&action.provider, &action.kind) {
-        return Err(not_made_here(&action.kind));
-    }
     let claimed = sqlx::query(
         r#"UPDATE "CloudSavingsAction"
            SET "status" = 'Undoing', "undoneByUserId" = $2, "undoProgress" = $3,

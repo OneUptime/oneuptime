@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 `config.env` で設定してから、`npm start` を実行します。各サービスには専用のスイッチがあり、`config.example.env` ではどれも `true` なので、スイッチを `false` にするまでサービスは何も送りません。
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` と `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | Runbook とコードの修正を実行する `global-runner` |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | OneUptime の前段にある nginx、`ingress` |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | 開発環境だけが実行する `test-server` |
 
 OneUptime は、エンドポイントに `/v1/traces`、`/v1/metrics`、`/v1/logs` を自分で付け加えます。ヘッダーがないと何も送りません。各ヘッダーを `name=value` の形で書き、複数ある場合は `;` で区切ります。OpenTelemetry Collector、Datadog Agent、Prometheus など、ヘッダーを求めないコレクターの場合は、ヘッダーを `none` に設定します。起動時、何も送らない場合は OneUptime が警告をログに書き、その理由を伝えます。
 
@@ -440,8 +438,6 @@ OneUptime のすべてのプロセスがこれらを記録します。Prometheus
 | `status.dependency.check.count` | カウンター | `1` | `dependency`, `outcome` | `/status/database`、`/status/analytics-database`、`/status/global-cache` への応答。`dependency` と `outcome` ごと |
 | `oneuptime.log.count` | カウンター | `1` | `severity` | OneUptime がログに書いた行。`severity` ごと |
 | `oneuptime.fault.count` | カウンター | `1` | `error.class`, `error.type` | OneUptime が遭遇したエラー。`error.class` と `error.type` ごとで、「問題」の一覧に載せないものも含みます |
-| `oneuptime.process.uncaught_exception.count` | カウンター | `1` | `outcome` | 何も捕捉しなかったエラー。`outcome` は、プロセスが終了して再起動される場合は `exit`、`EXIT_ON_UNCAUGHT_EXCEPTION=false` の場合やソケットのエラーの場合は `kept_running`、すでに停止中だった場合は `shutting_down` |
-| `oneuptime.process.unhandled_rejection.count` | カウンター | `1` | — | 何も処理しなかった Promise の拒否。`EXIT_ON_UNHANDLED_REJECTION=true` でない限り、プロセスは動き続けます |
 | `otel.sdk.processor.log.processed` | カウンター | `1` | `error.type` | OTLP で送ったログの行。失われたものは、`error.type` が `queue_full` または `export_failed` |
 | `otel.sdk.processor.log.queue.size` | ゲージ | `1` | — | 送信を待っているログの行 |
 | `otel.sdk.processor.log.queue.capacity` | ゲージ | `1` | — | 新しい行を捨て始めるまでにそのキューが保持できる行数 |
@@ -494,7 +490,7 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 
 プローブがこれらを記録します。ただし、`probe.scheduling.*`、`probe.dispatch.lag`、`probe.monitor_test.wait` は、プローブに作業を渡す `app` サーバーが記録します。
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |

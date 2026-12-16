@@ -1499,7 +1499,25 @@ async fn a_calendar_link_is_read_with_the_previous_secret_while_it_rotates() -> 
         .get_holiday_calendar(CALENDAR)
         .await?
         .ok_or("no calendar")?;
+    assert_ne!(calendar.calendar_url.as_deref(), Some(link));
+    // Under a wrong secret, about one random salt in 256 leaves a last block that still
+    // unpads, and the link then reads as a few bytes of noise rather than empty, as with
+    // Node's `Encryption.decrypt`. Node wrote this one with a salt that is not one of them.
+    sqlx::query(r#"UPDATE "HolidayCalendar" SET "calendarUrl" = $1 WHERE "_id" = $2::uuid"#)
+        .bind(ou_crypto::encrypt_with_salt(link, before, b"saltsalt"))
+        .bind(CALENDAR)
+        .execute(&pool)
+        .await?;
+    let calendar = rotated
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
     assert_eq!(calendar.calendar_url.as_deref(), Some(""));
+    let calendar = rotating
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    assert_eq!(calendar.calendar_url.as_deref(), Some(link));
     let printed = format!("{rotating:?}");
     assert!(
         !printed.contains(before) && !printed.contains(after),
