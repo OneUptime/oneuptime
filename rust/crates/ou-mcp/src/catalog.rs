@@ -339,8 +339,9 @@ pub const CORE_TOOL_NAMES: &[&str] = &[
     "list_runbooks",
 ];
 
-/// The issue the MCP tools this server does not offer yet are tracked in (#14465).
-pub const TOOLS_NOT_OFFERED_YET_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14465";
+/// The issue the MCP tools this server does not offer yet are tracked in (#14784, which carries on
+/// from #14465).
+pub const TOOLS_NOT_OFFERED_YET_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issues/14784";
 
 /// Why a hand-written tool of Node's MCP server is not offered.
 const NOT_PORTED_YET: &str = "it has not been ported to this server yet.";

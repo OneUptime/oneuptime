@@ -3,19 +3,20 @@ name: Time Zone Data
 # Is OneUptime's time zone data as new as IANA's latest tz database release?
 #
 # OneUptime computes and shows times with three copies of the tz database:
-# chrono-tz's, the server's (every rotation, handoff, restriction,
-# maintenance window, report, summary and status page day, and dates in the
-# reader's zone), moment-timezone's, the browser bundles' (times shown and
-# taken in the reader's zone), and ClickHouse's (charts' days in the reader's
-# zone). Each is updated on its own schedule, and nothing said when one fell
-# behind: British Columbia moved to permanent UTC-7 in tzdata 2026b (April
-# 2026), and OneUptime still carried 2024b in November, an hour off for
-# everyone there (#9999). Postgres's zoneinfo cuts nothing: a status page's
-# days reach it as instants (#10039). Node.js's ICU no longer counts: the
-# server is Rust, and no image that still runs Node.js shows a time.
+# jiff-tzdb's, the server's, read through rust/crates/ou-tz (every rotation,
+# handoff, restriction, maintenance window, report, summary and status page
+# day, and dates in the reader's zone), moment-timezone's, the browser
+# bundles' (times shown and taken in the reader's zone), and ClickHouse's
+# (charts' days in the reader's zone). Each is updated on its own schedule,
+# and nothing said when one fell behind: British Columbia moved to permanent
+# UTC-7 in tzdata 2026b (April 2026), and OneUptime still carried 2024b in
+# November, an hour off for everyone there (#9999); the server's chrono-tz
+# carried 2025b until #14528. Postgres's zoneinfo cuts nothing: a status
+# page's days reach it as instants (#10039). Node.js's ICU no longer counts:
+# the server is Rust, and no image that still runs Node.js shows a time.
 #
 #   check    Scripts/TimeZoneData/CheckTimeZoneData.js reads IANA's latest
-#            release and the one each copy carries (chrono-tz's from the
+#            release and the one each copy carries (jiff-tzdb's from the
 #            crate the Cargo lockfiles pin, moment's from the npm package the
 #            lockfile pins, ClickHouse's by running the image Compose pins).
 #            It fails when a copy has been behind for more than 30 days after
