@@ -639,16 +639,49 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
     );
 
     // 4. AI Insights & Telemetry Exceptions
+    let seen_at = chrono::Utc::now();
+    state
+        .pipeline_store
+        .create_insight(AiInsightRecord {
+            id: "ins-1".to_string(),
+            project_id: "proj-1".to_string(),
+            insight_type: "NewException".to_string(),
+            status: "ActionRequired".to_string(),
+            severity: "Medium".to_string(),
+            fingerprint: "new-exception:ins-1".to_string(),
+            title: "New exception: TypeError".to_string(),
+            detail_markdown: "A new exception.".to_string(),
+            service_name: None,
+            evidence: None,
+            first_seen_at: seen_at,
+            last_seen_at: seen_at,
+            occurrence_count: 1,
+            triage_ai_run_id: None,
+            fix_ai_run_id: None,
+            triage_summary_markdown: None,
+            triage_completed_at: None,
+            human_verdict: None,
+            human_verdict_at: None,
+            human_verdict_by_user_id: None,
+            classification: None,
+        })
+        .await?;
+    let (st, verdict) = send_json(
+        &app,
+        Method::POST,
+        "/ai-insight/verdict",
+        Some(json!({"insightId": "ins-1", "verdict": "Confirmed"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{verdict}");
+    assert_eq!(verdict["status"], json!("ActionRequired"));
     assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/ai-insight/verdict",
-            Some(json!({"insightId": "ins-1", "verdict": "confirmed"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
+        state
+            .pipeline_store
+            .get_insight("ins-1")
+            .await?
+            .and_then(|insight| insight.human_verdict),
+        Some("Confirmed".to_string())
     );
     assert_eq!(
         send_json(

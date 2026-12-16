@@ -942,8 +942,7 @@ pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
 
 /// The app's version, as Node's `AppVersion` reads it.
 fn app_version(env: &EnvSource) -> String {
-    env.get_non_empty("APP_VERSION")
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    env.app_version()
 }
 
 /// What `packages/App/Index.ts` and `StartServer` mount whatever the role.
@@ -1037,6 +1036,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         },
     )
     .with_auth_resolver(context.auth.clone())
+    .with_app_version(app_version(env))
     .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
@@ -1391,6 +1391,9 @@ fn not_served_yet(router: Router) -> Router {
     not_served::refuse_under(router, "/api", NOT_SERVED)
 }
 
+/// The Code product's routes' name in the report.
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
 
@@ -1413,13 +1416,30 @@ fn ai(
         Arc::clone(&resolver),
         ai_core.store.clone(),
         ai_core.store.clone(),
-        ai_core.usage,
+        ai_core.usage.clone(),
         ai_core.billing.clone(),
     );
     builder.mount(
         feature_set,
         AI_ROUTER,
         not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
+    );
+    let code_state = ou_ai::code_task::CodeTaskApiState::new(
+        Arc::clone(&resolver),
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        ai_core.store.clone(),
+        ai_core.store.clone(),
+        ai_core.usage.clone(),
+        ai_core.billing.clone(),
+    );
+    builder.mount(
+        feature_set,
+        CODE_TASK_ROUTER,
+        not_served_yet(Router::new().nest(
+            "/api",
+            ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+        )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
         llm_type: ou_ai::LlmType::OpenAI,
