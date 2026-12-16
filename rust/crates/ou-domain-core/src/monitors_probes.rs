@@ -3579,12 +3579,8 @@ async fn probe_work_status(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_credentials_present(&props)?;
-    let (is_known, refused_since) = probe_valkey::read_probe_work_status(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        state.now_ms(),
-    )
-    .await;
+    let (is_known, refused_since) =
+        probe_valkey::read_probe_work_status(state.cache.as_ref(), state.now_ms()).await;
     Ok(Json(json!({
         "isKnown": is_known,
         "refusedSince": refused_since,
@@ -3652,7 +3648,6 @@ async fn probe_device_poll_capacity(
     let (device_count, polls_due_per_minute) =
         state.store.get_probe_device_poll_demand(&probe.id).await?;
     let body = probe_valkey::compute_probe_device_poll_capacity(
-        state.valkey.as_ref(),
         state.cache.as_ref(),
         &probe,
         device_count,
@@ -3680,13 +3675,8 @@ async fn probe_self_checks(
         )],
     )
     .await?;
-    let mut body = probe_valkey::read_probe_self_checks(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        &probe.id,
-        state.now_ms(),
-    )
-    .await;
+    let mut body =
+        probe_valkey::read_probe_self_checks(state.cache.as_ref(), &probe.id, state.now_ms()).await;
     if body
         .get("replicas")
         .and_then(Value::as_array)
@@ -3717,13 +3707,9 @@ async fn probe_key_refusal(
         )],
     )
     .await?;
-    let refusal = probe_valkey::read_probe_key_refusal(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        &probe.id,
-    )
-    .await
-    .or(probe.key_refusal);
+    let refusal = probe_valkey::read_probe_key_refusal(state.cache.as_ref(), &probe.id)
+        .await
+        .or(probe.key_refusal);
     Ok(Json(json!({ "refusal": refusal })))
 }
 
@@ -3745,13 +3731,9 @@ async fn probe_recent_problems(
         )],
     )
     .await?;
-    let mut replicas = probe_valkey::read_probe_recent_problems(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        &probe.id,
-        state.now_ms(),
-    )
-    .await;
+    let mut replicas =
+        probe_valkey::read_probe_recent_problems(state.cache.as_ref(), &probe.id, state.now_ms())
+            .await;
     if replicas.is_empty() && !probe.recent_problems.is_empty() {
         replicas = probe.recent_problems;
     }
@@ -3768,13 +3750,9 @@ async fn probe_global_recent_problems(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let probe = require_global_probe(&state, &pid, "This is not a global probe.").await?;
-    let mut replicas = probe_valkey::read_probe_recent_problems(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        &probe.id,
-        state.now_ms(),
-    )
-    .await;
+    let mut replicas =
+        probe_valkey::read_probe_recent_problems(state.cache.as_ref(), &probe.id, state.now_ms())
+            .await;
     if replicas.is_empty() && !probe.recent_problems.is_empty() {
         replicas = probe.recent_problems;
     }

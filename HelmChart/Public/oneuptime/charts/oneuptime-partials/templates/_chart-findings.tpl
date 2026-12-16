@@ -75,6 +75,17 @@ and cluster, so a GitOps tool sees no change.
   "fix" "Check each name against the settings reference, https://oneuptime.com/docs/self-hosted/settings-reference (npm run config -- check --kubernetes names the setting each probably means), correct or delete it, and run helm upgrade."
 ) -}}
 {{- end -}}
+{{- /* WARNING -- the values set what OneUptime no longer reads (_setting-names.tpl, #14400). */ -}}
+{{- $notRead := include "oneuptime.settingsNotRead" . | fromJson -}}
+{{- if $notRead.lines -}}
+{{- $findings = append $findings (dict
+  "id" "setting-no-longer-read"
+  "severity" "warn"
+  "setting" (first $notRead.names)
+  "words" (printf "The values set what OneUptime no longer reads, so each does nothing: %s" (join " " $notRead.lines))
+  "fix" "Delete each from the values (extraEnv included), and run helm upgrade. The settings reference lists what OneUptime no longer reads, and why: https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads"
+) -}}
+{{- end -}}
 {{- /* ACTION RECOMMENDED -- LOG_LEVEL in extraEnv overrides logLevel for some pods (_log-level.tpl). */ -}}
 {{- $hiddenLogLevels := include "oneuptime.logLevel.inExtraEnv" . | fromJson -}}
 {{- if $hiddenLogLevels.lines -}}

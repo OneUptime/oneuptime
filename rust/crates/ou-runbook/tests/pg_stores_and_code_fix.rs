@@ -11,7 +11,7 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
@@ -20,7 +20,8 @@ use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
     PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
     RunbookStep, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
-    RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution, RUNBOOK_QUEUE_NAME,
+    RunnerJobStatus, RunnerRuntime, ServerSecurityConfig, StepRunnerResolution,
+    DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, RUNBOOK_QUEUE_NAME,
 };
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
@@ -188,6 +189,7 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
         Some(Arc::clone(&auth) as Arc<dyn AuthResolver>),
         Some(Arc::clone(&rate_limit_store)),
         rl_prefix,
+        Arc::new(LocalCacheBackend::new(64)),
     );
     let store = pg_server.store();
     let router = pg_server.router();
@@ -979,6 +981,23 @@ async fn pg_runbook_decrypts_encrypted_global_runner_key_on_heartbeat() -> TestR
     .execute(&pool)
     .await?;
 
+    // A master admin raised the global Runner's log level, as Node keeps it.
+    let raised_log_levels = Arc::new(LocalCacheBackend::new(64));
+    let now = Utc::now();
+    let raise = ou_runtime::log_level::RaisedLogLevel::new(
+        "runner",
+        "DEBUG",
+        now,
+        30,
+        Some(Uuid::new_v4().to_string()),
+    );
+    raised_log_levels
+        .set(
+            "log-level-runner",
+            serde_json::to_string(&raise)?,
+            Duration::from_secs(30 * 60),
+        )
+        .await?;
     let store =
         Arc::new(PgRunbookStore::new(pool).with_encryption_secrets(encryption_secret, None));
     let state = PgRunbookServerState::with_store(
@@ -988,6 +1007,7 @@ async fn pg_runbook_decrypts_encrypted_global_runner_key_on_heartbeat() -> TestR
         None,
         None,
         "runbook:",
+        raised_log_levels,
     );
     let router = state.router();
 
@@ -1006,6 +1026,9 @@ async fn pg_runbook_decrypts_encrypted_global_runner_key_on_heartbeat() -> TestR
     .await?;
     assert_eq!(status, StatusCode::OK, "heartbeat body: {body}");
     assert_eq!(body["isGlobalRunner"], json!(true));
+    // The answer carries the raise as Node's `answerFor` does: who raised it stays here.
+    assert_eq!(body["raisedLogLevel"], raise.answer());
+    assert_eq!(body["raisedLogLevel"]["raisedByUserId"], Value::Null);
     Ok(())
 }
 
@@ -1214,6 +1237,7 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
         None,
         None,
         "runbook-w3:",
+        Arc::new(LocalCacheBackend::new(64)),
     );
     let router = server.router();
 
@@ -1403,7 +1427,7 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
             .await?;
     assert_eq!(final_status, "Succeeded");
 
-    // 4. Data Observability work claim & report persistence in Postgres.
+    // 4. A Database Agent's Data Observability work and report, refused.
     let db_server_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "DatabaseServer" (
@@ -1449,6 +1473,11 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
     .execute(&pool)
     .await?;
 
+    // Data Observability is not ported (#14516): the agent that asks for its databases' work,
+    // or reports what it read, is told so, and no database is claimed or marked collected -
+    // the Dashboard shows it waiting, not attempted.
+    let refusal =
+        json!({ "message": DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, "code": "api_missing" });
     let (st_work, work_resp) = send_json(
         &router,
         Method::POST,
@@ -1457,26 +1486,11 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
         json!({ "agentId": db_agent_id, "agentKey": db_agent_key }),
     )
     .await?;
-    assert_eq!(st_work, StatusCode::OK, "work failed: {work_resp}");
-    let stores = work_resp["stores"].as_array().ok_or("expected stores")?;
-    assert_eq!(stores.len(), 1);
-    assert_eq!(stores[0]["dataStoreId"], json!(data_store_id));
-    assert_eq!(stores[0]["engine"], json!("postgres"));
-
-    // Second immediate poll sees nothing due (claim moved nextTableHealthCollectionAt forward).
-    let (st_work2, work_resp2) = send_json(
-        &router,
-        Method::POST,
-        "/resource-ai-agent-ingest/data-observability/work",
-        &[],
-        json!({ "agentId": db_agent_id, "agentKey": db_agent_key }),
-    )
-    .await?;
-    assert_eq!(st_work2, StatusCode::OK);
-    assert_eq!(work_resp2["stores"], json!([]));
-
-    // Submit report -> updates DataStore & upserts DataAsset in Postgres.
-    let (st_rep, _) = send_json(
+    assert_eq!(
+        (st_work, work_resp),
+        (StatusCode::NOT_IMPLEMENTED, refusal.clone())
+    );
+    let (st_rep, rep_resp) = send_json(
         &router,
         Method::POST,
         "/resource-ai-agent-ingest/data-observability/result",
@@ -1492,24 +1506,22 @@ async fn live_pg_encrypted_ingest_keys_ouca_keys_claim_guards_and_data_observabi
         }),
     )
     .await?;
-    assert_eq!(st_rep, StatusCode::OK);
+    assert_eq!((st_rep, rep_resp), (StatusCode::NOT_IMPLEMENTED, refusal));
 
-    let (th_status, th_count): (Option<String>, Option<i32>) = sqlx::query_as(
-        r#"SELECT "tableHealthStatus", "tableHealthAssetCount" FROM "DataStore" WHERE "_id" = $1"#,
-    )
-    .bind(data_store_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(th_status.as_deref(), Some("Healthy"));
-    assert_eq!(th_count, Some(1));
-
-    let asset_rows: Option<i64> = sqlx::query_scalar(
-        r#"SELECT "rowCount" FROM "DataAsset" WHERE "dataStoreId" = $1 AND "assetKey" = 'public.orders' AND "deletedAt" IS NULL"#,
-    )
-    .bind(data_store_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(asset_rows, Some(4200));
+    let (attempted, status, still_due): (Option<chrono::DateTime<chrono::Utc>>, Option<String>, bool) =
+        sqlx::query_as(
+            r#"SELECT "tableHealthAttemptedAt", "tableHealthStatus", "nextTableHealthCollectionAt" <= NOW() FROM "DataStore" WHERE "_id" = $1"#,
+        )
+        .bind(data_store_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!((attempted, status, still_due), (None, None, true));
+    let assets: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "DataAsset" WHERE "dataStoreId" = $1"#)
+            .bind(data_store_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(assets, 0);
 
     Ok(())
 }

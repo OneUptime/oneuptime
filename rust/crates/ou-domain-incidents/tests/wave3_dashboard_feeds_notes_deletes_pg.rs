@@ -40,8 +40,8 @@ use ou_domain_incidents::policy_runs::execute_pending::{
 };
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
 use ou_domain_incidents::state::{
-    IncidentsDomainState, IncidentsStore, OnCallStore, ReferenceAiDraftProvider,
-    ReferenceTranscriptProvider, StateTimelineRecordKind, SystemClock,
+    IncidentsDomainState, IncidentsSharedParts, IncidentsStore, OnCallStore,
+    ReferenceAiDraftProvider, ReferenceTranscriptProvider, StateTimelineRecordKind, SystemClock,
     UndeliveredNotificationDispatcher,
 };
 use ou_domain_incidents::state_timeline::{
@@ -589,6 +589,7 @@ async fn active_incidents_list_and_count_live_pg_parity() -> TestResult {
         Arc::new(UndeliveredNotificationDispatcher),
         "test-secret",
         Arc::new(SystemClock),
+        IncidentsSharedParts::in_process(),
     );
     let router = build_router(state);
     let headers = [
@@ -1049,6 +1050,7 @@ async fn activity_feeds_follow_up_queues_and_internal_notes_live_pg() -> TestRes
         Arc::new(UndeliveredNotificationDispatcher),
         "test-secret",
         Arc::new(SystemClock),
+        IncidentsSharedParts::in_process(),
     ));
     let proj_str = project_id.to_string();
     let (ep_status, ep_body) = send_router_json(

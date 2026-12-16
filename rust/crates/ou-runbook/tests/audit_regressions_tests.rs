@@ -550,16 +550,16 @@ async fn gzip_ingest_body_inflation_across_runner_and_ai_agent_routes() -> TestR
         db_obs_gz,
     )
     .await?;
+    // Read and authenticated, and then refused: Data Observability is not ported (#14516).
     assert_eq!(
         status,
-        StatusCode::OK,
-        "gzipped DB obs result failed: {resp}"
+        StatusCode::NOT_IMPLEMENTED,
+        "gzipped DB obs result was not read: {resp}"
     );
-    assert_eq!(resp["accepted"], true);
-    let stored = state.db_agent_results();
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].0, resource_agent_id);
-    assert_eq!(stored[0].1["tables"][0]["rowCount"], 12345);
+    assert_eq!(
+        resp["message"],
+        ou_runbook::DATA_OBSERVABILITY_NOT_SERVED_MESSAGE
+    );
 
     // Gzipped runner heartbeat with `x-gzip` encoding.
     let hb_gz = gzip_bytes(&serde_json::to_vec(&json!({

@@ -2138,6 +2138,53 @@ async fn pg_marketplace_adapters_lifecycle_azure_confirm_and_vercel_oidc() -> Te
         StatusCode::FORBIDDEN
     );
 
+    // The Node.js server's names for the push token's service account and
+    // audience are read too, and an audience left unset is the push
+    // endpoint's own URL, as Node's was (#14400).
+    let node_names = PgCloudMarketplaceState::from_env(
+        store.clone(),
+        &EnvSource::from_pairs([
+            (
+                "GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL",
+                "pubsub-push@oneuptime.iam.gserviceaccount.com",
+            ),
+            (
+                "GOOGLE_CLOUD_MARKETPLACE_PUBSUB_AUDIENCE",
+                "https://push.example.com/events",
+            ),
+        ]),
+    );
+    assert_eq!(
+        (
+            node_names.gcp_push_service_account.as_deref(),
+            node_names.gcp_push_audience.as_deref(),
+        ),
+        (
+            Some("pubsub-push@oneuptime.iam.gserviceaccount.com"),
+            Some("https://push.example.com/events"),
+        )
+    );
+    let unset_audience = PgCloudMarketplaceState::from_env(
+        store.clone(),
+        &EnvSource::from_pairs([
+            ("HOST", "oneuptime.test"),
+            ("HTTP_PROTOCOL", "https"),
+            (
+                "GOOGLE_CLOUD_MARKETPLACE_PUSH_SERVICE_ACCOUNT",
+                "pubsub-push@oneuptime.iam.gserviceaccount.com",
+            ),
+        ]),
+    );
+    assert_eq!(
+        unset_audience.gcp_push_audience.as_deref(),
+        Some("https://oneuptime.test/api/marketplace/google-cloud/events")
+    );
+    let neither = PgCloudMarketplaceState::from_env(store.clone(), &EnvSource::new());
+    assert_eq!(
+        (neither.gcp_push_service_account, neither.gcp_push_audience),
+        (None, None)
+    );
+
     // 3-segment bearer token when vercel_client_id is None falls through to static token check (2419).
     let env_static = EnvSource::from_pairs([
         ("BILLING_ENABLED", "true"),
