@@ -261,7 +261,7 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `CLICKHOUSE_PORT` |  | a whole number | `8123` | `externalClickhouse.port` | npm start / helm upgrade |
 | `CLICKHOUSE_MAX_OPEN_CONNECTIONS` | Per-container ClickHouse connection pool ceilings. | a whole number, 1 or more | `100` | `app.clickhouseMaxOpenConnections`, `worker.clickhouseMaxOpenConnections`, `telemetryWriter.clickhouseMaxOpenConnections` | npm start / helm upgrade |
 | `CLICKHOUSE_INGEST_MAX_OPEN_CONNECTIONS` | The connections to ClickHouse that writing telemetry may hold: CLICKHOUSE_MAX_OPEN_CONNECTIONS's number when unset. | a whole number, 1 or more |  | `app.clickhouseIngestMaxOpenConnections`, `worker.clickhouseIngestMaxOpenConnections`, `telemetryWriter.clickhouseIngestMaxOpenConnections` | npm start / helm upgrade |
-| `CLICKHOUSE_COMPRESSION_REQUEST` | How requests to ClickHouse are compressed. | text |  | extraEnv | npm start / helm upgrade |
+| `CLICKHOUSE_COMPRESSION_REQUEST` | How telemetry inserts go to ClickHouse. | text |  | extraEnv | npm start / helm upgrade |
 | `CLICKHOUSE_INSERT_COMPRESSION` |  | text |  | extraEnv | npm start / helm upgrade |
 | `CLICKHOUSE_MAX_CONCURRENT_QUERIES` | Bundled ClickHouse server memory and concurrency limits (applied via from_env in Clickhouse/config.d/memory-and-concurrency.xml). | text |  |  | npm start / helm upgrade |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO` |  | text |  |  | npm start / helm upgrade |
@@ -820,9 +820,6 @@ npm run config -- check --kubernetes --namespace oneuptime
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
 | `TELEMETRY_CONCURRENCY` | Concurrency settings Max number of telemetry jobs processed concurrently by OpenTelemetry Ingest worker | a whole number, 1 or more | `100` | `app.telemetryConcurrency`, `worker.telemetryConcurrency` | npm start / helm upgrade |
-| `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | Incoming Request monitors whose criteria group by a payload field evaluate every request they receive, in order. | a whole number |  | `incomingRequests.maxPendingRequestsPerMonitor` | npm start / helm upgrade |
-| `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` |  | a whole number |  | `incomingRequests.maxPendingMegabytesPerMonitor` | npm start / helm upgrade |
-| `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` |  | a whole number |  | `incomingRequests.maxRequestsPerJob` | npm start / helm upgrade |
 | `NETWORK_DEVICE_POLL_FETCH_LIMIT` | The most NetworkDevices one probe is handed per fetch. | a whole number |  | `app.networkDevicePollFetchLimit` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_ROWS` | Fan-in telemetry writer (per container). | a whole number, 1 or more | `100000` | `app.telemetryFanInMaxBatchRows`, `worker.telemetryFanInMaxBatchRows`, `telemetryWriter.telemetryFanInMaxBatchRows` | npm start / helm upgrade |
 | `TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY` | Per-table override for session replay chunks. | a whole number, 1 or more | `2000` | `app.telemetryFanInMaxBatchRowsSessionReplay`, `worker.telemetryFanInMaxBatchRowsSessionReplay`, `telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` | npm start / helm upgrade |
@@ -1169,10 +1166,6 @@ npm run config -- check --kubernetes --namespace oneuptime
 | `NGINX_PROXY_PROTOCOL_TRUSTED_ADDRESSES` |  | text |  |  | npm start / helm upgrade |
 | `NODE_ENV` |  | text | `production` |  | npm start / helm upgrade |
 | `NODE_EXTRA_CA_CERTS` |  | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_COMPOSE_FILE` | The COMPOSE_FILE npm start ran Docker Compose with: docker-compose.base.yml hands it to the app, for the config.env lines the capacity plan on OneUptime Health &gt; Capacity prints. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_COMPOSE_PATH_SEPARATOR` | The COMPOSE_PATH_SEPARATOR npm start ran Docker Compose with, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_COMPOSE_PROFILES` | The COMPOSE_PROFILES npm start ran Docker Compose with, for the capacity plan on OneUptime Health &gt; Capacity. | text |  |  | npm start / helm upgrade |
-| `ONEUPTIME_COMPOSE_SCALE_OVERLAY` | Whether the app runs with the scale overlay, docker-compose.scale.yml, which sets it: for the capacity plan on OneUptime Health &gt; Capacity. | true or false | `false` |  | npm start / helm upgrade |
 | `ONEUPTIME_URL` |  | text |  |  | npm start / helm upgrade |
 | `PORT` | The port a service listens on inside its container. OneUptime sets it for each service: ONEUPTIME_HTTP_PORT is the port OneUptime is published on. | text |  |  | npm start / helm upgrade |
 | `PROBE_INGEST_URL` |  | text |  |  | npm start / helm upgrade |
@@ -1194,8 +1187,11 @@ npm run config -- check --kubernetes --namespace oneuptime
 
 ## Settings OneUptime no longer reads
 
-Nothing reads these any more, so they do nothing: delete them where you set them. OneUptime names each one it finds set when it starts, and so do `npm start`, `npm run doctor`, `oneuptime doctor` and the Helm chart; `npm run update` comments out a line still at a value a release shipped.
+Nothing reads these any more, so they do nothing: delete them where you set them. OneUptime names each one it finds set when it starts, and so do `npm start`, `npm run doctor`, `oneuptime doctor` and the Helm chart; `npm run update` names each line of one `config.env` still has.
 
 | Setting | Why it does nothing | Helm value it had | Last in |
 | --- | --- | --- | --- |
 | `FLUENT_LOGS_CONCURRENCY` | Nothing in OneUptime read it. |  | 18.4.0 |
+| `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingMegabytesPerMonitor` | 18.7.0 |
+| `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207). | `incomingRequests.maxPendingRequestsPerMonitor` | 18.7.0 |
+| `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207). | `incomingRequests.maxRequestsPerJob` | 18.7.0 |

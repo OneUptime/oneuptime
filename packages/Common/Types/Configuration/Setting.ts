@@ -232,9 +232,10 @@ export interface SettingNoLongerReadDefinition {
    */
   helm?: ReadonlyArray<string> | undefined;
   /*
-   * Every value an older config.example.env shipped for it, as config.env
-   * holds it: npm run update comments out a line still at one, which
-   * nobody chose, and names a line set to anything else.
+   * Every value a release shipped for it, in config.example.env or the
+   * chart: a line of config.env still at one was set by nobody, so npm
+   * start and the doctors say nothing of it (npm run update names it once),
+   * and name a line set to anything else.
    */
   shipped?: ReadonlyArray<string> | undefined;
 }

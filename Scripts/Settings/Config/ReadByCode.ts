@@ -108,8 +108,13 @@ const HAS_UPPERCASE: RegExp = /[A-Z]/;
 // A line of a file of nginx's, a script's or a compose file's that is a comment.
 const COMMENT_LINE: RegExp = /^\s*#/;
 
-// The source files of a program of this repository.
-const PROGRAM_SOURCE_FILE: RegExp = /\.(?:ts|tsx|js|mjs|cjs|sh)$/;
+/*
+ * The source files of a program of this repository, and its package.json,
+ * whose scripts its container runs (packages/E2E's curls
+ * E2E_TESTS_FAILED_WEBHOOK_URL).
+ */
+const PROGRAM_SOURCE_FILE: RegExp =
+  /^package\.json$|\.(?:ts|tsx|js|mjs|cjs|sh)$/;
 
 /*
  * ---------------------------------------------------------------------------

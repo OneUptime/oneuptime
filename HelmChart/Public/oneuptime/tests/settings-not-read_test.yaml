@@ -55,3 +55,29 @@ tests:
         notMatchRegex:
           path: data["findings.txt"]
           pattern: 'setting-no-longer-read'
+
+  - it: names a value the chart no longer has, with why, and renders no setting from it
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+      - templates/app.yaml
+    set:
+      incomingRequests:
+        maxRequestsPerJob: 500
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\nWARNING -- the values set what OneUptime no longer reads, so each does nothing:\n  incomingRequests\.maxRequestsPerJob: OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound \(#14207\)\.\n'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: '(^|\n)warn\|setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: incomingRequests\.maxRequestsPerJob: OneUptime evaluates'
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: INCOMING_REQUEST_MAX_REQUESTS_PER_JOB
+          any: true

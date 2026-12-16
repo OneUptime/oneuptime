@@ -844,7 +844,7 @@ export const renderSettingsReference: (data: {
       "",
       "## Settings OneUptime no longer reads",
       "",
-      "Nothing reads these any more, so they do nothing: delete them where you set them. OneUptime names each one it finds set when it starts, and so do `npm start`, `npm run doctor`, `oneuptime doctor` and the Helm chart; `npm run update` comments out a line still at a value a release shipped.",
+      "Nothing reads these any more, so they do nothing: delete them where you set them. OneUptime names each one it finds set when it starts, and so do `npm start`, `npm run doctor`, `oneuptime doctor` and the Helm chart; `npm run update` names each line of one `config.env` still has.",
       "",
       "| Setting | Why it does nothing | Helm value it had | Last in |",
       "| --- | --- | --- | --- |",
