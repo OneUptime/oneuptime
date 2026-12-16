@@ -152,54 +152,6 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "AVERAGE_SPAN_ROW_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "1024",
-      min: 0,
-      isMinExcluded: true,
-      helm: "billing.telemetry.averageSpanRowSizeInBytes",
-      template: {
-        value: "1024",
-        isNewBlock: true,
-        comment: [
-          "Average telemetry row sizes in bytes used to estimate usage when reporting to the billing provider.",
-        ],
-      },
-    },
-    {
-      name: "AVERAGE_LOG_ROW_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "1024",
-      min: 0,
-      isMinExcluded: true,
-      helm: "billing.telemetry.averageLogRowSizeInBytes",
-      template: {
-        value: "1024",
-      },
-    },
-    {
-      name: "AVERAGE_METRIC_ROW_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "1024",
-      min: 0,
-      isMinExcluded: true,
-      helm: "billing.telemetry.averageMetricRowSizeInBytes",
-      template: {
-        value: "1024",
-      },
-    },
-    {
-      name: "AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "1024",
-      min: 0,
-      isMinExcluded: true,
-      helm: "billing.telemetry.averageExceptionRowSizeInBytes",
-      template: {
-        value: "1024",
-      },
-    },
-    {
       name: "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
       type: SettingType.Integer,
       defaultValue: "10",
@@ -211,52 +163,6 @@ const CloudSettings: SettingGroupDefinition = {
         comment: [
           "This is the number of active monitors allowed in the free plan.",
         ],
-      },
-    },
-    {
-      name: "WATCHED_TABLES_INCLUDED_PER_PROJECT",
-      type: SettingType.Number,
-      min: 0,
-      helm: "billing.watchedTables.includedPerProject",
-      template: {
-        value: "100",
-        isNewBlock: true,
-        comment: [
-          "What Data Observability's watched tables cost. Only used with BILLING_ENABLED=true.",
-          "A view is free, and so is any table of a database nobody is watching.",
-          "Tables every project watches free.",
-        ],
-      },
-    },
-    {
-      name: "WATCHED_TABLE_PRICE_IN_USD",
-      type: SettingType.Number,
-      min: 0,
-      helm: "billing.watchedTables.pricePerTableInUSD",
-      template: {
-        value: "1",
-        comment: ["What each table past those costs a month, in USD."],
-      },
-    },
-    {
-      name: "WATCHED_TABLE_VOLUME_THRESHOLD",
-      type: SettingType.Number,
-      min: 0,
-      helm: "billing.watchedTables.volumeThreshold",
-      template: {
-        value: "1000",
-        comment: [
-          "Past this many tables, each further table costs WATCHED_TABLE_VOLUME_PRICE_IN_USD.",
-        ],
-      },
-    },
-    {
-      name: "WATCHED_TABLE_VOLUME_PRICE_IN_USD",
-      type: SettingType.Number,
-      min: 0,
-      helm: "billing.watchedTables.volumePricePerTableInUSD",
-      template: {
-        value: "0.25",
       },
     },
     {
@@ -309,76 +215,6 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET",
-      type: SettingType.Secret,
-      helm: "analytics.googleAnalytics.measurementProtocolApiSecret",
-      template: {
-        value: "",
-        isNewBlock: true,
-        comment: [
-          "Google Analytics Measurement Protocol API secret (OneUptime Cloud only).",
-          "Created in Google Analytics under Admin > Data streams > the web stream >",
-          "Measurement Protocol API secrets. With it, a free trial that converts into a",
-          "payment reaches Google Analytics as a purchase, sent by the server because",
-          "no browser is present when Stripe charges the card. Empty sends nothing, and",
-          "so does GOOGLE_TAG_MANAGER_ENABLED=false.",
-          "See Docs/analytics/marketing-event-webhooks.md.",
-        ],
-      },
-    },
-    {
-      name: "OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL",
-      type: SettingType.String,
-      isSecret: true,
-      helm: "openSourceDeployment.webhookUrl",
-      template: {
-        value: "",
-        isNewBlock: true,
-        comment: [
-          "Open Source Deployment Webhook",
-          "This webhook is called when a new self-hosted open source deployment registers.",
-        ],
-      },
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
-      type: SettingType.String,
-      isSecret: true,
-      helm: "notifications.webhooks.slack.onCreateUser",
-      template: {
-        value: "",
-        isNewBlock: true,
-        comment: [
-          "Notifications Webhook (Slack)",
-          "This webhook notifies slack when the new user signs up or is created.",
-        ],
-      },
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT",
-      type: SettingType.String,
-      isSecret: true,
-      helm: "notifications.webhooks.slack.onCreateProject",
-      template: {
-        value: "",
-        comment: [
-          "This webhook notifies slack when the new project is created.",
-        ],
-      },
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT",
-      type: SettingType.String,
-      isSecret: true,
-      helm: "notifications.webhooks.slack.onDeleteProject",
-      template: {
-        value: "",
-        comment: [
-          "This webhook notifies slack when the project is deleted, with the feedback the customer gave for deleting it.",
-        ],
-      },
-    },
-    {
       name: "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
       type: SettingType.String,
       isSecret: true,
@@ -387,18 +223,6 @@ const CloudSettings: SettingGroupDefinition = {
         value: "",
         comment: [
           "This webhook notifies slack when the subscription is updated, and when a project's SMS and call balance or AI balance is refilled or adjusted by a master admin.",
-        ],
-      },
-    },
-    {
-      name: "NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK",
-      type: SettingType.String,
-      isSecret: true,
-      helm: "notifications.webhooks.slack.onAiFeedback",
-      template: {
-        value: "",
-        comment: [
-          "This webhook notifies slack of each thumbs up or thumbs down people give an answer from OneUptime AI in Microsoft Teams, with what they wrote - reports of wrong or inappropriate answers to act on.",
         ],
       },
     },
@@ -495,30 +319,6 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY",
-      type: SettingType.Secret,
-      helm: "cloudMarketplace.googleCloud.serviceAccountKey",
-      template: {
-        value: "",
-      },
-    },
-    {
-      name: "GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME",
-      type: SettingType.String,
-      helm: "cloudMarketplace.googleCloud.serviceName",
-      template: {
-        value: "",
-      },
-    },
-    {
-      name: "GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC",
-      type: SettingType.String,
-      helm: "cloudMarketplace.googleCloud.usageMetric",
-      template: {
-        value: "",
-      },
-    },
-    {
       name: "GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL",
       type: SettingType.String,
       helm: "cloudMarketplace.googleCloud.pubSubServiceAccountEmail",
@@ -597,14 +397,6 @@ const CloudSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "AIRTABLE_API_KEY",
-      type: SettingType.Secret,
-    },
-    {
-      name: "AIRTABLE_BASE_ID",
-      type: SettingType.String,
-    },
-    {
       name: "ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN",
       type: SettingType.Integer,
       defaultValue: "1",
@@ -621,42 +413,6 @@ const CloudSettings: SettingGroupDefinition = {
       type: SettingType.Boolean,
       defaultValue: "false",
       isExact: true,
-    },
-    {
-      name: "AVERAGE_PROFILE_ROW_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "1024",
-      min: 0,
-      isMinExcluded: true,
-    },
-    {
-      name: "AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "512",
-      min: 0,
-      isMinExcluded: true,
-    },
-    {
-      name: "AVERAGE_SECURITY_EVENT_ROW_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "2048",
-      min: 0,
-      isMinExcluded: true,
-    },
-    {
-      name: "AVERAGE_SESSION_REPLAY_SESSION_SIZE_IN_BYTES",
-      type: SettingType.Number,
-      defaultValue: "49152",
-      min: 0,
-      isMinExcluded: true,
-    },
-    {
-      name: "BILLING_METERED_REPORT_CONCURRENCY",
-      type: SettingType.String,
-    },
-    {
-      name: "BILLING_STRIPE_MIN_INTERVAL_MS",
-      type: SettingType.String,
     },
     {
       name: "ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY",

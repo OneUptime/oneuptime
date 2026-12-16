@@ -23,7 +23,6 @@ use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat,
     TimeZone, Utc,
 };
-use chrono_tz::Tz;
 use ou_crypto::{generate_password_salt, legacy_hash_bare};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
@@ -32,6 +31,7 @@ use ou_db_pg::{
     OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
+use ou_tz::Tz;
 use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -3035,7 +3035,7 @@ pub fn compute_status_page_send_next_report_by(
 ) -> DateTime<Utc> {
     let tz: Tz = tz_name
         .and_then(|s| s.trim().parse::<Tz>().ok())
-        .unwrap_or(chrono_tz::UTC);
+        .unwrap_or(ou_tz::UTC);
     let (interval_type, count) = parse_report_recurring_spec(interval_json);
 
     let anchor = report_start_date_time.unwrap_or(now).with_timezone(&tz);
@@ -3660,14 +3660,15 @@ impl ModelHooks for StatusPageResourceHooks {
         if order_is_unset(&create_by.data) {
             let mut scope = Map::new();
             scope.insert("statusPageId".to_string(), Value::String(status_page_id));
-            if let Some(group_id) = create_by
+            // Node's getOrderList: a resource in no group goes after the page's other
+            // resources in no group, not after every resource of the page.
+            let group = create_by
                 .data
                 .get("statusPageGroupId")
                 .or_else(|| create_by.data.get("statusPageGroup"))
                 .and_then(ou_db_pg::relation_id::read)
-            {
-                scope.insert("statusPageGroupId".to_string(), Value::String(group_id));
-            }
+                .map_or_else(|| json!({ "_type": "IsNull" }), Value::String);
+            scope.insert("statusPageGroupId".to_string(), group);
             if let Some(pid) = project_id_of(&create_by.data, &create_by.props) {
                 scope.insert("projectId".to_string(), Value::String(pid));
             }

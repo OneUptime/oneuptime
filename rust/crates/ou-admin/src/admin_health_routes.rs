@@ -514,7 +514,7 @@ pub(crate) struct FindingsHistoryQuery {
 async fn read_findings_history(
     state: &AdminState,
     days: i64,
-    timezone: (String, chrono_tz::Tz),
+    timezone: (String, ou_tz::Tz),
     with_actor_names: bool,
 ) -> Result<crate::health_history::HistoryAnswer, String> {
     let pool = state
@@ -2900,22 +2900,7 @@ async fn record_health_action(
 /// A term of Instance Logs' words, translated with the sentence it goes into
 /// (`getInstanceHealthLogTerm`): `{translatableTerm, inSentence}`.
 fn log_term(text: &str, in_sentence: bool) -> Value {
-    json!({ "translatableTerm": text, "inSentence": in_sentence })
-}
-
-/// A value of Instance Logs' words, in English (`getInstanceHealthLogEnglish`):
-/// text and numbers as they are, a term by its words.
-fn log_value_in_english(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Object(object) => object
-            .get("translatableTerm")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
+    crate::instance_health_log::term(text, in_sentence)
 }
 
 /// Records a fix in OneUptime Health > Instance Logs and the server's log
@@ -2933,32 +2918,6 @@ async fn record_health_action_with(
     values: &[(&str, Value)],
     user_id: Option<&str>,
 ) {
-    let catalogue = crate::health_catalogue::catalogue();
-    let template = catalogue.action_audit(words);
-    let who = match user_id {
-        Some(user_id) => json!({
-            "template": catalogue.word("instanceHealthLogWho.masterAdmin"),
-            "values": { "userId": user_id },
-        }),
-        None => json!({ "template": catalogue.word("instanceHealthLogWho.aMasterAdmin") }),
-    };
-    let who_english = match user_id {
-        Some(user_id) => crate::health_catalogue::fill_template(
-            catalogue.word("instanceHealthLogWho.masterAdmin"),
-            &std::collections::BTreeMap::from([("userId".to_string(), user_id.to_string())]),
-        ),
-        None => catalogue
-            .word("instanceHealthLogWho.aMasterAdmin")
-            .to_string(),
-    };
-    let mut english_values: std::collections::BTreeMap<String, String> = values
-        .iter()
-        .map(|(key, value)| ((*key).to_string(), log_value_in_english(value)))
-        .collect();
-    english_values.insert("who".to_string(), who_english);
-    let message = crate::health_catalogue::fill_template(template, &english_values);
-    tracing::info!(action = kind, "{message}");
-
     let event_type = match kind {
         "enable-clickhouse-pruning" => "ClickHousePruningTurnedOn",
         "send-test-email" => "TestEmailSent",
@@ -2966,10 +2925,7 @@ async fn record_health_action_with(
         "kill-clickhouse-mutation" => "ClickHouseMutationKilled",
         "terminate-postgres-backend" => "PostgresProcessEnded",
         "adopt-encryption-secret" => "EncryptionSecretAdopted",
-        _ => return,
-    };
-    let Some(pool) = state.postgres_pool() else {
-        return;
+        _ => "",
     };
     let mut message_values = serde_json::Map::new();
     let mut metadata = serde_json::Map::new();
@@ -2979,28 +2935,32 @@ async fn record_health_action_with(
             metadata.insert((*key).to_string(), value.clone());
         }
     }
-    message_values.insert("who".to_string(), who);
+    message_values.insert("who".to_string(), crate::instance_health_log::who(user_id));
     metadata.insert("action".to_string(), Value::String(kind.to_string()));
     metadata.insert(
         "byUserId".to_string(),
         user_id.map_or(Value::Null, |id| Value::String(id.to_string())),
     );
-    if let Err(err) = sqlx::query(
-        r#"INSERT INTO "InstanceHealthLog"
-           ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
-            "messageTemplate", "messageValues", "metadata", "completedAt")
-           VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7, NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(event_type)
-    .bind(if is_succeeded { "Succeeded" } else { "Failed" })
-    .bind(&message)
-    .bind(template)
-    .bind(Value::Object(message_values))
-    .bind(Value::Object(metadata))
-    .execute(pool)
-    .await
-    {
+    let entry = crate::instance_health_log::InstanceHealthLogEntry {
+        event_type,
+        status: if is_succeeded { "Succeeded" } else { "Failed" },
+        template: crate::health_catalogue::catalogue()
+            .action_audit(words)
+            .to_string(),
+        values: message_values,
+        metadata: Value::Object(metadata),
+        completed_at: Some(Utc::now()),
+    };
+    let message = entry.message();
+    tracing::info!(action = kind, "{message}");
+
+    if event_type.is_empty() {
+        return;
+    }
+    let Some(pool) = state.postgres_pool() else {
+        return;
+    };
+    if let Err(err) = entry.write(pool).await {
         tracing::error!(error = %err, "Could not record in OneUptime Health > Instance Logs that a master admin ran {kind}: the server's log above says so.");
     }
 }

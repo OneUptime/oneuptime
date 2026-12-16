@@ -250,7 +250,7 @@ async fn http_manual_run_enqueues_and_executes_on_real_worker_runtime_with_node_
     // Mount HTTP router on the exact same store, queue, and engine.
     let state = WorkflowState {
         cluster_key: "test-cluster-key".to_string(),
-        workflows_product_enabled: true,
+        server_products: None,
         store: Arc::clone(&store) as Arc<dyn WorkflowStore>,
         queue: Arc::clone(&queue),
         model_store: Arc::clone(&model_store) as Arc<dyn BaseModelStore>,

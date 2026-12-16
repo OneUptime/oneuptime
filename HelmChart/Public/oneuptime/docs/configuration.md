@@ -1473,8 +1473,8 @@ The cache variables are a trap of their own: since 13.0.0 the app reads
 `VALKEY_*` and only falls back to `REDIS_*`, so an `extraEnv` entry named
 `REDIS_HOST` still wins the `REDIS_HOST` slot and is then **ignored**, because
 the chart also sets `VALKEY_HOST` to its own cache. Override `VALKEY_HOST`,
-`VALKEY_PORT`, `VALKEY_PASSWORD`, `VALKEY_DB`, `VALKEY_USERNAME`,
-`VALKEY_IP_FAMILY` and `VALKEY_TLS_*` instead — or, better, use the
+`VALKEY_PORT`, `VALKEY_PASSWORD`, `VALKEY_DB`, `VALKEY_USERNAME` and
+`VALKEY_TLS_*` instead — or, better, use the
 `externalValkey:` block, which is the supported way to point at a cache this
 chart does not run. `helm install` warns about chart-wide `REDIS_*` entries it
 finds; it cannot see per-service ones.
@@ -1834,9 +1834,7 @@ Also:
   `worker.telemetryFanInMaxWaitMs` set how many rows a batch holds and how long
   a row waits for one, paired with `worker.telemetryFanInMaxBatchBytes` (32 MiB)
   and `worker.telemetryFanInMaxPendingBytes` (128 MiB) to bound batch and buffer
-  memory under wide rows. Session replay chunks use their own row cap,
-  `worker.telemetryFanInMaxBatchRowsSessionReplay` (`2000`), because each row
-  carries a decompressed rrweb payload. With very large rows, such as log bodies
+  memory under wide rows. With very large rows, such as log bodies
   of several KB, lower `telemetryFanInMaxBatchRows` or
   `telemetryFanInMaxBatchBytes`, so a batch sent to the writer tier stays well
   under its 50 MB request limit. The same keys exist under `app:` and
@@ -1886,15 +1884,12 @@ for what each setting does.
 | `sessionReplay.maxChunksPerProjectPerMinute` | Chunks one project may upload in a minute. Past it, uploads are answered `429` with a `Retry-After`. | `20000` |
 | `sessionReplay.debug`                        | Make every recorder this server serves print its decisions to the browser console. Turn it on, collect one reload, and turn it off. | `false` |
 | `sessionReplay.trustedGeoHeader`             | The one request header, lowercased, whose country is recorded with a session, such as `cf-ipcountry` behind Cloudflare. Name it only when your edge always writes it itself. | `""` (no country) |
-| `sessionReplay.inlineStagingMaxBytes`        | Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey until a worker stores it. | `65536` |
-| `sessionReplay.workerConcurrency`            | Chunks one pod decodes and stores at once.                                                           | `20` |
 
-To tune how many session replay chunks the fan-in writer puts in one ClickHouse
-insert (`TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY`, default `2000`), set
-`app.telemetryFanInMaxBatchRowsSessionReplay`,
-`worker.telemetryFanInMaxBatchRowsSessionReplay`, and
-`telemetryWriter.telemetryFanInMaxBatchRowsSessionReplay` — see
-[Sizing ClickHouse inserts](#sizing-clickhouse-inserts).
+OneUptime stores each session replay chunk while it answers the upload, so
+`sessionReplay.inlineStagingMaxBytes`, `sessionReplay.workerConcurrency` and
+the fan-in writer's `telemetryFanInMaxBatchRowsSessionReplay` set nothing any
+more: the chart's notes and OneUptime Health name each one your values still
+set to a value of your own.
 
 ## Private network access
 
