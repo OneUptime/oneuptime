@@ -26,6 +26,7 @@ pub mod public_status_page_tools;
 mod qs;
 mod sdk_schema;
 pub mod server;
+pub mod telemetry_tools;
 pub mod workflow_tools;
 
 use axum::Router;

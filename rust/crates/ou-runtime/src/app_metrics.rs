@@ -1,0 +1,1047 @@
+//! OneUptime's metrics about itself (Node's `Common/Server/Utils/Telemetry/AppMetrics.ts`):
+//! the instruments a service records as it works, kept in this process until they are
+//! sent over OTLP, as cumulative sums and histograms and gauges read when they are sent.
+//!
+//! Each [`Metric`] names its instrument as the Monitor OneUptime page lists it: its name,
+//! kind, unit and the attributes it is recorded with. A counter takes [`Metric::add`], a
+//! histogram [`Metric::record`], and a gauge is read by the function [`Metric::observe`]
+//! gives it. [`otlp_metrics`] says every one recorded so far in OTLP/JSON, and
+//! [`prometheus_text`] in Prometheus's text format, as `/metrics` serves it.
+//!
+//! Attributes stay bounded, as Node's do: a monitor type, an outcome, a reason, never an
+//! id or an address.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+
+/// What kind of instrument a metric is, as the Monitor OneUptime page names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetricKind {
+    /// A sum that only grows.
+    Counter,
+    /// A distribution of values, in buckets.
+    Histogram,
+    /// A value read when the metrics are sent.
+    Gauge,
+}
+
+impl MetricKind {
+    /// The kind as the page's Type column says it.
+    pub fn page_name(self) -> &'static str {
+        match self {
+            Self::Counter => "Counter",
+            Self::Histogram => "Histogram",
+            Self::Gauge => "Gauge",
+        }
+    }
+}
+
+/// One of OneUptime's metrics about itself.
+#[derive(Debug)]
+pub struct Metric {
+    /// Its name, such as `probe.monitor.check.count`.
+    pub name: &'static str,
+    /// Its kind.
+    pub kind: MetricKind,
+    /// Its unit: `1`, `ms` or `By`.
+    pub unit: &'static str,
+    /// What it measures.
+    pub description: &'static str,
+    /// The attributes each of its values is recorded with.
+    pub attributes: &'static [&'static str],
+    /// A histogram's bucket bounds.
+    pub bounds: &'static [f64],
+}
+
+/// The attributes of one series, sorted by key.
+pub type Attributes = Vec<(String, String)>;
+
+/// What a gauge reads: each value, with its attributes.
+type Reader = Arc<dyn Fn() -> Vec<(f64, Attributes)> + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Series {
+    Sum(f64),
+    Histogram {
+        count: u64,
+        sum: f64,
+        min: f64,
+        max: f64,
+        buckets: Vec<u64>,
+    },
+}
+
+/// The series of one metric, by their attributes.
+type SeriesOf = BTreeMap<Attributes, Series>;
+
+#[derive(Default)]
+struct Registry {
+    series: Mutex<BTreeMap<&'static str, (&'static Metric, SeriesOf)>>,
+    readers: Mutex<BTreeMap<&'static str, (&'static Metric, Reader)>>,
+}
+
+fn registry() -> &'static Registry {
+    static REGISTRY: OnceLock<Registry> = OnceLock::new();
+    REGISTRY.get_or_init(Registry::default)
+}
+
+/// When this process began to record, in nanoseconds since 1970: the start of every sum.
+fn started_nanos() -> u128 {
+    static STARTED: OnceLock<u128> = OnceLock::new();
+    *STARTED.get_or_init(|| nanos_of(SystemTime::now()))
+}
+
+fn nanos_of(time: SystemTime) -> u128 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos())
+}
+
+fn attributes_of(given: &[(&str, &str)]) -> Attributes {
+    let mut attributes: Attributes = given
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .collect();
+    attributes.sort();
+    attributes.dedup_by(|later, earlier| later.0 == earlier.0);
+    attributes
+}
+
+impl Metric {
+    /// Adds `value` to a counter's series of `attributes`. A negative or non-finite value,
+    /// or a metric that is no counter, records nothing.
+    pub fn add(&'static self, value: f64, attributes: &[(&str, &str)]) {
+        if self.kind != MetricKind::Counter || !value.is_finite() || value < 0.0 {
+            return;
+        }
+        started_nanos();
+        let mut series = registry().series.lock();
+        let (_, of_metric) = series
+            .entry(self.name)
+            .or_insert_with(|| (self, BTreeMap::new()));
+        if let Series::Sum(sum) = of_metric
+            .entry(attributes_of(attributes))
+            .or_insert(Series::Sum(0.0))
+        {
+            *sum += value;
+        }
+    }
+
+    /// Records `value` in a histogram's series of `attributes`. A non-finite value, or a
+    /// metric that is no histogram, records nothing; a negative one records 0.
+    pub fn record(&'static self, value: f64, attributes: &[(&str, &str)]) {
+        if self.kind != MetricKind::Histogram || !value.is_finite() {
+            return;
+        }
+        let value = value.max(0.0);
+        started_nanos();
+        let mut series = registry().series.lock();
+        let (_, of_metric) = series
+            .entry(self.name)
+            .or_insert_with(|| (self, BTreeMap::new()));
+        let entry = of_metric
+            .entry(attributes_of(attributes))
+            .or_insert_with(|| Series::Histogram {
+                count: 0,
+                sum: 0.0,
+                min: value,
+                max: value,
+                buckets: vec![0; self.bounds.len() + 1],
+            });
+        if let Series::Histogram {
+            count,
+            sum,
+            min,
+            max,
+            buckets,
+        } = entry
+        {
+            *count += 1;
+            *sum += value;
+            *min = min.min(value);
+            *max = max.max(value);
+            // A value on a bound falls in the bucket that ends there, as OpenTelemetry's do.
+            let at = self
+                .bounds
+                .iter()
+                .take_while(|bound| value > **bound)
+                .count();
+            if let Some(bucket) = buckets.get_mut(at) {
+                *bucket += 1;
+            }
+        }
+    }
+
+    /// Reads a gauge with `read` each time the metrics are sent: each value, with its
+    /// attributes. A later reader of the same gauge takes the place of an earlier one.
+    pub fn observe(
+        &'static self,
+        read: impl Fn() -> Vec<(f64, Attributes)> + Send + Sync + 'static,
+    ) {
+        if self.kind != MetricKind::Gauge {
+            return;
+        }
+        registry()
+            .readers
+            .lock()
+            .insert(self.name, (self, Arc::new(read)));
+    }
+
+    /// The sum of a counter's series of `attributes` (`0` when none was recorded).
+    pub fn sum_of(&'static self, attributes: &[(&str, &str)]) -> f64 {
+        match self.series_of(attributes) {
+            Some(Series::Sum(sum)) => sum,
+            Some(Series::Histogram { sum, .. }) => sum,
+            None => 0.0,
+        }
+    }
+
+    /// How many values a histogram's series of `attributes` holds (`0` when none).
+    pub fn count_of(&'static self, attributes: &[(&str, &str)]) -> u64 {
+        match self.series_of(attributes) {
+            Some(Series::Histogram { count, .. }) => count,
+            _ => 0,
+        }
+    }
+
+    /// What a gauge reads now.
+    pub fn read_now(&'static self) -> Vec<(f64, Attributes)> {
+        let reader = registry()
+            .readers
+            .lock()
+            .get(self.name)
+            .map(|(_, read)| Arc::clone(read));
+        reader.map(|read| read()).unwrap_or_default()
+    }
+
+    /// The attribute keys of every series recorded so far.
+    pub fn recorded_attribute_keys(&'static self) -> BTreeSet<String> {
+        let series = registry().series.lock();
+        let mut keys: BTreeSet<String> = series
+            .get(self.name)
+            .map(|(_, of_metric)| {
+                of_metric
+                    .keys()
+                    .flat_map(|attributes| attributes.iter().map(|(key, _)| key.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        drop(series);
+        keys.extend(
+            self.read_now()
+                .into_iter()
+                .flat_map(|(_, attributes)| attributes.into_iter().map(|(key, _)| key)),
+        );
+        keys
+    }
+
+    fn series_of(&'static self, attributes: &[(&str, &str)]) -> Option<Series> {
+        registry()
+            .series
+            .lock()
+            .get(self.name)
+            .and_then(|(_, of_metric)| of_metric.get(&attributes_of(attributes)).cloned())
+    }
+}
+
+fn otlp_attributes(attributes: &Attributes) -> Value {
+    Value::Array(
+        attributes
+            .iter()
+            .map(|(key, value)| json!({ "key": key, "value": { "stringValue": value } }))
+            .collect(),
+    )
+}
+
+/// Every metric recorded so far, and every gauge read now, as the entries of an OTLP/JSON
+/// `scopeMetrics[].metrics` list: counters as cumulative monotonic sums, histograms as
+/// cumulative histograms with their bounds, gauges as gauges.
+pub fn otlp_metrics(now: SystemTime) -> Vec<Value> {
+    let start = started_nanos().to_string();
+    let now = nanos_of(now).to_string();
+    let mut metrics = Vec::new();
+    for (metric, of_metric) in recorded() {
+        let points: Vec<Value> = of_metric
+            .iter()
+            .map(|(attributes, series)| match series {
+                Series::Sum(sum) => json!({
+                    "attributes": otlp_attributes(attributes),
+                    "startTimeUnixNano": start,
+                    "timeUnixNano": now,
+                    "asDouble": sum,
+                }),
+                Series::Histogram {
+                    count,
+                    sum,
+                    min,
+                    max,
+                    buckets,
+                } => json!({
+                    "attributes": otlp_attributes(attributes),
+                    "startTimeUnixNano": start,
+                    "timeUnixNano": now,
+                    "count": count.to_string(),
+                    "sum": sum,
+                    "min": min,
+                    "max": max,
+                    "bucketCounts": buckets.iter().map(u64::to_string).collect::<Vec<_>>(),
+                    "explicitBounds": metric.bounds,
+                }),
+            })
+            .collect();
+        let data = if metric.kind == MetricKind::Histogram {
+            json!({ "histogram": { "aggregationTemporality": 2, "dataPoints": points } })
+        } else {
+            json!({ "sum": { "aggregationTemporality": 2, "isMonotonic": true, "dataPoints": points } })
+        };
+        metrics.push(with_identity(metric, data));
+    }
+    for (metric, read) in readers() {
+        let points: Vec<Value> = read()
+            .into_iter()
+            .filter(|(value, _)| value.is_finite())
+            .map(|(value, mut attributes)| {
+                attributes.sort();
+                json!({
+                    "attributes": otlp_attributes(&attributes),
+                    "timeUnixNano": now,
+                    "asDouble": value,
+                })
+            })
+            .collect();
+        if !points.is_empty() {
+            metrics.push(with_identity(
+                metric,
+                json!({ "gauge": { "dataPoints": points } }),
+            ));
+        }
+    }
+    metrics
+}
+
+fn with_identity(metric: &Metric, data: Value) -> Value {
+    let mut entry = json!({
+        "name": metric.name,
+        "description": metric.description,
+        "unit": metric.unit,
+    });
+    if let (Value::Object(entry), Value::Object(data)) = (&mut entry, data) {
+        entry.extend(data);
+    }
+    entry
+}
+
+/// Every series recorded so far, by metric, copied so that no lock is held while it is
+/// sent.
+fn recorded() -> Vec<(&'static Metric, SeriesOf)> {
+    registry()
+        .series
+        .lock()
+        .values()
+        .map(|(metric, of_metric)| (*metric, of_metric.clone()))
+        .collect()
+}
+
+/// Every gauge's reader, copied so that no lock is held while they read.
+fn readers() -> Vec<(&'static Metric, Reader)> {
+    registry()
+        .readers
+        .lock()
+        .values()
+        .map(|(metric, read)| (*metric, Arc::clone(read)))
+        .collect()
+}
+
+/// A name as OpenTelemetry's Prometheus exporter writes it: `_` for each character
+/// Prometheus does not take, such as `.`.
+fn prometheus_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn prometheus_labels(attributes: &Attributes, le: Option<&str>) -> String {
+    let mut labels: Vec<String> = attributes
+        .iter()
+        .map(|(key, value)| {
+            let value = value
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n");
+            format!("{}=\"{value}\"", prometheus_name(key))
+        })
+        .collect();
+    if let Some(le) = le {
+        labels.push(format!("le=\"{le}\""));
+    }
+    if labels.is_empty() {
+        String::new()
+    } else {
+        format!("{{{}}}", labels.join(","))
+    }
+}
+
+/// Every metric recorded so far, and every gauge read now, in Prometheus's text format, as
+/// OpenTelemetry's Prometheus exporter writes them: `_` for each `.` of a name or an
+/// attribute, a counter's name ending in `_total`, a histogram as its `_bucket`s, `_sum`
+/// and `_count`, and no unit in a name.
+pub fn prometheus_text() -> String {
+    let mut out = String::new();
+    let mut family = |name: &str, kind: &str, help: &str, lines: Vec<String>| {
+        if lines.is_empty() {
+            return;
+        }
+        let help = help.replace('\\', "\\\\").replace('\n', "\\n");
+        out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
+        for line in lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    };
+    for (metric, of_metric) in recorded() {
+        let base = prometheus_name(metric.name);
+        let mut lines = Vec::new();
+        for (attributes, series) in &of_metric {
+            match series {
+                Series::Sum(sum) => {
+                    lines.push(format!(
+                        "{base}_total{} {sum}",
+                        prometheus_labels(attributes, None)
+                    ));
+                }
+                Series::Histogram {
+                    count,
+                    sum,
+                    buckets,
+                    ..
+                } => {
+                    let mut below = 0u64;
+                    for (at, in_bucket) in buckets.iter().enumerate() {
+                        below += in_bucket;
+                        let le = metric
+                            .bounds
+                            .get(at)
+                            .map_or_else(|| "+Inf".to_string(), f64::to_string);
+                        lines.push(format!(
+                            "{base}_bucket{} {below}",
+                            prometheus_labels(attributes, Some(&le))
+                        ));
+                    }
+                    lines.push(format!(
+                        "{base}_sum{} {sum}",
+                        prometheus_labels(attributes, None)
+                    ));
+                    lines.push(format!(
+                        "{base}_count{} {count}",
+                        prometheus_labels(attributes, None)
+                    ));
+                }
+            }
+        }
+        if metric.kind == MetricKind::Histogram {
+            family(&base, "histogram", metric.description, lines);
+        } else {
+            family(
+                &format!("{base}_total"),
+                "counter",
+                metric.description,
+                lines,
+            );
+        }
+    }
+    for (metric, read) in readers() {
+        let base = prometheus_name(metric.name);
+        let lines = read()
+            .into_iter()
+            .filter(|(value, _)| value.is_finite())
+            .map(|(value, mut attributes)| {
+                attributes.sort();
+                format!("{base}{} {value}", prometheus_labels(&attributes, None))
+            })
+            .collect();
+        family(&base, "gauge", metric.description, lines);
+    }
+    out
+}
+
+/// Bucket bounds of a probe's monitor checks and network device polls, in ms
+/// (`PROBE_CHECK_DURATION_BUCKETS_IN_MS`).
+pub const PROBE_CHECK_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0,
+    120000.0,
+];
+/// Bucket bounds of a request's time, in ms (`HTTP_DURATION_BUCKETS_IN_MS`).
+pub const HTTP_DURATION_BUCKETS_IN_MS: &[f64] = &[
+    5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0,
+    120000.0,
+];
+/// Bucket bounds of the results in a probe's batch (`PROBE_INGEST_BATCH_SIZE_BUCKETS`).
+pub const PROBE_INGEST_BATCH_SIZE_BUCKETS: &[f64] =
+    &[1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0];
+/// Bucket bounds of a probe request's wait for a scheduling slot, in ms
+/// (`PROBE_SCHEDULING_SLOT_WAIT_BUCKETS_IN_MS`).
+pub const PROBE_SCHEDULING_SLOT_WAIT_BUCKETS_IN_MS: &[f64] = &[
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 30000.0,
+];
+/// Bucket bounds of how late a monitor or a Test Monitor run was handed out, in ms
+/// (`PROBE_LATENESS_BUCKETS_IN_MS`).
+pub const PROBE_LATENESS_BUCKETS_IN_MS: &[f64] = &[
+    500.0, 1000.0, 2000.0, 5000.0, 10000.0, 15000.0, 20000.0, 30000.0, 45000.0, 60000.0, 90000.0,
+    120000.0, 300000.0, 600000.0, 1800000.0, 3600000.0,
+];
+
+/// The probes' metrics, and those the `app` servers record of the work they hand the
+/// probes, as AppMetrics.ts defines them.
+pub mod probe {
+    use super::{
+        Metric, MetricKind, HTTP_DURATION_BUCKETS_IN_MS, PROBE_CHECK_DURATION_BUCKETS_IN_MS,
+        PROBE_INGEST_BATCH_SIZE_BUCKETS, PROBE_LATENESS_BUCKETS_IN_MS,
+        PROBE_SCHEDULING_SLOT_WAIT_BUCKETS_IN_MS,
+    };
+
+    const fn counter(
+        name: &'static str,
+        unit: &'static str,
+        attributes: &'static [&'static str],
+        description: &'static str,
+    ) -> Metric {
+        Metric {
+            name,
+            kind: MetricKind::Counter,
+            unit,
+            description,
+            attributes,
+            bounds: &[],
+        }
+    }
+
+    const fn histogram(
+        name: &'static str,
+        unit: &'static str,
+        attributes: &'static [&'static str],
+        bounds: &'static [f64],
+        description: &'static str,
+    ) -> Metric {
+        Metric {
+            name,
+            kind: MetricKind::Histogram,
+            unit,
+            description,
+            attributes,
+            bounds,
+        }
+    }
+
+    const fn gauge(
+        name: &'static str,
+        unit: &'static str,
+        attributes: &'static [&'static str],
+        description: &'static str,
+    ) -> Metric {
+        Metric {
+            name,
+            kind: MetricKind::Gauge,
+            unit,
+            description,
+            attributes,
+            bounds: &[],
+        }
+    }
+
+    const CHECK: &[&str] = &["monitor.type", "outcome"];
+    const POLL: &[&str] = &["poll_mode", "outcome"];
+    const OUTCOME: &[&str] = &["outcome"];
+    const REASON: &[&str] = &["reason"];
+    const LANE: &[&str] = &["lane"];
+    const NONE: &[&str] = &[];
+
+    /// `probe.monitor.check.count`.
+    pub static MONITOR_CHECK_COUNT: Metric = counter(
+        "probe.monitor.check.count",
+        "1",
+        CHECK,
+        "Number of monitor checks executed by the probe, partitioned by monitor type and outcome.",
+    );
+    /// `probe.monitor.check.duration`.
+    pub static MONITOR_CHECK_DURATION: Metric = histogram(
+        "probe.monitor.check.duration",
+        "ms",
+        CHECK,
+        PROBE_CHECK_DURATION_BUCKETS_IN_MS,
+        "Duration of probe monitor checks.",
+    );
+    /// `probe.monitor.check.overlap.count`.
+    pub static MONITOR_CHECK_OVERLAP_COUNT: Metric = counter("probe.monitor.check.overlap.count", "1", CHECK, "Number of monitors handed out to the probe while a check of them was still running, partitioned by monitor type and outcome (deferred, superseded).");
+    /// `probe.network_device.poll.count`.
+    pub static NETWORK_DEVICE_POLL_COUNT: Metric = counter("probe.network_device.poll.count", "1", POLL, "Number of network device polls executed by the probe, partitioned by poll mode (ping or snmp) and outcome.");
+    /// `probe.network_device.poll.duration`.
+    pub static NETWORK_DEVICE_POLL_DURATION: Metric = histogram(
+        "probe.network_device.poll.duration",
+        "ms",
+        POLL,
+        PROBE_CHECK_DURATION_BUCKETS_IN_MS,
+        "Duration of network device polls executed by the probe.",
+    );
+    /// `probe.network_device.poll.slots.in_use`.
+    pub static NETWORK_DEVICE_POLL_SLOTS_IN_USE: Metric = gauge(
+        "probe.network_device.poll.slots.in_use",
+        "1",
+        NONE,
+        "Number of network device poll concurrency slots currently in use on this probe.",
+    );
+    /// `probe.network_device.poll.slots.capacity`.
+    pub static NETWORK_DEVICE_POLL_SLOTS_CAPACITY: Metric = gauge(
+        "probe.network_device.poll.slots.capacity",
+        "1",
+        NONE,
+        "Configured PROBE_NETWORK_DEVICE_POLL_CONCURRENCY capacity on this probe.",
+    );
+    /// `probe.network_device.poll.slots.waiting`.
+    pub static NETWORK_DEVICE_POLL_SLOTS_WAITING: Metric = gauge("probe.network_device.poll.slots.waiting", "1", NONE, "Number of network device poll fetchers or polls waiting for a free concurrency slot on this probe.");
+    /// `probe.certificate_revocation.cache.lookup.count`.
+    pub static CERTIFICATE_REVOCATION_CACHE_LOOKUP_COUNT: Metric = counter(
+        "probe.certificate_revocation.cache.lookup.count",
+        "1",
+        &["cache", "result"],
+        "Lookups of the probe's certificate revocation caches, partitioned by cache (ocsp, crl) and result (hit, miss, not_modified, joined).",
+    );
+    /// `probe.certificate_revocation.crl_cache.size`.
+    pub static CERTIFICATE_REVOCATION_CRL_CACHE_SIZE: Metric = gauge(
+        "probe.certificate_revocation.crl_cache.size",
+        "1",
+        NONE,
+        "Number of certificate revocation lists the probe keeps now, current or past their time.",
+    );
+    /// `probe.certificate_revocation.crl_cache.bytes`.
+    pub static CERTIFICATE_REVOCATION_CRL_CACHE_BYTES: Metric = gauge(
+        "probe.certificate_revocation.crl_cache.bytes",
+        "By",
+        NONE,
+        "Memory the certificate revocation lists the probe keeps now take, counted against PROBE_CRL_CACHE_MAX_MB.",
+    );
+    /// `probe.ingest.batch.count`.
+    pub static INGEST_BATCH_COUNT: Metric = counter(
+        "probe.ingest.batch.count",
+        "1",
+        OUTCOME,
+        "Number of probe response batches flushed to OneUptime, partitioned by outcome.",
+    );
+    /// `probe.ingest.batch.duration`.
+    pub static INGEST_BATCH_DURATION: Metric = histogram(
+        "probe.ingest.batch.duration",
+        "ms",
+        OUTCOME,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of probe response batch flush requests to OneUptime.",
+    );
+    /// `probe.ingest.batch.size`.
+    pub static INGEST_BATCH_SIZE: Metric = histogram(
+        "probe.ingest.batch.size",
+        "1",
+        OUTCOME,
+        PROBE_INGEST_BATCH_SIZE_BUCKETS,
+        "Number of monitor check results per flushed probe batch.",
+    );
+    /// `probe.ingest.batch.bytes`.
+    pub static INGEST_BATCH_BYTES: Metric = counter(
+        "probe.ingest.batch.bytes",
+        "By",
+        OUTCOME,
+        "Estimated payload bytes flushed by ProbeResponseBatcher to OneUptime.",
+    );
+    /// `probe.ingest.dropped.count`.
+    pub static INGEST_DROPPED_COUNT: Metric = counter("probe.ingest.dropped.count", "1", REASON, "Number of probe check results rejected or undeliverable in ProbeResponseBatcher, partitioned by reason.");
+    /// `probe.ingest.queue.size`.
+    pub static INGEST_QUEUE_SIZE: Metric = gauge(
+        "probe.ingest.queue.size",
+        "1",
+        NONE,
+        "Number of probe check results currently buffered in ProbeResponseBatcher.",
+    );
+    /// `probe.ingest.queue.bytes`.
+    pub static INGEST_QUEUE_BYTES: Metric = gauge(
+        "probe.ingest.queue.bytes",
+        "By",
+        NONE,
+        "Estimated bytes currently buffered in ProbeResponseBatcher.",
+    );
+    /// `probe.network_device.ingest.batch.count`.
+    pub static NETWORK_DEVICE_INGEST_BATCH_COUNT: Metric = counter(
+        "probe.network_device.ingest.batch.count",
+        "1",
+        OUTCOME,
+        "Number of network device poll batches flushed to OneUptime, partitioned by outcome.",
+    );
+    /// `probe.network_device.ingest.batch.duration`.
+    pub static NETWORK_DEVICE_INGEST_BATCH_DURATION: Metric = histogram(
+        "probe.network_device.ingest.batch.duration",
+        "ms",
+        OUTCOME,
+        HTTP_DURATION_BUCKETS_IN_MS,
+        "Duration of network device poll batch flush requests to OneUptime.",
+    );
+    /// `probe.network_device.ingest.batch.size`.
+    pub static NETWORK_DEVICE_INGEST_BATCH_SIZE: Metric = histogram(
+        "probe.network_device.ingest.batch.size",
+        "1",
+        OUTCOME,
+        PROBE_INGEST_BATCH_SIZE_BUCKETS,
+        "Number of network device poll results per flushed probe batch.",
+    );
+    /// `probe.network_device.ingest.batch.bytes`.
+    pub static NETWORK_DEVICE_INGEST_BATCH_BYTES: Metric = counter(
+        "probe.network_device.ingest.batch.bytes",
+        "By",
+        OUTCOME,
+        "Estimated payload bytes flushed by NetworkDeviceResponseBatcher to OneUptime.",
+    );
+    /// `probe.network_device.ingest.dropped.count`.
+    pub static NETWORK_DEVICE_INGEST_DROPPED_COUNT: Metric = counter("probe.network_device.ingest.dropped.count", "1", REASON, "Number of network device poll results rejected or undeliverable in NetworkDeviceResponseBatcher, partitioned by reason.");
+    /// `probe.network_device.ingest.queue.size`.
+    pub static NETWORK_DEVICE_INGEST_QUEUE_SIZE: Metric = gauge(
+        "probe.network_device.ingest.queue.size",
+        "1",
+        NONE,
+        "Number of network device poll results currently buffered in NetworkDeviceResponseBatcher.",
+    );
+    /// `probe.network_device.ingest.queue.bytes`.
+    pub static NETWORK_DEVICE_INGEST_QUEUE_BYTES: Metric = gauge(
+        "probe.network_device.ingest.queue.bytes",
+        "By",
+        NONE,
+        "Estimated bytes currently buffered in NetworkDeviceResponseBatcher.",
+    );
+    /// `probe.synthetic.slots.running`.
+    pub static SYNTHETIC_SLOTS_RUNNING: Metric = gauge(
+        "probe.synthetic.slots.running",
+        "1",
+        NONE,
+        "Number of synthetic monitor checks currently executing.",
+    );
+    /// `probe.synthetic.slots.waiting`.
+    pub static SYNTHETIC_SLOTS_WAITING: Metric = gauge(
+        "probe.synthetic.slots.waiting",
+        "1",
+        NONE,
+        "Number of synthetic monitor checks queued waiting for a synthetic slot.",
+    );
+    /// `probe.synthetic.rejected.count`.
+    pub static SYNTHETIC_REJECTED_COUNT: Metric = counter("probe.synthetic.rejected.count", "1", REASON, "Number of synthetic monitor checks or claim iterations rejected due to synthetic queue backpressure.");
+    /// `probe.traceroute.skipped.count`.
+    pub static TRACEROUTE_SKIPPED_COUNT: Metric = counter("probe.traceroute.skipped.count", "1", NONE, "Number of post-failure network path traceroutes skipped because concurrent traceroute capacity was saturated.");
+    /// `probe.scheduling.waiting`.
+    pub static SCHEDULING_WAITING: Metric = gauge("probe.scheduling.waiting", "1", LANE, "Probe requests for work waiting now for a slot of this App server's probe scheduling limit - its queue depth - partitioned by lane.");
+    /// `probe.scheduling.running`.
+    pub static SCHEDULING_RUNNING: Metric = gauge("probe.scheduling.running", "1", LANE, "Probe requests for work running now under this App server's probe scheduling limit, partitioned by lane.");
+    /// `probe.scheduling.slot_wait`.
+    pub static SCHEDULING_SLOT_WAIT: Metric = histogram("probe.scheduling.slot_wait", "ms", LANE, PROBE_SCHEDULING_SLOT_WAIT_BUCKETS_IN_MS, "How long a probe's request for work waited for a slot of this App server's probe scheduling limit before it ran, partitioned by lane: work (monitors, network devices and the rest) or monitor-tests.");
+    /// `probe.scheduling.refused.count`.
+    pub static SCHEDULING_REFUSED_COUNT: Metric = counter("probe.scheduling.refused.count", "1", &["lane", "reason"], "Probe requests for work answered busy by this App server's probe scheduling limit, partitioned by lane and by reason: queue-full (the queue was full when it arrived) or waited-too-long. Nothing is lost: what it would have been handed stays due.");
+    /// `probe.scheduling.reconnect.count`.
+    pub static SCHEDULING_RECONNECT_COUNT: Metric = counter("probe.scheduling.reconnect.count", "1", LANE, "Answers to probe requests that asked the probe's connection to reconnect (Connection: close), because requests were waiting for one of this App server's probe scheduling slots, partitioned by lane. At most one an answer of a lane every 100 ms: the probes' next requests open new connections, which may go to an App server with room.");
+    /// `probe.dispatch.lag`.
+    pub static DISPATCH_LAG: Metric = histogram("probe.dispatch.lag", "ms", NONE, PROBE_LATENESS_BUCKETS_IN_MS, "How late each monitor was handed to its probe, past the moment its interval made it due. A value of a whole interval or more is a check that was skipped.");
+    /// `probe.monitor_test.wait`.
+    pub static MONITOR_TEST_WAIT: Metric = histogram("probe.monitor_test.wait", "ms", NONE, PROBE_LATENESS_BUCKETS_IN_MS, "How long each Test Monitor run waited, from the moment someone asked for it to the moment a probe was handed it.");
+
+    /// Every probe metric the Monitor OneUptime page lists, in its order.
+    pub static ALL: [&Metric; 36] = [
+        &MONITOR_CHECK_COUNT,
+        &MONITOR_CHECK_DURATION,
+        &MONITOR_CHECK_OVERLAP_COUNT,
+        &NETWORK_DEVICE_POLL_COUNT,
+        &NETWORK_DEVICE_POLL_DURATION,
+        &NETWORK_DEVICE_POLL_SLOTS_IN_USE,
+        &NETWORK_DEVICE_POLL_SLOTS_CAPACITY,
+        &NETWORK_DEVICE_POLL_SLOTS_WAITING,
+        &CERTIFICATE_REVOCATION_CACHE_LOOKUP_COUNT,
+        &CERTIFICATE_REVOCATION_CRL_CACHE_SIZE,
+        &CERTIFICATE_REVOCATION_CRL_CACHE_BYTES,
+        &INGEST_BATCH_COUNT,
+        &INGEST_BATCH_DURATION,
+        &INGEST_BATCH_SIZE,
+        &INGEST_BATCH_BYTES,
+        &INGEST_DROPPED_COUNT,
+        &INGEST_QUEUE_SIZE,
+        &INGEST_QUEUE_BYTES,
+        &NETWORK_DEVICE_INGEST_BATCH_COUNT,
+        &NETWORK_DEVICE_INGEST_BATCH_DURATION,
+        &NETWORK_DEVICE_INGEST_BATCH_SIZE,
+        &NETWORK_DEVICE_INGEST_BATCH_BYTES,
+        &NETWORK_DEVICE_INGEST_DROPPED_COUNT,
+        &NETWORK_DEVICE_INGEST_QUEUE_SIZE,
+        &NETWORK_DEVICE_INGEST_QUEUE_BYTES,
+        &SYNTHETIC_SLOTS_RUNNING,
+        &SYNTHETIC_SLOTS_WAITING,
+        &SYNTHETIC_REJECTED_COUNT,
+        &TRACEROUTE_SKIPPED_COUNT,
+        &SCHEDULING_WAITING,
+        &SCHEDULING_RUNNING,
+        &SCHEDULING_SLOT_WAIT,
+        &SCHEDULING_REFUSED_COUNT,
+        &SCHEDULING_RECONNECT_COUNT,
+        &DISPATCH_LAG,
+        &MONITOR_TEST_WAIT,
+    ];
+
+    /// Those this release does not record: no probe holds a monitor to one check at a time
+    /// yet (#12298), so a monitor handed out again while its check runs is checked again,
+    /// uncounted; and no `app` server asks a probe's connection to reconnect.
+    pub static NOT_RECORDED: [&Metric; 2] =
+        [&MONITOR_CHECK_OVERLAP_COUNT, &SCHEDULING_RECONNECT_COUNT];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static TEST_COUNTER: Metric = Metric {
+        name: "test.app_metrics.count",
+        kind: MetricKind::Counter,
+        unit: "1",
+        description: "A test counter.",
+        attributes: &["outcome"],
+        bounds: &[],
+    };
+    static TEST_HISTOGRAM: Metric = Metric {
+        name: "test.app_metrics.duration",
+        kind: MetricKind::Histogram,
+        unit: "ms",
+        description: "A test histogram.",
+        attributes: &["outcome"],
+        bounds: &[10.0, 100.0],
+    };
+    static TEST_GAUGE: Metric = Metric {
+        name: "test.app_metrics.size",
+        kind: MetricKind::Gauge,
+        unit: "1",
+        description: "A test gauge.",
+        attributes: &[],
+        bounds: &[],
+    };
+
+    fn exported(name: &str) -> Option<Value> {
+        otlp_metrics(SystemTime::now())
+            .into_iter()
+            .find(|entry| entry["name"] == name)
+    }
+
+    #[test]
+    fn counters_histograms_and_gauges_are_sent_as_opentelemetry_sends_them() {
+        TEST_COUNTER.add(2.0, &[("outcome", "online")]);
+        TEST_COUNTER.add(1.0, &[("outcome", "online")]);
+        TEST_COUNTER.add(-5.0, &[("outcome", "online")]);
+        TEST_COUNTER.add(f64::NAN, &[("outcome", "online")]);
+        TEST_COUNTER.record(9.0, &[("outcome", "online")]);
+        assert_eq!(TEST_COUNTER.sum_of(&[("outcome", "online")]), 3.0);
+        let counter = exported("test.app_metrics.count").unwrap_or_default();
+        assert_eq!(counter["unit"], "1");
+        assert_eq!(counter["sum"]["isMonotonic"], true);
+        assert_eq!(counter["sum"]["aggregationTemporality"], 2);
+        assert_eq!(counter["sum"]["dataPoints"][0]["asDouble"], 3.0);
+        assert_eq!(
+            counter["sum"]["dataPoints"][0]["attributes"],
+            json!([{ "key": "outcome", "value": { "stringValue": "online" } }])
+        );
+
+        for value in [10.0, 50.0, 500.0, -1.0] {
+            TEST_HISTOGRAM.record(value, &[("outcome", "online")]);
+        }
+        assert_eq!(TEST_HISTOGRAM.count_of(&[("outcome", "online")]), 4);
+        let histogram = exported("test.app_metrics.duration").unwrap_or_default();
+        let point = &histogram["histogram"]["dataPoints"][0];
+        assert_eq!(point["count"], "4");
+        assert_eq!(point["bucketCounts"], json!(["2", "1", "1"]));
+        assert_eq!(point["explicitBounds"], json!([10.0, 100.0]));
+        assert_eq!((&point["min"], &point["max"]), (&json!(0.0), &json!(500.0)));
+
+        TEST_GAUGE.observe(|| vec![(1.0, Vec::new())]);
+        TEST_GAUGE.observe(|| vec![(7.0, Vec::new())]);
+        assert_eq!(TEST_GAUGE.read_now(), vec![(7.0, Vec::new())]);
+        let gauge = exported("test.app_metrics.size").unwrap_or_default();
+        assert_eq!(gauge["gauge"]["dataPoints"][0]["asDouble"], 7.0);
+        assert!(TEST_GAUGE.recorded_attribute_keys().is_empty());
+        assert_eq!(
+            TEST_COUNTER.recorded_attribute_keys(),
+            BTreeSet::from(["outcome".to_string()])
+        );
+    }
+
+    #[test]
+    fn prometheus_reads_them_as_opentelemetry_s_exporter_writes_them() {
+        static SCRAPED_COUNTER: Metric = Metric {
+            name: "test.scraped.count",
+            kind: MetricKind::Counter,
+            unit: "1",
+            description: "Scraped\ncount.",
+            attributes: &["monitor.type"],
+            bounds: &[],
+        };
+        static SCRAPED_HISTOGRAM: Metric = Metric {
+            name: "test.scraped.duration",
+            kind: MetricKind::Histogram,
+            unit: "ms",
+            description: "Scraped duration.",
+            attributes: &[],
+            bounds: &[10.0, 100.0],
+        };
+        static SCRAPED_GAUGE: Metric = Metric {
+            name: "test.scraped.size",
+            kind: MetricKind::Gauge,
+            unit: "1",
+            description: "Scraped size.",
+            attributes: &["lane"],
+            bounds: &[],
+        };
+        SCRAPED_COUNTER.add(2.0, &[("monitor.type", "Website \"A\"")]);
+        for value in [5.0, 50.0, 500.0] {
+            SCRAPED_HISTOGRAM.record(value, &[]);
+        }
+        SCRAPED_GAUGE.observe(|| vec![(3.0, vec![("lane".to_string(), "work".to_string())])]);
+        let text = prometheus_text();
+        assert!(
+            text.contains(
+                "# HELP test_scraped_count_total Scraped\\ncount.\n\
+                 # TYPE test_scraped_count_total counter\n\
+                 test_scraped_count_total{monitor_type=\"Website \\\"A\\\"\"} 2\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "# TYPE test_scraped_duration histogram\n\
+                 test_scraped_duration_bucket{le=\"10\"} 1\n\
+                 test_scraped_duration_bucket{le=\"100\"} 2\n\
+                 test_scraped_duration_bucket{le=\"+Inf\"} 3\n\
+                 test_scraped_duration_sum 555\n\
+                 test_scraped_duration_count 3\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("# TYPE test_scraped_size gauge\ntest_scraped_size{lane=\"work\"} 3\n"),
+            "{text}"
+        );
+    }
+
+    fn content_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/App/FeatureSet/Docs/Content")
+    }
+
+    fn page_text(language: &str) -> String {
+        let page = content_dir()
+            .join(language)
+            .join("self-hosted/monitor-oneuptime.md");
+        let text = std::fs::read_to_string(&page).unwrap_or_default();
+        assert!(!text.is_empty(), "{} is not readable", page.display());
+        text
+    }
+
+    /// The rows of the Probes table of the Monitor OneUptime page: name, type, unit and
+    /// attributes.
+    fn page_rows() -> Vec<(String, String, String, Vec<String>)> {
+        let text = page_text("en");
+        let cell = |text: &str| text.trim().trim_matches('`').to_string();
+        text.lines()
+            .filter(|line| line.starts_with("| `probe."))
+            .map(|line| {
+                let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+                let attributes = cells
+                    .get(4)
+                    .map(|given| {
+                        given
+                            .split(',')
+                            .map(cell)
+                            .filter(|name| !name.is_empty() && name != "—")
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (
+                    cell(cells.get(1).copied().unwrap_or_default()),
+                    cell(cells.get(2).copied().unwrap_or_default()),
+                    cell(cells.get(3).copied().unwrap_or_default()),
+                    attributes,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_probe_metric_is_the_one_the_monitor_oneuptime_page_lists() {
+        let rows = page_rows();
+        let defined: Vec<(String, String, String, Vec<String>)> = probe::ALL
+            .iter()
+            .map(|metric| {
+                (
+                    metric.name.to_string(),
+                    metric.kind.page_name().to_string(),
+                    metric.unit.to_string(),
+                    metric
+                        .attributes
+                        .iter()
+                        .map(|name| (*name).to_string())
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(rows, defined);
+        for metric in probe::ALL {
+            assert_eq!(
+                metric.kind == MetricKind::Histogram,
+                !metric.bounds.is_empty(),
+                "{}",
+                metric.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_monitor_oneuptime_page_says_which_probe_metrics_this_release_does_not_record() {
+        let mut languages: Vec<String> = std::fs::read_dir(content_dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .path()
+                            .join("self-hosted/monitor-oneuptime.md")
+                            .is_file()
+                    })
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        languages.sort();
+        assert!(languages.len() >= 17, "{languages:?}");
+        for language in languages {
+            let text = page_text(&language);
+            let at = text
+                .find("| `probe.monitor.check.count`")
+                .unwrap_or_default();
+            let before_table: Vec<&str> = text[..at]
+                .lines()
+                .rev()
+                .skip_while(|line| line.starts_with('|') || line.trim().is_empty())
+                .take(3)
+                .collect();
+            let note = before_table.join("\n");
+            for metric in probe::NOT_RECORDED {
+                assert!(
+                    note.contains(&format!("`{}`", metric.name)),
+                    "{language}: {}",
+                    metric.name
+                );
+            }
+        }
+    }
+}

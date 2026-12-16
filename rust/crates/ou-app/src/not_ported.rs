@@ -160,7 +160,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/bi-connections/:id/sync",
             "POST /api/data-observability/checks/:id/alert",
             "POST /api/data-observability/checks/:id/run-now",
-            "POST /api/data-observability/checks/apply",
             "POST /api/data-observability/checks/health",
             "POST /api/data-observability/checks/suggest",
             "POST /api/data-observability/circuit-breaker",

@@ -223,7 +223,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/data-observability/bi-connections", "#14516"),
     ("POST", "/api/data-observability/bi-connections/{}/refresh-alert", "#14516"),
     ("POST", "/api/data-observability/bi-connections/{}/sync", "#14516"),
-    ("POST", "/api/data-observability/checks/apply", "#14516"),
     ("POST", "/api/data-observability/checks/health", "#14516"),
     ("POST", "/api/data-observability/checks/suggest", "#14516"),
     ("POST", "/api/data-observability/checks/{}/alert", "#14516"),

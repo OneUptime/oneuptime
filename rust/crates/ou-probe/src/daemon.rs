@@ -158,6 +158,7 @@ impl ProbeDaemon {
         let nd_conc = config.network_device_poll_concurrency.max(1);
         let network_device_sem = Arc::new(Semaphore::new(nd_conc));
         let network_device_poll = NetworkDevicePollTracker::new(nd_conc);
+        network_device_poll.observe_slots();
         let pending_work = ProbePendingWorkGate::new();
         let server_busy = ServerBusyTracker::new();
         let agentless = AgentlessCoordinator::new(
@@ -721,15 +722,28 @@ impl ProbeDaemon {
                 let exec = self.executor.clone();
                 let batcher = self.network_device_batcher.clone();
                 tasks.spawn(async move {
+                    tracker.inc_waiting();
                     let _permit = sem.acquire_owned().await;
+                    tracker.dec_waiting();
                     tracker.inc_in_flight();
+                    let started = Instant::now();
                     let report = match tokio::time::timeout(
                         deadline,
                         poll_network_device(&exec, &device),
                     )
                     .await
                     {
-                        Ok(report) => report,
+                        Ok(report) => {
+                            if let Some(report) = &report {
+                                let outcome = if report.is_online {
+                                    "online"
+                                } else {
+                                    "offline"
+                                };
+                                record_device_poll(&report.poll_mode, outcome, started.elapsed());
+                            }
+                            report
+                        }
                         Err(_) => {
                             tracing::warn!(
                                 device_id = %device.network_device_id,
@@ -743,6 +757,7 @@ impl ProbeDaemon {
                                     "ping".to_string()
                                 }
                             });
+                            record_device_poll(&mode, "timeout", started.elapsed());
                             Some(NetworkDevicePollReport {
                                 network_device_id: device.network_device_id.clone(),
                                 is_online: false,
@@ -1618,6 +1633,14 @@ fn monitor_label(monitor: &Value, keys: &[&str]) -> String {
         .to_string()
 }
 
+/// Records a network device poll as the TS probe's `recordDevicePollMetrics` does.
+fn record_device_poll(poll_mode: &str, outcome: &str, took: Duration) {
+    let attributes = [("poll_mode", poll_mode), ("outcome", outcome)];
+    ou_runtime::app_metrics::probe::NETWORK_DEVICE_POLL_COUNT.add(1.0, &attributes);
+    ou_runtime::app_metrics::probe::NETWORK_DEVICE_POLL_DURATION
+        .record(took.as_secs_f64() * 1000.0, &attributes);
+}
+
 /// Exports a single OTLP HTTP/JSON metrics snapshot for probe self-telemetry
 /// (`OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT` + `OPENTELEMETRY_EXPORTER_OTLP_HEADERS`).
 pub async fn export_otlp_metrics_once(
@@ -1652,7 +1675,7 @@ pub async fn export_otlp_metrics_once(
     }
     let now_nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).to_string();
     let rss_bytes = read_process_rss_bytes();
-    let payload = json!({
+    let mut payload = json!({
         "resourceMetrics": [{
             "resource": {
                 "attributes": [
@@ -1684,6 +1707,15 @@ pub async fn export_otlp_metrics_once(
             }]
         }]
     });
+    // With them, OneUptime's own metrics of the probe, as Node's probe sends them.
+    if let Some(metrics) = payload
+        .pointer_mut("/resourceMetrics/0/scopeMetrics/0/metrics")
+        .and_then(Value::as_array_mut)
+    {
+        metrics.extend(ou_runtime::app_metrics::otlp_metrics(
+            std::time::SystemTime::now(),
+        ));
+    }
     let resp = client
         .post(&url)
         .headers(headers)
@@ -3173,14 +3205,36 @@ mod tests {
                 ),
             ],
         )?;
+        ou_runtime::app_metrics::probe::MONITOR_CHECK_COUNT
+            .add(1.0, &[("monitor.type", "Ping"), ("outcome", "online")]);
         export_otlp_metrics_once(&otlp_cfg, &otlp_endpoint, 42.5, 3)
             .await
             .map_err(|e| format!("otlp export failed: {e}"))?;
         assert_eq!(seen_token.lock().as_deref(), Some("otlp-secret-123"));
-        assert!(
-            seen_body.lock()["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
-                .as_array()
-                .is_some_and(|m| m.len() == 4)
+        let body = seen_body.lock().clone();
+        let metrics = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            metrics[3]["name"],
+            "oneuptime.probe.monitor_batcher_queue_size"
+        );
+        // With the probe's four, OneUptime's own metrics it recorded, as Node's probe sends
+        // them, and those it reads now.
+        let named = |name: &str| {
+            metrics
+                .iter()
+                .find(|metric| metric["name"] == name)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let checks = named("probe.monitor.check.count");
+        assert_eq!(checks["sum"]["isMonotonic"], true);
+        assert_eq!(checks["sum"]["dataPoints"][0]["asDouble"], 1.0);
+        assert_eq!(
+            named("probe.ingest.queue.size")["gauge"]["dataPoints"][0]["asDouble"],
+            0.0
         );
         Ok(())
     }
@@ -3273,6 +3327,38 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .contains("deadline"));
+
+        // OneUptime's own metrics of the poll, its slots and the batch that reported it.
+        use ou_runtime::app_metrics::probe;
+        let timed_out = [("poll_mode", "snmp"), ("outcome", "timeout")];
+        assert_eq!(probe::NETWORK_DEVICE_POLL_COUNT.sum_of(&timed_out), 1.0);
+        assert_eq!(probe::NETWORK_DEVICE_POLL_DURATION.count_of(&timed_out), 1);
+        assert_eq!(
+            probe::NETWORK_DEVICE_POLL_SLOTS_CAPACITY.read_now(),
+            vec![(25.0, Vec::new())]
+        );
+        assert_eq!(
+            probe::NETWORK_DEVICE_POLL_SLOTS_IN_USE.read_now(),
+            vec![(0.0, Vec::new())]
+        );
+        assert_eq!(
+            probe::NETWORK_DEVICE_POLL_SLOTS_WAITING.read_now(),
+            vec![(0.0, Vec::new())]
+        );
+        let success = [("outcome", "success")];
+        assert_eq!(
+            probe::NETWORK_DEVICE_INGEST_BATCH_COUNT.sum_of(&success),
+            1.0
+        );
+        assert_eq!(
+            probe::NETWORK_DEVICE_INGEST_BATCH_SIZE.sum_of(&success),
+            1.0
+        );
+        assert!(probe::NETWORK_DEVICE_INGEST_BATCH_BYTES.sum_of(&success) > 0.0);
+        assert_eq!(
+            probe::NETWORK_DEVICE_INGEST_QUEUE_SIZE.read_now(),
+            vec![(0.0, Vec::new())]
+        );
         Ok(())
     }
 

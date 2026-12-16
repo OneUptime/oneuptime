@@ -11,6 +11,7 @@ pub mod network;
 pub(crate) mod online_check;
 pub(crate) mod ping;
 pub(crate) mod probe_egress;
+pub(crate) mod revocation_cache;
 pub mod snmp;
 pub(crate) mod snmp_des;
 pub(crate) mod sql;
@@ -64,12 +65,13 @@ use crate::wire::{
 use chrono::Utc;
 use http::Method;
 use ou_http_kit::SsrfPolicy;
+use ou_runtime::app_metrics::probe as metrics;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// DNSSEC resolvers used when a monitor lists none (`MonitorStepDnssecMonitor.ts`).
 const DEFAULT_DNSSEC_RESOLVERS: [&str; 3] = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
@@ -124,6 +126,7 @@ pub struct MonitorExecutor {
 impl MonitorExecutor {
     /// Constructs a `MonitorExecutor` configured from `ProbeConfig`.
     pub fn from_config(config: &ProbeConfig) -> Self {
+        revocation_cache::caches().set_max_mb(config.crl_cache_max_mb);
         let ssrf_policy = SsrfPolicy {
             allow_private_networks: config.allow_private_network_monitors,
             opaque_errors: !config.allow_private_network_monitors,
@@ -567,6 +570,18 @@ impl MonitorExecutor {
             .cloned()
             .unwrap_or_default();
 
+        let type_attribute = if monitor_type.is_empty() {
+            "unknown"
+        } else {
+            monitor_type
+        };
+        if steps.is_empty() {
+            metrics::MONITOR_CHECK_COUNT.add(
+                1.0,
+                &[("monitor.type", type_attribute), ("outcome", "no_step")],
+            );
+        }
+
         let mut results = Vec::with_capacity(steps.len());
         for step in &steps {
             // The step's time in its check's budget: what is left of it, and at least the
@@ -580,6 +595,7 @@ impl MonitorExecutor {
             // be held while a self-hosted probe has lost the internet access it had.
             probe_egress::start_step(|| CheckTarget::of(&monitor_id, monitor_type, step_val));
             let step_id = extract_id(step_val.get("id")).unwrap_or_else(|| "step-0".to_string());
+            let started = Instant::now();
             let resp = Box::pin(self.execute_step(
                 monitor_type,
                 &project_id,
@@ -589,6 +605,7 @@ impl MonitorExecutor {
                 step_val,
             ))
             .await;
+            record_check(type_attribute, resp.as_ref(), started.elapsed());
             results.extend(resp);
         }
         results
@@ -1803,6 +1820,21 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
     (dest.to_string(), default_port)
 }
 
+/// Records a step's check as the TS probe's `MonitorUtil.probeMonitorStep` does: `skipped`
+/// when it reports nothing, else `timeout`, `offline` or `online` (a step that says neither
+/// online nor offline, such as a synthetic one's, is `online`).
+fn record_check(monitor_type: &str, response: Option<&ProbeMonitorResponse>, took: Duration) {
+    let outcome = match response {
+        None => "skipped",
+        Some(response) if response.is_timeout == Some(true) => "timeout",
+        Some(response) if response.is_online == Some(false) => "offline",
+        Some(_) => "online",
+    };
+    let attributes = [("monitor.type", monitor_type), ("outcome", outcome)];
+    metrics::MONITOR_CHECK_COUNT.add(1.0, &attributes);
+    metrics::MONITOR_CHECK_DURATION.record(took.as_secs_f64() * 1000.0, &attributes);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1828,6 +1860,15 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     type TestResult = Result<(), crate::test_support::BoxError>;
+
+    /// #14534: the CRLs the probe keeps are held to `PROBE_CRL_CACHE_MAX_MB`.
+    #[tokio::test]
+    async fn the_crls_kept_are_held_to_the_megabytes_the_probe_is_set_to(
+    ) -> Result<(), crate::test_support::BoxError> {
+        executor_with(&[("PROBE_CRL_CACHE_MAX_MB", "256")])?;
+        assert_eq!(revocation_cache::caches().max_mb(), 256);
+        Ok(())
+    }
 
     /// An executor with fast, retry-free checks that may reach loopback fakes.
     fn executor_with(
@@ -2017,6 +2058,43 @@ mod tests {
         assert_eq!(results[0].monitor_step_id.as_str(), "step-web");
         assert_eq!(results[0].is_online, Some(true));
         assert_eq!(results[0].response_code, Some(200));
+        // The check is counted and timed, by its monitor type and outcome.
+        let online = [("monitor.type", "Website"), ("outcome", "online")];
+        assert_eq!(metrics::MONITOR_CHECK_COUNT.sum_of(&online), 1.0);
+        assert_eq!(metrics::MONITOR_CHECK_DURATION.count_of(&online), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn each_check_is_counted_by_its_outcome_and_a_monitor_without_steps_as_no_step(
+    ) -> TestResult {
+        let exec = executor()?;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port();
+        let offline = json!({
+            "_id": "mon-port",
+            "monitorType": "Port",
+            "monitorSteps": { "monitorStepsInstanceArray": [{
+                "monitorDestination": { "_type": "Hostname", "value": "127.0.0.1" },
+                "monitorDestinationPort": { "_type": "Port", "value": closed },
+                "timeout": 1000,
+                "retryCount": 0
+            }] }
+        });
+        let results = Box::pin(exec.execute_monitor_json(&offline, "probe-1")).await;
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].is_online, Some(false));
+        let attributes = [("monitor.type", "Port"), ("outcome", "offline")];
+        assert_eq!(metrics::MONITOR_CHECK_COUNT.sum_of(&attributes), 1.0);
+        assert_eq!(metrics::MONITOR_CHECK_DURATION.count_of(&attributes), 1);
+
+        let no_steps = Box::pin(exec.execute_monitor_json(&json!({ "_id": "m" }), "probe-1")).await;
+        assert!(no_steps.is_empty());
+        let no_step = [("monitor.type", "unknown"), ("outcome", "no_step")];
+        assert_eq!(metrics::MONITOR_CHECK_COUNT.sum_of(&no_step), 1.0);
+        // A monitor without steps is counted, never timed.
+        assert_eq!(metrics::MONITOR_CHECK_DURATION.count_of(&no_step), 0);
         Ok(())
     }
 

@@ -515,12 +515,14 @@ impl std::fmt::Debug for ProbeIngestState {
 impl ProbeIngestState {
     /// Constructs a `ProbeIngestState` with default scheduling & wrong-key limiters.
     pub fn new(job_enqueuer: Arc<dyn JobEnqueuer>, ingest_buffer: Arc<dyn IngestBuffer>) -> Self {
+        let scheduling_limiter = Arc::new(ProbeSchedulingLimiter::default());
+        observe_scheduling_lanes(&scheduling_limiter);
         Self {
             probes: Arc::new(RwLock::new(HashMap::new())),
             register_probe_key: Arc::new(RwLock::new(None)),
             job_enqueuer,
             ingest_buffer,
-            scheduling_limiter: Arc::new(ProbeSchedulingLimiter::default()),
+            scheduling_limiter,
             wrong_key_limiter: Arc::new(WrongKeyLimiter::new(5, Duration::from_secs(60))),
             client_ip: ClientIpResolver::default(),
             last_alive_stamps: Arc::new(Mutex::new(HashMap::new())),
@@ -1020,8 +1022,48 @@ fn scheduling_lane_name(lane: ProbeSchedulingLane) -> &'static str {
     match lane {
         ProbeSchedulingLane::Work => "work",
         ProbeSchedulingLane::MonitorList => "monitor-list",
-        ProbeSchedulingLane::MonitorTest => "monitor-test",
+        ProbeSchedulingLane::MonitorTest => "monitor-tests",
     }
+}
+
+/// Reads the probe requests running in each lane of `limiter`, and those waiting for a slot,
+/// as OneUptime's own metrics (`probe.scheduling.running` and `.waiting`). A request finds
+/// a slot or is answered busy at once, so none waits.
+fn observe_scheduling_lanes(limiter: &Arc<ProbeSchedulingLimiter>) {
+    use ou_runtime::app_metrics::probe;
+    const LANES: [ProbeSchedulingLane; 3] = [
+        ProbeSchedulingLane::Work,
+        ProbeSchedulingLane::MonitorList,
+        ProbeSchedulingLane::MonitorTest,
+    ];
+    let lanes_of =
+        |limiter: std::sync::Weak<ProbeSchedulingLimiter>,
+         read: fn(&ProbeSchedulingLimiter, ProbeSchedulingLane) -> usize| {
+            move || {
+                limiter
+                    .upgrade()
+                    .map(|limiter| {
+                        LANES
+                            .iter()
+                            .map(|lane| {
+                                (
+                                    read(&limiter, *lane) as f64,
+                                    vec![(
+                                        "lane".to_string(),
+                                        scheduling_lane_name(*lane).to_string(),
+                                    )],
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        };
+    probe::SCHEDULING_RUNNING.observe(lanes_of(
+        Arc::downgrade(limiter),
+        ProbeSchedulingLimiter::active_count,
+    ));
+    probe::SCHEDULING_WAITING.observe(lanes_of(Arc::downgrade(limiter), |_, _| 0));
 }
 
 /// A slot in the lane (`ProbeSchedulingMiddleware.limit`), or the answer a
