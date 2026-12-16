@@ -274,8 +274,8 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     ),
     partial(
         "Cloud:EvaluateCloudBudgets",
-        14468,
-        "Checks budgets of every account, one account and filter rules; a budget of a cost group, or a filter naming an app platform's environment or app, which Node counted, fails the run unchecked.",
+        14581,
+        "Checks budgets of every account, one account and filter rules, an app platform's environment and app included; a budget of a cost group, which Node counted, is left unchecked and named in the run's summary.",
     ),
     not_run(
         "Cloud:MakeCloudCostGroups",
