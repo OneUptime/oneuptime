@@ -490,7 +490,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Эти метрики записывают зонды, кроме `probe.scheduling.*`, `probe.dispatch.lag` и `probe.monitor_test.wait`, которые записывают серверы `app`, раздающие зондам работу.
 
-This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
