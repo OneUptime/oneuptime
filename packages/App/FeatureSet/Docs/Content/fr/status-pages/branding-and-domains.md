@@ -73,7 +73,7 @@ To add a tab in the page itself, enter a **Title**, leave **Link** empty, and op
 
 The built-in tabs keep working, and selecting the built-in Incidents tab clears the category filter. External links still open in a new tab.
 
-Custom tabs and external links share a limit of three rows; drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
+You can add up to three custom tabs and external links in total. Drag them to set their order, or turn on **Hidden** under **More fields** to keep a row without showing it to visitors. Check the live preview after saving.
 
 ### Texte d'introduction
 
