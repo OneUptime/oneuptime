@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
-use super::api::{BackOff, CodeHostApiClient, CodeHostQuery};
 use super::address::encode_path;
+use super::api::{BackOff, CodeHostApiClient, CodeHostQuery};
 use super::http::{
     CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
 };
@@ -131,7 +131,9 @@ impl GitLabApi {
             .get("x-next-page")
             .map(|next| crate::js::trim(next).to_string());
         let has_more = match next_page.as_deref() {
-            Some(next) if !next.is_empty() => next.parse::<f64>().is_ok_and(|next| next > page as f64),
+            Some(next) if !next.is_empty() => {
+                next.parse::<f64>().is_ok_and(|next| next > page as f64)
+            }
             Some(_) => false,
             None => entries.len() as i64 == GITLAB_PAGE_SIZE,
         };
@@ -372,7 +374,7 @@ impl GitLabApi {
                 .unwrap_or_else(|| "main".to_string()),
             is_private: read_string(project.get("visibility")) != "public",
             can_push: project.get("archived") != Some(&Value::Bool(true))
-                && (access_level < 0 || access_level >= DEVELOPER_ACCESS_LEVEL),
+                && !(0..DEVELOPER_ACCESS_LEVEL).contains(&access_level),
             name,
             owner_path,
             full_name,
@@ -429,8 +431,12 @@ pub fn project_path(project: &str) -> String {
     format!("/projects/{}", crate::js::encode_uri_component(project))
 }
 
-fn as_object<'a>(raw: Option<&'a Value>, what: &str) -> Result<&'a Map<String, Value>, CodeHostHttpError> {
-    raw.and_then(Value::as_object).ok_or_else(|| bad_answer(what))
+fn as_object<'a>(
+    raw: Option<&'a Value>,
+    what: &str,
+) -> Result<&'a Map<String, Value>, CodeHostHttpError> {
+    raw.and_then(Value::as_object)
+        .ok_or_else(|| bad_answer(what))
 }
 
 fn bad_answer(what: &str) -> CodeHostHttpError {
@@ -454,7 +460,10 @@ mod tests {
                 &self,
                 _request: super::super::http::CodeHostHttpRequest,
             ) -> Result<super::super::http::CodeHostHttpResponse, CodeHostHttpError> {
-                Err(CodeHostHttpError::new(CodeHostHttpErrorKind::NotAllowed, "no"))
+                Err(CodeHostHttpError::new(
+                    CodeHostHttpErrorKind::NotAllowed,
+                    "no",
+                ))
             }
         }
         GitLabApi::new("https://gitlab.example.com", "glpat-x", Arc::new(Nowhere))
@@ -497,7 +506,15 @@ mod tests {
             "permissions": {"project_access": {"access_level": 20}},
         }));
         assert_eq!(
-            sparse.map(|r| (r.name, r.owner_path, r.web_url, r.clone_url, r.default_branch, r.is_private, r.can_push)),
+            sparse.map(|r| (
+                r.name,
+                r.owner_path,
+                r.web_url,
+                r.clone_url,
+                r.default_branch,
+                r.is_private,
+                r.can_push
+            )),
             Some((
                 "web app".to_string(),
                 "acme".to_string(),
@@ -509,9 +526,12 @@ mod tests {
             ))
         );
         // An archived project is not pushed to; a role named nowhere is taken as one.
-        let archived = api().read_repository(&json!({"path": "a", "namespace": {"full_path": "b"}, "archived": true}));
+        let archived = api().read_repository(
+            &json!({"path": "a", "namespace": {"full_path": "b"}, "archived": true}),
+        );
         assert_eq!(archived.map(|r| r.can_push), Some(false));
-        let unnamed_role = api().read_repository(&json!({"path": "a", "namespace": {"full_path": "b"}}));
+        let unnamed_role =
+            api().read_repository(&json!({"path": "a", "namespace": {"full_path": "b"}}));
         assert_eq!(unnamed_role.map(|r| r.can_push), Some(true));
         assert_eq!(api().read_repository(&json!({"path": "a"})), None);
         assert_eq!(api().read_repository(&json!([])), None);
@@ -520,20 +540,49 @@ mod tests {
     #[test]
     fn a_pipeline_rolls_up_as_githubs_check_runs_do() {
         let conclusion = |raw: Value| summarize_pipeline(Some(&raw)).conclusion;
-        assert_eq!(conclusion(json!(null)), FixPullRequestCiStatus::NoCiConfigured);
-        assert_eq!(conclusion(json!({"status": "skipped"})), FixPullRequestCiStatus::NoCiConfigured);
-        assert_eq!(conclusion(json!({"status": "RUNNING"})), FixPullRequestCiStatus::Pending);
-        assert_eq!(conclusion(json!({"status": "manual"})), FixPullRequestCiStatus::Pending);
-        assert_eq!(conclusion(json!({"status": "canceled"})), FixPullRequestCiStatus::Red);
-        assert_eq!(conclusion(json!({"status": "success"})), FixPullRequestCiStatus::Green);
+        assert_eq!(
+            conclusion(json!(null)),
+            FixPullRequestCiStatus::NoCiConfigured
+        );
+        assert_eq!(
+            conclusion(json!({"status": "skipped"})),
+            FixPullRequestCiStatus::NoCiConfigured
+        );
+        assert_eq!(
+            conclusion(json!({"status": "RUNNING"})),
+            FixPullRequestCiStatus::Pending
+        );
+        assert_eq!(
+            conclusion(json!({"status": "manual"})),
+            FixPullRequestCiStatus::Pending
+        );
+        assert_eq!(
+            conclusion(json!({"status": "canceled"})),
+            FixPullRequestCiStatus::Red
+        );
+        assert_eq!(
+            conclusion(json!({"status": "success"})),
+            FixPullRequestCiStatus::Green
+        );
     }
 
     #[test]
     fn roles_and_paths_are_read_as_gitlab_writes_them() {
-        assert_eq!(read_access_level(Some(&json!({"project_access": {"access_level": 30}, "group_access": {"access_level": 40}}))), 40);
-        assert_eq!(read_access_level(Some(&json!({"project_access": null}))), -1);
+        assert_eq!(
+            read_access_level(Some(
+                &json!({"project_access": {"access_level": 30}, "group_access": {"access_level": 40}})
+            )),
+            40
+        );
+        assert_eq!(
+            read_access_level(Some(&json!({"project_access": null}))),
+            -1
+        );
         assert_eq!(read_access_level(None), -1);
-        assert_eq!(project_path("acme/backend/api"), "/projects/acme%2Fbackend%2Fapi");
+        assert_eq!(
+            project_path("acme/backend/api"),
+            "/projects/acme%2Fbackend%2Fapi"
+        );
         assert_eq!(project_path("42"), "/projects/42");
     }
 }

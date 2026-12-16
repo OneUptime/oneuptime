@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use ou_code_host::connections::{read_credentials, CONNECTION_COLUMNS, CONNECTION_TABLE};
 use ou_code_host::connector::{CodeHostConnectionSource, CodeRepositoryConnector, ConnectorError};
-use ou_code_host::hosts::http::{CodeHostHttpErrorKind, GuardedTransport, UnguardedTransportForTests};
+use ou_code_host::hosts::http::{
+    CodeHostHttpErrorKind, GuardedTransport, UnguardedTransportForTests,
+};
 use ou_db_pg::{InteractionProps, PgHookRegistry};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -17,7 +19,11 @@ use crate::support::{table, Db, TestResult, OTHER_PROJECT, PROJECT};
 const USER: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3333);
 
 fn connector(db: &Db) -> CodeRepositoryConnector {
-    CodeRepositoryConnector::new(db.service.clone(), Arc::new(UnguardedTransportForTests), true)
+    CodeRepositoryConnector::new(
+        db.service.clone(),
+        Arc::new(UnguardedTransportForTests),
+        true,
+    )
 }
 
 fn body(value: Value) -> Map<String, Value> {
@@ -25,18 +31,27 @@ fn body(value: Value) -> Map<String, Value> {
 }
 
 /// The project's repositories as stored, oldest first.
-async fn repositories(db: &Db, project: Uuid) -> Result<Vec<Map<String, Value>>, Box<dyn std::error::Error>> {
+async fn repositories(
+    db: &Db,
+    project: Uuid,
+) -> Result<Vec<Map<String, Value>>, Box<dyn std::error::Error>> {
     let rows: Vec<(Value,)> = sqlx::query_as(
         r#"SELECT row_to_json(r) FROM "CodeRepository" r WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt", "name""#,
     )
     .bind(project)
     .fetch_all(&db.pool)
     .await?;
-    Ok(rows.into_iter().filter_map(|(row,)| row.as_object().cloned()).collect())
+    Ok(rows
+        .into_iter()
+        .filter_map(|(row,)| row.as_object().cloned())
+        .collect())
 }
 
 /// The connection `id` as the service reads it, its credentials decrypted.
-async fn read_connection(db: &Db, id: &str) -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
+async fn read_connection(
+    db: &Db,
+    id: &str,
+) -> Result<Map<String, Value>, Box<dyn std::error::Error>> {
     let select: Map<String, Value> = CONNECTION_COLUMNS
         .iter()
         .map(|column| ((*column).to_string(), json!(true)))
@@ -78,7 +93,10 @@ async fn gitlab_repositories_are_listed_and_the_picked_ones_connected_with_the_t
     })))?;
 
     let listed = connector.list_repositories(PROJECT, &source, "", 1).await?;
-    assert_eq!(listed["account"], json!({"login": "oneuptime-bot", "name": "OneUptime Bot"}));
+    assert_eq!(
+        listed["account"],
+        json!({"login": "oneuptime-bot", "name": "OneUptime Bot"})
+    );
     assert_eq!(listed["hostUrl"], json!(base));
     assert!(listed.get("hostProduct").is_none());
     assert_eq!(listed["hasMore"], json!(true));
@@ -110,13 +128,21 @@ async fn gitlab_repositories_are_listed_and_the_picked_ones_connected_with_the_t
             PROJECT,
             Some(USER),
             &source,
-            &["101".to_string(), "102".to_string(), "acme/web".to_string(), "101".to_string()],
+            &[
+                "101".to_string(),
+                "102".to_string(),
+                "acme/web".to_string(),
+                "101".to_string(),
+            ],
         )
         .await?;
     assert_eq!(connected["imported"], json!(1));
     assert_eq!(connected["reconnected"], json!(0));
     assert_eq!(connected["skipped"], json!(2));
-    let connection_id = connected["connectionId"].as_str().unwrap_or_default().to_string();
+    let connection_id = connected["connectionId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
 
     // The connection: the token encrypted in its column, and read back by the service.
     let stored: (Value,) = sqlx::query_as(
@@ -126,7 +152,10 @@ async fn gitlab_repositories_are_listed_and_the_picked_ones_connected_with_the_t
     .fetch_one(&db.pool)
     .await?;
     let stored = stored.0;
-    assert!(!stored["credentials"].as_str().unwrap_or_default().contains(&gitlab_token()));
+    assert!(!stored["credentials"]
+        .as_str()
+        .unwrap_or_default()
+        .contains(&gitlab_token()));
     assert_eq!(stored["provider"], json!("GitLab"));
     assert_eq!(stored["hostUrl"], json!(base));
     assert_eq!(stored["accountLogin"], json!("oneuptime-bot"));
@@ -135,13 +164,19 @@ async fn gitlab_repositories_are_listed_and_the_picked_ones_connected_with_the_t
     assert_eq!(stored["createdByUserId"], json!(USER.to_string()));
     let connection = read_connection(&db, &connection_id).await?;
     let credentials = read_credentials(connection.get("credentials").and_then(Value::as_str));
-    assert_eq!(credentials.map(|c| (c.token, c.username)), Some((gitlab_token(), "oneuptime-bot".to_string())));
+    assert_eq!(
+        credentials.map(|c| (c.token, c.username)),
+        Some((gitlab_token(), "oneuptime-bot".to_string()))
+    );
 
     // The repository, as Node writes one.
     let rows = repositories(&db, PROJECT).await?;
     assert_eq!(rows.len(), 1);
     let repository = &rows[0];
-    assert_eq!(json!([connected["repositoryIds"][0]]), json!([repository["_id"]]));
+    assert_eq!(
+        json!([connected["repositoryIds"][0]]),
+        json!([repository["_id"]])
+    );
     for (key, value) in [
         ("name", json!("api")),
         ("repositoryHostedAt", json!("GitLab")),
@@ -164,7 +199,12 @@ async fn gitlab_repositories_are_listed_and_the_picked_ones_connected_with_the_t
     let listed = connector.list_repositories(PROJECT, &source, "", 1).await?;
     assert_eq!(listed["repositories"][0]["isConnected"], json!(true));
     let again = connector
-        .connect(PROJECT, Some(USER), &source, &["101".to_string(), "103".to_string()])
+        .connect(
+            PROJECT,
+            Some(USER),
+            &source,
+            &["101".to_string(), "103".to_string()],
+        )
         .await?;
     assert_eq!(again["connectionId"], json!(connection_id));
     assert_eq!(again["imported"], json!(1));
@@ -202,7 +242,8 @@ async fn gitlab_repositories_are_listed_and_the_picked_ones_connected_with_the_t
 }
 
 #[tokio::test]
-async fn a_refused_token_is_said_and_its_connection_marked_until_a_new_one_is_taken() -> TestResult {
+async fn a_refused_token_is_said_and_its_connection_marked_until_a_new_one_is_taken() -> TestResult
+{
     let Some(db) = Db::fresh(PgHookRegistry::new()).await? else {
         return Ok(());
     };
@@ -253,7 +294,10 @@ async fn a_refused_token_is_said_and_its_connection_marked_until_a_new_one_is_ta
     .execute(&db.pool)
     .await?;
     let by_connection = CodeHostConnectionSource::Connection(connection_id);
-    assert!(connector.list_repositories(PROJECT, &by_connection, "", 1).await.is_err());
+    assert!(connector
+        .list_repositories(PROJECT, &by_connection, "", 1)
+        .await
+        .is_err());
     let refused = read_connection(&db, &connection_id.to_string()).await?;
     assert!(refused.get("refusedAt").is_some_and(|at| !at.is_null()));
     let listed = connector.list_connections(PROJECT).await?;
@@ -261,7 +305,10 @@ async fn a_refused_token_is_said_and_its_connection_marked_until_a_new_one_is_ta
     assert_eq!(listed[0]["repositoryCount"], json!(1));
 
     // Another project's connection is none of this one's.
-    match connector.list_repositories(OTHER_PROJECT, &by_connection, "", 1).await {
+    match connector
+        .list_repositories(OTHER_PROJECT, &by_connection, "", 1)
+        .await
+    {
         Err(ConnectorError::NotFound(message)) => {
             assert_eq!(message, "That connection is not one of this project's.");
         }
@@ -277,21 +324,37 @@ async fn a_refused_token_is_said_and_its_connection_marked_until_a_new_one_is_ta
     // A new token the server takes replaces it: checked first, then written, the refusals
     // GitLab made the old one cleared.
     match connector
-        .replace_token(PROJECT, &connection_id.to_string(), &body(json!({"token": "glpat-still-wrong-0000"})))
+        .replace_token(
+            PROJECT,
+            &connection_id.to_string(),
+            &body(json!({"token": "glpat-still-wrong-0000"})),
+        )
         .await
     {
-        Err(ConnectorError::Host(error)) => assert_eq!(error.kind, CodeHostHttpErrorKind::Unauthorized),
+        Err(ConnectorError::Host(error)) => {
+            assert_eq!(error.kind, CodeHostHttpErrorKind::Unauthorized)
+        }
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     let replaced = connector
-        .replace_token(PROJECT, &connection_id.to_string(), &body(json!({"token": gitlab_token()})))
+        .replace_token(
+            PROJECT,
+            &connection_id.to_string(),
+            &body(json!({"token": gitlab_token()})),
+        )
         .await?;
-    assert_eq!(replaced, json!({"accountLogin": "oneuptime-bot", "credentialHint": "0001"}));
+    assert_eq!(
+        replaced,
+        json!({"accountLogin": "oneuptime-bot", "credentialHint": "0001"})
+    );
     let connection = read_connection(&db, &connection_id.to_string()).await?;
     assert!(connection.get("refusedAt").is_none_or(Value::is_null));
     assert_eq!(connection["accountLogin"], json!("oneuptime-bot"));
     let credentials = read_credentials(connection.get("credentials").and_then(Value::as_str));
-    assert_eq!(credentials.map(|c| (c.token, c.username)), Some((gitlab_token(), "oneuptime-bot".to_string())));
+    assert_eq!(
+        credentials.map(|c| (c.token, c.username)),
+        Some((gitlab_token(), "oneuptime-bot".to_string()))
+    );
     let rows = repositories(&db, PROJECT).await?;
     assert!(rows[0]["mintedTokenRefusedAt"].is_null());
 
@@ -322,7 +385,9 @@ async fn forgejo_and_gitea_are_told_apart_and_their_repositories_connected() -> 
         "token": forgejo_token(),
     })))?;
 
-    let listed = connector.list_repositories(PROJECT, &source, " ap ", 1).await?;
+    let listed = connector
+        .list_repositories(PROJECT, &source, " ap ", 1)
+        .await?;
     assert_eq!(listed["account"], json!({"login": "ada", "name": "ada"}));
     assert_eq!(listed["hostProduct"], json!("Gitea"));
     assert_eq!(listed["hasMore"], json!(false));
@@ -342,7 +407,8 @@ async fn forgejo_and_gitea_are_told_apart_and_their_repositories_connected() -> 
         .connect(PROJECT, None, &source, &["201".to_string()])
         .await?;
     assert_eq!(connected["imported"], json!(1));
-    let connection = read_connection(&db, connected["connectionId"].as_str().unwrap_or_default()).await?;
+    let connection =
+        read_connection(&db, connected["connectionId"].as_str().unwrap_or_default()).await?;
     assert_eq!(connection["hostProduct"], json!("Gitea"));
     assert_eq!(connection["provider"], json!("Forgejo"));
     let rows = repositories(&db, PROJECT).await?;
@@ -358,12 +424,16 @@ async fn forgejo_and_gitea_are_told_apart_and_their_repositories_connected() -> 
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     match connector.connect(PROJECT, None, &source, &[]).await {
-        Err(ConnectorError::BadData(message)) => assert_eq!(message, "Pick at least one repository to connect."),
+        Err(ConnectorError::BadData(message)) => {
+            assert_eq!(message, "Pick at least one repository to connect.")
+        }
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     let many: Vec<String> = (1..=51).map(|id| id.to_string()).collect();
     match connector.connect(PROJECT, None, &source, &many).await {
-        Err(ConnectorError::BadData(message)) => assert_eq!(message, "Connect at most 50 repositories at a time."),
+        Err(ConnectorError::BadData(message)) => {
+            assert_eq!(message, "Connect at most 50 repositories at a time.")
+        }
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     Ok(())
@@ -403,11 +473,20 @@ async fn a_git_repository_is_checked_with_gits_own_protocol_and_connected() -> T
     assert_eq!(connection["accountLogin"], json!("ada"));
     assert_eq!(connection["isReachableFromServer"], json!(true));
     let credentials = read_credentials(connection.get("credentials").and_then(Value::as_str));
-    assert_eq!(credentials.map(|c| (c.token, c.username)), Some((git_password(), "ada".to_string())));
+    assert_eq!(
+        credentials.map(|c| (c.token, c.username)),
+        Some((git_password(), "ada".to_string()))
+    );
 
     // Connected once only.
-    match connector.connect_git_repository(PROJECT, Some(USER), &body(request)).await {
-        Err(ConnectorError::BadData(message)) => assert_eq!(message, "This repository is connected already. Open it from Code's Repositories."),
+    match connector
+        .connect_git_repository(PROJECT, Some(USER), &body(request))
+        .await
+    {
+        Err(ConnectorError::BadData(message)) => assert_eq!(
+            message,
+            "This repository is connected already. Open it from Code's Repositories."
+        ),
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     // An address with no repository behind it says so; nothing more is written.
@@ -420,10 +499,16 @@ async fn a_git_repository_is_checked_with_gits_own_protocol_and_connected() -> T
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     match connector
-        .connect_git_repository(PROJECT, Some(USER), &body(json!({"url": "git@host:team/app.git", "password": "x"})))
+        .connect_git_repository(
+            PROJECT,
+            Some(USER),
+            &body(json!({"url": "git@host:team/app.git", "password": "x"})),
+        )
         .await
     {
-        Err(ConnectorError::BadData(message)) => assert!(message.starts_with("OneUptime connects Git repositories over HTTPS.")),
+        Err(ConnectorError::BadData(message)) => {
+            assert!(message.starts_with("OneUptime connects Git repositories over HTTPS."))
+        }
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     assert_eq!(repositories(&db, PROJECT).await?.len(), 1);
@@ -431,14 +516,27 @@ async fn a_git_repository_is_checked_with_gits_own_protocol_and_connected() -> T
     // Its token replaced: checked with Git first.
     let connection_id = text(&rows[0], "codeRepositoryConnectionId").to_string();
     let replaced = connector
-        .replace_token(PROJECT, &connection_id, &body(json!({"token": git_password(), "username": "ada"})))
+        .replace_token(
+            PROJECT,
+            &connection_id,
+            &body(json!({"token": git_password(), "username": "ada"})),
+        )
         .await?;
-    assert_eq!(replaced, json!({"accountLogin": "ada", "credentialHint": "0003"}));
+    assert_eq!(
+        replaced,
+        json!({"accountLogin": "ada", "credentialHint": "0003"})
+    );
     match connector
-        .replace_token(PROJECT, &connection_id, &body(json!({"token": "wrong-password-0000", "username": "ada"})))
+        .replace_token(
+            PROJECT,
+            &connection_id,
+            &body(json!({"token": "wrong-password-0000", "username": "ada"})),
+        )
         .await
     {
-        Err(ConnectorError::Host(error)) => assert_eq!(error.kind, CodeHostHttpErrorKind::Unauthorized),
+        Err(ConnectorError::Host(error)) => {
+            assert_eq!(error.kind, CodeHostHttpErrorKind::Unauthorized)
+        }
         other => return Err(format!("expected a refusal, got {other:?}").into()),
     }
     Ok(())

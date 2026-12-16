@@ -271,7 +271,11 @@ fn read_hex_length(digits: &[u8]) -> Option<usize> {
 }
 
 /// One `<sha> <ref>[\0<capabilities>]\n` line (`readRefLine`).
-fn read_ref_line(raw_line: &str, advertisement: &mut GitRefAdvertisement, seen: &mut HashSet<String>) {
+fn read_ref_line(
+    raw_line: &str,
+    advertisement: &mut GitRefAdvertisement,
+    seen: &mut HashSet<String>,
+) {
     let mut line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
     if line.starts_with('#') {
         // "# service=git-upload-pack"
@@ -317,7 +321,9 @@ mod tests {
         let body = [
             pkt("# service=git-upload-pack\n"),
             "0000".to_string(),
-            pkt(&format!("{sha} HEAD\0multi_ack symref=HEAD:refs/heads/trunk agent=git/2\n")),
+            pkt(&format!(
+                "{sha} HEAD\0multi_ack symref=HEAD:refs/heads/trunk agent=git/2\n"
+            )),
             pkt(&format!("{sha} refs/heads/trunk\n")),
             pkt(&format!("{other} refs/heads/feature/x\n")),
             pkt(&format!("{other} refs/heads/feature/x\n")),
@@ -330,8 +336,14 @@ mod tests {
         assert_eq!(
             read.branches,
             vec![
-                GitBranchRef { name: "trunk".to_string(), sha: sha.clone() },
-                GitBranchRef { name: "feature/x".to_string(), sha: other.clone() },
+                GitBranchRef {
+                    name: "trunk".to_string(),
+                    sha: sha.clone()
+                },
+                GitBranchRef {
+                    name: "feature/x".to_string(),
+                    sha: other.clone()
+                },
             ]
         );
         // A length that is not one ends the reading; one past the body too.
@@ -342,12 +354,16 @@ mod tests {
     #[test]
     fn a_dumb_advertisement_is_read_a_line_at_a_time() {
         let sha = "c".repeat(40);
-        let read = parse_dumb_advertisement(&format!("{sha}\trefs/heads/main\n{sha}\trefs/tags/v1\n"));
+        let read =
+            parse_dumb_advertisement(&format!("{sha}\trefs/heads/main\n{sha}\trefs/tags/v1\n"));
         assert_eq!(
             read,
             Some(GitRefAdvertisement {
                 default_branch: None,
-                branches: vec![GitBranchRef { name: "main".to_string(), sha }],
+                branches: vec![GitBranchRef {
+                    name: "main".to_string(),
+                    sha
+                }],
             })
         );
         assert_eq!(parse_dumb_advertisement("<html>sign in</html>"), None);

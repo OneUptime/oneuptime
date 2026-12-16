@@ -11,8 +11,8 @@ use super::address::encode_path;
 use super::api::{BackOff, CodeHostApiClient};
 use super::http::{CodeHostHttpError, CodeHostHttpErrorKind, CodeHostTransport};
 use super::types::{
-    is_commit_sha, js_number, positive_integer, read_id, read_moment, read_string,
-    CodeHostAccount, CodeHostOpenedPullRequest, CodeHostPullRequestStatus, CodeHostRepository,
+    is_commit_sha, js_number, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
+    CodeHostOpenedPullRequest, CodeHostPullRequestStatus, CodeHostRepository,
     CodeHostRepositoryPage, CodeHostServerInfo,
 };
 use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
@@ -49,7 +49,9 @@ impl ForgejoApi {
     ) -> Self {
         Self {
             client: CodeHostApiClient::new(
-                provider_name.filter(|name| !name.is_empty()).unwrap_or("Forgejo"),
+                provider_name
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("Forgejo"),
                 format!("{host_url}/api/v1"),
                 vec![("Authorization".to_string(), format!("token {token}"))],
                 vec![token.to_string()],
@@ -451,8 +453,12 @@ pub fn repository_path(owner: &str, name: &str) -> String {
     )
 }
 
-fn as_object<'a>(raw: Option<&'a Value>, what: &str) -> Result<&'a Map<String, Value>, CodeHostHttpError> {
-    raw.and_then(Value::as_object).ok_or_else(|| bad_answer(what))
+fn as_object<'a>(
+    raw: Option<&'a Value>,
+    what: &str,
+) -> Result<&'a Map<String, Value>, CodeHostHttpError> {
+    raw.and_then(Value::as_object)
+        .ok_or_else(|| bad_answer(what))
 }
 
 fn bad_answer(what: &str) -> CodeHostHttpError {
@@ -476,7 +482,10 @@ mod tests {
                 &self,
                 _request: super::super::http::CodeHostHttpRequest,
             ) -> Result<super::super::http::CodeHostHttpResponse, CodeHostHttpError> {
-                Err(CodeHostHttpError::new(CodeHostHttpErrorKind::NotAllowed, "no"))
+                Err(CodeHostHttpError::new(
+                    CodeHostHttpErrorKind::NotAllowed,
+                    "no",
+                ))
             }
         }
         ForgejoApi::new("https://codeberg.org", "token-x", Arc::new(Nowhere), None)
@@ -496,13 +505,30 @@ mod tests {
             "permissions": {"push": true},
         }));
         assert_eq!(
-            read.map(|r| (r.id, r.full_name, r.default_branch, r.is_private, r.can_push)),
-            Some(("12".to_string(), "acme/app".to_string(), "trunk".to_string(), true, true))
+            read.map(|r| (
+                r.id,
+                r.full_name,
+                r.default_branch,
+                r.is_private,
+                r.can_push
+            )),
+            Some((
+                "12".to_string(),
+                "acme/app".to_string(),
+                "trunk".to_string(),
+                true,
+                true
+            ))
         );
         let mirror = api().read_repository(&json!({"name": "m", "owner": {"login": "o"}, "permissions": {"push": true}, "mirror": true}));
         assert_eq!(
             mirror.map(|r| (r.can_push, r.web_url, r.clone_url, r.full_name)),
-            Some((false, "https://codeberg.org/o/m".to_string(), "https://codeberg.org/o/m.git".to_string(), "o/m".to_string()))
+            Some((
+                false,
+                "https://codeberg.org/o/m".to_string(),
+                "https://codeberg.org/o/m.git".to_string(),
+                "o/m".to_string()
+            ))
         );
         assert_eq!(api().read_repository(&json!({"name": "m"})), None);
     }
@@ -517,13 +543,26 @@ mod tests {
             })
         };
         assert_eq!(
-            read_open_pull_request(&entry("open", 1, "fix"), "fix", "main").map(|pr| (pr.id, pr.number)),
+            read_open_pull_request(&entry("open", 1, "fix"), "fix", "main")
+                .map(|pr| (pr.id, pr.number)),
             Some((40, 4))
         );
-        assert_eq!(read_open_pull_request(&entry("closed", 1, "fix"), "fix", "main"), None);
-        assert_eq!(read_open_pull_request(&entry("open", 2, "fix"), "fix", "main"), None);
-        assert_eq!(read_open_pull_request(&entry("open", 1, "refs/for/main"), "refs/for/main", "main"), None);
-        assert_eq!(read_open_pull_request(&entry("open", 1, "other"), "fix", "main"), None);
+        assert_eq!(
+            read_open_pull_request(&entry("closed", 1, "fix"), "fix", "main"),
+            None
+        );
+        assert_eq!(
+            read_open_pull_request(&entry("open", 2, "fix"), "fix", "main"),
+            None
+        );
+        assert_eq!(
+            read_open_pull_request(&entry("open", 1, "refs/for/main"), "refs/for/main", "main"),
+            None
+        );
+        assert_eq!(
+            read_open_pull_request(&entry("open", 1, "other"), "fix", "main"),
+            None
+        );
     }
 
     #[test]
@@ -532,10 +571,22 @@ mod tests {
             Value::Array(statuses) => summarize_statuses(&statuses).conclusion,
             _ => FixPullRequestCiStatus::NoCiConfigured,
         };
-        assert_eq!(conclusion(json!([])), FixPullRequestCiStatus::NoCiConfigured);
-        assert_eq!(conclusion(json!([{"status": "success"}, {"status": "pending"}])), FixPullRequestCiStatus::Pending);
-        assert_eq!(conclusion(json!([{"state": "failure"}, {"status": "success"}])), FixPullRequestCiStatus::Red);
-        assert_eq!(conclusion(json!([{"status": "success"}, {"status": "warning"}])), FixPullRequestCiStatus::Green);
+        assert_eq!(
+            conclusion(json!([])),
+            FixPullRequestCiStatus::NoCiConfigured
+        );
+        assert_eq!(
+            conclusion(json!([{"status": "success"}, {"status": "pending"}])),
+            FixPullRequestCiStatus::Pending
+        );
+        assert_eq!(
+            conclusion(json!([{"state": "failure"}, {"status": "success"}])),
+            FixPullRequestCiStatus::Red
+        );
+        assert_eq!(
+            conclusion(json!([{"status": "success"}, {"status": "warning"}])),
+            FixPullRequestCiStatus::Green
+        );
     }
 
     #[test]

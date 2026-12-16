@@ -198,7 +198,11 @@ impl fmt::Debug for CodeRepositoryConnector {
 impl CodeRepositoryConnector {
     /// The connector writing with `db`, reaching Git servers through `transport`; a server
     /// may be named by an http address where `allow_http` (`CodeHostHttp.isHttpAllowed`).
-    pub fn new(db: Arc<PgService>, transport: Arc<dyn CodeHostTransport>, allow_http: bool) -> Self {
+    pub fn new(
+        db: Arc<PgService>,
+        transport: Arc<dyn CodeHostTransport>,
+        allow_http: bool,
+    ) -> Self {
         Self {
             db,
             transport,
@@ -250,8 +254,11 @@ impl CodeRepositoryConnector {
 
     /// A server's address, as OneUptime keeps it (`readHostUrl`).
     pub fn read_host_url(&self, raw: Option<&Value>) -> Result<String, ConnectorError> {
-        normalize_host_url(raw.and_then(Value::as_str).unwrap_or_default(), self.allow_http)
-            .map_err(|error| ConnectorError::BadData(error.0))
+        normalize_host_url(
+            raw.and_then(Value::as_str).unwrap_or_default(),
+            self.allow_http,
+        )
+        .map_err(|error| ConnectorError::BadData(error.0))
     }
 
     /// The source a request names: one of the project's connections, or a server's
@@ -306,7 +313,7 @@ impl CodeRepositoryConnector {
         page: i64,
     ) -> Result<Value, ConnectorError> {
         let server = self.reach(project_id, source).await?;
-        let search: String = js::trim(search).chars().take(100).collect();
+        let search = utf16_prefix(js::trim(search), 100);
         let page = page.clamp(1, 100);
         let listed: CodeHostRepositoryPage = match server.provider {
             CodeRepositoryType::GitLab => {
@@ -358,9 +365,9 @@ impl CodeRepositoryConnector {
         Ok(answer)
     }
 
-    /// Connects the picked repositories (the server's ids): the token's connection is kept
-    /// - a new one for a new token - and each repository is read again from the server,
-    /// never taken from the request (`connect`): `CodeHostConnectResultJSON`.
+    /// Connects the picked repositories (the server's ids): the token's connection is kept,
+    /// a new one for a new token, and each repository is read again from the server, never
+    /// taken from the request (`connect`): `CodeHostConnectResultJSON`.
     pub async fn connect(
         &self,
         project_id: Uuid,
@@ -492,9 +499,15 @@ impl CodeRepositoryConnector {
                 table(REPOSITORY_TABLE)?,
                 object([
                     ("projectId", json!(project_id.to_string())),
-                    ("repositoryHostedAt", json!(CodeRepositoryType::Git.as_str())),
+                    (
+                        "repositoryHostedAt",
+                        json!(CodeRepositoryType::Git.as_str()),
+                    ),
                 ]),
-                Some(&object([("_id", json!(true)), ("repositoryUrl", json!(true))])),
+                Some(&object([
+                    ("_id", json!(true)),
+                    ("repositoryUrl", json!(true)),
+                ])),
                 None,
                 0,
                 LIMIT_MAX,
@@ -516,7 +529,11 @@ impl CodeRepositoryConnector {
 
         let checked = GitSmartHttp::new(
             &address.clone_url,
-            if username.is_empty() { "git" } else { &username },
+            if username.is_empty() {
+                "git"
+            } else {
+                &username
+            },
             &password,
             self.transport.clone(),
         )
@@ -579,7 +596,12 @@ impl CodeRepositoryConnector {
             can_push: true,
         };
         let saved = self
-            .save_repositories(project_id, CodeRepositoryType::Git, &connection, &[repository])
+            .save_repositories(
+                project_id,
+                CodeRepositoryType::Git,
+                &connection,
+                &[repository],
+            )
             .await?;
         match saved.ids.first() {
             Some(id) => Ok(json!({"repositoryId": id.to_string()})),
@@ -612,8 +634,13 @@ impl CodeRepositoryConnector {
             },
         )?;
         let previous = read_credentials(connection.credentials.as_deref());
-        let mut account_login = connection.account_login.clone().filter(|login| !login.is_empty());
-        let mut username = previous.map(|previous| previous.username).unwrap_or_default();
+        let mut account_login = connection
+            .account_login
+            .clone()
+            .filter(|login| !login.is_empty());
+        let mut username = previous
+            .map(|previous| previous.username)
+            .unwrap_or_default();
 
         if provider == CodeRepositoryType::Git {
             let typed = Self::read_username(body.get("username"))?;
@@ -630,9 +657,15 @@ impl CodeRepositoryConnector {
                         table(REPOSITORY_TABLE)?,
                         object([
                             ("projectId", json!(project_id.to_string())),
-                            ("codeRepositoryConnectionId", json!(connection_id.to_string())),
+                            (
+                                "codeRepositoryConnectionId",
+                                json!(connection_id.to_string()),
+                            ),
                         ]),
-                        Some(&object([("_id", json!(true)), ("repositoryUrl", json!(true))])),
+                        Some(&object([
+                            ("_id", json!(true)),
+                            ("repositoryUrl", json!(true)),
+                        ])),
                         None,
                         0,
                         1,
@@ -655,7 +688,11 @@ impl CodeRepositoryConnector {
             }
         } else {
             let (account, _) = self
-                .check(provider, connection.host_url.as_deref().unwrap_or_default(), &token)
+                .check(
+                    provider,
+                    connection.host_url.as_deref().unwrap_or_default(),
+                    &token,
+                )
                 .await?;
             account_login = Some(account.login.clone());
             username = account.login;
@@ -672,11 +709,18 @@ impl CodeRepositoryConnector {
             ),
             (
                 "credentialHint",
-                if hint.is_empty() { Value::Null } else { json!(hint) },
+                if hint.is_empty() {
+                    Value::Null
+                } else {
+                    json!(hint)
+                },
             ),
             (
                 "accountLogin",
-                account_login.clone().map(Value::String).unwrap_or(Value::Null),
+                account_login
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
             ),
             ("refusedAt", Value::Null),
         ]);
@@ -729,7 +773,9 @@ impl CodeRepositoryConnector {
             .map(CodeRepositoryConnection::from_row)
             .collect();
         let ids: Vec<Uuid> = connections.iter().filter_map(|c| c.id).collect();
-        let counts = self.count_repositories_by_connection(project_id, &ids).await?;
+        let counts = self
+            .count_repositories_by_connection(project_id, &ids)
+            .await?;
         Ok(connections
             .into_iter()
             .filter_map(|connection| {
@@ -1125,7 +1171,11 @@ impl CodeRepositoryConnector {
                 false,
             )
             .await?;
-        Ok(found.rows.iter().filter_map(read_project_repository).collect())
+        Ok(found
+            .rows
+            .iter()
+            .filter_map(read_project_repository)
+            .collect())
     }
 
     /// The project's connections to the same server, of the same kind
@@ -1243,7 +1293,10 @@ impl CodeRepositoryConnector {
         let mut update = UpdateBy::new(
             object([
                 ("projectId", json!(project_id.to_string())),
-                ("codeRepositoryConnectionId", json!(connection_id.to_string())),
+                (
+                    "codeRepositoryConnectionId",
+                    json!(connection_id.to_string()),
+                ),
                 ("mintedTokenRefusedAt", json!({"_type": "NotNull"})),
             ]),
             object([("mintedTokenRefusedAt", Value::Null)]),
@@ -1326,7 +1379,9 @@ pub fn is_server_id(id: &str) -> bool {
 
 /// A UUID as `ObjectID.isValidUUID` takes one.
 fn parse_uuid(text: &str) -> Option<Uuid> {
-    (text.len() == 36).then(|| Uuid::parse_str(text).ok()).flatten()
+    (text.len() == 36)
+        .then(|| Uuid::parse_str(text).ok())
+        .flatten()
 }
 
 /// The first `units` UTF-16 code units of `text` (`text.substring(0, units)`), never
@@ -1348,7 +1403,8 @@ mod tests {
     #[test]
     fn what_a_person_pastes_is_read_as_node_reads_it() {
         let token = |raw: Value| {
-            CodeRepositoryConnector::read_token(Some(&raw), "access token").map_err(|e| e.to_string())
+            CodeRepositoryConnector::read_token(Some(&raw), "access token")
+                .map_err(|e| e.to_string())
         };
         assert_eq!(token(json!("  glpat-abc  ")).as_deref(), Ok("glpat-abc"));
         assert_eq!(token(json!("")), Err("Paste the access token.".to_string()));
@@ -1361,7 +1417,9 @@ mod tests {
             token(json!("x".repeat(4097))),
             Err("That access token is too long to be one.".to_string())
         );
-        let username = |raw: Value| CodeRepositoryConnector::read_username(Some(&raw)).map_err(|e| e.to_string());
+        let username = |raw: Value| {
+            CodeRepositoryConnector::read_username(Some(&raw)).map_err(|e| e.to_string())
+        };
         assert_eq!(username(json!(" ada ")).as_deref(), Ok("ada"));
         assert_eq!(username(json!(null)).as_deref(), Ok(""));
         assert_eq!(
@@ -1373,7 +1431,8 @@ mod tests {
             Err("That username is too long.".to_string())
         );
         assert_eq!(
-            CodeRepositoryConnector::read_token_provider(Some(&json!("GitHub"))).map_err(|e| e.to_string()),
+            CodeRepositoryConnector::read_token_provider(Some(&json!("GitHub")))
+                .map_err(|e| e.to_string()),
             Err("Pick where the repositories are: GitLab, or Forgejo and Gitea.".to_string())
         );
     }

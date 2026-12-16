@@ -114,11 +114,13 @@ impl fmt::Debug for CodeHostApiClient {
 /// The characters an API path is made of: encoded parts and slashes (`API_PATH`).
 fn is_api_path(path: &str) -> bool {
     path.starts_with('/')
-        && path.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || b"-._~%/:@!$&'()*+,;=".contains(&byte)
-        })
+        && path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~%/:@!$&'()*+,;=".contains(&byte))
         && !path.contains("//")
-        && !path.split('/').any(|segment| segment == ".." || segment == ".")
+        && !path
+            .split('/')
+            .any(|segment| segment == ".." || segment == ".")
 }
 
 impl CodeHostApiClient {
@@ -176,8 +178,14 @@ impl CodeHostApiClient {
         path: &str,
         body: &Value,
     ) -> Result<CodeHostApiAnswer, CodeHostHttpError> {
-        self.request(CodeHostHttpMethod::Post, path, Vec::new(), Some(body), false)
-            .await
+        self.request(
+            CodeHostHttpMethod::Post,
+            path,
+            Vec::new(),
+            Some(body),
+            false,
+        )
+        .await
     }
 
     /// One request to the API, and its answer. A server error or no answer is asked again
@@ -193,7 +201,12 @@ impl CodeHostApiClient {
         let url = self.build_url(path, query)?;
         let mut headers = vec![(
             "Accept".to_string(),
-            if is_text { "text/plain" } else { "application/json" }.to_string(),
+            if is_text {
+                "text/plain"
+            } else {
+                "application/json"
+            }
+            .to_string(),
         )];
         if body.is_some() {
             headers.push(("Content-Type".to_string(), "application/json".to_string()));
@@ -403,7 +416,11 @@ fn js_string(value: &Value) -> String {
         Value::Null => "null".to_string(),
         Value::Bool(switch) => switch.to_string(),
         Value::Number(number) => number.to_string(),
-        Value::Array(values) => values.iter().map(js_join_part).collect::<Vec<_>>().join(","),
+        Value::Array(values) => values
+            .iter()
+            .map(js_join_part)
+            .collect::<Vec<_>>()
+            .join(","),
         Value::Object(_) => "[object Object]".to_string(),
     }
 }
@@ -439,18 +456,32 @@ mod tests {
             if let Ok(mut asked) = self.asked.lock() {
                 asked.push(request);
             }
-            let next = self.answers.lock().ok().and_then(|mut answers| {
-                (!answers.is_empty()).then(|| answers.remove(0))
-            });
-            next.unwrap_or_else(|| Ok(CodeHostHttpResponse::new(500, String::new(), BTreeMap::new())))
+            let next = self
+                .answers
+                .lock()
+                .ok()
+                .and_then(|mut answers| (!answers.is_empty()).then(|| answers.remove(0)));
+            next.unwrap_or_else(|| {
+                Ok(CodeHostHttpResponse::new(
+                    500,
+                    String::new(),
+                    BTreeMap::new(),
+                ))
+            })
         }
     }
 
     fn answer(status: u16, body: &str) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
-        Ok(CodeHostHttpResponse::new(status, body.to_string(), BTreeMap::new()))
+        Ok(CodeHostHttpResponse::new(
+            status,
+            body.to_string(),
+            BTreeMap::new(),
+        ))
     }
 
-    fn scripted(answers: Vec<Result<CodeHostHttpResponse, CodeHostHttpError>>) -> (Arc<Scripted>, CodeHostApiClient) {
+    fn scripted(
+        answers: Vec<Result<CodeHostHttpResponse, CodeHostHttpError>>,
+    ) -> (Arc<Scripted>, CodeHostApiClient) {
         let transport = Arc::new(Scripted {
             answers: Mutex::new(answers),
             asked: Mutex::default(),
@@ -458,7 +489,10 @@ mod tests {
         let client = CodeHostApiClient::new(
             "GitLab",
             "https://gitlab.example.com/api/v4",
-            vec![("PRIVATE-TOKEN".to_string(), "glpat-secret-token".to_string())],
+            vec![(
+                "PRIVATE-TOKEN".to_string(),
+                "glpat-secret-token".to_string(),
+            )],
             vec!["glpat-secret-token".to_string()],
             transport.clone(),
         )
@@ -482,21 +516,32 @@ mod tests {
             )
             .await?;
         assert_eq!(answer.json, Some(json!({"id": 1})));
-        let asked = transport.asked.lock().map(|asked| asked.clone()).unwrap_or_default();
+        let asked = transport
+            .asked
+            .lock()
+            .map(|asked| asked.clone())
+            .unwrap_or_default();
         assert_eq!(
             asked[0].url,
             "https://gitlab.example.com/api/v4/projects?membership=true&search=back+end&page=2"
         );
-        assert!(asked[0]
-            .headers
-            .contains(&("PRIVATE-TOKEN".to_string(), "glpat-secret-token".to_string())));
+        assert!(asked[0].headers.contains(&(
+            "PRIVATE-TOKEN".to_string(),
+            "glpat-secret-token".to_string()
+        )));
         Ok(())
     }
 
     #[tokio::test]
     async fn a_path_that_could_leave_the_api_is_refused_before_a_request() {
         let (transport, client) = scripted(Vec::new());
-        for path in ["/projects/../admin", "//evil.example.com/x", "/a b", "projects", "/./x"] {
+        for path in [
+            "/projects/../admin",
+            "//evil.example.com/x",
+            "/a b",
+            "projects",
+            "/./x",
+        ] {
             let refused = client.get_json(path, Vec::new()).await.err();
             assert_eq!(
                 refused.map(|error| (error.kind, error.message)),
@@ -507,7 +552,11 @@ mod tests {
                 "{path}"
             );
         }
-        assert!(transport.asked.lock().map(|asked| asked.is_empty()).unwrap_or(false));
+        assert!(transport
+            .asked
+            .lock()
+            .map(|asked| asked.is_empty())
+            .unwrap_or(false));
     }
 
     #[tokio::test]
@@ -522,11 +571,17 @@ mod tests {
                 Some(500)
             ))
         );
-        assert_eq!(transport.asked.lock().map(|asked| asked.len()).unwrap_or(0), 3);
+        assert_eq!(
+            transport.asked.lock().map(|asked| asked.len()).unwrap_or(0),
+            3
+        );
 
         let (transport, client) = scripted(vec![answer(502, ""), answer(200, "{}")]);
         assert!(client.get_json("/user", Vec::new()).await.is_ok());
-        assert_eq!(transport.asked.lock().map(|asked| asked.len()).unwrap_or(0), 2);
+        assert_eq!(
+            transport.asked.lock().map(|asked| asked.len()).unwrap_or(0),
+            2
+        );
     }
 
     #[tokio::test]
@@ -543,7 +598,10 @@ mod tests {
             refused.map(|error| error.message),
             Some("gitlab.example.com could not be reached ([REDACTED]).".to_string())
         );
-        assert_eq!(transport.asked.lock().map(|asked| asked.len()).unwrap_or(0), 3);
+        assert_eq!(
+            transport.asked.lock().map(|asked| asked.len()).unwrap_or(0),
+            3
+        );
 
         // A refusal of the guard is not asked again.
         let (transport, client) = scripted(vec![Err(CodeHostHttpError::new(
@@ -551,7 +609,10 @@ mod tests {
             "Git server host 10.0.0.1 is not allowed: private network address.",
         ))]);
         assert!(client.get_json("/user", Vec::new()).await.is_err());
-        assert_eq!(transport.asked.lock().map(|asked| asked.len()).unwrap_or(0), 1);
+        assert_eq!(
+            transport.asked.lock().map(|asked| asked.len()).unwrap_or(0),
+            1
+        );
     }
 
     #[tokio::test]
@@ -591,7 +652,13 @@ mod tests {
         // No content is an answer.
         let (_, client) = scripted(vec![answer(204, "")]);
         assert!(client
-            .request(CodeHostHttpMethod::Delete, "/projects/1/access_tokens/2", Vec::new(), None, false)
+            .request(
+                CodeHostHttpMethod::Delete,
+                "/projects/1/access_tokens/2",
+                Vec::new(),
+                None,
+                false
+            )
             .await
             .is_ok());
     }

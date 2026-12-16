@@ -81,10 +81,22 @@ fn header(headers: &HeaderMap, name: &str) -> String {
 }
 
 fn json_answer(status: StatusCode, body: Value) -> Response {
-    (status, [("content-type", "application/json")], body.to_string()).into_response()
+    (
+        status,
+        [("content-type", "application/json")],
+        body.to_string(),
+    )
+        .into_response()
 }
 
-fn gitlab_project(id: i64, path: &str, namespace: &str, base: &str, access: i64, archived: bool) -> Value {
+fn gitlab_project(
+    id: i64,
+    path: &str,
+    namespace: &str,
+    base: &str,
+    access: i64,
+    archived: bool,
+) -> Value {
     json!({
         "id": id,
         "path": path,
@@ -143,10 +155,16 @@ async fn answer(
 
     if let Some(api) = path.strip_prefix("/api/v4") {
         if header(&headers, "private-token") != gitlab_token() {
-            return json_answer(StatusCode::UNAUTHORIZED, json!({"message": "401 Unauthorized"}));
+            return json_answer(
+                StatusCode::UNAUTHORIZED,
+                json!({"message": "401 Unauthorized"}),
+            );
         }
         return match (method.as_str(), api) {
-            ("GET", "/user") => json_answer(StatusCode::OK, json!({"id": 9, "username": "oneuptime-bot", "name": "OneUptime Bot"})),
+            ("GET", "/user") => json_answer(
+                StatusCode::OK,
+                json!({"id": 9, "username": "oneuptime-bot", "name": "OneUptime Bot"}),
+            ),
             ("GET", "/projects") => {
                 let mut response = json_answer(
                     StatusCode::OK,
@@ -160,18 +178,42 @@ async fn answer(
                 }
                 response
             }
-            ("GET", "/projects/101") => json_answer(StatusCode::OK, gitlab_project(101, "api", "acme/backend", &base, 30, false)),
-            ("GET", "/projects/102") => json_answer(StatusCode::OK, gitlab_project(102, "web", "acme", &base, 20, false)),
-            ("GET", "/projects/103") => json_answer(StatusCode::OK, gitlab_project(103, "api", "other", &base, 40, false)),
+            ("GET", "/projects/101") => json_answer(
+                StatusCode::OK,
+                gitlab_project(101, "api", "acme/backend", &base, 30, false),
+            ),
+            ("GET", "/projects/102") => json_answer(
+                StatusCode::OK,
+                gitlab_project(102, "web", "acme", &base, 20, false),
+            ),
+            ("GET", "/projects/103") => json_answer(
+                StatusCode::OK,
+                gitlab_project(103, "api", "other", &base, 40, false),
+            ),
             ("POST", "/projects/101/merge_requests") => {
-                if *fake.is_pull_request_there.lock().unwrap_or_else(PoisonError::into_inner) {
-                    return json_answer(StatusCode::CONFLICT, json!({"message": ["Another open merge request already exists for this source branch: !7"]}));
+                if *fake
+                    .is_pull_request_there
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                {
+                    return json_answer(
+                        StatusCode::CONFLICT,
+                        json!({"message": ["Another open merge request already exists for this source branch: !7"]}),
+                    );
                 }
-                json_answer(StatusCode::CREATED, json!({"id": 5007, "iid": 7, "state": "opened", "web_url": format!("{base}/acme/backend/api/-/merge_requests/7")}))
+                json_answer(
+                    StatusCode::CREATED,
+                    json!({"id": 5007, "iid": 7, "state": "opened", "web_url": format!("{base}/acme/backend/api/-/merge_requests/7")}),
+                )
             }
             ("GET", "/projects/101/merge_requests") => json_answer(
                 StatusCode::OK,
-                Value::Array(fake.gitlab_open_merge_requests.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+                Value::Array(
+                    fake.gitlab_open_merge_requests
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone(),
+                ),
             ),
             _ => json_answer(StatusCode::NOT_FOUND, json!({"message": "404 Not Found"})),
         };
@@ -179,10 +221,16 @@ async fn answer(
 
     if let Some(api) = path.strip_prefix("/api/v1") {
         if header(&headers, "authorization") != format!("token {}", forgejo_token()) {
-            return json_answer(StatusCode::UNAUTHORIZED, json!({"message": "token is required"}));
+            return json_answer(
+                StatusCode::UNAUTHORIZED,
+                json!({"message": "token is required"}),
+            );
         }
         return match (method.as_str(), api) {
-            ("GET", "/user") => json_answer(StatusCode::OK, json!({"id": 3, "login": "ada", "full_name": ""})),
+            ("GET", "/user") => json_answer(
+                StatusCode::OK,
+                json!({"id": 3, "login": "ada", "full_name": ""}),
+            ),
             ("GET", "/version") => json_answer(StatusCode::OK, json!({"version": "1.22.3"})),
             ("GET", "/repos/search") => {
                 let mut response = json_answer(
@@ -194,37 +242,66 @@ async fn answer(
                 }
                 response
             }
-            ("GET", "/repositories/201") => json_answer(StatusCode::OK, forgejo_repository(201, "ada", "app", &base, true)),
+            ("GET", "/repositories/201") => json_answer(
+                StatusCode::OK,
+                forgejo_repository(201, "ada", "app", &base, true),
+            ),
             ("POST", "/repos/ada/app/pulls") => {
-                if *fake.is_pull_request_there.lock().unwrap_or_else(PoisonError::into_inner) {
-                    return json_answer(StatusCode::CONFLICT, json!({"message": "pull request already exists for these targets"}));
+                if *fake
+                    .is_pull_request_there
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                {
+                    return json_answer(
+                        StatusCode::CONFLICT,
+                        json!({"message": "pull request already exists for these targets"}),
+                    );
                 }
-                json_answer(StatusCode::CREATED, json!({"id": 4012, "number": 12, "state": "open", "html_url": format!("{base}/ada/app/pulls/12")}))
+                json_answer(
+                    StatusCode::CREATED,
+                    json!({"id": 4012, "number": 12, "state": "open", "html_url": format!("{base}/ada/app/pulls/12")}),
+                )
             }
             ("GET", "/repos/ada/app/pulls") => json_answer(
                 StatusCode::OK,
-                Value::Array(fake.forgejo_open_pulls.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+                Value::Array(
+                    fake.forgejo_open_pulls
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone(),
+                ),
             ),
-            _ => json_answer(StatusCode::NOT_FOUND, json!({"message": "The target couldn't be found."})),
+            _ => json_answer(
+                StatusCode::NOT_FOUND,
+                json!({"message": "The target couldn't be found."}),
+            ),
         };
     }
 
     if path == "/team/app.git/info/refs" {
-        let expected = format!("Basic {}", STANDARD.encode(format!("ada:{}", git_password())));
+        let expected = format!(
+            "Basic {}",
+            STANDARD.encode(format!("ada:{}", git_password()))
+        );
         if header(&headers, "authorization") != expected {
             return (StatusCode::UNAUTHORIZED, "Authentication failed").into_response();
         }
         let body = [
             pkt("# service=git-upload-pack\n"),
             "0000".to_string(),
-            pkt(&format!("{GIT_HEAD} HEAD\0multi_ack symref=HEAD:refs/heads/trunk\n")),
+            pkt(&format!(
+                "{GIT_HEAD} HEAD\0multi_ack symref=HEAD:refs/heads/trunk\n"
+            )),
             pkt(&format!("{GIT_HEAD} refs/heads/trunk\n")),
             "0000".to_string(),
         ]
         .concat();
         return (
             StatusCode::OK,
-            [("content-type", "application/x-git-upload-pack-advertisement")],
+            [(
+                "content-type",
+                "application/x-git-upload-pack-advertisement",
+            )],
             body,
         )
             .into_response();

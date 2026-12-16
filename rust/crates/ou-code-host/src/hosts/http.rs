@@ -715,7 +715,9 @@ mod tests {
         );
         assert_eq!(
             refusal(&cloud, "http://gitlab.example.com/api/v4/user").await,
-            not_allowed("OneUptime reaches Git servers over https only. Use the server's https address.")
+            not_allowed(
+                "OneUptime reaches Git servers over https only. Use the server's https address."
+            )
         );
         assert_eq!(
             refusal(&cloud, "https://ada:pw@gitlab.example.com/api/v4/user").await,
@@ -779,7 +781,10 @@ mod tests {
     #[test]
     fn what_a_server_said_is_cleaned_of_secrets_and_cut_short() {
         assert_eq!(
-            clean("token glpat-secret\n  was   refused", &["glpat-secret", "abc"]),
+            clean(
+                "token glpat-secret\n  was   refused",
+                &["glpat-secret", "abc"]
+            ),
             "token [REDACTED] was refused"
         );
         let long = clean(&"word ".repeat(100), &[]);
@@ -799,12 +804,18 @@ mod tests {
     fn oneuptime_names_itself_where_a_request_does_not() {
         let headers = header_map(&[("Accept".to_string(), "application/json".to_string())]);
         assert_eq!(
-            headers.get(reqwest::header::USER_AGENT).and_then(|v| v.to_str().ok()),
+            headers
+                .get(reqwest::header::USER_AGENT)
+                .and_then(|v| v.to_str().ok()),
             Some(OUTBOUND_USER_AGENT)
         );
-        let git = header_map(&[("User-Agent".to_string(), "git/2.47.0 (OneUptime)".to_string())]);
+        let git = header_map(&[(
+            "User-Agent".to_string(),
+            "git/2.47.0 (OneUptime)".to_string(),
+        )]);
         assert_eq!(
-            git.get(reqwest::header::USER_AGENT).and_then(|v| v.to_str().ok()),
+            git.get(reqwest::header::USER_AGENT)
+                .and_then(|v| v.to_str().ok()),
             Some("git/2.47.0 (OneUptime)")
         );
     }

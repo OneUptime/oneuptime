@@ -134,7 +134,11 @@ pub fn read_git_remote_url(
         .filter(|segment| !segment.is_empty())
         .map(|segment| js::decode_uri_component(segment).unwrap_or_else(|| segment.to_string()))
         .collect();
-    if segments.is_empty() || segments.iter().any(|segment| segment == "." || segment == "..") {
+    if segments.is_empty()
+        || segments
+            .iter()
+            .any(|segment| segment == "." || segment == "..")
+    {
         return refused(
             "The address needs the repository's path, as in https://git.example.com/team/app.git.",
         );
@@ -284,7 +288,10 @@ mod tests {
         );
         assert_eq!(
             normalized("http://git.example.com"),
-            Err("Use the server's https address. OneUptime sends access tokens over https only.".into())
+            Err(
+                "Use the server's https address. OneUptime sends access tokens over https only."
+                    .into()
+            )
         );
         assert_eq!(
             normalized("ftp://git.example.com"),
@@ -299,7 +306,10 @@ mod tests {
     #[test]
     fn a_git_address_is_read_into_its_parts() -> Result<(), CodeHostUrlError> {
         let address = read_git_remote_url("https://Ada@Git.Example.com/team/sub/App.git/", false)?;
-        assert_eq!(address.clone_url, "https://git.example.com/team/sub/App.git");
+        assert_eq!(
+            address.clone_url,
+            "https://git.example.com/team/sub/App.git"
+        );
         assert_eq!(address.web_url, "https://git.example.com/team/sub/App");
         assert_eq!(address.origin, "https://git.example.com");
         assert_eq!(address.host, "git.example.com");
@@ -327,7 +337,10 @@ mod tests {
         );
         assert_eq!(
             read("https://git.example.com/app.git?ref=main"),
-            Err("Use the address you clone the repository with, without anything after a ? or #.".into())
+            Err(
+                "Use the address you clone the repository with, without anything after a ? or #."
+                    .into()
+            )
         );
         assert_eq!(
             read("https://git.example.com/"),
@@ -343,7 +356,10 @@ mod tests {
     fn paths_and_hosts_are_written_as_node_writes_them() {
         assert_eq!(encode_path("acme/back end"), "acme/back%20end");
         assert_eq!(trim_trailing_slashes("/a//"), "/a");
-        assert_eq!(host_name("https://Git.Example.com:8443/x"), "git.example.com:8443");
+        assert_eq!(
+            host_name("https://Git.Example.com:8443/x"),
+            "git.example.com:8443"
+        );
         assert_eq!(host_name("not an address"), "");
     }
 }
