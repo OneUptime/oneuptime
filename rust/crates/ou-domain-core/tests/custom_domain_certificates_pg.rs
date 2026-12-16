@@ -444,10 +444,15 @@ async fn certificate_of(pool: &PgPool, domain: &str) -> Result<Option<DateTime<U
     .await
 }
 
+/// `at` as PostgreSQL keeps it: to the microsecond.
+fn micros(at: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(at.timestamp_micros()).unwrap_or(at)
+}
+
 /// A moment the CNAME sweep never checks a domain at: three days and two hours before now,
 /// neither in the last hour, nor the last day, nor in the hour of the day it is now.
 fn long_ago() -> DateTime<Utc> {
-    Utc::now() - Duration::days(3) - Duration::hours(2)
+    micros(Utc::now() - Duration::days(3) - Duration::hours(2))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -461,7 +466,7 @@ async fn the_cname_sweep_verifies_due_domains_orders_their_certificates_and_writ
     let world = World::new(pool, targets(TARGET)).await?;
     let kind = CustomDomainKind::StatusPage;
     let now = Utc::now();
-    let recently = now - Duration::minutes(5);
+    let recently = micros(now - Duration::minutes(5));
 
     // Its record went live: found through DNS.
     let live = world
@@ -960,8 +965,8 @@ async fn the_renewal_run_renews_its_own_due_certificates_and_keeps_or_removes_on
     };
     let due = |days: i64| {
         (
-            now + Duration::days(days) - Duration::days(90),
-            now + Duration::days(days),
+            micros(now + Duration::days(days) - Duration::days(90)),
+            micros(now + Duration::days(days)),
         )
     };
 
@@ -1156,8 +1161,22 @@ mod notices {
         ))
     }
 
-    /// The project's owner, as a member of its owners' team.
+    /// The project's owner, as a member of its owners' team, and the server's mail settings
+    /// the owners' email goes out with.
     async fn owner(world: &World, email: &str) -> Result<Uuid, sqlx::Error> {
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
+                   "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+               VALUES ($1, NOW(), NOW(), 1, 'Custom SMTP', 'smtp.example.com', 587,
+                       'certificates@example.com', 'OneUptime')
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
+                   "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+                   "smtpFromName" = EXCLUDED."smtpFromName""#,
+        )
+        .bind(Uuid::nil())
+        .execute(&world.pool)
+        .await?;
         let team = Uuid::new_v4();
         let user = Uuid::new_v4();
         sqlx::query(r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version") VALUES ($1, $2, 'Owners', $3, 1)"#)
@@ -1256,7 +1275,7 @@ mod notices {
         let world = World::new(pool, targets(TARGET)).await?;
         owner(&world, "olive@acme.test").await?;
         let now = Utc::now();
-        let since = now - Duration::days(30);
+        let since = micros(now - Duration::days(30));
         let ordered = Flags {
             verified: true,
             ordered: true,

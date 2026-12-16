@@ -365,7 +365,11 @@ pub async fn start_with_auth(
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
     ou_domain_core::register_executors(&mut executors, &deps);
-    crate::custom_domain_certificates::register_executors(&mut executors, &deps);
+    crate::custom_domain_certificates::register_executors(
+        &mut executors,
+        &deps,
+        composition.datastores.atomic_cache(),
+    );
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_domain_platform::register_executors(&mut executors, &deps);
     register_wave4_executors(

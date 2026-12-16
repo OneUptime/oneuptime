@@ -233,7 +233,7 @@ impl NoticeSettings {
             &mut warnings,
         );
         for warning in warnings {
-            tracing::warn!("{warning}");
+            tracing::warn!("{}: {}", warning.key, warning.message);
         }
         let host = env.get("HOST").unwrap_or_default().trim().to_lowercase();
         let protocol = if env.get("HTTP_PROTOCOL") == Some("https") {

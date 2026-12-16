@@ -149,13 +149,14 @@ impl CertificateAuthority for AcmeAuthority {
     }
 }
 
-/// The certificate steps of every kind of custom domain, on this server's database, Valkey
-/// (the failures, the counters and the names' locks), egress-guarded requests and DNS.
-pub fn custom_domain_certificates(deps: &ExecutorDeps) -> CustomDomainCertificates {
-    let counters = deps
-        .valkey
-        .clone()
-        .map(|valkey| valkey as Arc<dyn AtomicCacheBackend>);
+/// The certificate steps of every kind of custom domain, on this server's database, its cache
+/// (the failures), `counters` (the allowance and the shares: Valkey, or the process's own on a
+/// server without one, as the Custom Domains routes count them), the names' locks (Valkey's, or
+/// the process's), egress-guarded requests and DNS.
+pub fn custom_domain_certificates(
+    deps: &ExecutorDeps,
+    counters: Arc<dyn AtomicCacheBackend>,
+) -> CustomDomainCertificates {
     let locks = Semaphore::from_backend(deps.valkey.as_deref());
     let authority = Arc::new(AcmeAuthority::new(
         deps.env.as_ref().clone(),
@@ -164,7 +165,7 @@ pub fn custom_domain_certificates(deps: &ExecutorDeps) -> CustomDomainCertificat
     let orders = CertificateOrders::new(
         deps.pool.clone(),
         Arc::clone(&deps.cache),
-        counters,
+        Some(counters),
         locks,
         authority,
     );
@@ -189,8 +190,12 @@ pub fn custom_domain_certificates(deps: &ExecutorDeps) -> CustomDomainCertificat
 
 /// Puts the fifteen `StatusPageCerts:*`, `DashboardCerts:*` and `FormCerts:*` jobs, and the
 /// daily `Certificates:NotifyCustomDomainOwners`, on the worker's executors.
-pub fn register_executors(executors: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
-    let certs = Arc::new(custom_domain_certificates(deps));
+pub fn register_executors(
+    executors: &mut DomainExecutorRegistry,
+    deps: &ExecutorDeps,
+    counters: Arc<dyn AtomicCacheBackend>,
+) {
+    let certs = Arc::new(custom_domain_certificates(deps, counters));
     jobs::register_executors(executors, &certs);
     jobs::register_notify_executor(
         executors,
