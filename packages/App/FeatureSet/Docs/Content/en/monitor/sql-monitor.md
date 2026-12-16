@@ -157,16 +157,7 @@ A value above the maximum is lowered to the maximum.
 
 ### Windows Integrated Authentication
 
-For Microsoft SQL Server, pick **Windows Integrated Authentication** under **Authentication** to open a trusted connection with the identity of the probe process. The form then hides **Username** and **Password**, and neither is passed to the driver. Because the probe needs an identity trusted by your domain, use a self-hosted probe for this authentication mode.
-
-| Probe runs on | What to set up |
-|---|---|
-| **Windows** | Run the probe service as a domain account that has a read-only SQL Server login. |
-| **Linux or macOS** | Configure Kerberos for the SQL Server domain and give the probe process a valid ticket (for example through a keytab). The official Linux probe image includes Microsoft ODBC Driver 18, unixODBC, and the Kerberos client. Mount the Kerberos configuration and ticket cache into the container, make them readable by the probe process, and set `KRB5_CONFIG` or `KRB5CCNAME` when their locations are non-default. |
-
-The probe needs a Microsoft ODBC Driver for SQL Server installed on the host running it. The official probe image bundles **ODBC Driver 18**. When you run a self-hosted or custom probe, the probe automatically detects and uses the newest `ODBC Driver N for SQL Server` registered on the host (for example Driver 17 if that is what is installed) — you do not need to have exactly Driver 18. To pin a specific driver, set the `SQL_SERVER_ODBC_DRIVER` environment variable on the probe to the exact driver name (for example `ODBC Driver 17 for SQL Server`).
-
-SQL Server must have an appropriate `MSSQLSvc` service principal name, the probe and domain controller clocks must be synchronized, and the probe must resolve/reach the SQL Server by the hostname covered by that service principal. Grant only the database permissions needed by the monitoring query to the trusted identity.
+For Microsoft SQL Server, **Authentication** offers **Windows Integrated Authentication**, which opens a trusted connection with the identity of the probe process instead of a username and password. The probe of this release cannot sign in this way yet: a check fails with `Windows Integrated Authentication is not available in this probe build`, or, when the probe has no Kerberos ticket, with `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`. Until it can, give the monitor a read-only SQL Server login under **Username and password**.
 
 ## Writing the query
 
@@ -274,7 +265,7 @@ The database's certificate is self-signed, or not trusted by the probe. Turn off
 :::
 
 :::details Windows Integrated Authentication fails
-The probe needs a Microsoft ODBC Driver for SQL Server and an identity your domain trusts. Run the official probe image, or install the driver, then check the setup in [Windows Integrated Authentication](#windows-integrated-authentication).
+The probe of this release cannot sign in to SQL Server with a Windows account yet: see [Windows Integrated Authentication](#windows-integrated-authentication). Give the monitor a read-only SQL Server login under **Username and password**.
 :::
 
 ## Next steps

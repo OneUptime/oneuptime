@@ -45,9 +45,8 @@ use ou_domain_platform::security_playbook_blocklist::{
     record_blocks_taking_hold,
 };
 use ou_domain_platform::state::{
-    BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryImporterClient,
-    InMemoryOAuthProvider, PlatformConfig, PlatformDomainState, PlatformStore,
-    SecurityBlocklistFeedRecord,
+    BlocklistFeedEntry, InMemoryDataSourceExecutor, InMemoryHealthProbe, InMemoryOAuthProvider,
+    PlatformConfig, PlatformDomainState, PlatformStore, SecurityBlocklistFeedRecord,
 };
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_schema_ir::PgTableDescriptor;
@@ -846,7 +845,6 @@ async fn wave3e_security_cases_playbooks_blocklists_and_feed_parity() -> TestRes
         Arc::new(InMemoryDataSourceExecutor::default()),
         Arc::new(InMemoryOAuthProvider),
         Arc::new(InMemoryHealthProbe::default()),
-        Arc::new(InMemoryImporterClient::default()),
     ));
     let router = common::router(Arc::clone(&state));
     let uid_str = user_id.to_string();

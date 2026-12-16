@@ -8,9 +8,13 @@
 //! `succeededAt` and `failuresInARow` = 0 for a success, or `failuresInARow`
 //! counted up, `failedAt` and `error` (the first line of the error, without
 //! the secrets Node's log redaction takes out, cut at 300 characters) for a
-//! failure; `skipsInARow` counted up for a skipped one. `scheduled-job-runs-since`
-//! says since when runs are recorded: set by the first run, and kept 90 days
-//! from the last. Times are ISO 8601 in UTC, to the millisecond.
+//! failure; `skipsInARow` counted up for a skipped one. A success whose job
+//! said what it did also keeps `recordsProcessed` and `summary` (Node's
+//! history has no such fields; its readers leave them alone), so a job that
+//! never finds anything to do can be told from one that works.
+//! `scheduled-job-runs-since` says since when runs are recorded: set by the
+//! first run, and kept 90 days from the last. Times are ISO 8601 in UTC, to
+//! the millisecond.
 
 use crate::execution::{ScheduledJobOutcome, ScheduledJobRunRecord, ScheduledJobRunRecorder};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -32,7 +36,9 @@ pub const RECORDS_SINCE_TTL_SECS: u64 = 90 * 24 * 60 * 60;
 
 /// Node's `MULTI` for a job's record, on its one key: `ARGV` is the start
 /// (as `attemptedAt` and `startedAt`), the outcome, the end, the duration in
-/// milliseconds, the error, and the record's TTL.
+/// milliseconds, the error, the record's TTL, and for a success what the job
+/// said it did: the records it processed and its summary, both empty when it
+/// said nothing.
 const RECORD_RUN: &str = r#"
 redis.call('HSET', KEYS[1], 'attemptedAt', ARGV[1], 'outcome', ARGV[2])
 if ARGV[2] == 'skipped' then
@@ -41,6 +47,11 @@ else
   redis.call('HSET', KEYS[1], 'startedAt', ARGV[1], 'finishedAt', ARGV[3], 'durationMs', ARGV[4], 'skipsInARow', '0')
   if ARGV[2] == 'success' then
     redis.call('HSET', KEYS[1], 'succeededAt', ARGV[3], 'failuresInARow', '0')
+    if ARGV[7] ~= '' then
+      redis.call('HSET', KEYS[1], 'recordsProcessed', ARGV[7], 'summary', ARGV[8])
+    else
+      redis.call('HDEL', KEYS[1], 'recordsProcessed', 'summary')
+    end
   else
     redis.call('HINCRBY', KEYS[1], 'failuresInARow', 1)
     redis.call('HSET', KEYS[1], 'failedAt', ARGV[3], 'error', ARGV[5])
@@ -96,6 +107,13 @@ impl ValkeyRunRecorder {
         let finished = iso(run.finished_at);
         let took = (run.finished_at - run.started_at).num_milliseconds().max(0);
         let error = describe_run_error(run.error.as_deref());
+        let (records, summary) = match &run.done {
+            Some(done) => (
+                done.records_processed.to_string(),
+                describe_run_summary(&done.summary),
+            ),
+            None => (String::new(), String::new()),
+        };
         let record: Vec<String> = vec![
             started,
             outcome_word(run.outcome).to_string(),
@@ -103,6 +121,8 @@ impl ValkeyRunRecorder {
             took.to_string(),
             error,
             RECORD_TTL_SECS.to_string(),
+            records,
+            summary,
         ];
         self.client
             .eval::<(), _, _, _>(RECORD_RUN, vec![self.record_key(&run.job_name)], record)
@@ -158,6 +178,15 @@ fn iso(at: DateTime<Utc>) -> String {
 pub fn describe_run_error(error: Option<&str>) -> String {
     shared_describe_run_error(error)
 }
+
+/// What a record keeps of a success's summary: its first line, without the
+/// secrets the log redaction takes out, cut at 300 characters.
+pub fn describe_run_summary(summary: &str) -> String {
+    redact_error_summary(Some(summary), RUN_SUMMARY_MAX_LEN, "")
+}
+
+/// The longest summary a record keeps.
+const RUN_SUMMARY_MAX_LEN: usize = 300;
 
 /// Redacts and summarizes an error string using `ou_log_redaction::redact_error_summary`
 /// with a custom character cap and empty-input fallback (`#14096`).
