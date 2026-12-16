@@ -98,6 +98,13 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
+        answer: "A breakdown by cost group is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-cost/breakdown",
+        ],
+        issue: 14597,
+    },
+    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
@@ -177,7 +184,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/bi-connections/:id/sync",
             "POST /api/data-observability/checks/:id/alert",
             "POST /api/data-observability/checks/:id/run-now",
-            "POST /api/data-observability/checks/apply",
             "POST /api/data-observability/checks/health",
             "POST /api/data-observability/checks/suggest",
             "POST /api/data-observability/circuit-breaker",

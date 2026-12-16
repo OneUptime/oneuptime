@@ -2147,6 +2147,8 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "chrono-tz",
+ "futures",
  "hex",
  "http",
  "http-body-util",
@@ -2166,6 +2168,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "unicode-normalization",
  "uuid",
 ]
 
@@ -2380,10 +2383,13 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-platform",
  "ou-http-kit",
  "ou-ingest",
+ "ou-model-hooks",
  "ou-ops",
  "ou-schema-ir",
+ "ou-security",
  "ou-telemetry",
  "ou-testkit",
  "reqwest",
@@ -2687,6 +2693,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -2979,9 +2986,11 @@ dependencies = [
  "http",
  "http-body-util",
  "moka",
+ "ou-analytics-api",
  "ou-base-api",
  "ou-cache",
  "ou-crypto",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
  "ou-schema-ir",
