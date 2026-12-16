@@ -122,6 +122,13 @@ const ingestMiddlewareSource: string = fs.readFileSync(
   nodePath.join(__dirname, "../../../../rust/crates/ou-telemetry/src/auth.rs"),
   "utf8",
 );
+const eventNormalizerSource: string = fs.readFileSync(
+  nodePath.join(
+    __dirname,
+    "../../../../rust/crates/ou-security/src/event_normalizer.rs",
+  ),
+  "utf8",
+);
 
 beforeAll(async () => {
   (globalThis as Record<string, unknown>)["window"] = {
@@ -338,16 +345,31 @@ describe("Security events setup guide content", () => {
 
   /*
    * The guide claims the body may be a single object, a bare array or
-   * { events: [...] }. That is a promise about extractEventsFromBody in
-   * SecurityEventsIngestService, so it is only safe to print while the
-   * service still unwraps all three.
+   * { events: [...] }. That is a promise about the body the ingest route
+   * unwraps, in ou-security's extract_security_events_from_body since
+   * f9bf3597c8f, so it is only safe to print while it still unwraps all
+   * three.
    */
   test("the body shapes the guide promises are the ones Rust ingest unwraps", () => {
-    expect(ingestApiSource).toContain("Value::Array(arr) => arr,");
     expect(ingestApiSource).toContain(
-      'obj.get("events").is_some_and(Value::is_array)',
+      "let items = extract_security_events_from_body(&val)",
     );
-    expect(ingestApiSource).toContain("Value::Object(_) => vec![val],");
+    const extract: string =
+      eventNormalizerSource
+        .split("pub fn extract_security_events_from_body(")[1]
+        ?.split("\n}\n")[0] || "";
+
+    // A bare array.
+    expect(extract).toContain("Value::Array(arr) => {");
+    // { events: [...] }.
+    expect(extract).toContain('for key in ["events", "entries", "logs"] {');
+    expect(extract).toContain(
+      "if let Some(Value::Array(arr)) = map.get(key) {",
+    );
+    // A single object.
+    expect(extract).toMatch(
+      /if !found_envelope && !map\.is_empty\(\) \{\s*out\.push\(body\.clone\(\)\);/,
+    );
     expect(setupGuideSource).toContain('"events": [');
   });
 

@@ -730,10 +730,24 @@ describe("accuracy anchors: the numbers the overview texts quote", () => {
     );
 
     expect(jobBlock).toContain('schedule: "*/5 * * * *"');
-    expect(sweeps).toContain('"Kubernetes:CleanupStaleResources"');
-    expect(sweeps).toContain(
-      'delete_stale_by_last_seen(&self.deps, "KubernetesResource"',
+    expect(sweeps).toMatch(
+      /"Kubernetes:CleanupStaleResources" => \{\s*cleanup_stale_kubernetes_resources\(&self\.deps,/,
     );
+    const cleanup: string = between(
+      sweeps,
+      "async fn cleanup_stale_kubernetes_resources(",
+      "\n}\n",
+    );
+
+    /*
+     * 15 minutes without data, at a run every 5: "about 15 to 20 minutes".
+     * Then the connected clusters' resources their reports left out go.
+     */
+    expect(cleanup).toMatch(
+      /mark_stale_collectors_disconnected\(\s*deps,\s*"KubernetesCluster",\s*"lastSeenAt",/,
+    );
+    expect(sweeps).toContain("const COLLECTOR_DISCONNECT_MINUTES: i64 = 15;");
+    expect(cleanup).toContain('DELETE FROM "KubernetesResource"');
     expect(KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.agentStatus).toContain(
       "about 15 to 20 minutes",
     );
