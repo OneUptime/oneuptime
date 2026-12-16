@@ -49,6 +49,7 @@ const {
   readSettings,
   generateLetsEncryptAccountKey,
 } = require("../../Scripts/Install/ReplacePlaceholderSecrets");
+const { readSettingRegistry } = require("../../Scripts/Install/SettingValues");
 
 // config.example.env, and config.cloud.example.env for OneUptime Cloud's settings and the tests' (#12851).
 const TEMPLATE = readSettings(
@@ -1018,7 +1019,6 @@ describe("what the export carries", () => {
         POSTGRES_SHM_SIZE: "256m",
         WORKER_CONCURRENCY: "lots",
         DISABLE_SIGNUP: "yes please",
-        WATCHED_TABLE_PRICE_IN_USD: "1.5",
       }),
       TEMPLATE,
     );
@@ -1036,9 +1036,6 @@ describe("what the export carries", () => {
     expect(
       valueAt(result.values, "postgresql.primary.shmVolume.sizeLimit"),
     ).toBe("256Mi");
-    expect(
-      valueAt(result.values, "billing.watchedTables.pricePerTableInUSD"),
-    ).toBe(1.5);
     expect(reasonFor(result, "WORKER_CONCURRENCY")).toBe(
       '"lots" is not a whole number',
     );
@@ -1047,10 +1044,9 @@ describe("what the export carries", () => {
     );
   });
 
-  test("fan-in session replay batch rows and byte caps go to app, worker and telemetryWriter values (#13037)", () => {
+  test("fan-in byte caps go to app, worker and telemetryWriter values (#13037)", () => {
     const result = exportHelmValues(
       installedConfig({
-        TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: "500",
         TELEMETRY_FANIN_MAX_BATCH_BYTES: "16777216",
         TELEMETRY_FANIN_MAX_PENDING_BYTES: "67108864",
       }),
@@ -1058,12 +1054,6 @@ describe("what the export carries", () => {
     );
 
     for (const tier of ["app", "worker", "telemetryWriter"]) {
-      expect(
-        valueAt(
-          result.values,
-          `${tier}.telemetryFanInMaxBatchRowsSessionReplay`,
-        ),
-      ).toBe(500);
       expect(
         valueAt(result.values, `${tier}.telemetryFanInMaxBatchBytes`),
       ).toBe(16777216);
@@ -1075,11 +1065,48 @@ describe("what the export carries", () => {
     expect(result.values.extraEnv).toBeUndefined();
     expect(carriedKeys(result)).toEqual(
       expect.arrayContaining([
-        "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
         "TELEMETRY_FANIN_MAX_BATCH_BYTES",
         "TELEMETRY_FANIN_MAX_PENDING_BYTES",
       ]),
     );
+  });
+
+  // Scripts/Settings/Config/NoLongerRead.ts, through SettingRegistry.json's notRead (#14400).
+  test("a setting nothing reads any more is not carried, and the export says why", () => {
+    const registry = readSettingRegistry();
+    const result = exportHelmValues(
+      installedConfig({
+        TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY: "500",
+        INBOUND_EMAIL_PROVIDER: "SendGrid",
+        FLUENT_LOGS_CONCURRENCY: "100",
+      }),
+      TEMPLATE,
+    );
+
+    for (const key of [
+      "TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY",
+      "INBOUND_EMAIL_PROVIDER",
+      "FLUENT_LOGS_CONCURRENCY",
+    ]) {
+      const why = registry.notReadByName.get(key).why;
+
+      expect(TEMPLATE.has(key)).toBe(false);
+      expect(reasonFor(result, key)).toBe(
+        `nothing in OneUptime reads it any more: ${why}`,
+      );
+      expect(carriedKeys(result)).not.toContain(key);
+    }
+
+    for (const tier of ["app", "worker", "telemetryWriter"]) {
+      expect(
+        hasPath(
+          result.values,
+          `${tier}.telemetryFanInMaxBatchRowsSessionReplay`,
+        ),
+      ).toBe(false);
+    }
+    expect(hasPath(result.values, "inboundEmail.provider")).toBe(false);
+    expect(result.values.extraEnv).toBeUndefined();
   });
 });
 
@@ -1242,7 +1269,6 @@ const OWN_VALUES = {
   GLOBAL_TWILIO_CALL_VOICE: "Polly.Amy-Neural",
   GLOBAL_TWILIO_USED_FOR: "sms-only",
   MICROSOFT_TEAMS_CLOUD: "gcc-high",
-  INBOUND_EMAIL_PROVIDER: "Mailgun",
   PGBOUNCER_POOL_MODE: "session",
   // The chart takes "TLSv1.2 TLSv1.3" or "TLSv1.3" (#13473).
   NGINX_SSL_PROTOCOLS: "TLSv1.3",
@@ -1271,7 +1297,6 @@ const OWN_VALUES = {
   ANALYTICS_HOST: "https://analytics.example.com",
   E2E_TEST_STATUS_PAGE_URL: "https://status-e2e.example.com",
   E2E_TESTS_FAILED_WEBHOOK_URL: "https://hooks.example.com/e2e",
-  OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL: "https://hooks.example.com/deploy",
   MARKETING_WEBHOOK_URL: "https://hooks.example.com/marketing",
 };
 
@@ -1376,10 +1401,6 @@ const WHERE = {
   // In front of every image, as the compose files put it (#12978).
   IMAGE_REGISTRY: { text: (value) => `image: ${value}/oneuptime/app:` },
   DISABLE_TELEMETRY_FOR_APP: { env: "DISABLE_TELEMETRY", workload: "app" },
-  DISABLE_TELEMETRY_FOR_TEST_SERVER: {
-    env: "DISABLE_TELEMETRY",
-    workload: "test-server",
-  },
   // The probe and the Runner are given DISABLE_TELEMETRY only when it is true.
   DISABLE_TELEMETRY_FOR_PROBE: {
     env: "DISABLE_TELEMETRY",
@@ -1510,10 +1531,6 @@ const WHERE = {
     env: "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
   },
   ENABLE_PROFILING_FOR_APP: { env: "ENABLE_PROFILING", workload: "app" },
-  ENABLE_PROFILING_FOR_TEST_SERVER: {
-    env: "ENABLE_PROFILING",
-    workload: "test-server",
-  },
   ENABLE_PROFILING_FOR_PROBE: {
     env: "ENABLE_PROFILING",
     workload: "probe-one",

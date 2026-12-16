@@ -112,6 +112,7 @@ use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
 use crate::licensing::{LicenseResponseSettings, LicenseRoute};
+use crate::mcp_docs::McpDocs;
 use crate::not_served::{self, NOT_SERVED};
 use crate::{auth, http, identity, ingest, keys, probes, realtime, workers, AppFiles};
 
@@ -326,12 +327,16 @@ impl Composition {
             .await?;
         // The log level a master admin raised for a while for this kind of
         // service (#12835): read now and every 10 seconds, so it takes effect
-        // without a restart, and goes back by itself.
+        // without a restart, and goes back by itself - which Instance Logs
+        // says, once, written by whichever process saw it go first.
         let log_levels = self
             .started
             .log_levels
             .get_or_init(|| async {
-                let controller = Arc::new(self.log_level_controller());
+                let controller = Arc::new(
+                    self.log_level_controller()
+                        .with_instance_logs(self.datastores.postgres.clone()),
+                );
                 let refresh = tokio::spawn(
                     Arc::clone(&controller).refresh_every(Some(self.datastores.cache_backend())),
                 );
@@ -945,20 +950,23 @@ pub struct Builder {
 const APP_ROUTER_ANSWER_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The app's own routes, called in process (Node's MCP server called the API over HTTP,
-/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page -
-/// read it through the app's router, with the route's own checks (#14465). The router is set by
-/// `mount` once every router is mounted; a call before that is refused.
+/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page,
+/// telemetry, a project's Setup Health - read it through the app's router, with the route's own
+/// checks (#14465). The router is set by `mount` once every router is mounted; a call before
+/// that is refused.
 #[derive(Debug, Clone, Default)]
 pub struct AppRouterApiClient {
     router: Arc<std::sync::OnceLock<Router>>,
 }
 
-#[async_trait::async_trait]
-impl McpApiClient for AppRouterApiClient {
-    async fn post_json(
+impl AppRouterApiClient {
+    /// Sends `method` to `path` through the app's router, with `body` as JSON when there is one,
+    /// and answers with what the route answered.
+    async fn send(
         &self,
+        method: axum::http::Method,
         path: &str,
-        body: serde_json::Value,
+        body: Option<serde_json::Value>,
         headers: &[(String, String)],
     ) -> Result<McpApiResponse, String> {
         let router = self
@@ -967,15 +975,19 @@ impl McpApiClient for AppRouterApiClient {
             .cloned()
             .ok_or_else(|| "the server is still starting".to_owned())?;
         let mut request = axum::http::Request::builder()
-            .method(axum::http::Method::POST)
+            .method(method)
             .uri(path)
-            .header(axum::http::header::CONTENT_TYPE, "application/json")
             .header(axum::http::header::ACCEPT, "application/json");
+        if body.is_some() {
+            request = request.header(axum::http::header::CONTENT_TYPE, "application/json");
+        }
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
         let request = request
-            .body(axum::body::Body::from(body.to_string()))
+            .body(body.map_or_else(axum::body::Body::empty, |body| {
+                axum::body::Body::from(body.to_string())
+            }))
             .map_err(|error| error.to_string())?;
         let response = match router.oneshot(request).await {
             Ok(response) => response,
@@ -993,6 +1005,28 @@ impl McpApiClient for AppRouterApiClient {
             })
         };
         Ok(McpApiResponse { status, body })
+    }
+}
+
+#[async_trait::async_trait]
+impl McpApiClient for AppRouterApiClient {
+    async fn post_json(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        self.send(axum::http::Method::POST, path, Some(body), headers)
+            .await
+    }
+
+    async fn get_json(
+        &self,
+        path: &str,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        self.send(axum::http::Method::GET, path, None, headers)
+            .await
     }
 }
 
@@ -2029,14 +2063,22 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         rate_limiter,
         Arc::new(PgMcpOAuthStore::new(pool.clone())),
     ));
+    let mut backend =
+        PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
+            .with_api_client(Arc::new(builder.app.clone()));
+    // search_docs and read_docs read the docs /docs serves; without them, they say so.
+    match McpDocs::from_app_files(&context.files.app()) {
+        Some(docs) => backend = backend.with_docs_reader(Arc::new(docs)),
+        None => tracing::warn!(
+            nav = DOCS_NAV_FILE,
+            "the MCP server's search_docs and read_docs have no docs to read: the image has no docs nav"
+        ),
+    }
     let mut state = McpState::with_components(
         Arc::new(McpCatalog::build_from_schema_ir()),
         oauth,
         write_policy,
-        Arc::new(
-            PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
-                .with_api_client(Arc::new(builder.app.clone())),
-        ),
+        Arc::new(backend),
         Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
     )
     .with_app_version(env.get("APP_VERSION"))
@@ -2304,12 +2346,15 @@ fn frontend(context: &Context<'_>, builder: &mut Builder) {
 /// when the image is built.
 pub const DOCS_NAV_FILE: &str = "FeatureSet/Docs/nav.json";
 
+/// The docs' nav under `app` (`packages/App`), when the image has it ([`DOCS_NAV_FILE`]).
+pub fn read_docs_nav(app: &std::path::Path) -> Option<Vec<DocsNavGroup>> {
+    let raw = std::fs::read_to_string(app.join(DOCS_NAV_FILE)).ok()?;
+    serde_json::from_str::<Vec<DocsNavGroup>>(&raw).ok()
+}
+
 fn docs(context: &Context<'_>, builder: &mut Builder) {
     let docs = context.files.app().join("FeatureSet").join("Docs");
-    let nav = std::fs::read_to_string(context.files.app().join(DOCS_NAV_FILE))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<DocsNavGroup>>(&raw).ok());
-    let Some(nav) = nav else {
+    let Some(nav) = read_docs_nav(&context.files.app()) else {
         builder.lacks(
             Some(FeatureSet::Docs),
             "ou_frontend_host::docs::DocsEngine (/docs)",

@@ -19,6 +19,7 @@ pub mod authorization;
 pub mod catalog;
 pub mod closed_loop_events;
 mod consent;
+pub mod docs_tools;
 pub mod event_broadcaster;
 pub mod oauth;
 pub mod pg_store;
@@ -26,6 +27,7 @@ pub mod public_status_page_tools;
 mod qs;
 mod sdk_schema;
 pub mod server;
+pub mod setup_health_tool;
 pub mod telemetry_tools;
 pub mod workflow_tools;
 
@@ -67,6 +69,10 @@ pub use closed_loop_events::{
     MIN_MCP_WEBHOOK_SECRET_LENGTH,
 };
 pub use consent::{InMemoryProjectDirectory, ProjectDirectory};
+pub use docs_tools::{
+    is_docs_tool, McpDocsHit, McpDocsPage, McpDocsReader, McpDocsSection, READ_DOCS_TOOL_NAME,
+    SEARCH_DOCS_TOOL_NAME,
+};
 pub use event_broadcaster::{
     default_webhook_ssrf_policy, is_retryable_agent_webhook_status, sign_agent_webhook_payload,
     validate_webhook_url, verify_agent_webhook_signature, webhook_dedupe_cache_key,
@@ -122,6 +128,7 @@ pub use server::{
     MCP_EVENTS_RETRY_MS, MCP_SERVER_NAME, MCP_WEBHOOKS_WRITE_PERMISSIONS, OAUTH_REQUEST_BODY_LIMIT,
     SUPPORTED_PROTOCOL_VERSIONS,
 };
+pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
 
 /// Builds the complete `ou-mcp` Axum router combining Streamable HTTP JSON-RPC 2.0,
 /// OAuth 2.1 + PKCE + DCR + CIMD, RFC 9728/8414 discovery metadata, live SSE events, and webhooks.

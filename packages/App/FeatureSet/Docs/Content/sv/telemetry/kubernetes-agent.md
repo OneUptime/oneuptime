@@ -645,7 +645,7 @@ Dina mätvärden påverkas inte: nod-collectorn fortsätter att köras för dem,
 
 Läget avgör bara var poddloggar kommer ifrån: nodmätvärden samlas in i vilket fall som helst, så `api` och `disabled` behåller dina kubelet-, cAdvisor- och värdmätvärden. Undantaget är plattformen: EKS Fargate kan inte schemalägga DaemonSets alls, så den har ingen nod-collector och inga nod-, podd- eller containermätvärden. GKE Autopilot kör nod-collectorn men blockerar `hostPath`, så den samlar in kubelet-mätvärden utan de `hostmetrics`-mätvärden (disk-I/O, inoder, NIC-fel) som läser värdens `/proc` och `/sys`.
 
-På kluster med Windows-nodpooler täcker `daemonset`-läget bara Linux-noderna, eftersom alla agentimages finns bara för Linux. Lägg till `--set logs.windowsPods.enabled=true` för att köra API-loggläsaren bredvid, bara för poddarna på Windows-noder: Linux-poddar behåller nodlokal filläsning, och de två skickar aldrig samma rad två gånger. Det kräver en `kubernetes-log-tailer`-image som är minst lika ny som chartet: en äldre image ignorerar begränsningen och skickar Linux-loggar två gånger.
+På kluster med Windows-nodpooler täcker `daemonset`-läget bara Linux-noderna, eftersom alla agentimages finns bara för Linux. Lägg till `--set logs.windowsPods.enabled=true` för att köra API-loggläsaren bredvid, bara för poddarna på Windows-noder: Linux-poddar behåller nodlokal filläsning, och de två skickar aldrig samma rad två gånger. Tailern körs från imagen `oneuptime/agent`, som håller sig till begränsningen, och chartet avvisar värden som fortfarande anger imagen `kubernetes-log-tailer`, som den ersatte.
 
 ### Aktivera övervakning av kontrollplanet
 

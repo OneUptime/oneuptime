@@ -58,11 +58,13 @@ async fn a_failing_command_is_a_result_the_model_reads() -> TestResult {
 #[tokio::test]
 async fn a_command_out_of_time_is_a_result_that_says_what_to_do() -> TestResult {
     let dir = TempDir::new()?;
-    let mut runtime = runtime(dir.path())?.with_command_timeout(Duration::from_secs(1));
+    // Five seconds, so that what the command prints first is printed before
+    // its time is up however loaded the machine is.
+    let mut runtime = runtime(dir.path())?.with_command_timeout(Duration::from_secs(5));
     assert_eq!(
-        run_command(&mut runtime, "echo started; sleep 5").await,
+        run_command(&mut runtime, "echo started; sleep 60").await,
         (
-            "Command timed out after 1 second, the longest a command may run here. Run a \
+            "Command timed out after 5 seconds, the longest a command may run here. Run a \
              smaller part of it, such as one test file or one package. If the whole of it \
              must run, say so in your summary: the project's Time Limit per Command (Project \
              Settings → AI → AI Features → More settings → Limits per run) lets a command run \
