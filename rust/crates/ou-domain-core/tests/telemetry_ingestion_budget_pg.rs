@@ -480,7 +480,7 @@ async fn check_status(
             Arc::new(PgCoreStore::new(pool.clone())),
         )
     };
-    let app = build_router(Arc::new(state().with_valkey(Arc::clone(valkey))));
+    let app = build_router(Arc::new(state().with_atomic_cache(Arc::clone(valkey))));
     let project_uri = "/api/telemetry-ingestion-budget/project";
 
     let zero = Counted::default();

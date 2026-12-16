@@ -1,15 +1,37 @@
 import fs from "fs";
 import path from "path";
 import { SETTING_GROUPS, SETTING_PREFIXES } from "./Settings";
+import { SETTINGS_NO_LONGER_READ } from "./NoLongerRead";
 import {
   REFERENCE_MARKER,
   SETTING_FILES,
+  SettingNotRead,
+  notReadOfListed,
+  notReadOfNoLongerRead,
   renderChartSettingNames,
+  renderChartSettingsNotRead,
   renderCloudTemplate,
   renderSettingRegistry,
+  renderSettingsNotRead,
+  renderSettingsRead,
   renderSettingsReference,
   renderTemplate,
 } from "./SettingFiles";
+import {
+  CodeReads,
+  codeReadsOf,
+  isReadByCode,
+  isReadByServices,
+} from "./ReadByCode";
+import {
+  SettingDefinition,
+  SettingGroupDefinition,
+  SettingNoLongerReadDefinition,
+  SettingOwner,
+  SettingReader,
+  getSettingOwner,
+  getSettingReaders,
+} from "../../../packages/Common/Types/Configuration/Setting";
 import {
   MarkdownHeading,
   getMarkdownHeadingShape,
@@ -131,12 +153,118 @@ export const localizeReferenceAnchors: (data: {
   return data.text.slice(0, at) + tables;
 };
 
+// What runs in OneUptime's containers: a setting only these read is read when their code reads it.
+const CONTAINER_READERS: ReadonlyArray<SettingReader> = [
+  SettingReader.App,
+  SettingReader.Probe,
+  SettingReader.Runner,
+  SettingReader.Ingress,
+];
+
+/*
+ * Whether the code decides if a setting of the list is read: one of
+ * OneUptime's own (or set by its compose files and chart) that only its
+ * containers read. A setting the scripts, Docker Compose or a datastore
+ * reads, or the system's own (PATH), is read where the list says.
+ */
+export const isReadOnlyByContainers: (setting: SettingDefinition) => boolean = (
+  setting: SettingDefinition,
+): boolean => {
+  return (
+    getSettingOwner(setting) !== SettingOwner.Platform &&
+    getSettingReaders(setting).every((reader: SettingReader): boolean => {
+      return CONTAINER_READERS.includes(reader);
+    })
+  );
+};
+
+export interface SettingsReadByCode {
+  reads: CodeReads;
+  // Every setting of the list, and of NoLongerRead.ts, that the Rust services read.
+  read: Array<string>;
+  // Every setting OneUptime knows that nothing reads.
+  notRead: Array<SettingNotRead>;
+}
+
+/*
+ * What the code reads of the list (#14400). Throws when NoLongerRead.ts
+ * and the list or the code disagree: a setting that is in both, or one the
+ * code reads again, is the list's.
+ */
+export const settingsReadByCode: (
+  root: string,
+  data?: {
+    groups: ReadonlyArray<SettingGroupDefinition>;
+    noLongerRead: ReadonlyArray<SettingNoLongerReadDefinition>;
+  },
+) => SettingsReadByCode = (
+  root: string,
+  data?: {
+    groups: ReadonlyArray<SettingGroupDefinition>;
+    noLongerRead: ReadonlyArray<SettingNoLongerReadDefinition>;
+  },
+): SettingsReadByCode => {
+  const groups: ReadonlyArray<SettingGroupDefinition> =
+    data?.groups || SETTING_GROUPS;
+  const noLongerRead: ReadonlyArray<SettingNoLongerReadDefinition> =
+    data?.noLongerRead || SETTINGS_NO_LONGER_READ;
+  const reads: CodeReads = codeReadsOf(root);
+  const listed: Map<string, SettingDefinition> = new Map();
+
+  for (const group of groups) {
+    for (const setting of group.settings) {
+      listed.set(setting.name, setting);
+    }
+  }
+
+  const problems: Array<string> = [];
+  const notRead: Array<SettingNotRead> = [];
+  const read: Set<string> = new Set();
+
+  for (const setting of noLongerRead) {
+    if (listed.has(setting.name)) {
+      problems.push(
+        `${setting.name} is in NoLongerRead.ts and in the list of settings: keep it in one`,
+      );
+    }
+
+    if (isReadByServices(reads, setting.name)) {
+      problems.push(
+        `${setting.name} is in NoLongerRead.ts, and the code reads it (${Array.from(reads.rust.get(setting.name) || ["nginx"]).join(", ")}): move it back to its group's file`,
+      );
+    }
+
+    notRead.push(notReadOfNoLongerRead(setting));
+  }
+
+  for (const setting of listed.values()) {
+    if (reads.rust.has(setting.name)) {
+      read.add(setting.name);
+    }
+
+    if (isReadOnlyByContainers(setting) && !isReadByCode(reads, setting.name)) {
+      notRead.push(notReadOfListed(setting));
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(problems.join("\n"));
+  }
+
+  notRead.sort((a: SettingNotRead, b: SettingNotRead): number => {
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+
+  return { reads: reads, read: Array.from(read).sort(), notRead: notRead };
+};
+
 export const expectedSettingFiles: (
   root: string,
 ) => Array<ExpectedSettingFile> = (
   root: string,
 ): Array<ExpectedSettingFile> => {
   const files: Array<ExpectedSettingFile> = [];
+  const byCode: SettingsReadByCode = settingsReadByCode(root);
   const template: string | null = readIfThere(
     path.join(root, SETTING_FILES.template),
   );
@@ -163,6 +291,7 @@ export const expectedSettingFiles: (
     text: renderSettingRegistry({
       groups: SETTING_GROUPS,
       prefixes: SETTING_PREFIXES,
+      notRead: byCode.notRead,
     }),
   });
 
@@ -171,7 +300,24 @@ export const expectedSettingFiles: (
     text: renderChartSettingNames({
       groups: SETTING_GROUPS,
       prefixes: SETTING_PREFIXES,
+      notRead: byCode.notRead,
     }),
+  });
+
+  files.push({
+    path: SETTING_FILES.chartNotRead,
+    text: renderChartSettingsNotRead(byCode.notRead),
+  });
+
+  // What the Rust services read, and what nothing reads, for ou-config (#14400).
+  files.push({
+    path: SETTING_FILES.read,
+    text: renderSettingsRead(byCode.read),
+  });
+
+  files.push({
+    path: SETTING_FILES.notRead,
+    text: renderSettingsNotRead(byCode.notRead),
   });
 
   // The reference, in every language it is written in: its opening is each language's own.
@@ -209,6 +355,7 @@ export const expectedSettingFiles: (
           current: current,
           groups: SETTING_GROUPS,
           prefixes: SETTING_PREFIXES,
+          notRead: byCode.notRead,
         }),
       }),
     });

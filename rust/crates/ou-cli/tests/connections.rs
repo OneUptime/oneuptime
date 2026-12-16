@@ -10,8 +10,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
-/// Serves HTTPS at 127.0.0.1 with a certificate `ca` signed, answering every request with
-/// `{"count":3}`, until the test ends.
+/// Stand-in, as no real server's certificate is one a test's CA signed: serves HTTPS at
+/// 127.0.0.1 with a certificate `ca` signed, answering `POST /api/incident/count` with
+/// `{"count":3}` and any other request with a 404, until the test ends.
 async fn serve(ca: &TestCa) -> Result<(u16, tokio::task::JoinHandle<()>), TestError> {
     let acceptor = TlsAcceptor::from(Arc::new(ca.server_config(&["127.0.0.1"])?));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -25,8 +26,13 @@ async fn serve(ca: &TestCa) -> Result<(u16, tokio::task::JoinHandle<()>), TestEr
             tokio::spawn(async move {
                 if let Ok(mut tls) = acceptor.accept(tcp).await {
                     let mut request = [0_u8; 4096];
-                    let _ = tls.read(&mut request).await;
-                    let answer = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"count\":3}";
+                    let read = tls.read(&mut request).await.unwrap_or_default();
+                    let asked = request.get(..read).unwrap_or_default();
+                    let answer = if asked.starts_with(b"POST /api/incident/count ") {
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"count\":3}"
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    };
                     let _ = tls.write_all(answer.as_bytes()).await;
                     let _ = tls.shutdown().await;
                 }

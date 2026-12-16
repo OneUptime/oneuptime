@@ -464,30 +464,14 @@ fn probe_from(row: &PgRow) -> Result<ProbeRecord, sqlx::Error> {
 }
 
 async fn enrich_probe_from_valkey(store: &PgCoreStore, probe: &mut ProbeRecord) {
-    if store.valkey.is_none() && store.cache.is_none() {
+    if store.cache.is_none() {
         return;
     }
     let now_ms = Utc::now().timestamp_millis();
-    probe.key_refusal = probe_valkey::read_probe_key_refusal(
-        store.valkey.as_ref(),
-        store.cache.as_ref(),
-        &probe.id,
-    )
-    .await;
-    probe.recent_problems = probe_valkey::read_probe_recent_problems(
-        store.valkey.as_ref(),
-        store.cache.as_ref(),
-        &probe.id,
-        now_ms,
-    )
-    .await;
-    let sc = probe_valkey::read_probe_self_checks(
-        store.valkey.as_ref(),
-        store.cache.as_ref(),
-        &probe.id,
-        now_ms,
-    )
-    .await;
+    probe.key_refusal = probe_valkey::read_probe_key_refusal(store.cache.as_ref(), &probe.id).await;
+    probe.recent_problems =
+        probe_valkey::read_probe_recent_problems(store.cache.as_ref(), &probe.id, now_ms).await;
+    let sc = probe_valkey::read_probe_self_checks(store.cache.as_ref(), &probe.id, now_ms).await;
     if let Some(arr) = sc.get("replicas").and_then(Value::as_array) {
         probe.self_checks = arr.clone();
     }

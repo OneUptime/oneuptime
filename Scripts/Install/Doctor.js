@@ -103,7 +103,11 @@ const {
   readTemplateSettings,
   withoutFindingsSaid,
 } = require("./ChangedDefaults");
-const { knownSettingNames, settingNameFindings } = require("./ConfigSettings");
+const {
+  knownSettingNames,
+  notReadSettingOf,
+  settingNameFindings,
+} = require("./ConfigSettings");
 // What OneUptime makes of each value in config.env (#12879).
 const {
   readSettingRegistry,
@@ -937,12 +941,10 @@ const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1"];
 const INTEGER_SETTING_NAMES = [
   "DATABASE_STATEMENT_TIMEOUT_MS",
   "DATABASE_LOCK_TIMEOUT_MS",
-  "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS",
   "DATABASE_CONNECTION_TIMEOUT_MS",
   "DATABASE_MIGRATION_WAIT_TIMEOUT_MS",
   "DATABASE_MAX_OPEN_CONNECTIONS",
   "WORKFLOW_TIMEOUT_IN_MS",
-  "CLICKHOUSE_REQUEST_TIMEOUT_MS",
   "VALKEY_CONNECT_TIMEOUT_MS",
   "PROBE_MONITORING_WORKERS",
   "PROBE_MONITOR_FETCH_LIMIT",
@@ -1082,8 +1084,11 @@ const day2ConfigFindings = (settings) => {
     }
   };
 
+  // A setting nothing reads is named as one (ConfigSettings.js, #14400), not checked.
   for (const key of INTEGER_SETTING_NAMES) {
-    checkNumericKey(key);
+    if (!notReadSettingOf(key)) {
+      checkNumericKey(key);
+    }
   }
 
   for (const key of settings.keys()) {
@@ -1098,7 +1103,7 @@ const day2ConfigFindings = (settings) => {
         "setting-not-an-integer",
         "warn",
         `Non-integer numeric ${invalidNumeric.length === 1 ? "setting" : "settings"} in ${CONFIG_FILE}: ${invalidNumeric.join(", ")}. Timeouts and pool/worker limits must be plain integers without units.`,
-        `Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_STATEMENT_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in ${CONFIG_FILE}, then run npm start.`,
+        `Replace unit suffixes or invalid characters with plain integers (for example milliseconds like DATABASE_CONNECTION_TIMEOUT_MS=30000 or counts like DATABASE_MAX_OPEN_CONNECTIONS=25) in ${CONFIG_FILE}, then run npm start.`,
       ),
     );
   }
