@@ -1503,11 +1503,12 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     state.register_project(project_id.to_string(), 10_000);
     let app = pipelines::build_pipelines_router(Arc::clone(&state));
 
-    // 1. Ask AI Chat persisted to PostgreSQL.
+    // 1. A conversation about an investigation, persisted to PostgreSQL (Ask AI's own routes
+    //    are covered by tests/ask_ai.rs, with a signed-in person).
     let (st, chat_resp) = send_json(
         &app,
         Method::POST,
-        "/ai-chat/send-message",
+        "/ai-investigation/conversation/send-message",
         Some(json!({
             "projectId": project_id.to_string(),
             "userId": user_id.to_string(),
@@ -1526,28 +1527,10 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         .ok_or("messageId")?
         .to_string();
 
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/rename-conversation",
-        Some(json!({"conversationId": conv_id, "title": "Timeout triage"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/ai-chat/message-feedback",
-        Some(json!({"messageId": msg_id, "rating": "up"})),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::OK);
-
     let (st, appr) = send_json(
         &app,
         Method::POST,
-        "/ai-chat/respond-to-approval",
+        "/ai-investigation/conversation/respond-to-approval",
         Some(json!({
             "approvalId": "ap-http-1",
             "decision": "approve",
@@ -1564,7 +1547,7 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     let (st, _) = send_json(
         &app,
         Method::POST,
-        "/ai-chat/cancel-run",
+        "/ai-investigation/conversation/cancel-run",
         Some(json!({"runId": run_id})),
     )
     .await?;
@@ -1578,7 +1561,6 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(conv_get["conversation"]["title"], json!("Timeout triage"));
     assert_eq!(
         conv_get["conversation"]["messages"]
             .as_array()
