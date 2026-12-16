@@ -123,11 +123,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Polled GitLab, Forgejo and Gitea for pull requests and queued production reviews; nothing here asks a code host.",
     ),
     not_run(
-        "AIAgent:ReportGitHubRunOutcomes",
-        14464,
-        "Posted finished GitHub-task run outcomes back to GitHub; nothing here sends them.",
-    ),
-    not_run(
         "AIAgent:ReviewPullRequestsInProduction",
         14464,
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
