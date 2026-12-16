@@ -231,6 +231,7 @@ pub fn parse_int_env_var(
             Some(value) => return value.unsigned_abs(),
         }
     };
+    ou_config::record_invalid_setting(name);
     warnings.push(ConfigWarning {
         key: name.to_string(),
         message: format!(
