@@ -22,6 +22,7 @@ use ou_crypto::{
 };
 use ou_schema_ir::PG_TABLES;
 use rand::RngCore;
+use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 
@@ -228,7 +229,11 @@ fn database_url_from_install(install: &Install, explicit: Option<&str>) -> Resul
     let host = install.env.or("DATABASE_HOST", "localhost");
     let port = install.env.or("DATABASE_PORT", "5432");
     let user = install.env.or("DATABASE_USERNAME", "postgres");
-    let pass = install.env.or("DATABASE_PASSWORD", "");
+    // From the file DATABASE_PASSWORD_FILE names when it is set, as the
+    // server reads it: the standalone quickstart's app has its password
+    // only there (compose.quickstart.yml).
+    let pass =
+        secret_from_env(install, "DATABASE_PASSWORD", "DATABASE_PASSWORD_FILE").unwrap_or_default();
     let name = install.env.or("DATABASE_NAME", "oneuptimedb");
     let mut url = url::Url::parse(&format!("postgres://{host}:{port}/{name}"))
         .map_err(|e| format!("Invalid PostgreSQL connection settings: {e}"))?;
@@ -1103,34 +1108,104 @@ pub async fn rotate_database(
     EXIT_RUN_AGAIN
 }
 
-/// Runs `EncryptionSecretAdoption` directly against a PostgreSQL pool.
-/// Returns exit code: `0` (Done), `3` (Refused while previous key set), `1` (Error).
-pub async fn adopt_database(
+/// A row holding a stored value that does not decrypt with ENCRYPTION_SECRET
+/// (`UndecryptableRow`): its id, and its name and project where its table
+/// has them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndecryptableRow {
+    /// The row's `_id`.
+    pub id: String,
+    /// Its `name`, when its table has one (at most 200 characters).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its `projectId`, when its table has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+/// The stored values of one column that do not decrypt, and the first of
+/// their rows (`UndecryptableColumn`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UndecryptableColumn {
+    /// The table.
+    pub table: String,
+    /// The column.
+    pub column: String,
+    /// How many rows hold a value of it that does not decrypt.
+    pub count: u64,
+    /// The first of them, by id: at most [`ADOPTION_MOST_LISTED`].
+    pub rows: Vec<UndecryptableRow>,
+}
+
+/// The most rows of a column an adoption lists
+/// (`ENCRYPTION_SECRET_ADOPTION_MOST_LISTED`).
+pub const ADOPTION_MOST_LISTED: usize = MOST_LISTED;
+
+/// What adopting ENCRYPTION_SECRET did (`AdoptionResult`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdoptionResult {
+    /// Why it was refused (ENCRYPTION_SECRET_PREVIOUS is set), in English;
+    /// `None` when it ran.
+    pub refusal: Option<String>,
+    /// Whether ENCRYPTION_SECRET already was the database's key.
+    pub was_the_key: bool,
+    /// Whether the database held a key check before this run.
+    pub had_key_check: bool,
+    /// Whether this run wrote the key check: never on a dry run, nor when
+    /// ENCRYPTION_SECRET already was the database's key.
+    pub is_written: bool,
+    /// The stored values that do not decrypt with ENCRYPTION_SECRET.
+    pub undecryptable: Vec<UndecryptableColumn>,
+    /// Whether every table was read: false when the reading stopped at the
+    /// time it was given.
+    pub is_complete: bool,
+}
+
+/// Why an adoption that is refused is ([`AdoptionResult::refusal`]): a
+/// rotation is under way.
+pub const ADOPTION_REFUSED_WHILE_ROTATING_MESSAGE: &str = ADOPTION_REFUSED_WHILE_ROTATING;
+
+/// Makes `current_secret` the key the database `pool` connects to is
+/// encrypted with, when the key the data was written with is lost for good
+/// (Node's `EncryptionSecretAdoption.run`, #13026): the key check written
+/// with it, and the rotation's half of it cleared (with `apply`; a dry run
+/// without), then every encrypted column read with it, and what does not
+/// decrypt listed. For at most `read_for` when it is given (OneUptime
+/// Health's button answers within its time), between batches; every table
+/// otherwise. Nothing stored is changed but the key check.
+///
+/// Refused, changing nothing, while `previous_secret` is set: a rotation is
+/// under way, and it marks the database as the new key's itself.
+pub async fn adopt_encryption_secret(
     pool: &PgPool,
     current_secret: &str,
     previous_secret: Option<&str>,
     apply: bool,
-    console: &mut Console<'_>,
-) -> i32 {
+    read_for: Option<std::time::Duration>,
+) -> Result<AdoptionResult, String> {
     if previous_secret.is_some() {
-        console.say(ADOPTION_REFUSED_WHILE_ROTATING);
-        return EXIT_REFUSED;
+        return Ok(AdoptionResult {
+            refusal: Some(ADOPTION_REFUSED_WHILE_ROTATING.to_string()),
+            was_the_key: false,
+            had_key_check: false,
+            is_written: false,
+            undecryptable: Vec::new(),
+            is_complete: true,
+        });
     }
+    let stop_at = read_for.map(|budget| std::time::Instant::now() + budget);
 
-    let key_check = match read_key_check_row(pool).await {
-        Ok(row) => row.and_then(|(kc, _)| kc),
-        Err(err) => {
-            console.warn(&err);
-            return 1;
-        }
-    };
+    let key_check = read_key_check_row(pool)
+        .await?
+        .and_then(|(kc, _)| kc)
+        .filter(|kc| !kc.is_empty());
+    let had_key_check = key_check.is_some();
     let was_the_key = reads_check(key_check.as_deref(), current_secret);
-
-    if was_the_key {
-        console.say("ENCRYPTION_SECRET already is the key this database is encrypted with: there is nothing to adopt, and nothing was changed.");
-    } else if apply {
+    let mut is_written = false;
+    if !was_the_key && apply {
         let encrypted_check = encrypt(ENCRYPTION_KEY_CHECK_TEXT, current_secret);
-        let write_res = sqlx::query(
+        sqlx::query(
             r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "rotationKeyCheck", "version")
                VALUES ($1::uuid, $2, NULL, 1)
                ON CONFLICT ("_id") DO UPDATE SET "keyCheck" = EXCLUDED."keyCheck", "rotationKeyCheck" = NULL"#,
@@ -1138,30 +1213,15 @@ pub async fn adopt_database(
         .bind(KEY_CHECK_ROW_ID)
         .bind(&encrypted_check)
         .execute(pool)
-        .await;
-        if let Err(err) = write_res {
-            console.warn(&format!(
-                "Could not write InstanceEncryptionKeyCheck: {err}"
-            ));
-            return 1;
-        }
-        console.say("ENCRYPTION_SECRET is now the key this database is encrypted with: OneUptime checks it at every start from now on, and a OneUptime started with any other key stops.");
-    } else if key_check.is_some() {
-        console.say("Dry run: nothing is changed. ENCRYPTION_SECRET is not the key this database is encrypted with. With --apply, it is made the database's key.");
-    } else {
-        console.say("Dry run: nothing is changed. The database has no key check yet. With --apply, ENCRYPTION_SECRET is made its key.");
+        .await
+        .map_err(|err| format!("Could not write InstanceEncryptionKeyCheck: {err}"))?;
+        is_written = true;
     }
 
-    let tables = match discover_encrypted_tables(pool).await {
-        Ok(t) => t,
-        Err(err) => {
-            console.warn(&err);
-            return 1;
-        }
-    };
-
-    let mut undecryptable_columns: Vec<(String, String, usize, Vec<String>)> = Vec::new();
+    let tables = discover_encrypted_tables(pool).await?;
+    let mut undecryptable: Vec<UndecryptableColumn> = Vec::new();
     for table in &tables {
+        let mut by_column: Vec<UndecryptableColumn> = Vec::new();
         let any_non_null = table
             .columns
             .iter()
@@ -1183,10 +1243,20 @@ pub async fn adopt_database(
             ));
         }
         let select_list = select_cols.join(", ");
-        let mut by_col: HashMap<String, (usize, Vec<String>)> = HashMap::new();
         let mut after_id: Option<String> = None;
 
         loop {
+            if stop_at.is_some_and(|stop_at| std::time::Instant::now() > stop_at) {
+                undecryptable.extend(by_column);
+                return Ok(AdoptionResult {
+                    refusal: None,
+                    was_the_key,
+                    had_key_check,
+                    is_written,
+                    undecryptable,
+                    is_complete: false,
+                });
+            }
             let cmp = if after_id.is_none() { ">=" } else { ">" };
             let cursor = after_id
                 .as_deref()
@@ -1195,17 +1265,11 @@ pub async fn adopt_database(
                 "SELECT {select_list} FROM {} WHERE \"_id\" {cmp} $1::uuid AND ({any_non_null}) ORDER BY \"_id\" LIMIT {BATCH_SIZE}",
                 quote_ident(&table.table)
             );
-            let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(cursor)
                 .fetch_all(pool)
                 .await
-            {
-                Ok(rows) => rows,
-                Err(err) => {
-                    console.warn(&format!("Error scanning {}: {err}", table.table));
-                    return 1;
-                }
-            };
+                .map_err(|err| format!("Error scanning {}: {err}", table.table))?;
             if rows.is_empty() {
                 break;
             }
@@ -1224,36 +1288,149 @@ pub async fn adopt_database(
                         stored_text.starts_with(ENCRYPTED_VALUE_PREFIX)
                             && decrypt_strict(&stored_text, current_secret).is_none()
                     };
-                    if unreadable {
-                        let entry = by_col.entry(col.column.clone()).or_insert((0, Vec::new()));
-                        entry.0 += 1;
-                        if entry.1.len() < MOST_LISTED {
-                            entry.1.push(row_id.clone());
+                    if !unreadable {
+                        continue;
+                    }
+                    let index = match by_column.iter().position(|c| c.column == col.column) {
+                        Some(index) => index,
+                        None => {
+                            by_column.push(UndecryptableColumn {
+                                table: table.table.clone(),
+                                column: col.column.clone(),
+                                count: 0,
+                                rows: Vec::new(),
+                            });
+                            by_column.len() - 1
                         }
+                    };
+                    let Some(entry) = by_column.get_mut(index) else {
+                        continue;
+                    };
+                    entry.count += 1;
+                    if entry.rows.len() < MOST_LISTED {
+                        entry.rows.push(undecryptable_row_of(row, &row_id));
                     }
                 }
             }
         }
-        for col in &table.columns {
-            if let Some((count, ids)) = by_col.remove(&col.column) {
-                undecryptable_columns.push((table.table.clone(), col.column.clone(), count, ids));
+        undecryptable.extend(by_column);
+    }
+
+    Ok(AdoptionResult {
+        refusal: None,
+        was_the_key,
+        had_key_check,
+        is_written,
+        undecryptable,
+        is_complete: true,
+    })
+}
+
+/// A row as an adoption lists it (`rowOf`): its id, its name (at most 200
+/// characters) and its project, when its table has them.
+fn undecryptable_row_of(row: &sqlx::postgres::PgRow, id: &str) -> UndecryptableRow {
+    let name: Option<String> = row
+        .try_get::<Option<String>, _>("__name")
+        .ok()
+        .flatten()
+        .filter(|name| !name.is_empty())
+        .map(|name| name.chars().take(200).collect());
+    let project_id: Option<String> = row
+        .try_get::<Option<String>, _>("__projectId")
+        .ok()
+        .flatten()
+        .filter(|project| !project.is_empty());
+    UndecryptableRow {
+        id: id.to_string(),
+        name,
+        project_id,
+    }
+}
+
+/// `count` of `one` or `many`, as Node's adoption counts them (`plural`).
+fn count_of(count: u64, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// What an adoption says once it read the stored values (`report`).
+const ADOPTION_ALL_DECRYPT: &str = "Every stored value decrypts with it.";
+const ADOPTION_LISTED: &str = "These stored values do not decrypt with it, so OneUptime reads them as empty: enter each again, or make a new one.";
+const ADOPTION_HASHED_ONLY: &str = "Passwords, API keys, the master API key, SCIM bearer tokens and blocklist feed secrets are kept only as a hash made with the key, so none of them is listed: those made before ENCRYPTION_SECRET changed no longer match. Users whose password is refused reset it, and you make new keys, tokens and feed secrets.";
+
+/// Runs `EncryptionSecretAdoption` directly against a PostgreSQL pool, and
+/// says what it did, a line at a time, as Node's terminal run does.
+/// Returns exit code: `0` (Done), `3` (Refused while previous key set), `1` (Error).
+pub async fn adopt_database(
+    pool: &PgPool,
+    current_secret: &str,
+    previous_secret: Option<&str>,
+    apply: bool,
+    console: &mut Console<'_>,
+) -> i32 {
+    let result =
+        match adopt_encryption_secret(pool, current_secret, previous_secret, apply, None).await {
+            Ok(result) => result,
+            Err(err) => {
+                console.warn(&err);
+                return 1;
             }
-        }
+        };
+    if let Some(refusal) = &result.refusal {
+        console.say(refusal);
+        return EXIT_REFUSED;
+    }
+
+    if result.was_the_key {
+        console.say("ENCRYPTION_SECRET already is the key this database is encrypted with: there is nothing to adopt, and nothing was changed.");
+    } else if result.is_written {
+        console.say("ENCRYPTION_SECRET is now the key this database is encrypted with: OneUptime checks it at every start from now on, and a OneUptime started with any other key stops.");
+    } else if result.had_key_check {
+        console.say("Dry run: nothing is changed. ENCRYPTION_SECRET is not the key this database is encrypted with. With --apply, it is made the database's key.");
+    } else {
+        console.say("Dry run: nothing is changed. The database has no key check yet. With --apply, ENCRYPTION_SECRET is made its key.");
     }
 
     console.say("");
-    if undecryptable_columns.is_empty() {
-        console.say("Every stored encrypted value decrypts with ENCRYPTION_SECRET.");
+    if result.undecryptable.is_empty() {
+        console.say(if result.is_complete {
+            ADOPTION_ALL_DECRYPT
+        } else {
+            "Every stored value read decrypts with it."
+        });
     } else {
-        console.say("Values that do not decrypt with ENCRYPTION_SECRET (enter each again in the Dashboard or Admin Dashboard):");
-        for (table, column, count, ids) in &undecryptable_columns {
+        console.say(ADOPTION_LISTED);
+        for column in &result.undecryptable {
             console.say(&format!(
-                "  {table}.{column}: {count} row{} (ids: {})",
-                if *count == 1 { "" } else { "s" },
-                ids.join(", ")
+                "  {}.{}: {}",
+                column.table,
+                column.column,
+                count_of(column.count, "value", "values")
             ));
+            for row in &column.rows {
+                let name = row
+                    .name
+                    .as_ref()
+                    .map_or(String::new(), |name| format!("\"{name}\" "));
+                let project = row
+                    .project_id
+                    .as_ref()
+                    .map_or(String::new(), |project| format!(", project {project}"));
+                console.say(&format!("    - {name}(id {}{project})", row.id));
+            }
+            let listed = u64::try_from(column.rows.len()).unwrap_or(u64::MAX);
+            if column.count > listed {
+                console.say(&format!(
+                    "    - and {}",
+                    count_of(column.count - listed, "more", "more")
+                ));
+            }
         }
     }
+    if !result.is_complete {
+        console.say("The reading stopped at its time, so there may be more: the dry run in a terminal reads them all.");
+    }
+    console.say("");
+    console.say(ADOPTION_HASHED_ONLY);
     0
 }
 
@@ -1610,4 +1787,56 @@ pub async fn main_adopt(args: &AdoptEncryptionSecretArgs) -> i32 {
     let mut input = std::io::stdin().lock();
     let mut console = Console::new(&mut out, &mut err, &mut input);
     run_adopt(args, &Context::of_this_server(), &mut console).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The password a command in the standalone quickstart's app reads: the
+    /// file DATABASE_PASSWORD_FILE names, as the server reads it, before
+    /// DATABASE_PASSWORD.
+    #[test]
+    fn the_database_password_is_read_from_the_file_its_setting_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let folder =
+            std::env::temp_dir().join(format!("ou-ops-database-password-{}", std::process::id()));
+        fs::create_dir_all(&folder)?;
+        let file = folder.join("DATABASE_PASSWORD");
+        fs::write(&file, "from-the-file\n")?;
+        let process = |extra: &[(&str, &str)]| {
+            let env: HashMap<String, String> = [
+                ("DATABASE_HOST", "postgres"),
+                ("DATABASE_PORT", "5432"),
+                ("DATABASE_USERNAME", "postgres"),
+                ("DATABASE_NAME", "oneuptimedb"),
+            ]
+            .iter()
+            .chain(extra)
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+            Install::load(&folder, env)
+        };
+        let file_path = file.display().to_string();
+        let from_file = process(&[
+            ("DATABASE_PASSWORD_FILE", file_path.as_str()),
+            ("DATABASE_PASSWORD", "from-the-setting"),
+        ]);
+        assert_eq!(
+            database_url_from_install(&from_file, None)?,
+            "postgres://postgres:from-the-file@postgres:5432/oneuptimedb"
+        );
+        let from_setting = process(&[("DATABASE_PASSWORD", "from-the-setting")]);
+        assert_eq!(
+            database_url_from_install(&from_setting, None)?,
+            "postgres://postgres:from-the-setting@postgres:5432/oneuptimedb"
+        );
+        let without = process(&[]);
+        assert_eq!(
+            database_url_from_install(&without, None)?,
+            "postgres://postgres@postgres:5432/oneuptimedb"
+        );
+        fs::remove_dir_all(&folder)?;
+        Ok(())
+    }
 }
