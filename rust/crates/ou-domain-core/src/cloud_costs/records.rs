@@ -310,7 +310,10 @@ mod tests {
             }
         );
         // The 6th: a week back is in this month, last month is not read again.
-        assert_eq!(cost_window(day("2026-12-06"), false).start, day("2026-11-29"));
+        assert_eq!(
+            cost_window(day("2026-12-06"), false).start,
+            day("2026-11-29")
+        );
     }
 
     #[test]

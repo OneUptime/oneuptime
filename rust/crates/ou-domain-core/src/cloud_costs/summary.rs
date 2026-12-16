@@ -112,7 +112,10 @@ pub fn summarize_account_costs(
     );
     summary.insert("lastMonth".to_string(), cost_value(last_month));
     summary.insert("monthFullDays".to_string(), cost_value(month_full_days));
-    summary.insert("lastMonthToDate".to_string(), cost_value(last_month_to_date));
+    summary.insert(
+        "lastMonthToDate".to_string(),
+        cost_value(last_month_to_date),
+    );
     summary.insert(
         "projectedMonth".to_string(),
         cost_value(projection.projected_month),
@@ -233,10 +236,7 @@ pub fn summarize_tag_keys<'a>(points: impl IntoIterator<Item = &'a SeriesPoint>)
 /// The amortized and net figures of a summary, from the same points.
 fn bases_of(points: &[SeriesPoint], currency: &str, now: DateTime<Utc>) -> Value {
     let mut bases = Map::new();
-    for (key, basis) in [
-        ("amortized", CostBasis::Amortized),
-        ("net", CostBasis::Net),
-    ] {
+    for (key, basis) in [("amortized", CostBasis::Amortized), ("net", CostBasis::Net)] {
         bases.insert(
             key.to_string(),
             Value::Object(to_basis_figures(&summarize_basis(
@@ -417,7 +417,10 @@ mod tests {
         assert_eq!(summary["projectedMonth"], json!(165 + 15 * 10));
         // Nov 17 - Dec 16.
         assert_eq!(summary["last30Days"], json!(14 * 2 + 165));
-        assert_eq!(summary["topServices"][0], json!({"service": "EC2", "amount": 160}));
+        assert_eq!(
+            summary["topServices"][0],
+            json!({"service": "EC2", "amount": 160})
+        );
         assert_eq!(summary["tagKeys"], json!([{"key": "team", "amount": 5}]));
         assert_eq!(summary["bases"]["net"]["monthToDate"], json!(165));
         assert_eq!(summary["readAt"], json!("2026-12-16T09:30:00.000Z"));
@@ -435,7 +438,10 @@ mod tests {
         assert_eq!(summary["currency"], json!("EUR"));
         assert_eq!(summary["monthToDate"], json!(10));
         assert_eq!(summary["inUsd"]["monthToDate"], json!(13));
-        assert_eq!(summary["inUsd"]["bases"]["amortized"]["monthToDate"], json!(13));
+        assert_eq!(
+            summary["inUsd"]["bases"]["amortized"]["monthToDate"],
+            json!(13)
+        );
     }
 
     #[test]
@@ -443,11 +449,18 @@ mod tests {
         let window = summary_window(now());
         assert_eq!(super::to_day(window.start), "2026-11-01");
         assert_eq!(super::to_day(window.end), "2026-12-17");
+        // On March 1st, 30 days back (January 31st) is earlier than last month's start.
         let early = Utc
-            .with_ymd_and_hms(2026, 3, 2, 0, 0, 0)
+            .with_ymd_and_hms(2026, 3, 1, 0, 0, 0)
             .single()
             .unwrap_or_default();
         assert_eq!(super::to_day(summary_window(early).start), "2026-01-31");
+        // On March 2nd, both are February 1st.
+        let later = Utc
+            .with_ymd_and_hms(2026, 3, 2, 0, 0, 0)
+            .single()
+            .unwrap_or_default();
+        assert_eq!(super::to_day(summary_window(later).start), "2026-02-01");
     }
 
     #[test]

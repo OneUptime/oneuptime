@@ -217,8 +217,7 @@ async fn handle(
         );
     }
     // BigQuery's billing export.
-    if path == format!("/gcp-bigquery/projects/{GCP_PROJECT}/queries") && method == Method::POST
-    {
+    if path == format!("/gcp-bigquery/projects/{GCP_PROJECT}/queries") && method == Method::POST {
         let rows: Vec<Value> = fake
             .gcp_rows
             .lock()
@@ -332,7 +331,12 @@ struct Pulled {
 }
 
 impl World {
-    async fn connection(&self, provider: &str, config: Value, secrets: Value) -> Result<Uuid, AnyError> {
+    async fn connection(
+        &self,
+        provider: &str,
+        config: Value,
+        secrets: Value,
+    ) -> Result<Uuid, AnyError> {
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
@@ -535,9 +539,13 @@ async fn an_aws_accounts_costs_are_read_kept_and_counted_by_its_budgets() -> Tes
     // Asked over the first read's days: billed and amortized without credits, then net.
     let asked = w.fake.cost_requests();
     assert_eq!(asked.len(), 2, "{asked:?}");
-    let window = json!({"Start": day_of(first_read_start(today)), "End": day_of(today + Duration::days(1))});
+    let window =
+        json!({"Start": day_of(first_read_start(today)), "End": day_of(today + Duration::days(1))});
     assert_eq!(asked[0]["TimePeriod"], window);
-    assert_eq!(asked[0]["Metrics"], json!(["UnblendedCost", "AmortizedCost"]));
+    assert_eq!(
+        asked[0]["Metrics"],
+        json!(["UnblendedCost", "AmortizedCost"])
+    );
     assert_eq!(
         asked[0]["Filter"],
         json!({"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}})
@@ -549,7 +557,10 @@ async fn an_aws_accounts_costs_are_read_kept_and_counted_by_its_budgets() -> Tes
     );
     assert_eq!(asked[1]["TimePeriod"], window);
     assert_eq!(asked[1]["Metrics"], json!(["NetAmortizedCost"]));
-    assert!(asked[1].get("Filter").is_none(), "the net cost keeps its credits");
+    assert!(
+        asked[1].get("Filter").is_none(),
+        "the net cost keeps its credits"
+    );
 
     // Kept by day, service and Region, on each basis; a global service has no Region.
     let (account_id, summary) = w.account("aws", AWS_ACCOUNT).await?;
@@ -579,7 +590,10 @@ async fn an_aws_accounts_costs_are_read_kept_and_counted_by_its_budgets() -> Tes
         summary["topServices"][0]["service"],
         "Amazon Elastic Compute Cloud - Compute"
     );
-    let spent = w.spent_this_month(budget).await?.ok_or("the budget was checked")?;
+    let spent = w
+        .spent_this_month(budget)
+        .await?
+        .ok_or("the budget was checked")?;
     assert!((spent - 13.25).abs() < 1e-6, "spent {spent}");
 
     // An hour later the costs are not due: Cost Explorer is not asked again.
@@ -602,7 +616,9 @@ async fn an_aws_accounts_costs_are_read_kept_and_counted_by_its_budgets() -> Tes
         refused
             .last_successful_pull_at
             .map(|at| at.timestamp_millis()),
-        second.last_successful_pull_at.map(|at| at.timestamp_millis())
+        second
+            .last_successful_pull_at
+            .map(|at| at.timestamp_millis())
     );
     assert_eq!(refused.state["costsReadAt"], json!(iso(now)));
     assert_eq!(w.kept(account_id).await?.len(), 3);
@@ -645,24 +661,25 @@ async fn google_clouds_billing_export_is_read_and_azure_says_it_is_not() -> Test
     let w = world(pool, clickhouse).await?;
     let now = Utc::now();
     let today = now.date_naive();
-    let cells = |day: &str, service: &str, billed: &str, amortized: &str, net: &str, labels: &str| {
-        vec![
-            day.to_string(),
-            GCP_PROJECT.to_string(),
-            service.to_string(),
-            "us-central1".to_string(),
-            String::new(),
-            "USD".to_string(),
-            billed.to_string(),
-            labels.to_string(),
-            amortized.to_string(),
-            net.to_string(),
-            billed.to_string(),
-            amortized.to_string(),
-            net.to_string(),
-            "true".to_string(),
-        ]
-    };
+    let cells =
+        |day: &str, service: &str, billed: &str, amortized: &str, net: &str, labels: &str| {
+            vec![
+                day.to_string(),
+                GCP_PROJECT.to_string(),
+                service.to_string(),
+                "us-central1".to_string(),
+                String::new(),
+                "USD".to_string(),
+                billed.to_string(),
+                labels.to_string(),
+                amortized.to_string(),
+                net.to_string(),
+                billed.to_string(),
+                amortized.to_string(),
+                net.to_string(),
+                "true".to_string(),
+            ]
+        };
     *w.fake.gcp_rows.lock() = vec![
         cells(
             &day_of(today),
@@ -690,7 +707,10 @@ async fn google_clouds_billing_export_is_read_and_azure_says_it_is_not() -> Test
     let queries = w.fake.export_queries();
     assert_eq!(queries.len(), 1, "{queries:?}");
     let query = queries[0]["query"].as_str().unwrap_or_default();
-    assert!(query.contains(&format!("FROM `{BILLING_EXPORT}`")), "{query}");
+    assert!(
+        query.contains(&format!("FROM `{BILLING_EXPORT}`")),
+        "{query}"
+    );
     assert_eq!(queries[0]["useLegacySql"], false);
     assert_eq!(
         queries[0]["queryParameters"],
@@ -753,7 +773,10 @@ async fn google_clouds_billing_export_is_read_and_azure_says_it_is_not() -> Test
     let (_, azure_summary) = w.account("azure", SUBSCRIPTION).await?;
     assert_eq!(azure_summary["state"], "failed", "{azure_summary}");
     assert_eq!(azure_summary["message"], AZURE_COSTS_NOT_READ);
-    assert!(close(&azure_summary["monthToDate"], 42.0), "{azure_summary}");
+    assert!(
+        close(&azure_summary["monthToDate"], 42.0),
+        "{azure_summary}"
+    );
     assert!(close(&azure_summary["lastMonth"], 300.0), "{azure_summary}");
     Ok(())
 }

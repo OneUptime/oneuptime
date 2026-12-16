@@ -407,7 +407,12 @@ pub async fn read_single_cloud_connection(
         .get("durationMs")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let accounts = strings_of(outcome.get("accounts"));
+    // The accounts the read reached, by id: an Azure test names its subscriptions by name.
+    let accounts = strings_of(
+        outcome
+            .get("accountIds")
+            .or_else(|| outcome.get("accounts")),
+    );
 
     // What the accounts cost, on its own slower beat, once the sign-in passed.
     let mut warnings: Vec<String> = if status == "warn" {

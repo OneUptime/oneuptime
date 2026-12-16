@@ -577,8 +577,13 @@ pub fn read_stored_sums(rows: &[Value]) -> Vec<SeriesPoint> {
         if !total.is_finite() || day.is_empty() {
             continue;
         }
+        // A sum the query did not give (or gave as null) is the billed one, as the column's
+        // DEFAULT is (`row[key] ?? total`).
         let figure = |key: &str| {
-            let value = row.get(key).map_or(total, js::to_number);
+            let value = match row.get(key) {
+                None | Some(Value::Null) => total,
+                Some(value) => js::to_number(value),
+            };
             if value.is_finite() {
                 value
             } else {
@@ -790,13 +795,21 @@ mod tests {
     #[test]
     fn tags_are_trimmed_cut_ordered_and_counted() {
         let long_key = "k".repeat(200);
-        let tags = normalize_tags([(" b ", " 2 "), ("", "x"), ("a", "1"), (long_key.as_str(), "v")]);
+        let tags = normalize_tags([
+            (" b ", " 2 "),
+            ("", "x"),
+            ("a", "1"),
+            (long_key.as_str(), "v"),
+        ]);
         let keys: Vec<&String> = tags.keys().collect();
         assert_eq!(keys.len(), 3);
         assert_eq!(keys[0], "a");
         assert_eq!(tags.get("b").map(String::as_str), Some("2"));
-        assert!(tags.keys().any(|k| k.len() == CLOUD_COST_TAG_KEY_MAX_LENGTH));
-        let many: Vec<(String, String)> = (0..60).map(|i| (format!("k{i:02}"), "v".into())).collect();
+        assert!(tags
+            .keys()
+            .any(|k| k.len() == CLOUD_COST_TAG_KEY_MAX_LENGTH));
+        let many: Vec<(String, String)> =
+            (0..60).map(|i| (format!("k{i:02}"), "v".into())).collect();
         assert_eq!(
             normalize_tags(many.iter().map(|(k, v)| (k.as_str(), v.as_str()))).len(),
             CLOUD_COST_MAX_TAGS

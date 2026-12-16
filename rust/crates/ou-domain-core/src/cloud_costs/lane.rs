@@ -13,8 +13,8 @@
 use super::accounts::{keep_accounts, load_account_rows, load_tagged_resources, Finder};
 use super::accounts::{AccountRow, TaggedResource};
 use super::records::{
-    cost_window, AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError,
-    Window, CLOUD_COSTS_MAX_DURATION, CLOUD_COSTS_MAX_REQUESTS, CLOUD_COST_DEFAULT_CURRENCY,
+    cost_window, AccountOutcome, CostRecord, CostState, CostsRead, ReadBudget, ReadError, Window,
+    CLOUD_COSTS_MAX_DURATION, CLOUD_COSTS_MAX_REQUESTS, CLOUD_COST_DEFAULT_CURRENCY,
 };
 use super::summary::{iso, summarize};
 use super::writer::{self, WriteTarget};
@@ -94,7 +94,9 @@ pub fn is_pending_costs_due(state: &Map<String, Value>, now: DateTime<Utc>) -> b
     if pending_accounts(state).is_empty() {
         return false;
     }
-    let at = state.get("costsPending").and_then(|pending| pending.get("at"));
+    let at = state
+        .get("costsPending")
+        .and_then(|pending| pending.get("at"));
     parse_time(at).is_none_or(|at| at <= now)
 }
 
@@ -122,15 +124,13 @@ pub fn is_first_costs_read(state: &Map<String, Value>) -> bool {
 
 /// A stored summary with a state a summary has (`readCloudAccountCostSummary` is not null).
 fn valid_summary(value: Option<&Value>) -> Option<&Map<String, Value>> {
-    value
-        .and_then(Value::as_object)
-        .filter(|summary| {
-            summary
-                .get("state")
-                .and_then(Value::as_str)
-                .and_then(CostState::read)
-                .is_some()
-        })
+    value.and_then(Value::as_object).filter(|summary| {
+        summary
+            .get("state")
+            .and_then(Value::as_str)
+            .and_then(CostState::read)
+            .is_some()
+    })
 }
 
 /// `prepareCostsInUsd`: a connection read by reading 3 has nothing to read again when none of
@@ -143,8 +143,7 @@ async fn prepare_costs_in_usd(
     state: &mut Map<String, Value>,
 ) {
     let version = state.get("costsVersion").and_then(Value::as_f64);
-    if !is_set(state, "costsReadAt")
-        || version != Some(CLOUD_COSTS_READ_VERSION_BEFORE_USD as f64)
+    if !is_set(state, "costsReadAt") || version != Some(CLOUD_COSTS_READ_VERSION_BEFORE_USD as f64)
     {
         return;
     }
@@ -169,10 +168,7 @@ async fn prepare_costs_in_usd(
         }
     }
     if !is_needed {
-        state.insert(
-            "costsVersion".to_string(),
-            json!(CLOUD_COSTS_READ_VERSION),
-        );
+        state.insert("costsVersion".to_string(), json!(CLOUD_COSTS_READ_VERSION));
         return;
     }
     state.remove("azureActualCostsReadAt");
@@ -354,8 +350,11 @@ pub fn keep_cost_progress(
 }
 
 /// What a connector hands back of where its read of costs got to.
-const CONNECTOR_COST_PROGRESS_KEYS: [&str; 3] =
-    ["azureCostReads", "azureCostQueryDays", "azureActualCostsReadAt"];
+const CONNECTOR_COST_PROGRESS_KEYS: [&str; 3] = [
+    "azureCostReads",
+    "azureCostQueryDays",
+    "azureActualCostsReadAt",
+];
 
 /// `keepConnectorCostProgress`: where the connector's own read got to, kept once what it read
 /// is written. A field it names empty is taken away; one it does not name stays as it is.
@@ -388,8 +387,7 @@ pub fn queued_costs_read_at(
     now: DateTime<Utc>,
     read_interval: ChronoDuration,
 ) -> String {
-    let from = parse_time(retry_at.map(|at| json!(at)).as_ref())
-        .map_or(now, |at| at.max(now));
+    let from = parse_time(retry_at.map(|at| json!(at)).as_ref()).map_or(now, |at| at.max(now));
     if read_interval <= ChronoDuration::zero() {
         return iso(from);
     }
@@ -425,7 +423,11 @@ fn unread_summary(
         defaults
     });
     summary.insert("state".to_string(), json!(outcome.state.as_str()));
-    match outcome.message.as_deref().filter(|message| !message.is_empty()) {
+    match outcome
+        .message
+        .as_deref()
+        .filter(|message| !message.is_empty())
+    {
         Some(message) => summary.insert("message".to_string(), json!(message)),
         None => summary.remove("message"),
     };
@@ -623,7 +625,10 @@ async fn keep_costs(
         project_id,
         connection_id: lane.settings.connection_id,
         provider: provider.to_string(),
-        account_rows: rows.iter().map(|(key, row)| (key.clone(), row.id)).collect(),
+        account_rows: rows
+            .iter()
+            .map(|(key, row)| (key.clone(), row.id))
+            .collect(),
     };
     for group in group_accounts_by_window(&read.accounts, window) {
         let written = writer::write(
@@ -796,10 +801,7 @@ pub async fn run_costs(
     keep_connector_cost_progress(state, read.progress.as_ref());
     if is_whole_read {
         state.insert("costsReadAt".to_string(), json!(iso(now)));
-        state.insert(
-            "costsVersion".to_string(),
-            json!(CLOUD_COSTS_READ_VERSION),
-        );
+        state.insert("costsVersion".to_string(), json!(CLOUD_COSTS_READ_VERSION));
     }
     if let Some(at) = &read.resource_costs_read_at {
         state.insert("resourceCostsReadAt".to_string(), json!(at));
@@ -883,7 +885,10 @@ mod tests {
         assert_eq!(later["costsReadAt"], json!("2026-12-15T22:00:00.000Z"));
         let mut pending = state(json!({"costsPending": {"accounts": ["a"], "at": "x"}}));
         retry(&mut pending, false, now());
-        assert_eq!(pending["costsPending"]["at"], json!("2026-12-16T10:00:00.000Z"));
+        assert_eq!(
+            pending["costsPending"]["at"],
+            json!("2026-12-16T10:00:00.000Z")
+        );
     }
 
     #[test]
@@ -905,7 +910,10 @@ mod tests {
             CostRecord::default(),
         ];
         let tagged_records = tag_records(&records, "azure", std::slice::from_ref(&tagged));
-        assert_eq!(tagged_records[0].tags.get("team").map(String::as_str), Some("web"));
+        assert_eq!(
+            tagged_records[0].tags.get("team").map(String::as_str),
+            Some("web")
+        );
         assert!(tagged_records[1].tags.contains_key("own"));
         assert!(tagged_records[2].tags.is_empty());
         // Not Azure: ids are kept as written, so the case must match.
@@ -932,7 +940,10 @@ mod tests {
         ];
         let groups = group_accounts_by_window(&outcomes, window);
         assert_eq!(groups.len(), 3);
-        assert_eq!(groups[0].accounts, HashSet::from(["a".to_string(), "e".to_string()]));
+        assert_eq!(
+            groups[0].accounts,
+            HashSet::from(["a".to_string(), "e".to_string()])
+        );
         assert_eq!(groups[1].window, first);
         assert_eq!(groups[2].bases, Some(vec![CostBasis::Billed]));
     }
@@ -961,10 +972,13 @@ mod tests {
         keep_cost_progress(&mut kept, &[], now() + ChronoDuration::days(60));
         assert!(!kept.contains_key("costAccountsReadAt"));
         assert!(!kept.contains_key("costsPending"));
-        let mut progress = state(json!({"azureCostReads": {"a": 1}, "azureActualCostsReadAt": {"b": 2}}));
+        let mut progress =
+            state(json!({"azureCostReads": {"a": 1}, "azureActualCostsReadAt": {"b": 2}}));
         keep_connector_cost_progress(
             &mut progress,
-            Some(&state(json!({"azureCostReads": {}, "azureCostQueryDays": {"c": 3}}))),
+            Some(&state(
+                json!({"azureCostReads": {}, "azureCostQueryDays": {"c": 3}}),
+            )),
         );
         assert_eq!(
             progress,
@@ -986,7 +1000,11 @@ mod tests {
             "2026-12-16T09:10:00.000Z"
         );
         assert_eq!(
-            queued_costs_read_at(Some("2026-12-16T09:25:00.000Z"), now(), ChronoDuration::zero()),
+            queued_costs_read_at(
+                Some("2026-12-16T09:25:00.000Z"),
+                now(),
+                ChronoDuration::zero()
+            ),
             "2026-12-16T09:25:00.000Z"
         );
     }

@@ -361,8 +361,7 @@ async fn read_cost_metrics(
             },
         });
         if filtered {
-            body["Filter"] =
-                json!({"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}});
+            body["Filter"] = json!({"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}});
         }
         if !token.is_empty() {
             body["NextPageToken"] = json!(token);
@@ -555,7 +554,9 @@ pub fn describe_cost_failure(error: &ReadError) -> (CostState, String) {
     };
     let code = error_code(body);
     if code == "DataUnavailableException"
-        || body.to_lowercase().contains("not enabled for cost explorer")
+        || body
+            .to_lowercase()
+            .contains("not enabled for cost explorer")
     {
         return (
             CostState::NotSetUp,
@@ -568,10 +569,7 @@ pub fn describe_cost_failure(error: &ReadError) -> (CostState, String) {
             "The role may not read Cost Explorer (ce:GetCostAndUsage). Run the setup command again to allow it.".to_string(),
         );
     }
-    (
-        CostState::Failed,
-        error.message.chars().take(500).collect(),
-    )
+    (CostState::Failed, error.message.chars().take(500).collect())
 }
 
 fn state_text(state: &Map<String, Value>, key: &str) -> Option<String> {
@@ -690,7 +688,11 @@ pub async fn read_costs(
     }
     let mut accounts = cost_accounts(settings, state);
     if !organization && accounts.first().is_none_or(String::is_empty) {
-        accounts = vec![caller_identity(clouds, keys, sts_region(settings)).await?.account];
+        accounts = vec![
+            caller_identity(clouds, keys, sts_region(settings))
+                .await?
+                .account,
+        ];
     }
     let ask = CostAsk {
         region,
@@ -781,12 +783,18 @@ mod tests {
             cost_region(&settings(json!({"regions": "cn-north-1, cn-northwest-1"}))),
             Some("cn-northwest-1")
         );
-        assert_eq!(cost_region(&settings(json!({"regions": "us-gov-west-1"}))), None);
+        assert_eq!(
+            cost_region(&settings(json!({"regions": "us-gov-west-1"}))),
+            None
+        );
         assert_eq!(
             organizations_region(&settings(json!({"regions": "us-gov-east-1"}))),
             "us-gov-west-1"
         );
-        assert_eq!(sts_region(&settings(json!({"regions": "cn-north-1"}))), "cn-north-1");
+        assert_eq!(
+            sts_region(&settings(json!({"regions": "cn-north-1"}))),
+            "cn-north-1"
+        );
     }
 
     #[test]
@@ -808,9 +816,16 @@ mod tests {
         assert!(!is_organization(&settings(
             json!({"readScope": "organization", "authMethod": "aws-access-key"})
         )));
-        assert_eq!(cost_accounts(&settings(json!({})), &Map::new()), vec![String::new()]);
-        assert!(is_resource_costs_on(&settings(json!({"resourceCosts": "on"}))));
-        assert!(!is_resource_costs_on(&settings(json!({"resourceCosts": "off"}))));
+        assert_eq!(
+            cost_accounts(&settings(json!({})), &Map::new()),
+            vec![String::new()]
+        );
+        assert!(is_resource_costs_on(&settings(
+            json!({"resourceCosts": "on"})
+        )));
+        assert!(!is_resource_costs_on(&settings(
+            json!({"resourceCosts": "off"})
+        )));
     }
 
     #[test]
@@ -840,7 +855,9 @@ mod tests {
             &[],
         );
         assert_eq!(classified.kind, FailureKind::Authentication);
-        assert!(classified.message.contains("UnrecognizedClientException: bad"));
+        assert!(classified
+            .message
+            .contains("UnrecognizedClientException: bad"));
         assert_eq!(read_cost_region("NoRegion"), "");
         assert_eq!(read_cost_region(" eu-west-1 "), "eu-west-1");
     }

@@ -72,10 +72,7 @@ fn encode(value: &str) -> String {
 }
 
 fn is_part(text: &str) -> bool {
-    (1..=1024).contains(&text.len())
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    (1..=1024).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// `isValidGcpBillingExportTable`: a table as BigQuery names one - project, dataset and table,
@@ -842,10 +839,37 @@ mod tests {
         let row = |cells: &[&str]| cells.iter().map(|c| (*c).to_string()).collect::<Vec<_>>();
         let rows = vec![
             row(&[
-                "2026-12-01", "web-1", "Compute Engine", "us-central1", "//vm/1", "EUR", "10.5",
-                r#"[{"key":"team","value":"web"}]"#, "8", "7", "12", "9.5", "8.5", "true",
+                "2026-12-01",
+                "web-1",
+                "Compute Engine",
+                "us-central1",
+                "//vm/1",
+                "EUR",
+                "10.5",
+                r#"[{"key":"team","value":"web"}]"#,
+                "8",
+                "7",
+                "12",
+                "9.5",
+                "8.5",
+                "true",
             ]),
-            row(&["2026-12-01", "web-1", "BigQuery", "", "", "USD", "2", "[]", "2", "2", "2", "2", "2", "true"]),
+            row(&[
+                "2026-12-01",
+                "web-1",
+                "BigQuery",
+                "",
+                "",
+                "USD",
+                "2",
+                "[]",
+                "2",
+                "2",
+                "2",
+                "2",
+                "2",
+                "true",
+            ]),
             // Nothing on any basis, and no day: left out.
             row(&["2026-12-01", "web-1", "S", "", "", "USD", "0", "", "0", "0"]),
             row(&["", "web-1", "S", "", "", "USD", "3"]),
@@ -877,7 +901,10 @@ mod tests {
         );
         // No usable key: nothing named.
         assert!(named_projects(&settings(json!({}), key)).is_empty());
-        assert!(is_organization(&settings(json!({"readScope": "organization"}), json!({}))));
+        assert!(is_organization(&settings(
+            json!({"readScope": "organization"}),
+            json!({})
+        )));
         let state = json!({"organizationAccounts": [{"id": "p-1", "name": "One"}, {"name": "x"}]});
         assert_eq!(
             organization_projects(state.as_object().unwrap_or(&Map::new())),
@@ -895,8 +922,7 @@ mod tests {
             CloudError::from_status("denied", 403, "{}".to_string()),
             "bigquery.googleapis.com",
         );
-        let (state, message) =
-            describe_cost_failure(&ReadError::Cloud(denied), "p-1.ds.t", "");
+        let (state, message) = describe_cost_failure(&ReadError::Cloud(denied), "p-1.ds.t", "");
         assert_eq!(state, CostState::NotAllowed);
         assert!(message.contains("BigQuery Job User on its own project"));
         let off = classify(

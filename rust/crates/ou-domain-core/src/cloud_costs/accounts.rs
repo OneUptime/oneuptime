@@ -235,9 +235,8 @@ async fn record_account_seen(
             }
         }
     };
-    let new_name = (!provider_name.is_empty()
-        && kept_name.as_deref() != Some(provider_name))
-    .then(|| short(provider_name));
+    let new_name = (!provider_name.is_empty() && kept_name.as_deref() != Some(provider_name))
+        .then(|| short(provider_name));
     sqlx::query(
         r#"UPDATE "CloudAccount"
            SET "lastSeenAt" = $2,
