@@ -20,13 +20,14 @@
  *   - the issue opens on the first day a copy is behind, is rewritten while
  *     one is, and closes once every copy is current; only an issue with
  *     exactly its title counts;
- *   - the copies read are the chrono-tz the Cargo lockfiles pin (the
- *     server's), the moment-timezone the Common lockfile pins (the browser
- *     bundles') and docker-compose.base.yml's ClickHouse, read from
- *     mirror.gcr.io - not its Postgres, which cuts nothing in a zone (a
- *     status page's days reach it as instants, #10039), and no Node.js
- *     image: the server is Rust, and no image that still runs Node.js shows
- *     a time.
+ *   - the copies read are the jiff-tzdb the Cargo lockfiles pin (the
+ *     server's, which rust/crates/ou-tz reads; no lockfile builds chrono-tz,
+ *     stuck at 2025b, any more: #14528), the moment-timezone the Common
+ *     lockfile pins (the browser bundles') and docker-compose.base.yml's
+ *     ClickHouse, read from mirror.gcr.io - not its Postgres, which cuts
+ *     nothing in a zone (a status page's days reach it as instants,
+ *     #10039), and no Node.js image: the server is Rust, and no image that
+ *     still runs Node.js shows a time.
  *
  * And the workflow around them: weekly and by hand, the report on main
  * only and the only job that may write issues. Nothing here reaches the
@@ -41,11 +42,11 @@ const {
   CARGO_LOCKFILES,
   GRACE_DAYS,
   assess,
-  chronoTzReleaseFromDirectory,
-  chronoTzVersionsFromCargoLock,
   compareReleases,
   composeImage,
   issueBody,
+  jiffTzdbReleaseFromTzname,
+  jiffTzdbVersionsFromCargoLock,
   mirrorImage,
   momentTimezoneVersionFromLockfile,
   parseRelease,
@@ -196,61 +197,55 @@ describe("what the check reads", () => {
     }).toThrow("no moment-timezone");
   });
 
-  test("chrono-tz's versions are the ones a Cargo.lock builds from crates.io", () => {
+  test("jiff-tzdb's versions are the ones a Cargo.lock builds from crates.io", () => {
     const lockfile = [
       "version = 4",
       "",
       "[[package]]",
-      'name = "chrono"',
-      'version = "0.4.42"',
+      'name = "jiff"',
+      'version = "1.1.1"',
       'source = "registry+https://github.com/rust-lang/crates.io-index"',
       "",
       "[[package]]",
-      'name = "chrono-tz"',
-      'version = "0.10.4"',
+      'name = "jiff-tzdb"',
+      'version = "1.0.0"',
       'source = "registry+https://github.com/rust-lang/crates.io-index"',
-      'checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"',
-      "dependencies = [",
-      ' "chrono",',
-      "]",
+      'checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"',
       "",
       "[[package]]",
-      'name = "chrono-tz"',
-      'version = "0.8.6"',
+      'name = "jiff-tzdb"',
+      'version = "0.1.4"',
       'source = "registry+https://github.com/rust-lang/crates.io-index"',
       "",
       "[[package]]",
-      'name = "chrono-tz-build"',
-      'version = "0.4.1"',
+      'name = "jiff-tzdb-platform"',
+      'version = "1.0.0"',
       'source = "registry+https://github.com/rust-lang/crates.io-index"',
       "",
       "[[package]]",
-      'name = "chrono-tz"',
-      'version = "0.11.0"',
-      'source = "git+https://github.com/chronotope/chrono-tz#abc"',
+      'name = "jiff-tzdb"',
+      'version = "1.1.0"',
+      'source = "git+https://github.com/BurntSushi/jiff#abc"',
     ].join("\n");
 
     // A git checkout is not a crates.io crate: the check could not read it.
-    expect(chronoTzVersionsFromCargoLock(lockfile)).toEqual([
-      "0.10.4",
-      "0.8.6",
-    ]);
+    expect(jiffTzdbVersionsFromCargoLock(lockfile)).toEqual(["0.1.4", "1.0.0"]);
     expect(
-      chronoTzVersionsFromCargoLock('[[package]]\nname = "chrono"\n'),
+      jiffTzdbVersionsFromCargoLock('[[package]]\nname = "jiff"\n'),
     ).toEqual([]);
   });
 
-  test("both Cargo lockfiles the images are built from pin one chrono-tz, the one Cargo.toml asks for", () => {
+  test("both Cargo lockfiles the images are built from pin one jiff-tzdb, the one Cargo.toml asks for and ou-tz reads", () => {
     const manifest = fs.readFileSync(
       path.join(REPO_ROOT, "rust", "Cargo.toml"),
       "utf8",
     );
-    const wanted = /^chrono-tz = "(\d+)\.(\d+)"/m.exec(manifest);
+    const wanted = /^jiff-tzdb = "(\d+)\.(\d+)"/m.exec(manifest);
 
     expect(CARGO_LOCKFILES).toEqual(["rust/Cargo.lock", "ee/Rust/Cargo.lock"]);
     expect(wanted).not.toBeNull();
     for (const lockfile of CARGO_LOCKFILES) {
-      const versions = chronoTzVersionsFromCargoLock(
+      const versions = jiffTzdbVersionsFromCargoLock(
         fs.readFileSync(path.join(REPO_ROOT, lockfile), "utf8"),
       );
 
@@ -260,19 +255,42 @@ describe("what the check reads", () => {
       });
       expect(versions[0].startsWith(`${wanted[1]}.${wanted[2]}.`)).toBe(true);
     }
+
+    // The crate every zone of the server comes from reads that copy.
+    expect(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "rust", "crates", "ou-tz", "Cargo.toml"),
+        "utf8",
+      ),
+    ).toMatch(/^jiff-tzdb\.workspace = true$/m);
   });
 
-  test("chrono-tz's release is the IANA_TZDB_VERSION of its prebuilt zones", () => {
+  test("no Cargo lockfile builds chrono-tz, whose data stopped at 2025b (#14528)", () => {
+    /*
+     * The check reads jiff-tzdb's release only: a crate that brought
+     * chrono-tz back would work out times with data nothing checks.
+     */
+    for (const lockfile of CARGO_LOCKFILES) {
+      expect({
+        lockfile,
+        chronoTz: /^name = "chrono-tz"$/m.test(
+          fs.readFileSync(path.join(REPO_ROOT, lockfile), "utf8"),
+        ),
+      }).toEqual({ lockfile, chronoTz: false });
+    }
+  });
+
+  test("jiff-tzdb's release is the VERSION of its tzname.rs", () => {
     expect(
-      chronoTzReleaseFromDirectory(
-        'pub const IANA_TZDB_VERSION: &str = "2025b";\n\npub const TZ_VARIANTS: [Tz; 597] = [',
+      jiffTzdbReleaseFromTzname(
+        'pub(super) static VERSION: &str = "2026f";\n\npub(super) static TZNAME_TO_OFFSET: &[(&str, core::ops::Range<usize>)] = &[',
       ),
-    ).toBe("2025b");
+    ).toBe("2026f");
     expect(() => {
-      return chronoTzReleaseFromDirectory(
-        "pub const TZ_VARIANTS: [Tz; 597] = [",
+      return jiffTzdbReleaseFromTzname(
+        "pub(super) static TZNAME_TO_OFFSET: &[(&str, core::ops::Range<usize>)] = &[",
       );
-    }).toThrow("names no IANA_TZDB_VERSION");
+    }).toThrow("names no VERSION");
   });
 
   test("a Docker Hub image is read from mirror.gcr.io, another registry's from that registry", () => {
@@ -316,7 +334,7 @@ describe("what the check reads", () => {
     }).toThrow("no service missing");
   });
 
-  test("the copies are the server's chrono-tz, the browser's moment-timezone and Compose's ClickHouse - not Postgres, nor Node.js", () => {
+  test("the copies are the server's jiff-tzdb, the browser's moment-timezone and Compose's ClickHouse - not Postgres, nor Node.js", () => {
     const sources = sourcesToRead();
     const names = sources.map((candidate) => {
       return candidate.name;
@@ -325,12 +343,12 @@ describe("what the check reads", () => {
       path.join(REPO_ROOT, "docker-compose.base.yml"),
       "utf8",
     );
-    const chronoTz = chronoTzVersionsFromCargoLock(
+    const jiffTzdb = jiffTzdbVersionsFromCargoLock(
       fs.readFileSync(path.join(REPO_ROOT, "rust", "Cargo.lock"), "utf8"),
     )[0];
 
     expect(names).toEqual([
-      `chrono-tz ${chronoTz}`,
+      `jiff-tzdb ${jiffTzdb}`,
       expect.stringMatching(/^moment-timezone \d+\.\d+\.\d+$/),
       `ClickHouse ${composeImage(compose, "clickhouse").split(":").pop()}`,
     ]);
@@ -338,7 +356,7 @@ describe("what the check reads", () => {
     expect(sources[0].where).toBe("rust/Cargo.lock, ee/Rust/Cargo.lock");
     /*
      * Postgres cuts no day in a zone: a status page's days reach it as
-     * instants worked out with chrono-tz's data (#10039), so its zoneinfo is
+     * instants worked out with jiff-tzdb's data (#10039), so its zoneinfo is
      * no copy to keep current. Nor is Node.js's ICU: the server is Rust, and
      * the images that still run Node.js (the browser runner, the SIP voice
      * gateway) show no time.
@@ -450,13 +468,13 @@ describe("the issue's text", () => {
     [
       source("moment-timezone 0.6.6", "2026f"),
       {
-        ...source("chrono-tz 0.10.4", "2025b"),
-        update: "move chrono-tz",
+        ...source("jiff-tzdb 1.0.0", "2026e"),
+        update: "move jiff-tzdb",
         where: "rust/Cargo.lock",
       },
       {
-        ...source("chrono-tz 0.8.6", "2024a"),
-        update: "move chrono-tz",
+        ...source("jiff-tzdb 0.1.4", "2025b"),
+        update: "move jiff-tzdb",
         where: "rust/Cargo.lock",
       },
       source("ClickHouse 26.7.38.18", "2026e"),
@@ -486,7 +504,7 @@ describe("the issue's text", () => {
 
   test("says how to update each copy that is not current, once per way", () => {
     expect(body).toContain(
-      "- **chrono-tz 0.10.4**, **chrono-tz 0.8.6** (rust/Cargo.lock): move chrono-tz",
+      "- **jiff-tzdb 1.0.0**, **jiff-tzdb 0.1.4** (rust/Cargo.lock): move jiff-tzdb",
     );
     expect(body).toContain(
       "- **ClickHouse 26.7.38.18** (ClickHouse 26.7.38.18's place): update ClickHouse 26.7.38.18",
@@ -494,21 +512,23 @@ describe("the issue's text", () => {
     expect(body).not.toContain("update moment-timezone 0.6.6");
   });
 
-  test("says when the workflow starts to fail, and names the test that pins British Columbia", () => {
+  test("says when the workflow starts to fail, and names the tests that pin British Columbia", () => {
     expect(body).toContain("fails from 2026-11-27 (30 days after the release)");
     expect(body).toContain(
       "`packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts` (moment-timezone)",
     );
-    expect(
-      fs.existsSync(
-        path.join(
-          REPO_ROOT,
-          "packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts",
-        ),
-      ),
-    ).toBe(true);
-    // The server's copy has no test that pins it yet: its issue says why.
-    expect(body).toContain("chrono-tz, is followed in issue #14528");
+    expect(body).toContain(
+      "`rust/crates/ou-tz/tests/british_columbia.rs` (the server's, jiff-tzdb)",
+    );
+    for (const test of [
+      "packages/Common/Tests/Types/TimezoneBritishColumbia.test.ts",
+      "rust/crates/ou-tz/tests/british_columbia.rs",
+    ]) {
+      expect({
+        test,
+        exists: fs.existsSync(path.join(REPO_ROOT, test)),
+      }).toEqual({ test, exists: true });
+    }
   });
 });
 
