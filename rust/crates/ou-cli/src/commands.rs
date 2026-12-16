@@ -5013,12 +5013,23 @@ mod tests {
             ops_runner: None,
         };
 
-        // Doctor shows reachability fail + authentication fail + server-health fail
+        // A server that answers its version with an error is reachable and did not say it, as
+        // Node's `getServerVersion` reads it. The refused key fails with 2, and the server's
+        // finding to fix fails too.
         let doc = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
-        assert_eq!(doc.exit_code, CliExitCode::GeneralError);
-        assert!(doc.stdout.contains("[FAIL] reachability"));
-        assert!(doc.stdout.contains("[FAIL] authentication"));
-        assert!(doc.stdout.contains("[FAIL] server-health"));
+        assert_eq!(doc.exit_code, CliExitCode::AuthError, "{doc:?}");
+        assert!(
+            doc.stdout.contains(&format!(
+                "[PASS] reachability: Reachable at {base} (CLI 18.7.0)\n"
+            )),
+            "{doc:?}"
+        );
+        assert!(
+            doc.stdout
+                .contains("[FAIL] authentication: API error (401): Invalid API key\n"),
+            "{doc:?}"
+        );
+        assert!(doc.stdout.contains("[FAIL] server-health"), "{doc:?}");
 
         // Deploy ingested=0 error
         assert_eq!(
@@ -5791,10 +5802,11 @@ mod tests {
 
         let text = run_cli(&args(&["oneuptime", "whoami"]), &rt).await;
         assert_eq!(text.exit_code, CliExitCode::Success);
-        // Credentials from the environment belong to no saved context.
+        // Credentials from the environment belong to no saved context, and only --check
+        // names the versions.
         assert_eq!(
             text.stdout,
-            "URL: http://127.0.0.1:9\nAPI Key: test****3456\nCLI: 18.7.0"
+            "URL:     http://127.0.0.1:9\nAPI Key: test****3456"
         );
 
         let structured = run_cli(&args(&["oneuptime", "whoami", "--json"]), &rt).await;
@@ -5813,10 +5825,9 @@ mod tests {
     }
 
     /// Stand-in: OneUptime answers its own release and lets each of a project's keys read the
-    /// project, so only an older or a stricter server leaves these lines out.
+    /// project, so only an older or a stricter server leaves these unknown.
     #[tokio::test]
-    async fn whoami_check_omits_project_and_server_lines_it_could_not_learn(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn whoami_check_says_what_it_could_not_learn() -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_fake(vec![
             (
                 Method::GET,
@@ -5838,9 +5849,17 @@ mod tests {
 
         let out = run_cli(&args(&["oneuptime", "whoami", "--check"]), &rt).await;
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+        // A version that names no release is none, so there is nothing to compare.
         assert_eq!(
             out.stdout,
-            format!("OneUptime takes this API key.\nURL: {base_url}\nAPI Key: test****3456\nCLI: 18.7.0")
+            format!(
+                "OneUptime takes this API key.\n\
+                 URL:     {base_url}\n\
+                 API Key: test****3456\n\
+                 Project: this key may not read its project\n\
+                 Server:  did not say its version\n\
+                 CLI:     18.7.0"
+            )
         );
         assert_eq!(out.stderr, "");
         assert_eq!(
@@ -5942,10 +5961,10 @@ mod tests {
         assert_eq!(
             out.stdout,
             format!(
-                "[PASS] credentials: Using {base_url} (test****3456)\n\
-                 [PASS] reachability: Server reachable.\n\
-                 [PASS] authentication: API key accepted (scoped permissions).\n\
-                 [SKIP] server-health: Admin health endpoint unavailable (HTTP 404)."
+                "[PASS] credentials: Using {base_url} (key test****3456)\n\
+                 [PASS] reachability: Reachable at {base_url} (CLI 18.7.0)\n\
+                 [PASS] authentication: API key accepted by server (limited project read scope)\n\
+                 [SKIP] server-health: Skipped /api/admin/health/doctor (master admin access required)"
             )
         );
         Ok(())
@@ -5976,10 +5995,10 @@ mod tests {
         assert_eq!(
             out.stdout,
             format!(
-                "[PASS] credentials: Using {base_url} (test****3456)\n\
-                 [PASS] reachability: Server reachable (version 18.7.0).\n\
+                "[PASS] credentials: Using {base_url} (key test****3456)\n\
+                 [PASS] reachability: Reachable at {base_url} (server 18.7.0, CLI 18.7.0)\n\
                  [FAIL] authentication: API error (401): Invalid API key\n\
-                 [WARN] server-health: HTTP 500: database down"
+                 [WARN] server-health: Admin doctor returned HTTP 500: database down"
             )
         );
         Ok(())
@@ -6018,7 +6037,7 @@ mod tests {
 
     /// Stand-in: OneUptime does not redirect its admin health; a proxy in front of it might.
     #[tokio::test]
-    async fn doctor_warns_when_admin_health_redirects_to_another_server(
+    async fn doctor_skips_admin_health_that_redirects_to_another_server(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_doctor_fake(
             Reply::ok(json!({ "version": "18.7.0" })),
@@ -6033,12 +6052,13 @@ mod tests {
         let rt = env_runtime(dir.path(), &base_url)?;
 
         let out = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
-        // A refused redirect is a warning, not a failure.
+        // A refused redirect leaves the check unrun: skipped, not failed.
         assert_eq!(out.exit_code, CliExitCode::Success);
         let last = out.stdout.lines().last().ok_or("doctor printed nothing")?;
         assert!(
-            last.starts_with("[WARN] server-health: Request failed to http://127.0.0.1:")
-                && last.contains("Refused redirect to different server: elsewhere.invalid"),
+            last.starts_with(
+                "[SKIP] server-health: Skipped /api/admin/health/doctor: Request failed to http://127.0.0.1:"
+            ) && last.contains("Refused redirect to different server: elsewhere.invalid"),
             "{last}"
         );
         assert_eq!(
