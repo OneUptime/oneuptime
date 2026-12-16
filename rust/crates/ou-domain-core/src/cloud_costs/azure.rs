@@ -448,7 +448,7 @@ impl ReadProgress {
         self.amortized_from <= self.start && self.actual_from.is_none_or(|from| from <= self.start)
     }
 
-    fn from_of(&self, kind: CostType) -> NaiveDate {
+    fn first_read_of(&self, kind: CostType) -> NaiveDate {
         match kind {
             CostType::Amortized => self.amortized_from,
             CostType::Actual => self.actual_from.unwrap_or(self.start),
@@ -709,11 +709,11 @@ pub async fn read_subscription(
     if is_new && progress.actual_from.is_some() {
         let qpu = window_qpu(plan_slice(
             start,
-            progress.from_of(CostType::Amortized),
+            progress.first_read_of(CostType::Amortized),
             query_days,
         )) + window_qpu(plan_slice(
             start,
-            progress.from_of(CostType::Actual),
+            progress.first_read_of(CostType::Actual),
             query_days,
         ));
         let fits_at = reader.when_fits(qpu, &scope).await;
@@ -741,7 +741,7 @@ pub async fn read_subscription(
                 None,
             );
         };
-        let from = progress.from_of(kind);
+        let from = progress.first_read_of(kind);
         let slice = plan_slice(start, from, query_days);
         let days = span_days(slice);
         let pages_before = reader.answered_pages();

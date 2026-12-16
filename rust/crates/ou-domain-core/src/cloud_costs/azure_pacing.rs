@@ -441,6 +441,7 @@ impl<'a> CostReader<'a> {
     /// `on_page` as Cost Management answers it, to the last page or `max_pages` - `false` when
     /// `max_pages` stopped it, or a next page was on another host. A next page is followed only
     /// on the management host, where the token may go.
+    #[allow(clippy::too_many_arguments)]
     pub async fn query(
         &self,
         scope: &str,
