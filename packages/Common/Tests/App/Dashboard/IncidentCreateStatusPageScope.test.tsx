@@ -227,11 +227,13 @@ async function settleAudience(): Promise<void> {
   });
 }
 
-function audienceResponse(): HTTPResponse<JSONObject> {
+function audienceResponse(
+  hasMonitors: boolean = true,
+): HTTPResponse<JSONObject> {
   return new HTTPResponse<JSONObject>(
     200,
     IncidentSubscriberAudience.toJSON({
-      hasMonitors: true,
+      hasMonitors,
       isScoped: true,
       isHiddenFromStatusPages: false,
       statusPages: [
@@ -246,9 +248,9 @@ function audienceResponse(): HTTPResponse<JSONObject> {
       ],
       hiddenStatusPageCount: 0,
       excludedStatusPages: [],
-      selectedStatusPagesNotListingMonitors: [
-        { statusPageId: SITE_07, name: "Site 07" },
-      ],
+      selectedStatusPagesNotListingMonitors: hasMonitors
+        ? [{ statusPageId: SITE_07, name: "Site 07" }]
+        : [],
     }),
     {},
   );
@@ -487,48 +489,16 @@ describe("the status page picker on the Create page", () => {
     );
   });
 
-  /*
-   * What the removed "no monitors are attached" banner caught that matters:
-   * status pages picked, but no monitor attached, so none of them will show
-   * the incident. It is caught here, where the pages are picked, right
-   * beside the monitors.
-   */
-  test("warns when status pages are picked but no monitor is attached", async () => {
-    postMock.mockResolvedValue(
-      answer({
-        hasMonitors: false,
-        isScoped: true,
-        selectedStatusPagesNotListingMonitors: [
-          { statusPageId: SITE_03, name: "Site 03" },
-          { statusPageId: SITE_07, name: "Site 07" },
-        ],
-      }),
-    );
-
+  test("explicit pages need no monitor listing check for a standalone incident", async () => {
     await renderCreate();
-    await renderElement(
+    const footer: HTMLElement = await renderAlone(
       fieldFor("statusPages").getFooterElement!({
         statusPages: [SITE_03, SITE_07],
       }),
     );
-
-    expect(
-      await screen.findByTestId(
-        "status-pages-not-listing-monitors",
-        undefined,
-        {
-          timeout: WAIT_FOR_TIMEOUT,
-        },
-      ),
-    ).toHaveTextContent(
-      formatScopeText(IncidentStatusPageScopeCopy.notListingMonitorsWarning, {
-        names: "Site 03, Site 07",
-      }),
-    );
-    expect(audienceRequestBodies()).toEqual([
-      { monitorIds: [], statusPageIds: [SITE_03, SITE_07] },
-    ]);
-    expectNoRemovedAudienceText();
+    await settleAudience();
+    expect(footer).toBeEmptyDOMElement();
+    expect(postMock).not.toHaveBeenCalled();
   });
 
   test("with monitors and no status page picked, the picker warns about nothing and asks nothing", async () => {
@@ -849,16 +819,8 @@ describe("the audience on the last step", () => {
     ).toBeNull();
   });
 
-  test("status pages picked but no monitor: names the pages that will not show it", async () => {
-    postMock.mockResolvedValue(
-      answer({
-        hasMonitors: false,
-        isScoped: true,
-        selectedStatusPagesNotListingMonitors: [
-          { statusPageId: SITE_03, name: "Site 03" },
-        ],
-      }),
-    );
+  test("shows the selected page audience without monitors", async () => {
+    postMock.mockResolvedValue(audienceResponse(false));
 
     await renderCreate();
     await renderElement(
@@ -869,14 +831,9 @@ describe("the audience on the last step", () => {
     );
 
     expect(
-      await screen.findByText(
-        IncidentStatusPageScopeCopy.audienceNoStatusPages,
-        undefined,
-        { timeout: WAIT_FOR_TIMEOUT },
-      ),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("Site 03 (lists none of these monitors)"),
+      await screen.findByText("Site 03 (up to 41 email)", undefined, {
+        timeout: WAIT_FOR_TIMEOUT,
+      }),
     ).toBeInTheDocument();
     expect(audienceRequestBodies()).toEqual([
       { monitorIds: [], statusPageIds: [SITE_03] },
@@ -1209,16 +1166,8 @@ describe("the notify box on the summary step", () => {
     expectNoRemovedAudienceText();
   });
 
-  test("status pages picked but no monitor: Yes, and the pages that will not show it - no preview", async () => {
-    postMock.mockResolvedValue(
-      answer({
-        hasMonitors: false,
-        isScoped: true,
-        selectedStatusPagesNotListingMonitors: [
-          { statusPageId: SITE_03, name: "Site 03" },
-        ],
-      }),
-    );
+  test("offers a preview for an explicitly selected page without monitors", async () => {
+    postMock.mockResolvedValue(audienceResponse(false));
 
     await renderCreate();
 
@@ -1231,13 +1180,11 @@ describe("the notify box on the summary step", () => {
 
     expect(screen.getByTestId(VALUE_TEST_ID)).toHaveTextContent("Yes");
     expect(
-      await screen.findByText(
-        "Site 03 (lists none of these monitors)",
-        undefined,
-        { timeout: WAIT_FOR_TIMEOUT },
-      ),
+      await screen.findByText("Site 03 (up to 41 email)", undefined, {
+        timeout: WAIT_FOR_TIMEOUT,
+      }),
     ).toBeInTheDocument();
-    expect(screen.queryByTestId(PREVIEW_TEST_ID)).toBeNull();
+    expect(screen.getByTestId(PREVIEW_TEST_ID)).toBeInTheDocument();
   });
 
   test("the Private Incident box still says it hides the incident from every status page, and takes no public notes", async () => {

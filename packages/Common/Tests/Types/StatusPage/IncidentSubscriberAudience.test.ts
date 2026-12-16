@@ -171,11 +171,28 @@ describe("IncidentSubscriberAudience", () => {
       ).toBe(false);
     });
 
-    test("an incident on no monitor reaches nobody", () => {
+    test("a standalone incident reaches subscribers only on explicitly selected pages", () => {
       expect(
         IncidentSubscriberAudience.reachesAnyone({
           ...FULL,
           hasMonitors: false,
+        }),
+      ).toBe(true);
+      expect(
+        IncidentSubscriberAudience.reachesAnyone({
+          ...FULL,
+          hasMonitors: false,
+          isScoped: false,
+        }),
+      ).toBe(false);
+    });
+
+    test("private standalone incidents reach nobody", () => {
+      expect(
+        IncidentSubscriberAudience.reachesAnyone({
+          ...FULL,
+          hasMonitors: false,
+          isHiddenFromStatusPages: true,
         }),
       ).toBe(false);
     });
