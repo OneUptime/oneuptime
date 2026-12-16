@@ -4278,7 +4278,10 @@ async fn a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over(
     let (status, body) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     // The claim is kept in the cache every replica shares, under Node's key.
-    let cache = w.state.cache_backend().ok_or("the state has the shared cache")?;
+    let cache = w
+        .state
+        .cache_backend()
+        .ok_or("the state has the shared cache")?;
     let claim = format!("oncall-setup-reminder-{PROJ}:{MEMBER}");
     assert!(cache.get(&claim).await?.is_some(), "{claim} is claimed");
     let (status, _) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
