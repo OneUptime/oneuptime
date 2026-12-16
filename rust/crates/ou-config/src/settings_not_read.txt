@@ -5,8 +5,6 @@
 AIRTABLE_API_KEY		Nothing in this release of OneUptime reads it.
 AIRTABLE_BASE_ID		Nothing in this release of OneUptime reads it.
 AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT		Nothing in this release of OneUptime reads it.	0
-ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN		Nothing in this release of OneUptime reads it.	1
-ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN		Nothing in this release of OneUptime reads it.	100
 AUDIT_LOG_WRITE_IN_QUEUE		Nothing in this release of OneUptime reads it.	true
 AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES		Nothing in this release of OneUptime reads it.	1024
 AVERAGE_LOG_ROW_SIZE_IN_BYTES		Nothing in this release of OneUptime reads it.	1024
@@ -19,7 +17,6 @@ AVERAGE_SPAN_ROW_SIZE_IN_BYTES		Nothing in this release of OneUptime reads it.	1
 BILLING_METERED_REPORT_CONCURRENCY		Nothing in this release of OneUptime reads it.
 BILLING_STRIPE_MIN_INTERVAL_MS		Nothing in this release of OneUptime reads it.
 CACHE_GENERATIONS_PUBSUB_SHARED_READ_TTL_MS		Nothing in this release of OneUptime reads it.
-CACHE_GENERATIONS_SHARED_READ_TTL_MS		Nothing in this release of OneUptime reads it.
 CALL_PROVIDER		Nothing in this release of OneUptime reads it.	twilio
 CLICKHOUSE_COMPRESSION_RESPONSE		Nothing in this release of OneUptime reads it.
 CLICKHOUSE_DISTRIBUTED_DDL_TASK_TIMEOUT_SECONDS		Nothing in this release of OneUptime reads it.
@@ -66,21 +63,18 @@ GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY		Nothing in this release of OneUpti
 GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME		Nothing in this release of OneUptime reads it.
 GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC		Nothing in this release of OneUptime reads it.
 GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS		Nothing in this release of OneUptime reads it.
-GRPC_MAX_CONCURRENT_STREAMS		Nothing in this release of OneUptime reads it.	256
 INBOUND_EMAIL_PROVIDER		Nothing in this release of OneUptime reads it.	SendGrid
 INCOMING_REQUEST_INGEST_COALESCE_ENABLED		Nothing in this release of OneUptime reads it.	true
 INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so no requests wait per monitor to be bounded (#14207).
 INCOMING_REQUEST_MAX_REQUESTS_PER_JOB	18.7.0	OneUptime evaluates each request an Incoming Request monitor receives as a job of its own, so there is no job of many requests to bound (#14207).
 INGEST_SNAPSHOT_THROTTLE_MS		Nothing in this release of OneUptime reads it.
-MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG		Nothing in this release of OneUptime reads it.
 MESSAGE_QUEUE_AUTO_CREATE_BUDGET		Nothing in this release of OneUptime reads it.
 MESSAGE_QUEUE_MIN_SPANS		Nothing in this release of OneUptime reads it.
 MONITOR_PROBE_LAST_LOG_PERSIST_INTERVAL_SECONDS		Nothing in this release of OneUptime reads it.
 MONITOR_SWEEP_INLINE_ONLY		Nothing in this release of OneUptime reads it.	false
 MQTT_BATCH_MAX_PENDING_MIB		Nothing in this release of OneUptime reads it.
 MQTT_BATCH_MAX_WAIT_MS		Nothing in this release of OneUptime reads it.
-NETWORK_DEVICE_POLL_FETCH_LIMIT		Nothing in this release of OneUptime reads it.
 NOTIFICATION_GLOBAL_CONFIG_CACHE_TTL_MS		Nothing in this release of OneUptime reads it.
 NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK		Nothing in this release of OneUptime reads it.
 NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT		Nothing in this release of OneUptime reads it.
@@ -91,17 +85,12 @@ OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL		Nothing in this release of OneUptime reads i
 PROBE_INGEST_SLOW_REQUEST_THRESHOLD_IN_MS		Nothing in this release of OneUptime reads it.
 PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS		Nothing in this release of OneUptime reads it.
 PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS		Nothing in this release of OneUptime reads it.
-PRODUCT_ANALYTICS_BATCH_CLAIM_TTL_SECONDS		Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_CONTACT		Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_ENTERPRISE_LICENSE_PAGE_LINKS_PER_IP		Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_CONTACT		Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_FORM_FOLLOW_UP_INVITES_PER_IP		Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT		Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT		Nothing in this release of OneUptime reads it.
-PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT		Nothing in this release of OneUptime reads it.
-PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP		Nothing in this release of OneUptime reads it.
-PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT		Nothing in this release of OneUptime reads it.
-PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP		Nothing in this release of OneUptime reads it.
 PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP		Nothing in this release of OneUptime reads it.
 PUBSUB_BATCH_MAX_PENDING_MIB		Nothing in this release of OneUptime reads it.
 RECORDING_RULE_CONCURRENCY		Nothing in this release of OneUptime reads it.
@@ -118,13 +107,9 @@ REDIS_QUEUE_SENTINEL_PASSWORD		Nothing in this release of OneUptime reads it.
 REDIS_QUEUE_SENTINEL_USERNAME		Nothing in this release of OneUptime reads it.
 REDIS_QUEUE_USERNAME		Nothing in this release of OneUptime reads it.
 SESSION_REPLAY_INLINE_STAGING_MAX_BYTES		Nothing in this release of OneUptime reads it.	65536
-SESSION_REPLAY_TRUSTED_GEO_HEADER		Nothing in this release of OneUptime reads it.
 SESSION_REPLAY_WORKER_CONCURRENCY		Nothing in this release of OneUptime reads it.	20
 SLO_EVALUATION_CONCURRENCY		Nothing in this release of OneUptime reads it.
 SMTP_MAX_TRANSPORTER_POOLS		Nothing in this release of OneUptime reads it.
-SOURCE_MAP_MAX_FILES_PER_REQUEST		Nothing in this release of OneUptime reads it.	50
-SOURCE_MAP_MAX_FILE_SIZE_BYTES		Nothing in this release of OneUptime reads it.	52428800
-SOURCE_MAP_MAX_MAPS_PER_RELEASE		Nothing in this release of OneUptime reads it.	1000
 SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_RUNS_PER_JOB		Nothing in this release of OneUptime reads it.	4
 SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT		Nothing in this release of OneUptime reads it.	2
 TELEMETRY_BODY_STORE_COMPRESS		Nothing in this release of OneUptime reads it.	true
@@ -141,7 +126,6 @@ TELEMETRY_FANIN_MAX_BATCH_ROWS_SESSION_REPLAY		Nothing in this release of OneUpt
 TELEMETRY_FANIN_MAX_PENDING_ROWS		Nothing in this release of OneUptime reads it.	200000
 TELEMETRY_FANIN_RETRY_MAX_ATTEMPTS		Nothing in this release of OneUptime reads it.	6
 TELEMETRY_LOG_FLUSH_BATCH_SIZE		Nothing in this release of OneUptime reads it.	1000
-TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT		Nothing in this release of OneUptime reads it.	false
 TELEMETRY_METRIC_FLUSH_BATCH_SIZE		Nothing in this release of OneUptime reads it.	750
 TELEMETRY_PROFILE_FLUSH_BATCH_SIZE		Nothing in this release of OneUptime reads it.	500
 TELEMETRY_PROFILE_SAMPLE_FLUSH_BATCH_SIZE		Nothing in this release of OneUptime reads it.	500
@@ -168,6 +152,4 @@ WATCHED_TABLES_INCLUDED_PER_PROJECT		Nothing in this release of OneUptime reads 
 WATCHED_TABLE_PRICE_IN_USD		Nothing in this release of OneUptime reads it.	1
 WATCHED_TABLE_VOLUME_PRICE_IN_USD		Nothing in this release of OneUptime reads it.	0.25
 WATCHED_TABLE_VOLUME_THRESHOLD		Nothing in this release of OneUptime reads it.	1000
-WORKFLOW_MAX_LOG_CHARS		Nothing in this release of OneUptime reads it.
-WORKFLOW_MAX_RESUME_DATA_BYTES		Nothing in this release of OneUptime reads it.
 WORKFLOW_QUOTA_CACHE_TTL_SECONDS		Nothing in this release of OneUptime reads it.
