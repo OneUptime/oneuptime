@@ -51,7 +51,12 @@ use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
+use ou_domain_core::cloud_cost_reports::routes::{
+    routes as cloud_cost_report_routes, ReportRoutesState,
+};
+use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -1530,6 +1535,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             Some(ai_service_for_core),
         ),
     );
+    cloud_cost_reports(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver);
 }
 
@@ -1828,6 +1834,41 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
         feature_set,
         ANALYTICS_ROUTER,
         not_served_yet(Router::new().nest("/api", router)),
+    );
+}
+
+/// The cost report routes' name in the report.
+const CLOUD_COST_REPORT_ROUTER: &str = "ou_domain_core::cloud_cost_reports::routes (a cost report's preview and the copy a person sends themselves; under /api) on ClickHouse, the mail service and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudCostReportAPI`'s preview and copy: a report's figures read from ClickHouse as the
+/// person asking may read them, and emailed to them.
+fn cloud_cost_reports(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(ReportRoutesState {
+        auth: resolver,
+        reader: ReportReader::new(
+            context.datastores.postgres.clone(),
+            context.datastores.clickhouse.clone(),
+            format!("{}/dashboard", context.config.base_url()),
+        ),
+        mail: Arc::new(crate::mail::mail_service(
+            context.config,
+            context.env,
+            context.database,
+            Some(context.datastores.cache_backend()),
+        )),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_COST_REPORT_ROUTER,
+        Router::new().nest("/api", cloud_cost_report_routes(state)),
     );
 }
 

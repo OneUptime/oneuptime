@@ -8,6 +8,8 @@
 
 use super::numbers::sum_of;
 use super::summary::is_usd;
+use crate::caller::caller_of;
+use crate::read_scope::{PgResourceScopeStore, ReadScopes};
 use crate::scope::{authorize_and_scope_query, CallerContext, OperationKind};
 use crate::AnalyticsApiError;
 use chrono::{DateTime, Utc};
@@ -15,10 +17,12 @@ use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
     Statement, StatementGenerator,
 };
+use ou_db_pg::InteractionProps;
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The cost basis figures are on (`CloudCostBasis`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -139,6 +143,19 @@ const GROUP_COLUMNS: [&str; 6] = [
 pub struct CloudCostReader<'a> {
     client: &'a ClickHouseClient,
     caller: &'a CallerContext,
+}
+
+/// Who reads the costs as `props` may - a person a report is read for,
+/// with their own permissions - narrowed to what their grants reach of
+/// `CloudCostV1`, as a request of theirs would be.
+pub async fn caller_reading_as(
+    props: &InteractionProps,
+    pool: &PgPool,
+) -> Result<CallerContext, AnalyticsApiError> {
+    let scopes = ReadScopes::new(Arc::new(PgResourceScopeStore::new(pool.clone())));
+    scopes
+        .scope_to_table(caller_of(props), cloud_cost_table()?, OperationKind::Read)
+        .await
 }
 
 /// The `CloudCostV1` table.
