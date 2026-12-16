@@ -4,7 +4,7 @@
 //! - `packages/Probe/Jobs/NetworkDevice/FetchDiagnostics.ts`
 //! - `packages/Probe/Utils/NetworkDevice/NetworkDeviceResponseBatcher.ts`
 
-use crate::batcher::is_retryable_client_error;
+use crate::batcher::{is_retryable_client_error, NETWORK_DEVICE_BATCHES};
 use crate::client::{ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
 use crate::monitors::snmp::{poll_snmp_monitor, walk_oid_tree, SnmpPollConfig, SnmpWalkRequest};
@@ -453,10 +453,18 @@ impl NetworkDeviceResponseBatcher {
     /// Creates a new network-device response batcher.
     pub fn new(client: ProbeApiClient, config: NetworkDeviceBatcherConfig) -> Self {
         let max_flushes = config.max_concurrent_flushes.max(1);
+        let state = Arc::new(Mutex::new(DeviceBatcherState::default()));
+        let queue = Arc::downgrade(&state);
+        NETWORK_DEVICE_BATCHES.observe_queue(move || {
+            queue.upgrade().map(|state| {
+                let state = state.lock();
+                (state.items.len(), state.queued_bytes)
+            })
+        });
         Self {
             client,
             config,
-            state: Arc::new(Mutex::new(DeviceBatcherState::default())),
+            state,
             flush_sem: Arc::new(Semaphore::new(max_flushes)),
             drain_done: Arc::new(Notify::new()),
             dropped_count: Arc::new(AtomicU64::new(0)),
@@ -498,6 +506,7 @@ impl NetworkDeviceResponseBatcher {
             let mut guard = self.state.lock();
             if guard.items.len() >= self.config.max_queue_size {
                 self.dropped_count.fetch_add(1, Ordering::Relaxed);
+                NETWORK_DEVICE_BATCHES.dropped(1, "queue_full");
                 return Err(format!(
                     "Reporting the poll of network device {device_id} to OneUptime failed: Network device poll ingest buffer is full ({} pending reports)",
                     self.config.max_queue_size
@@ -604,14 +613,22 @@ impl NetworkDeviceResponseBatcher {
     }
 
     async fn deliver_batch(&self, batch: Vec<QueuedDeviceReport>) {
+        let started = Instant::now();
+        let results = batch.len();
+        let bytes: usize = batch.iter().map(|item| item.estimated_bytes).sum();
+        let delivered = |outcome: &str| {
+            NETWORK_DEVICE_BATCHES.delivered(outcome, results, bytes, started.elapsed());
+        };
         if self.is_batch_fallback_active() {
             self.deliver_individually(batch).await;
+            delivered("fallback");
             return;
         }
         let payloads: Vec<Value> = batch.iter().map(|i| i.payload.clone()).collect();
         for attempt in 0..=self.config.max_retries {
             match self.client.ingest_network_device_batch(&payloads).await {
                 Ok(()) => {
+                    delivered("success");
                     for item in batch {
                         let _ = item.tx.send(Ok(()));
                     }
@@ -624,6 +641,7 @@ impl NetworkDeviceResponseBatcher {
                     self.state.lock().batch_unsupported_until =
                         Some(Instant::now() + self.config.batch_fallback_ttl);
                     self.deliver_individually(batch).await;
+                    delivered("fallback");
                     return;
                 }
                 Err(ProbeClientError::HttpStatus { status, .. })
@@ -632,6 +650,7 @@ impl NetworkDeviceResponseBatcher {
                         && batch.len() > 1 =>
                 {
                     self.deliver_individually(batch).await;
+                    delivered("fallback");
                     return;
                 }
                 Err(err)
@@ -645,6 +664,8 @@ impl NetworkDeviceResponseBatcher {
                 Err(err) => {
                     self.dropped_count
                         .fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    NETWORK_DEVICE_BATCHES.dropped(batch.len(), "delivery_failed");
+                    delivered("error");
                     let reason = err.to_string();
                     for item in batch {
                         let _ = item.tx.send(Err(format!(
@@ -688,6 +709,7 @@ impl NetworkDeviceResponseBatcher {
                 }
                 Err(err) => {
                     self.dropped_count.fetch_add(1, Ordering::Relaxed);
+                    NETWORK_DEVICE_BATCHES.dropped(1, "delivery_failed");
                     let _ = item.tx.send(Err(format!(
                         "Reporting the poll of network device {} to OneUptime failed: {err}",
                         item.device_id

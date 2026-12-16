@@ -1,0 +1,14 @@
+[package]
+name = "ou-kubectl-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Pure policy: no I/O, no server crates. The host agent (`oneuptime-agent`,
+# built for Linux, macOS and Windows) depends on it, so it must build on every
+# system the agent is published for (#14564).
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true

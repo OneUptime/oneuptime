@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 /// A parsed JSON value.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum JsJson {
+pub enum JsJson {
     Null,
     Bool(bool),
     Number(f64),
@@ -154,7 +154,7 @@ fn array_index(key: &str) -> Option<u32> {
 
 /// `JSON.parse(text)`, or `None` where it throws; values at depth
 /// `keep_depth` or deeper (the root is at depth 0) are [`JsJson::Deep`].
-pub(crate) fn parse(text: &str, keep_depth: usize) -> Option<JsJson> {
+pub fn parse(text: &str, keep_depth: usize) -> Option<JsJson> {
     let mut reader = Reader { text, at: 0 };
     let mut stack: Vec<Frame> = Vec::new();
     reader.skip_space();
@@ -251,14 +251,14 @@ pub(crate) fn parse(text: &str, keep_depth: usize) -> Option<JsJson> {
 }
 
 /// A string's `length` in JavaScript: its UTF-16 code units.
-pub(crate) fn utf16_len(text: &str) -> usize {
+pub fn utf16_len(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
 /// `text.slice(0, units)`: its first `units` UTF-16 code units. A character
 /// the cut would halve is left out whole, as a Rust string holds no half of
 /// one.
-pub(crate) fn js_slice(text: &str, units: usize) -> &str {
+pub fn js_slice(text: &str, units: usize) -> &str {
     let mut taken = 0;
     for (at, character) in text.char_indices() {
         taken += character.len_utf16();
@@ -270,7 +270,7 @@ pub(crate) fn js_slice(text: &str, units: usize) -> &str {
 }
 
 /// `String(value)`: how JavaScript prints a parsed JSON value.
-pub(crate) fn js_string(value: &JsJson) -> String {
+pub fn js_string(value: &JsJson) -> String {
     match value {
         JsJson::Null => "null".to_string(),
         JsJson::Bool(flag) => flag.to_string(),
@@ -291,7 +291,7 @@ pub(crate) fn js_string(value: &JsJson) -> String {
 
 /// `String(value || "")` of a stored JSON value: nothing for a missing or
 /// falsy one (null, false, 0, ""), else how JavaScript prints it.
-pub(crate) fn js_text_or_empty(value: Option<&serde_json::Value>) -> String {
+pub fn js_text_or_empty(value: Option<&serde_json::Value>) -> String {
     match value.map(from_value) {
         // 0.0 matches -0.0 too, as both are falsy.
         None | Some(JsJson::Null | JsJson::Bool(false) | JsJson::Number(0.0)) => String::new(),
@@ -300,7 +300,7 @@ pub(crate) fn js_text_or_empty(value: Option<&serde_json::Value>) -> String {
 }
 
 /// `String(value)` of a stored JSON value; `undefined` for a missing one.
-pub(crate) fn js_value_string(value: Option<&serde_json::Value>) -> String {
+pub fn js_value_string(value: Option<&serde_json::Value>) -> String {
     value.map_or_else(
         || "undefined".to_string(),
         |value| js_string(&from_value(value)),
@@ -309,7 +309,7 @@ pub(crate) fn js_value_string(value: Option<&serde_json::Value>) -> String {
 
 /// A stored JSON value as JavaScript holds it: an object's array-index keys
 /// first, in numeric order, then the rest in the order they are stored in.
-pub(crate) fn from_value(value: &serde_json::Value) -> JsJson {
+pub fn from_value(value: &serde_json::Value) -> JsJson {
     use serde_json::Value;
     match value {
         Value::Null => JsJson::Null,
@@ -331,7 +331,7 @@ pub(crate) fn from_value(value: &serde_json::Value) -> JsJson {
 /// `JSON.stringify(value)`. A number JSON cannot spell (one too large to
 /// read, which `JSON.parse` makes Infinity) is `null`, as is a value the
 /// reader did not keep.
-pub(crate) fn json_stringify(value: &JsJson) -> String {
+pub fn json_stringify(value: &JsJson) -> String {
     let mut out = String::new();
     write_json(value, &mut out);
     out
@@ -371,7 +371,7 @@ fn write_json(value: &JsJson, out: &mut String) {
 
 /// A string as `JSON.stringify` quotes it: `"`, `\\` and the control
 /// characters escaped, nothing else.
-pub(crate) fn write_json_string(text: &str, out: &mut String) {
+pub fn write_json_string(text: &str, out: &mut String) {
     out.push('"');
     for character in text.chars() {
         match character {
@@ -390,7 +390,7 @@ pub(crate) fn write_json_string(text: &str, out: &mut String) {
 }
 
 /// `Number.prototype.toString()` of a number JSON can spell (never NaN).
-pub(crate) fn js_number_text(number: f64) -> String {
+pub fn js_number_text(number: f64) -> String {
     if number == 0.0 {
         return "0".to_string();
     }
@@ -428,7 +428,7 @@ pub(crate) fn js_number_text(number: f64) -> String {
 }
 
 /// `encodeURIComponent`.
-pub(crate) fn encode_uri_component(text: &str) -> String {
+pub fn encode_uri_component(text: &str) -> String {
     text.bytes()
         .map(
             |byte| match byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {

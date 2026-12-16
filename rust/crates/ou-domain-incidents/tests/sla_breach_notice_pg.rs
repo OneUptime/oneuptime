@@ -1,14 +1,18 @@
-//! `IncidentSla:CheckSlaBreaches` as the server runs it, on an incident made the way the
-//! product makes one (its SLA comes from the incident's hooks): each deadline it misses tells
-//! the incident's owners, in the words of Node's `IncidentSlaBreachNotice`, by the email they
-//! actually receive.
+//! `IncidentSla:CheckSlaBreaches` and `IncidentSla:SendNoteReminders` as the server runs
+//! them, on an incident made the way the product makes one (its SLA comes from the incident's
+//! hooks): each deadline it misses tells the incident's owners, in the words of Node's
+//! `IncidentSlaBreachNotice`, by the email they actually receive; and its rule's reminder
+//! notes are posted with their placeholders filled, tell no owner, and tell subscribers as
+//! the incident says.
 
 use async_trait::async_trait;
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::node_dates::server_date;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -21,7 +25,9 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
-use ou_workers::user_notifications::{EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_SLA_BREACHED};
+use ou_workers::user_notifications::{
+    EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_NOTE_POSTED, EVENT_INCIDENT_SLA_BREACHED,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -32,6 +38,7 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const JOB: &str = "IncidentSla:CheckSlaBreaches";
+const NOTE_REMINDERS: &str = "IncidentSla:SendNoteReminders";
 const SECRET: &str = "sla-breach-notice-secret";
 
 #[derive(Debug, Default)]
@@ -114,13 +121,13 @@ fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>) -> TestResult<ExecutorDeps> {
     .with_mail_service(mail))
 }
 
-async fn run(deps: &ExecutorDeps) -> TestResult<u64> {
+async fn run(deps: &ExecutorDeps, job: &'static str) -> TestResult<u64> {
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_workers::register_executors(&mut registry, deps);
     ou_domain_incidents::register_executors(&mut registry, deps);
-    let spec = find_job_spec(JOB, false).ok_or("the job is in the catalog")?;
-    assert!(registry.runs(spec), "{JOB} runs on the server");
-    let ctx = WorkerJobContext::new(JOB, spec.queue, json!({}), JobDeadline::none());
+    let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
+    assert!(registry.runs(spec), "{job} runs on the server");
+    let ctx = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
     Ok(registry
         .resolve(spec)
         .execute(spec, &ctx)
@@ -162,13 +169,24 @@ async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
-#[tokio::test]
-async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -> TestResult {
-    ou_testkit::trace_everything();
-    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let pool = &pool;
-    ensure_ou_jobs_table(pool).await?;
+/// What [`seed`] made.
+struct Seed {
+    project: Uuid,
+    ana: Uuid,
+    rule: Uuid,
+    incident: Uuid,
+}
 
+/// A project with an SLA rule for its critical incidents, and an incident made as the
+/// product makes one (`extra` is written with it), owned by Ana.
+async fn seed(pool: &PgPool, extra: Value) -> TestResult<Seed> {
+    let mut incident_data = json!({
+        "title": "Checkout is down",
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    incident_data.extend(extra.as_object().cloned().unwrap_or_default());
     // A project, and Ana, who owns the incident and gets "Incident created" by email: the
     // SLA breach setting she has none of yet is made from it.
     let (project, ana, team) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -212,17 +230,12 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     exec(pool, r#"INSERT INTO "IncidentSlaRuleIncidentSeverity" ("incidentSlaRuleId", "incidentSeverityId") VALUES ($1, $2)"#, &[rule, severity]).await?;
 
     // The incident, made as the product makes it, owned by Ana.
+    incident_data.insert("projectId".to_owned(), json!(project));
+    incident_data.insert("incidentSeverityId".to_owned(), json!(severity));
     let created = service(pool)?
         .create(
             find_table("Incident").ok_or("the Incident table")?,
-            json!({
-                "projectId": project,
-                "title": "Checkout is down",
-                "incidentSeverityId": severity,
-            })
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
+            incident_data,
             &InteractionProps::root(),
             Vec::new(),
         )
@@ -235,6 +248,27 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
             .ok_or("the incident's id")?,
     )?;
     exec(pool, r#"INSERT INTO "IncidentOwnerUser" ("_id", "projectId", "incidentId", "userId", "isOwnerNotified", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, incident, ana]).await?;
+    Ok(Seed {
+        project,
+        ana,
+        rule,
+        incident,
+    })
+}
+
+#[tokio::test]
+async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+
+    let Seed {
+        project: _,
+        ana,
+        rule: _,
+        incident,
+    } = seed(pool, json!({})).await?;
     let number: String = sqlx::query_scalar(
         r#"SELECT COALESCE(NULLIF("incidentNumberWithPrefix", ''), '#' || "incidentNumber"::text) FROM "Incident" WHERE "_id" = $1"#,
     )
@@ -255,7 +289,7 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
 
     // 1. Nobody acknowledged it in time.
     exec(pool, r#"UPDATE "IncidentSla" SET "slaStartedAt" = NOW() - INTERVAL '20 minutes', "responseDeadline" = NOW() - INTERVAL '10 minutes', "resolutionDeadline" = NOW() + INTERVAL '40 minutes' WHERE "incidentId" = $1"#, &[incident]).await?;
-    run(&deps).await?;
+    run(&deps, JOB).await?;
     assert_eq!(sla_status().await?, "Response Breached");
     let emails = std::mem::take(&mut *mailbox.sent.lock());
     assert_eq!(emails.len(), 1, "{emails:?}");
@@ -284,12 +318,12 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     );
 
     // 2. Nothing changed: nobody is told again.
-    run(&deps).await?;
+    run(&deps, JOB).await?;
     assert!(mailbox.sent.lock().is_empty());
 
     // 3. Nor resolved in time: she is told of that breach too.
     exec(pool, r#"UPDATE "IncidentSla" SET "resolutionDeadline" = NOW() - INTERVAL '1 minute' WHERE "incidentId" = $1"#, &[incident]).await?;
-    run(&deps).await?;
+    run(&deps, JOB).await?;
     assert_eq!(sla_status().await?, "Resolution Breached");
     let emails = std::mem::take(&mut *mailbox.sent.lock());
     assert_eq!(emails.len(), 1, "{emails:?}");
@@ -302,5 +336,133 @@ async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -
     assert!(emails[0]
         .html
         .contains("This incident was not resolved before its SLA resolution deadline."));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sla_note_reminders_are_filled_in_tell_no_owner_and_follow_their_incident() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+
+    // An incident whose subscribers are not to be told, under a rule that reminds internally
+    // every half hour in Node's words and publicly every hour in its own; Ana, its owner, gets
+    // an email for every note posted on it.
+    let Seed {
+        project,
+        ana,
+        rule,
+        incident,
+    } = seed(
+        pool,
+        json!({"shouldStatusPageSubscribersBeNotifiedOnIncidentCreated": false}),
+    )
+    .await?;
+    sqlx::query(
+        r#"UPDATE "IncidentSlaRule"
+           SET "internalNoteReminderIntervalInMinutes" = 30,
+               "publicNoteReminderIntervalInMinutes" = 60,
+               "publicNoteReminderTemplate" = 'Update on {{incidentNumber}} ({{incidentTitle}}): open {{elapsedTime}}, {{slaStatus}}.'
+           WHERE "_id" = $1"#,
+    )
+    .bind(rule)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting" ("_id", "projectId", "userId", "eventType", "alertByEmail", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(ana)
+    .bind(EVENT_INCIDENT_NOTE_POSTED)
+    .execute(pool)
+    .await?;
+    let started = Utc::now() - ChronoDuration::minutes(130) - ChronoDuration::seconds(20);
+    let (response, resolution) = (
+        started + ChronoDuration::minutes(10),
+        started + ChronoDuration::minutes(180),
+    );
+    sqlx::query(
+        r#"UPDATE "IncidentSla"
+           SET "slaStartedAt" = $2, "responseDeadline" = $3, "resolutionDeadline" = $4,
+               "status" = 'Response Breached'
+           WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .bind(started)
+    .bind(response)
+    .bind(resolution)
+    .execute(pool)
+    .await?;
+    let number: i32 =
+        sqlx::query_scalar(r#"SELECT "incidentNumber" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(incident)
+            .fetch_one(pool)
+            .await?;
+
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox)?;
+
+    // 1. Both reminders are due: each is posted, its placeholders filled.
+    assert_eq!(run(&deps, NOTE_REMINDERS).await?, 2);
+    let internal: Vec<(String, bool)> = sqlx::query_as(
+        r#"SELECT "note", "isOwnerNotified" FROM "IncidentInternalNote" WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(
+        internal,
+        vec![(
+            format!(
+                "**SLA Reminder**: This incident has been open for 2 hours 10 minutes.\n\n- Response Deadline: {}\n- Resolution Deadline: {}\n- Current Status: Response Breached\n\nPlease provide an update on the incident progress.",
+                server_date(response),
+                server_date(resolution),
+            ),
+            true,
+        )]
+    );
+    let public: Vec<(String, bool, bool, bool)> = sqlx::query_as(
+        r#"SELECT "note", "isOwnerNotified", "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
+                  "postedAt" IS NOT NULL
+           FROM "IncidentPublicNote" WHERE "incidentId" = $1"#,
+    )
+    .bind(incident)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(
+        public,
+        vec![(
+            format!(
+                "Update on {number} (Checkout is down): open 2 hours 10 minutes, Response Breached."
+            ),
+            true,
+            false,
+            true,
+        )]
+    );
+
+    // 2. Not due again yet: nothing more is posted.
+    assert_eq!(run(&deps, NOTE_REMINDERS).await?, 0);
+
+    // 3. Ana is told of the note a person posts, and of no reminder.
+    service(pool)?
+        .create(
+            find_table("IncidentInternalNote").ok_or("the IncidentInternalNote table")?,
+            json!({"projectId": project, "incidentId": incident, "note": "Rolled back the deploy."})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    run(&deps, "IncidentOwner:SendsNotePostedEmail").await?;
+    let emails = std::mem::take(&mut *mailbox.sent.lock());
+    assert_eq!(emails.len(), 1, "{emails:?}");
+    assert!(emails[0].html.contains("Rolled back the deploy."));
+    assert!(!emails[0].html.contains("SLA Reminder"));
     Ok(())
 }

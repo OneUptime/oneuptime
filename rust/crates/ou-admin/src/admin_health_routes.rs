@@ -501,91 +501,48 @@ pub(crate) struct DaysQuery {
     pub days: Option<i64>,
 }
 
-async fn collect_findings_history(state: &AdminState, days: i64) -> Value {
-    let clamped_days = days.clamp(1, 90);
-    let now = Utc::now();
-    let since = now - ChronoDuration::days(clamped_days);
-    let Some(pool) = state.postgres_pool() else {
-        return json!({
-            "checked": false,
-            "checkedAt": now.to_rfc3339(),
-            "days": clamped_days,
-            "periods": [],
-            "openCount": 0,
-        });
-    };
-
-    if !pg_table_exists(pool, "InstanceHealthFindingPeriod").await {
-        return json!({
-            "checked": true,
-            "checkedAt": now.to_rfc3339(),
-            "days": clamped_days,
-            "periods": [],
-            "openCount": 0,
-        });
-    }
-
-    let rows = sqlx::query(
-        r#"
-        SELECT "_id", "findingKey", "findingId", "level", "lastLevel",
-               "openedAt", "lastSeenAt", "clearedAt", "closedAt",
-               "checkCount", "clearCheckCount", "worstFinding", "lastFinding"
-        FROM "InstanceHealthFindingPeriod"
-        WHERE "deletedAt" IS NULL
-          AND ("closedAt" IS NULL OR "closedAt" >= $1)
-        ORDER BY "openedAt" DESC
-        LIMIT 500
-        "#,
-    )
-    .bind(since)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut open_count: usize = 0;
-    let periods: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let id: Uuid = row.try_get("_id").unwrap_or_default();
-            let opened_at: DateTime<Utc> = row.try_get("openedAt").unwrap_or(now);
-            let last_seen_at: DateTime<Utc> = row.try_get("lastSeenAt").unwrap_or(now);
-            let cleared_at: Option<DateTime<Utc>> = row.try_get("clearedAt").ok().flatten();
-            let closed_at: Option<DateTime<Utc>> = row.try_get("closedAt").ok().flatten();
-            if closed_at.is_none() {
-                open_count += 1;
-            }
-            json!({
-                "id": id.to_string(),
-                "findingKey": row.try_get::<String, _>("findingKey").unwrap_or_default(),
-                "findingId": row.try_get::<String, _>("findingId").unwrap_or_default(),
-                "level": row.try_get::<String, _>("level").unwrap_or_default(),
-                "lastLevel": row.try_get::<String, _>("lastLevel").unwrap_or_default(),
-                "openedAt": opened_at.to_rfc3339(),
-                "lastSeenAt": last_seen_at.to_rfc3339(),
-                "clearedAt": cleared_at.map(|t| t.to_rfc3339()),
-                "closedAt": closed_at.map(|t| t.to_rfc3339()),
-                "checkCount": row.try_get::<i32, _>("checkCount").unwrap_or(1),
-                "clearCheckCount": row.try_get::<i32, _>("clearCheckCount").unwrap_or(0),
-                "worstFinding": row.try_get::<Value, _>("worstFinding").unwrap_or(Value::Null),
-                "lastFinding": row.try_get::<Value, _>("lastFinding").unwrap_or(Value::Null),
-            })
-        })
-        .collect();
-
-    json!({
-        "checked": true,
-        "checkedAt": now.to_rfc3339(),
-        "days": clamped_days,
-        "periods": periods,
-        "openCount": open_count,
-    })
+/// `?days=` (1 to 90, 30 by default) and `?timezone=` (an IANA zone, UTC
+/// otherwise), read as Node reads them: as they are given.
+#[derive(Debug, Deserialize)]
+pub(crate) struct FindingsHistoryQuery {
+    pub days: Option<String>,
+    pub timezone: Option<String>,
 }
 
+/// The record of what needed attention, in Node's shape
+/// (`readInstallationHealthHistory`).
+async fn read_findings_history(
+    state: &AdminState,
+    days: i64,
+    timezone: (String, chrono_tz::Tz),
+    with_actor_names: bool,
+) -> Result<crate::health_history::HistoryAnswer, String> {
+    let pool = state
+        .postgres_pool()
+        .ok_or_else(|| "PostgreSQL is not set up on this server".to_string())?;
+    crate::health_history::read_history(pool, days, timezone, Utc::now(), with_actor_names)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+/// What needed attention, and when (#12786): the record the Workers keep
+/// every 5 minutes (`InstanceHealth:RecordFindings`) - each finding's
+/// periods, each day's score, the stretches no check ran, and whether the
+/// Workers still record - with what changed on the server in that time.
 pub(crate) async fn handle_get_findings_history(
     State(state): State<AdminState>,
-    Query(query): Query<DaysQuery>,
+    headers: HeaderMap,
+    Query(query): Query<FindingsHistoryQuery>,
 ) -> Response {
-    json_ok(collect_findings_history(&state, query.days.unwrap_or(30)).await)
+    let days = crate::health_history::history_days(query.days.as_deref());
+    let timezone = crate::health_history::history_timezone(query.timezone.as_deref());
+    match read_findings_history(&state, days, timezone, true).await {
+        Ok(answer) => match serde_json::to_value(&answer) {
+            Ok(value) => json_ok(value),
+            Err(err) => server_error(&headers, &err.to_string()),
+        },
+        Err(err) => server_error(&headers, &err),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1699,7 +1656,18 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     let job_failures = collect_job_failures(state).await;
     let delivery = collect_delivery(state).await;
     let receiving = collect_receiving(state, 30).await;
-    let findings_history = collect_findings_history(state, 30).await;
+    // The last 30 days, counted in UTC; whoever saved settings named by their
+    // id alone: the bundle leaves the server.
+    let findings_history = read_findings_history(
+        state,
+        crate::health_history::DEFAULT_DAYS,
+        crate::health_history::history_timezone(None),
+        false,
+    )
+    .await
+    .ok()
+    .and_then(|answer| serde_json::to_value(answer).ok())
+    .unwrap_or(Value::Null);
     let instance_health_logs = collect_instance_health_logs(state, 100).await;
 
     let (backup_last_run, host_checks) = match state.postgres_pool() {

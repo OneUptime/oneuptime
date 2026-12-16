@@ -524,6 +524,15 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
         &composition.database,
         Some(Arc::clone(&cache)),
     ));
+    // OneUptime Health's checks, as the Admin Dashboard makes them, for the
+    // Workers' record of what they find (`InstanceHealth:RecordFindings`).
+    let installation_health = Arc::new(ou_admin::server_health_evaluator(
+        composition.datastores.postgres.clone(),
+        &composition.env,
+        composition.edition.is_enterprise(),
+        Some(Arc::new(composition.datastores.clickhouse.clone())),
+        Some(Arc::clone(&cache)),
+    ));
     let mut deps = ExecutorDeps::new(
         composition.datastores.postgres.clone(),
         composition.database.service(),
@@ -533,6 +542,8 @@ pub fn executor_deps(composition: &Composition, announces: bool) -> ExecutorDeps
     .with_branding(branding)
     .with_env(composition.env.clone())
     .with_billing_enabled(crate::billing_enabled(&composition.env))
+    .with_enterprise_edition(composition.edition.is_enterprise())
+    .with_installation_health(installation_health)
     .with_mail_service(mail_service)
     .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter(
         composition.datastores.postgres.clone(),
