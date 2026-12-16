@@ -1,8 +1,9 @@
 //! OneUptime Health's checks, as this release makes them
 //! ([`PgInstallationHealthFindings`]): PostgreSQL, ClickHouse and its disks,
 //! Valkey, the migrations, the background queues and who works them, the
-//! jobs that keep failing, the global probes and the heartbeat to whoever
-//! watches this server from outside. Each finding has the id and the words
+//! jobs that keep failing, the global probes, the heartbeat to whoever
+//! watches this server from outside, this server's own settings and the TLS
+//! certificates of HOST (`tls_certificates`). Each finding has the id and the words
 //! of OneUptime Health's catalogue (`health_catalogue`), as the Admin
 //! Dashboard and `npm run doctor` read them (#14399); each check this
 //! release does not make is said as one that did not run, and why.
@@ -40,6 +41,11 @@ use crate::status_health::{
     judge_status_health, InstallationHealthFinding, InstallationHealthFindings,
     InstallationHealthLevel, StatusHealth,
 };
+use crate::tls_certificates::{
+    check_served_certificate, read_primary_host_tls_certificate_issues,
+    served_certificate_findings, tls_certificate_findings, TlsCertificateSettings,
+    TLS_CERTIFICATES_CHECK,
+};
 
 /// Alive window for global probes before considered disconnected (5 minutes).
 pub const GLOBAL_PROBE_ALIVE_WINDOW_SECS: i64 = 300;
@@ -76,6 +82,7 @@ pub const CHECKS_MADE: &[&str] = &[
     "self-heartbeat",
     "global-probes",
     "runtime-config",
+    "tls-certificates",
     "version",
 ];
 
@@ -118,6 +125,8 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     ("encryption-secret-unchecked", "runtime-config"),
     ("invalid-environment-config", "runtime-config"),
     ("chart-configuration", "runtime-config"),
+    ("tls-certificate-expiry", "tls-certificates"),
+    ("tls-served-certificate", "tls-certificates"),
     ("update-available", "version"),
 ];
 
@@ -474,6 +483,7 @@ pub struct PgInstallationHealthFindings {
     app_version: String,
     is_enterprise_edition: Option<bool>,
     runtime_config: Option<(RuntimeConfigFacts, EncryptionSettings)>,
+    tls_certificates: Option<TlsCertificateSettings>,
 }
 
 impl std::fmt::Debug for PgInstallationHealthFindings {
@@ -506,6 +516,7 @@ impl PgInstallationHealthFindings {
             app_version: ou_config::BUILD_VERSION.to_string(),
             is_enterprise_edition: None,
             runtime_config: None,
+            tls_certificates: None,
         }
     }
 
@@ -518,6 +529,15 @@ impl PgInstallationHealthFindings {
         encryption: EncryptionSettings,
     ) -> Self {
         self.runtime_config = Some((facts, encryption));
+        self
+    }
+
+    /// The settings the TLS certificate check (`tls-certificates`) reads:
+    /// HOST, HTTP_PROTOCOL, PROVISION_SSL, SSL_CERTIFICATE_FILE and the
+    /// authorities of your own this server trusts. Without them that check
+    /// is not made.
+    pub fn with_tls_certificates(mut self, settings: TlsCertificateSettings) -> Self {
+        self.tls_certificates = Some(settings);
         self
     }
 
@@ -675,6 +695,8 @@ impl PgInstallationHealthFindings {
         };
 
         let self_heartbeat = self.check_self_heartbeat(&mut checks).await;
+        self.check_tls_certificates(&mut checks, postgres.reachable)
+            .await;
         self.check_runtime_config(&mut checks, postgres.reachable, probes.global_connected)
             .await;
 
@@ -1119,6 +1141,50 @@ impl PgInstallationHealthFindings {
             findings.push(built.build());
         }
         findings
+    }
+
+    /// The TLS certificates (`tlsCertificateFindings`,
+    /// `servedCertificateFindings`): HOST's certificate OneUptime orders,
+    /// read while PostgreSQL answers, and the certificate people get at
+    /// HOST, read from this server, which asks no datastore.
+    async fn check_tls_certificates(&self, checks: &mut Checks, is_postgres_reachable: bool) {
+        let Some(settings) = &self.tls_certificates else {
+            checks.not_run(
+                TLS_CERTIFICATES_CHECK,
+                UncheckedReason::Failed(NOT_MADE_BY_THIS_RELEASE.to_string()),
+            );
+            return;
+        };
+        let now = Utc::now();
+        let issues = if is_postgres_reachable {
+            match read_primary_host_tls_certificate_issues(
+                &self.pool,
+                self.cache.as_deref(),
+                settings,
+                now,
+            )
+            .await
+            {
+                Ok(issues) => issues,
+                Err(err) => {
+                    checks.failed(TLS_CERTIFICATES_CHECK, err);
+                    Vec::new()
+                }
+            }
+        } else {
+            checks.not_run(
+                TLS_CERTIFICATES_CHECK,
+                UncheckedReason::DatastoreDown("postgres"),
+            );
+            Vec::new()
+        };
+        let served = check_served_certificate(settings, now, false).await;
+        for found in tls_certificate_findings(&issues, self.install_kind) {
+            checks.push(found);
+        }
+        for found in served_certificate_findings(served.as_ref(), &issues, self.install_kind) {
+            checks.push(found);
+        }
     }
 
     /// This process's own settings (`runtimeConfigFindings`): the key check

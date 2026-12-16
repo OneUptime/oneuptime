@@ -86,6 +86,49 @@ pub struct CatalogueLimits {
     pub queue_job_failures_recent_ms: u64,
     /// A stopped global probe no monitor uses is left behind after this long.
     pub global_probe_left_behind_after_ms: u64,
+    /// HOST's failed orders in a row that make its renewal failing
+    /// (`TLS_CERT_REPEATED_FAILURE_FIX_COUNT`).
+    pub tls_cert_repeated_failure_fix_count: u64,
+    /// How much of an order's reason a TLS finding shows (`TLS_REASON_LENGTH`).
+    pub tls_reason_length: usize,
+    /// How long before the certificate people get at HOST expires OneUptime
+    /// Health says so (`SERVED_CERTIFICATE_WARNING_DAYS`).
+    pub served_certificate_warning_days: i64,
+}
+
+/// What OneUptime Health says of the certificate people get at HOST, for
+/// one state of it (`INSTALLATION_HEALTH_SERVED_CERTIFICATE_WORDS`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ServedCertificateWords {
+    /// How much it asks.
+    pub level: InstallationHealthLevel,
+    /// What people get, with `{{placeholders}}`.
+    pub words: String,
+    /// What to do.
+    pub fix: String,
+}
+
+/// The same, where the ingress serves your own certificate for HOST
+/// (`INSTALLATION_HEALTH_SERVED_OWN_CERTIFICATE_WORDS`): its words where they
+/// differ, and its fix, in the words of an install kind where it has them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServedOwnCertificateWords {
+    /// What people get, where it is not said as of any certificate.
+    #[serde(default)]
+    pub words: Option<String>,
+    /// What to do.
+    pub fix: String,
+    /// What to do, in the words of one install kind.
+    #[serde(default)]
+    pub fix_on: BTreeMap<String, String>,
+}
+
+impl ServedOwnCertificateWords {
+    /// Its fix in the words of `install_kind` (`getInstallKindWords`).
+    pub fn fix_of(&self, install_kind: InstallKind) -> String {
+        own_words(&self.fix_on, install_kind).unwrap_or_else(|| self.fix.clone())
+    }
 }
 
 /// The whole catalogue.
@@ -117,6 +160,14 @@ pub struct Catalogue {
     pub words: BTreeMap<String, String>,
     /// Sentences of their own.
     pub sentences: BTreeMap<String, String>,
+    /// HOST's TLS fix by what its last order failed on, by
+    /// `CertificateOrderFailureCause` (`INSTALLATION_HEALTH_TLS_FIX_BY_CAUSE`).
+    pub tls_fix_by_cause: BTreeMap<String, String>,
+    /// What the certificate people get at HOST is said as, by its
+    /// `ServedCertificateState`; a valid one has none.
+    pub served_certificate: BTreeMap<String, ServedCertificateWords>,
+    /// The same where it is your own certificate, by its state.
+    pub served_own_certificate: BTreeMap<String, ServedOwnCertificateWords>,
     /// Counts' words.
     pub plurals: BTreeMap<String, PluralWords>,
     /// The presets' titles (`PRESET_TITLES`).

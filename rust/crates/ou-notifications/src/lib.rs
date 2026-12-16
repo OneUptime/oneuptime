@@ -30,12 +30,16 @@ pub mod slack;
 pub mod smpp_snpp;
 pub mod smtp_egress;
 pub mod teams;
+pub mod telegram_polling;
+pub mod telegram_updates;
 pub mod telephony_config;
 pub mod tzif;
+pub mod user_notification_rule_defaults;
 pub mod video_calls;
 pub mod voice_sms;
 pub mod whatsapp_store;
 pub mod whatsapp_templates;
+pub mod workspace_app_health;
 pub mod workspace_messaging;
 
 pub use account_mailer::NotificationAccountMailer;

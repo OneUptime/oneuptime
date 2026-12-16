@@ -5,7 +5,7 @@
 //!     removed `credentialId` references not already held by the row);
 //!   - validates and normalizes `scheduleCron` (<= 100 chars, valid 5-field cron expression
 //!     that produces at least one run within 8 years) and `scheduleTimezone` (valid IANA
-//!     timezone parsed with `chrono_tz::Tz`, defaulting to `"UTC"` on create when a schedule
+//!     timezone parsed with `ou_tz::Tz`, defaulting to `"UTC"` on create when a schedule
 //!     is configured without a timezone);
 //!   - validates `scheduleOverlapPolicy` (`"Skip"` | `"RunAfter"`) and
 //!     `scheduleMissedRunPolicy` (`"RunOnce"` | `"Skip"`);
@@ -27,12 +27,12 @@ use base64::Engine;
 use chrono::{
     DateTime, Datelike, Days, Duration as ChronoDuration, LocalResult, Offset, TimeZone, Utc,
 };
-use chrono_tz::Tz;
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate, PgRow,
     UpdateBy,
 };
+use ou_tz::Tz;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde_json::{Map, Value};
@@ -193,7 +193,7 @@ fn parse_iana_timezone(raw: &str) -> Option<Tz> {
     if let Ok(tz) = raw.parse::<Tz>() {
         return Some(tz);
     }
-    chrono_tz::TZ_VARIANTS
+    ou_tz::TZ_VARIANTS
         .iter()
         .find(|zone| zone.name().eq_ignore_ascii_case(raw))
         .copied()

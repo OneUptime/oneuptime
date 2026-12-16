@@ -532,16 +532,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14512,
         "Reports usage to Azure only; the AWS request is not signed as AWS takes it and Google Cloud gets nothing.",
     ),
-    not_run(
-        "HardDelete:HardDeleteItemsInDatabase",
-        14508,
-        "Hard-deleted rows soft-deleted over 30 days ago: in every table with billing on, network endpoints only otherwise; the job here purged eight fixed tables on every server.",
-    ),
-    partial(
-        "HardDelete:HardDeleteOlderItemsInDatabase",
-        14508,
-        "Purges log retention, AI history, status history and the every-install windows; the 137 windows Node applied only with billing on are never purged.",
-    ),
     partial(
         "HostOwner:SendOwnerAddedNotification",
         14567,
@@ -606,11 +596,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "IncomingEmailMonitor:CheckOnlineStatus",
         14514,
         "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
-    ),
-    not_run(
-        "InstanceHealth:EvaluateServedCertificate",
-        14399,
-        "Opened a TLS connection to the host, read the served certificate and failed orders, and emailed master admins; the job here only read the stored expiry.",
     ),
     partial(
         "InstanceHealth:RecordFindings",
@@ -686,11 +671,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "MessageQueueOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    not_run(
-        "MicrosoftTeams:CheckApp",
-        14510,
-        "Checked the Microsoft Teams app's sign-in when due and recorded its health; the job here always failed and overwrote that health.",
     ),
     partial(
         "MicrosoftTeams:SyncReactionNotes",
@@ -800,7 +780,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
-        "Refreshes rosters and time logs, but tells people of their shifts by a plain email filed under event names Node does not have, so their notification settings are never read: no text, call, push or WhatsApp, not once per policy that pages the schedule, and nothing in the policy's feed or channels.",
+        "Tells each person of their shifts through their notification settings, once per policy that pages the schedule, and keeps each rule's time logs; writes nothing in the policy's feed or channels, and the Slack user groups that follow the schedule wait for their own job's next round.",
     ),
     partial(
         "OnCallDutySchedule:SendShiftReminders",
@@ -810,7 +790,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:TellLayerChanges",
         14513,
-        "Refreshes the roster only; Node also bumped the shift version, cleared the calendar feed cache and sent catch-up and reassigned-shift notices.",
+        "Refreshes the roster and tells its people as a hand-off does; Node also bumped the shift version, cleared the calendar feed cache and sent catch-up and reassigned-shift notices.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
@@ -1146,11 +1126,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "StorageArrayOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "Telegram:PollUpdates",
-        14510,
-        "Links a chat to any row with the code; Node checked the person was a member, used the code once, added default rules and replied.",
     ),
     partial(
         "TelemetryEntity:ComputeServiceDependencies",

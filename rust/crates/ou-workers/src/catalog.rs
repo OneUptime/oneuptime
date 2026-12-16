@@ -524,10 +524,10 @@ impl DomainJobExecutor for NoRustExecutor {
 /// each reader's costs from ClickHouse, its cloud savings make changes in customers' clouds
 /// (stops, resizes, clean-ups), its custom domains' certificate jobs check CNAME records,
 /// order, re-order and renew certificates from the ACME server and tell the domains' owners
-/// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client), and
-/// `ou_domain_incidents`' reminders follow the reminder rules it matches. The domain's
-/// executor here refuses them, and a registry without the domain crate's executors neither
-/// schedules nor takes them.
+/// (`ou_domain_core::custom_domain_certificates`, with the server's ACME client),
+/// `ou_domain_incidents`' reminders follow the reminder rules it matches, and
+/// `ou_telemetry_jobs` meters telemetry usage. The domain's executor here refuses them, and a
+/// registry without the domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIAgent:ReportGitHubRunOutcomes",
     "AlertOwner:SendUnresolvedReminderNotification",
@@ -554,6 +554,7 @@ pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "StatusPageCerts:OrderSSL",
     "StatusPageCerts:RenewCerts",
     "StatusPageCerts:VerifyCnameWhoseCnameisNotVerified",
+    "TelemetryUsage:MeterTelemetryUsage",
 ];
 
 /// Whether `job_name` is one of [`RUN_BY_A_DOMAIN_CRATE`].
