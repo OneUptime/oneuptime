@@ -618,6 +618,7 @@ async fn a_plan_change_swaps_the_first_plan_item_only() -> TestResult {
         vec![
             ("items[0][id]".to_string(), "si_plan".to_string()),
             ("items[0][price]".to_string(), "price_scale".to_string()),
+            ("items[0][quantity]".to_string(), "5".to_string()),
         ]
     );
     // With no item at all, the new price is added.

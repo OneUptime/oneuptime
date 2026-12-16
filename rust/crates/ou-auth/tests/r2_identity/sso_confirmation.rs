@@ -195,16 +195,17 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
         .upsert_user(user("ada@example.com", "Ada-Password-1")?)
         .await?;
 
-    let (status, _, body) = app.saml_sign_in(&idp, "ada@example.com").await?;
+    let (status, headers, body) = app.saml_sign_in(&idp, "ada@example.com").await?;
     assert_eq!(status, StatusCode::OK);
-    let body: Value = serde_json::from_slice(&body)?;
     assert_eq!(
-        body,
-        json!({
-            "title": "Check your email.",
-            "message": "If this address can sign in through this project's single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this project. Please do not forget to check spam.",
-        })
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
     );
+    let html = String::from_utf8(body)?;
+    assert!(html.contains("Check your email."));
+    assert!(html.contains("If this address can sign in through this project&#39;s single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this project. Please do not forget to check spam."));
 
     let outbox = app.outbox().await?;
     assert_eq!(outbox.len(), 1);
@@ -286,10 +287,16 @@ async fn blocked_and_administrator_accounts_get_the_answer_and_no_email() -> Tes
     admin.is_master_admin = true;
     app.store.upsert_user(admin).await?;
     for email in ["blocked@example.com", "boss@example.com"] {
-        let (status, _, body) = app.saml_sign_in(&idp, email).await?;
+        let (status, headers, body) = app.saml_sign_in(&idp, email).await?;
         assert_eq!(status, StatusCode::OK);
-        let body: Value = serde_json::from_slice(&body)?;
-        assert_eq!(body["title"], "Check your email.");
+        assert_eq!(
+            headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        let html = String::from_utf8(body)?;
+        assert!(html.contains("Check your email."));
     }
     assert!(app.outbox().await?.is_empty());
     Ok(())

@@ -18,12 +18,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_auth::crypto_tokens::{generate_opaque_token, JsonWebToken, TokenSigningKey};
+use ou_auth::oidc::is_valid_email;
 use ou_auth::AuthError;
 use ou_crypto::legacy_hash_bare;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DatabaseRequestType, DbError, RbacEngine};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -1008,6 +1010,17 @@ pub struct ScimConnectionConfig {
     pub oauth_previous_client_secret_expires_at: Option<DateTime<Utc>>,
 }
 
+/// Result of verifying a presented SCIM bearer token against stored hash(es).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScimBearerVerifyOutcome {
+    /// Matched under the current `ENCRYPTION_SECRET` (no DB rewrite needed).
+    MatchedCurrent,
+    /// Matched under `ENCRYPTION_SECRET_PREVIOUS`, legacy bare hash, or plaintext — rehash on use (`#14489` #9).
+    MatchedNeedsRehash,
+    /// Token did not match.
+    Rejected,
+}
+
 impl ScimConnectionConfig {
     /// Computes the canonical SHA-256 hex hash of a presented secret.
     pub fn hash_secret(raw: &str) -> String {
@@ -1019,6 +1032,72 @@ impl ScimConnectionConfig {
         get_scim_stopped_message(SCIM_REQUIRED_PLAN)
     }
 
+    /// Verifies `presented` and indicates whether the stored bearer hash should be rewritten
+    /// under `current_secret` (`RehashOnUse`, `#14489` #9).
+    pub fn verify_bearer_token_outcome(
+        &self,
+        presented: &str,
+        current_secret: Option<&str>,
+        previous_secret: Option<&str>,
+    ) -> ScimBearerVerifyOutcome {
+        if presented.is_empty() || is_stored_bearer_hash(presented) {
+            return ScimBearerVerifyOutcome::Rejected;
+        }
+        let Some(ref stored) = self.bearer_token_hash else {
+            return ScimBearerVerifyOutcome::Rejected;
+        };
+        if is_stored_bearer_hash(stored) {
+            if current_secret
+                .is_some_and(|s| ct_eq_str(&hash_scim_bearer_token(presented, s), stored))
+            {
+                return ScimBearerVerifyOutcome::MatchedCurrent;
+            }
+            let plain_prefixed = format!(
+                "{STORED_BEARER_HASH_PREFIX}{}",
+                Self::hash_secret(presented)
+            );
+            if ct_eq_str(&plain_prefixed, stored) {
+                return if current_secret.is_some() {
+                    ScimBearerVerifyOutcome::MatchedNeedsRehash
+                } else {
+                    ScimBearerVerifyOutcome::MatchedCurrent
+                };
+            }
+            if previous_secret
+                .is_some_and(|s| ct_eq_str(&hash_scim_bearer_token(presented, s), stored))
+            {
+                return ScimBearerVerifyOutcome::MatchedNeedsRehash;
+            }
+            return ScimBearerVerifyOutcome::Rejected;
+        }
+        if is_lower_hex_64(stored) {
+            // Reject if caller presents the raw stored hex hash itself!
+            if ct_eq_str(presented, stored) {
+                return ScimBearerVerifyOutcome::Rejected;
+            }
+            let matched = ct_eq_str(&Self::hash_secret(presented), stored)
+                || current_secret
+                    .is_some_and(|s| ct_eq_str(&legacy_hash_bare(presented, s), stored))
+                || previous_secret
+                    .is_some_and(|s| ct_eq_str(&legacy_hash_bare(presented, s), stored));
+            return if matched {
+                ScimBearerVerifyOutcome::MatchedNeedsRehash
+            } else {
+                ScimBearerVerifyOutcome::Rejected
+            };
+        }
+        // Legacy unhashed plaintext token stored before hashing at rest.
+        if ct_eq_str(presented, stored) {
+            if current_secret.is_some() {
+                ScimBearerVerifyOutcome::MatchedNeedsRehash
+            } else {
+                ScimBearerVerifyOutcome::MatchedCurrent
+            }
+        } else {
+            ScimBearerVerifyOutcome::Rejected
+        }
+    }
+
     /// Rejects raw presented stored hashes and verifies `presented` against the stored bearer value,
     /// supporting `sha256$<hex>` (Node `PresentedKey.toStoredHash` with current/previous encryption
     /// secret OR plain SHA-256), bare 64-hex SHA-256, and legacy unhashed plaintext tokens.
@@ -1028,41 +1107,8 @@ impl ScimConnectionConfig {
         current_secret: Option<&str>,
         previous_secret: Option<&str>,
     ) -> bool {
-        if presented.is_empty() || is_stored_bearer_hash(presented) {
-            return false;
-        }
-        let Some(ref stored) = self.bearer_token_hash else {
-            return false;
-        };
-        if is_stored_bearer_hash(stored) {
-            let plain_prefixed = format!(
-                "{STORED_BEARER_HASH_PREFIX}{}",
-                Self::hash_secret(presented)
-            );
-            if ct_eq_str(&plain_prefixed, stored) {
-                return true;
-            }
-            if current_secret
-                .is_some_and(|s| ct_eq_str(&hash_scim_bearer_token(presented, s), stored))
-            {
-                return true;
-            }
-            return previous_secret
-                .is_some_and(|s| ct_eq_str(&hash_scim_bearer_token(presented, s), stored));
-        }
-        if is_lower_hex_64(stored) {
-            // Reject if caller presents the raw stored hex hash itself!
-            if ct_eq_str(presented, stored) {
-                return false;
-            }
-            if ct_eq_str(&Self::hash_secret(presented), stored) {
-                return true;
-            }
-            return current_secret
-                .is_some_and(|s| ct_eq_str(&legacy_hash_bare(presented, s), stored));
-        }
-        // Legacy unhashed plaintext token stored before hashing at rest.
-        ct_eq_str(presented, stored)
+        self.verify_bearer_token_outcome(presented, current_secret, previous_secret)
+            != ScimBearerVerifyOutcome::Rejected
     }
 
     /// Rejects raw presented stored hashes and verifies `presented` against stored bearer hash.
@@ -1413,11 +1459,20 @@ pub(crate) struct ScimFailure {
 
 impl ScimFailure {
     /// `BadRequestException`: `400`, `invalidValue`.
-    pub(crate) fn bad_request(detail: impl Into<String>) -> Self {
+    pub(crate) fn bad_request(detail: &str) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             scim_type: Some("invalidValue"),
-            detail: detail.into(),
+            detail: detail.to_string(),
+        }
+    }
+
+    /// `Conflict` (`409`, `scimType: "uniqueness"`, `#14489` #6).
+    pub(crate) fn conflict(detail: &str) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            scim_type: Some("uniqueness"),
+            detail: detail.to_string(),
         }
     }
 
@@ -1440,11 +1495,11 @@ impl ScimFailure {
     }
 
     /// Server error: `500`.
-    pub(crate) fn internal(detail: impl Into<String>) -> Self {
+    pub(crate) fn internal(detail: &str) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             scim_type: None,
-            detail: detail.into(),
+            detail: detail.to_string(),
         }
     }
 
@@ -2860,7 +2915,7 @@ fn run_bulk_operation(
             delete_group(state, connection.id, id)?;
             Ok(done("204", format!("{groups}/{id}"), None))
         }
-        (resource_type, _) => Err(ScimFailure::bad_request(format!(
+        (resource_type, _) => Err(ScimFailure::bad_request(&format!(
             "Unknown resource type: {resource_type}"
         ))),
     }
@@ -3072,4 +3127,624 @@ pub(crate) fn group_to_scim_json(g: &ScimGroupRecord) -> serde_json::Value {
         "displayName": g.display_name,
         "members": members,
     })
+}
+
+/// Extracts the account email from a SCIM User resource (`ProjectSCIMUserResource.getAccountEmail`,
+/// `#14489` #4): `userName` when it is a valid email address, else primary -> work -> first
+/// valid entry in `emails`.
+pub(crate) fn extract_scim_account_email(body: &Value) -> Option<String> {
+    if let Some(u) = body.get("userName").and_then(Value::as_str).map(str::trim) {
+        if u.len() <= 254 && is_valid_email(u) {
+            return Some(u.to_ascii_lowercase());
+        }
+    }
+    let emails = body.get("emails").and_then(Value::as_array)?;
+    let valid_val = |entry: &Value| -> Option<String> {
+        let v = entry.get("value").and_then(Value::as_str)?.trim();
+        (v.len() <= 254 && is_valid_email(v)).then(|| v.to_ascii_lowercase())
+    };
+    emails
+        .iter()
+        .find(|e| e.get("primary").and_then(Value::as_bool) == Some(true))
+        .and_then(valid_val)
+        .or_else(|| {
+            emails
+                .iter()
+                .find(|e| {
+                    e.get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.eq_ignore_ascii_case("work"))
+                })
+                .and_then(valid_val)
+        })
+        .or_else(|| emails.iter().find_map(valid_val))
+}
+
+/// Extracts the account display name from a SCIM User resource (`ProjectSCIMUserResource.getAccountName`,
+/// `#14489` #3, #12): `name.formatted`, else `name.givenName` + `name.familyName`, else `displayName`.
+pub(crate) fn extract_scim_account_name(body: &Value) -> Option<String> {
+    if let Some(name_obj) = body.get("name").and_then(Value::as_object) {
+        if let Some(formatted) = name_obj
+            .get("formatted")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(formatted.to_string());
+        }
+        let parts: Vec<&str> = ["givenName", "familyName"]
+            .into_iter()
+            .filter_map(|k| {
+                name_obj
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .collect();
+        if !parts.is_empty() {
+            return Some(parts.join(" "));
+        }
+    }
+    body.get("displayName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Extracts the primary / work / first phone number from SCIM `phoneNumbers` (`#14489` #3).
+pub(crate) fn extract_scim_phone_number(body: &Value) -> Option<String> {
+    let phones = body.get("phoneNumbers").and_then(Value::as_array)?;
+    let read_val = |entry: &Value| -> Option<String> {
+        entry
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(30).collect())
+    };
+    phones
+        .iter()
+        .find(|p| p.get("primary").and_then(Value::as_bool) == Some(true))
+        .and_then(read_val)
+        .or_else(|| {
+            phones
+                .iter()
+                .find(|p| {
+                    p.get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.eq_ignore_ascii_case("work"))
+                })
+                .and_then(read_val)
+        })
+        .or_else(|| phones.iter().find_map(read_val))
+}
+
+fn apply_scim_user_attribute(
+    attrs: &mut Map<String, Value>,
+    path_raw: &str,
+    value: Option<&Value>,
+    is_remove: bool,
+) {
+    let path = strip_core_urn_prefix(&path_raw.trim().to_ascii_lowercase());
+    let set_or_remove = |map: &mut Map<String, Value>, key: &str, val: Option<&Value>| {
+        if is_remove {
+            map.remove(key);
+        } else if let Some(v) = val {
+            map.insert(key.to_string(), v.clone());
+        }
+    };
+    match path.as_str() {
+        "username" => set_or_remove(attrs, "userName", value),
+        "externalid" => set_or_remove(attrs, "externalId", value),
+        "displayname" => set_or_remove(attrs, "displayName", value),
+        "name" => set_or_remove(attrs, "name", value),
+        "name.formatted" | "name.givenname" | "name.familyname" => {
+            let sub = match path.as_str() {
+                "name.formatted" => "formatted",
+                "name.givenname" => "givenName",
+                _ => "familyName",
+            };
+            let name_map = attrs
+                .entry("name".to_string())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(obj) = name_map.as_object_mut() {
+                set_or_remove(obj, sub, value);
+            }
+        }
+        "emails" => set_or_remove(attrs, "emails", value),
+        "phonenumbers" => set_or_remove(attrs, "phoneNumbers", value),
+        p if p.starts_with("emails[") => {
+            if let Some(email_str) = value.and_then(Value::as_str) {
+                attrs.insert(
+                    "emails".to_string(),
+                    serde_json::json!([{ "value": email_str, "type": "work", "primary": true }]),
+                );
+            }
+        }
+        p if p.starts_with("phonenumbers[") => {
+            if let Some(phone_str) = value.and_then(Value::as_str) {
+                attrs.insert(
+                    "phoneNumbers".to_string(),
+                    serde_json::json!([{ "value": phone_str, "type": "work", "primary": true }]),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Applies a SCIM `PUT` or `PATCH` payload onto stored `scimAttributes` (`#14489` #3).
+pub(crate) fn merge_scim_user_attributes(
+    existing: &Map<String, Value>,
+    body: &Value,
+    is_put: bool,
+) -> Map<String, Value> {
+    let mut attrs = existing.clone();
+    if is_put {
+        for key in [
+            "userName",
+            "externalId",
+            "displayName",
+            "name",
+            "emails",
+            "phoneNumbers",
+        ] {
+            if let Some(v) = body.get(key) {
+                attrs.insert(key.to_string(), v.clone());
+            }
+        }
+        return attrs;
+    }
+    if let Some(ops) = body.get("Operations").and_then(Value::as_array) {
+        for op in ops {
+            let op_name = op
+                .get("op")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_remove = op_name == "remove";
+            let path = op.get("path").and_then(Value::as_str).unwrap_or("");
+            let val = op.get("value");
+            if path.is_empty() {
+                if let Some(obj) = val.and_then(Value::as_object) {
+                    for (k, v) in obj {
+                        apply_scim_user_attribute(&mut attrs, k, Some(v), is_remove);
+                    }
+                }
+            } else {
+                apply_scim_user_attribute(&mut attrs, path, val, is_remove);
+            }
+        }
+    }
+    attrs
+}
+
+/// Builds a paginated RFC 7644 `ListResponse` (`startIndex`, `count`, `itemsPerPage`, `#14489` #12).
+pub(crate) fn paginate_scim_list(
+    items: Vec<Value>,
+    start_index: Option<i64>,
+    count: Option<i64>,
+) -> Value {
+    let total = items.len();
+    let start_1 = start_index.unwrap_or(1).max(1) as usize;
+    let skip = start_1.saturating_sub(1);
+    let page: Vec<Value> = match count {
+        Some(c) if c <= 0 => Vec::new(),
+        Some(c) => items.into_iter().skip(skip).take(c as usize).collect(),
+        None => items.into_iter().skip(skip).collect(),
+    };
+    serde_json::json!({
+        "schemas": [SCIM_LIST_SCHEMA],
+        "totalResults": total,
+        "startIndex": start_1,
+        "itemsPerPage": page.len(),
+        "Resources": page,
+    })
+}
+
+/// Parses `/scim/oauth/token` body accepting either JSON or `application/x-www-form-urlencoded`
+/// (`#14489` #12).
+pub(crate) fn parse_oauth_token_params(body: &str) -> HashMap<String, String> {
+    let trimmed = body.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+            return map
+                .into_iter()
+                .filter_map(|(k, v)| match v {
+                    Value::String(s) => Some((k, s)),
+                    _ => None,
+                })
+                .collect();
+        }
+    }
+    url::form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect()
+}
+
+/// Full RFC 7643 `ServiceProviderConfig` payload matching Node (`#14489` #12).
+pub(crate) fn scim_service_provider_config_json(base_url: &str) -> Value {
+    serde_json::json!({
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+        "patch": { "supported": true },
+        "bulk": {
+            "supported": true,
+            "maxOperations": SCIM_BULK_MAX_OPERATIONS,
+            "maxPayloadSize": 1048576
+        },
+        "filter": { "supported": true, "maxResults": 200 },
+        "changePassword": { "supported": false },
+        "sort": { "supported": false },
+        "etag": { "supported": false },
+        "authenticationSchemes": [
+            {
+                "type": "oauthbearertoken",
+                "name": "OAuth Bearer Token",
+                "description": "Authentication scheme using the OAuth Bearer Token Standard",
+                "primary": true
+            }
+        ],
+        "meta": {
+            "resourceType": "ServiceProviderConfig",
+            "location": format!("{base_url}/ServiceProviderConfig")
+        }
+    })
+}
+
+/// Full RFC 7643 `Schemas` list payload matching Node (`#14489` #12).
+pub(crate) fn scim_schemas_json(base_url: &str, is_status_page: bool) -> Value {
+    let mut resources = vec![serde_json::json!({
+        "id": SCIM_USER_SCHEMA,
+        "name": "User",
+        "description": "User Account",
+        "attributes": [
+            { "name": "userName", "type": "string", "multiValued": false, "required": true, "caseExact": false, "mutability": "readWrite", "returned": "default", "uniqueness": "server" },
+            { "name": "displayName", "type": "string", "multiValued": false, "required": false, "mutability": "readWrite", "returned": "default" },
+            { "name": "active", "type": "boolean", "multiValued": false, "required": false, "mutability": "readWrite", "returned": "default" },
+            { "name": "emails", "type": "complex", "multiValued": true, "required": false, "mutability": "readWrite", "returned": "default" },
+            { "name": "name", "type": "complex", "multiValued": false, "required": false, "mutability": "readWrite", "returned": "default" },
+            { "name": "phoneNumbers", "type": "complex", "multiValued": true, "required": false, "mutability": "readWrite", "returned": "default" }
+        ],
+        "meta": {
+            "resourceType": "Schema",
+            "location": format!("{base_url}/Schemas/{SCIM_USER_SCHEMA}")
+        }
+    })];
+    if !is_status_page {
+        resources.push(serde_json::json!({
+            "id": SCIM_GROUP_SCHEMA,
+            "name": "Group",
+            "description": "Group",
+            "attributes": [
+                { "name": "displayName", "type": "string", "multiValued": false, "required": true, "mutability": "readWrite", "returned": "default" },
+                { "name": "members", "type": "complex", "multiValued": true, "required": false, "mutability": "readWrite", "returned": "default" }
+            ],
+            "meta": {
+                "resourceType": "Schema",
+                "location": format!("{base_url}/Schemas/{SCIM_GROUP_SCHEMA}")
+            }
+        }));
+    }
+    paginate_scim_list(resources, None, None)
+}
+
+/// Full RFC 7643 `ResourceTypes` list payload matching Node (`#14489` #12).
+pub(crate) fn scim_resource_types_json(base_url: &str, is_status_page: bool) -> Value {
+    let mut resources = vec![serde_json::json!({
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],
+        "id": "User",
+        "name": "User",
+        "endpoint": "/Users",
+        "description": "User Account",
+        "schema": SCIM_USER_SCHEMA,
+        "meta": {
+            "resourceType": "ResourceType",
+            "location": format!("{base_url}/ResourceTypes/User")
+        }
+    })];
+    if !is_status_page {
+        resources.push(serde_json::json!({
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],
+            "id": "Group",
+            "name": "Group",
+            "endpoint": "/Groups",
+            "description": "Group",
+            "schema": SCIM_GROUP_SCHEMA,
+            "meta": {
+                "resourceType": "ResourceType",
+                "location": format!("{base_url}/ResourceTypes/Group")
+            }
+        }));
+    }
+    paginate_scim_list(resources, None, None)
+}
+
+#[cfg(test)]
+mod wave3f_scim_unit_tests {
+    use super::*;
+
+    #[test]
+    fn scim_wave3f_helper_edge_branches_100_percent() {
+        // verify_bearer_token_outcome: cover every branch in the unit-test instantiation
+        let base_cfg = ScimConnectionConfig {
+            id: Uuid::new_v4(),
+            scope_id: Uuid::new_v4().to_string(),
+            below_plan: false,
+            project_plan: None,
+            bearer_token_hash: None,
+            oauth_client_secret_hash: None,
+            oauth_client_secret_expires_at: None,
+            oauth_previous_client_secret_hash: None,
+            oauth_previous_client_secret_expires_at: None,
+        };
+        assert_eq!(
+            base_cfg.verify_bearer_token_outcome("", Some("cur"), None),
+            ScimBearerVerifyOutcome::Rejected
+        );
+        assert_eq!(
+            base_cfg.verify_bearer_token_outcome("sha256$abc", Some("cur"), None),
+            ScimBearerVerifyOutcome::Rejected
+        );
+        assert_eq!(
+            base_cfg.verify_bearer_token_outcome("tok", Some("cur"), None),
+            ScimBearerVerifyOutcome::Rejected
+        );
+
+        let cur_prefixed = hash_scim_bearer_token("tok-cur", "cur");
+        let cfg_cur = ScimConnectionConfig {
+            bearer_token_hash: Some(cur_prefixed),
+            ..base_cfg.clone()
+        };
+        assert_eq!(
+            cfg_cur.verify_bearer_token_outcome("tok-cur", Some("cur"), None),
+            ScimBearerVerifyOutcome::MatchedCurrent
+        );
+        assert_eq!(
+            cfg_cur.verify_bearer_token_outcome("wrong", Some("cur"), Some("prev-sec")),
+            ScimBearerVerifyOutcome::Rejected
+        );
+
+        let prev_prefixed = hash_scim_bearer_token("tok-prev", "prev-sec");
+        let cfg_prev = ScimConnectionConfig {
+            bearer_token_hash: Some(prev_prefixed),
+            ..base_cfg.clone()
+        };
+        assert_eq!(
+            cfg_prev.verify_bearer_token_outcome("tok-prev", Some("cur"), Some("prev-sec")),
+            ScimBearerVerifyOutcome::MatchedNeedsRehash
+        );
+
+        let plain_prefixed = format!(
+            "{STORED_BEARER_HASH_PREFIX}{}",
+            ScimConnectionConfig::hash_secret("tok-a")
+        );
+        let cfg_plain = ScimConnectionConfig {
+            bearer_token_hash: Some(plain_prefixed),
+            ..base_cfg.clone()
+        };
+        assert_eq!(
+            cfg_plain.verify_bearer_token_outcome("tok-a", Some("cur"), None),
+            ScimBearerVerifyOutcome::MatchedNeedsRehash
+        );
+        assert_eq!(
+            cfg_plain.verify_bearer_token_outcome("tok-a", None, None),
+            ScimBearerVerifyOutcome::MatchedCurrent
+        );
+
+        let bare_prev = legacy_hash_bare("tok-b", "prev-sec");
+        let cfg_bare = ScimConnectionConfig {
+            bearer_token_hash: Some(bare_prev.clone()),
+            ..base_cfg.clone()
+        };
+        assert_eq!(
+            cfg_bare.verify_bearer_token_outcome(&bare_prev, Some("cur"), Some("prev-sec")),
+            ScimBearerVerifyOutcome::Rejected
+        );
+        assert_eq!(
+            cfg_bare.verify_bearer_token_outcome("tok-b", Some("cur"), Some("prev-sec")),
+            ScimBearerVerifyOutcome::MatchedNeedsRehash
+        );
+        assert_eq!(
+            cfg_bare.verify_bearer_token_outcome("wrong", Some("cur"), Some("prev-sec")),
+            ScimBearerVerifyOutcome::Rejected
+        );
+        let cfg_bare_plain = ScimConnectionConfig {
+            bearer_token_hash: Some(ScimConnectionConfig::hash_secret("tok-plain-bare")),
+            ..base_cfg.clone()
+        };
+        assert_eq!(
+            cfg_bare_plain.verify_bearer_token_outcome("tok-plain-bare", Some("cur"), None),
+            ScimBearerVerifyOutcome::MatchedNeedsRehash
+        );
+        let cfg_bare_cur = ScimConnectionConfig {
+            bearer_token_hash: Some(legacy_hash_bare("tok-cur-bare", "cur")),
+            ..base_cfg.clone()
+        };
+        assert_eq!(
+            cfg_bare_cur.verify_bearer_token_outcome("tok-cur-bare", Some("cur"), None),
+            ScimBearerVerifyOutcome::MatchedNeedsRehash
+        );
+
+        let cfg_raw = ScimConnectionConfig {
+            bearer_token_hash: Some("raw-legacy-token".to_string()),
+            ..base_cfg
+        };
+        assert_eq!(
+            cfg_raw.verify_bearer_token_outcome("raw-legacy-token", Some("cur"), None),
+            ScimBearerVerifyOutcome::MatchedNeedsRehash
+        );
+        assert_eq!(
+            cfg_raw.verify_bearer_token_outcome("raw-legacy-token", None, None),
+            ScimBearerVerifyOutcome::MatchedCurrent
+        );
+        assert_eq!(
+            cfg_raw.verify_bearer_token_outcome("wrong", Some("cur"), None),
+            ScimBearerVerifyOutcome::Rejected
+        );
+
+        // extract_scim_account_email: userName email, primary, work fallback, first valid fallback, None
+        assert_eq!(
+            extract_scim_account_email(&serde_json::json!({ "userName": "direct@example.com" }))
+                .as_deref(),
+            Some("direct@example.com")
+        );
+        assert_eq!(
+            extract_scim_account_email(&serde_json::json!({
+                "userName": "jdoe",
+                "emails": [
+                    { "value": "other@example.com", "type": "home" },
+                    { "value": "primary@example.com", "primary": true }
+                ]
+            }))
+            .as_deref(),
+            Some("primary@example.com")
+        );
+        assert_eq!(
+            extract_scim_account_email(&serde_json::json!({
+                "userName": "jdoe",
+                "emails": [
+                    { "value": "other@example.com", "type": "home" },
+                    { "value": "work@example.com", "type": "work" }
+                ]
+            }))
+            .as_deref(),
+            Some("work@example.com")
+        );
+        assert_eq!(
+            extract_scim_account_email(&serde_json::json!({
+                "userName": "jdoe",
+                "emails": [{ "value": "fallback@example.com", "type": "home" }]
+            }))
+            .as_deref(),
+            Some("fallback@example.com")
+        );
+        assert!(extract_scim_account_email(&serde_json::json!({ "userName": "jdoe" })).is_none());
+
+        // extract_scim_account_name: formatted, given+family, empty name->displayName, and None
+        assert_eq!(
+            extract_scim_account_name(&serde_json::json!({
+                "name": { "formatted": "Dr. Ada" }
+            }))
+            .as_deref(),
+            Some("Dr. Ada")
+        );
+        assert_eq!(
+            extract_scim_account_name(&serde_json::json!({
+                "name": { "givenName": "Ada", "familyName": "Lovelace" }
+            }))
+            .as_deref(),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            extract_scim_account_name(&serde_json::json!({
+                "name": {},
+                "displayName": "Fallback Name"
+            }))
+            .as_deref(),
+            Some("Fallback Name")
+        );
+        assert!(extract_scim_account_name(&serde_json::json!({})).is_none());
+
+        // extract_scim_phone_number: primary, work fallback, first fallback, None
+        assert_eq!(
+            extract_scim_phone_number(&serde_json::json!({
+                "phoneNumbers": [{ "value": "+1111", "primary": true }]
+            }))
+            .as_deref(),
+            Some("+1111")
+        );
+        assert_eq!(
+            extract_scim_phone_number(&serde_json::json!({
+                "phoneNumbers": [
+                    { "value": "+1000", "type": "home" },
+                    { "value": "+1999", "type": "work" }
+                ]
+            }))
+            .as_deref(),
+            Some("+1999")
+        );
+        assert_eq!(
+            extract_scim_phone_number(&serde_json::json!({
+                "phoneNumbers": [{ "value": "+1555", "type": "mobile" }]
+            }))
+            .as_deref(),
+            Some("+1555")
+        );
+        assert!(extract_scim_phone_number(&serde_json::json!({})).is_none());
+
+        // merge_scim_user_attributes: PUT + PATCH covering every attribute path & branch
+        let mut seed = Map::new();
+        seed.insert("displayName".into(), serde_json::json!("Old"));
+        let put_merged = merge_scim_user_attributes(
+            &seed,
+            &serde_json::json!({
+                "userName": "put@example.com",
+                "externalId": "ext-put",
+                "displayName": "Put Name"
+            }),
+            true,
+        );
+        assert_eq!(put_merged["userName"], serde_json::json!("put@example.com"));
+        let merged = merge_scim_user_attributes(
+            &seed,
+            &serde_json::json!({
+                "Operations": [
+                    { "op": "remove", "path": "displayName" },
+                    { "op": "replace", "path": "urn:ietf:params:scim:schemas:core:2.0:User:userName", "value": "u@b.test" },
+                    { "op": "replace", "path": "externalId", "value": "ext-1" },
+                    { "op": "replace", "path": "name.givenName", "value": "Init" },
+                    { "op": "replace", "path": "name", "value": { "givenName": "A" } },
+                    { "op": "replace", "path": "name.formatted", "value": "Ada L." },
+                    { "op": "replace", "path": "name.givenName", "value": "Ada" },
+                    { "op": "replace", "path": "name.familyName", "value": "Lovelace" },
+                    { "op": "replace", "path": "name.givenName" },
+                    { "op": "replace", "path": "emails", "value": [{ "value": "a@b.test" }] },
+                    { "op": "replace", "path": "phoneNumbers", "value": [{ "value": "+123" }] },
+                    { "op": "replace", "path": "emails[type eq \"work\"].value", "value": 99 },
+                    { "op": "replace", "path": "emails[type eq \"work\"].value", "value": "work2@b.test" },
+                    { "op": "replace", "path": "phoneNumbers[type eq \"work\"].value", "value": 42 },
+                    { "op": "replace", "path": "phoneNumbers[type eq \"work\"].value", "value": "+15551234" },
+                    { "op": "replace", "value": { "externalId": "ext-empty-path" } },
+                    { "op": "replace", "value": "not-an-object" },
+                    { "op": "replace", "path": "unknownAttr", "value": "ignored" }
+                ]
+            }),
+            false,
+        );
+        assert!(merged.get("displayName").is_none());
+        assert_eq!(merged["externalId"], serde_json::json!("ext-empty-path"));
+        assert_eq!(
+            merged["emails"][0]["value"],
+            serde_json::json!("work2@b.test")
+        );
+        // name was non-object edge + missing Operations
+        let mut non_obj = Map::new();
+        non_obj.insert("name".into(), serde_json::json!("plain"));
+        let merged2 = merge_scim_user_attributes(
+            &non_obj,
+            &serde_json::json!({ "Operations": [{ "op": "replace", "path": "name.familyName", "value": "X" }] }),
+            false,
+        );
+        assert_eq!(merged2["name"], serde_json::json!("plain"));
+        let merged_no_ops = merge_scim_user_attributes(&seed, &serde_json::json!({}), false);
+        assert_eq!(merged_no_ops["displayName"], serde_json::json!("Old"));
+
+        // parse_oauth_token_params: JSON, form-urlencoded, and malformed JSON fallback
+        let parsed_json =
+            parse_oauth_token_params(r#"{"grant_type":"client_credentials","n":123}"#);
+        assert_eq!(
+            parsed_json.get("grant_type").map(String::as_str),
+            Some("client_credentials")
+        );
+        assert!(!parsed_json.contains_key("n"));
+        let parsed_form = parse_oauth_token_params("grant_type=client_credentials&client_id=abc");
+        assert_eq!(
+            parsed_form.get("client_id").map(String::as_str),
+            Some("abc")
+        );
+        let parsed_bad = parse_oauth_token_params("{not-json");
+        assert!(parsed_bad.contains_key("{not-json"));
+    }
 }

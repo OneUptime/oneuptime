@@ -682,7 +682,8 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::CREATED);
     let alice_id = Uuid::parse_str(alice["id"].as_str().ok_or("no alice id")?)?;
-    assert_eq!(alice["unassignedTeam"], json!(false));
+    assert!(alice.get("unassignedTeam").is_none());
+    assert_eq!(alice["meta"]["resourceType"], json!("User"));
     let alice_in_default: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "TeamMember"
            WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#,
@@ -713,7 +714,8 @@ async fn pg_scim_hooks_flags_adoption_logs_and_oauth_parity() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(reactivated["unassignedTeam"], json!(false));
+    assert!(reactivated.get("unassignedTeam").is_none());
+    assert_eq!(reactivated["active"], json!(true));
 
     // ---- 4. Group adoption by displayName returning 200 OK (#13987) ----
     // Pre-existing editable unlinked team "engineering" -> adopted, renamed to "Engineering", 200 OK!

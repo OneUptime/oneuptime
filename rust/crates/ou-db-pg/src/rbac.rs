@@ -744,13 +744,21 @@ impl RbacEngine {
         let Some(required_plan) = gate.required_for(op) else {
             return Ok(());
         };
+        let allowed_below_plan = match op {
+            DatabaseRequestType::Read => {
+                self.billing_gates.is_readable_below_plan(table.table_name)
+            }
+            DatabaseRequestType::Delete => !self.billing_gates.delete_stays_gated(table.table_name),
+            DatabaseRequestType::Update => is_disable_only_update(update_data),
+            DatabaseRequestType::Create => false,
+        };
         let Some(current_plan) = props.current_plan else {
             // Fail closed when billing is enabled for a tenant write/read reaching a non-Free plan
             // gate without plan metadata (Node's `CallerPlan.assertPlanKnown`, #14072).
             if self.is_billing_enabled
                 && props.normalized_tenant_id().is_some()
                 && !PlanType::Free.satisfies(required_plan)
-                && !(op == DatabaseRequestType::Update && is_disable_only_update(update_data))
+                && !allowed_below_plan
             {
                 return Err(DbError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
             }
@@ -760,8 +768,53 @@ impl RbacEngine {
         if current_plan.satisfies(required_plan) {
             return Ok(());
         }
-        // Downgrade leftovers: allow an update that only disables/turns off a resource below its plan.
-        if op == DatabaseRequestType::Update && is_disable_only_update(update_data) {
+        // Downgrade leftovers (`PlanGatedTable.ts`): allow reading `readableBelowPlan` tables,
+        // deleting unless `deleteStaysGated`, and disable-only updates (`isEnabled = false`).
+        if allowed_below_plan {
+            return Ok(());
+        }
+        Err(DbError::PaymentRequired(plan_required_message(
+            required_plan,
+        )))
+    }
+
+    /// Checks `@ColumnBillingAccessControl` on a written column, honoring
+    /// `PlanGatedColumnDefault` (writing a column's default value switches a
+    /// paid feature off and needs no plan).
+    pub fn check_column_billing_permission(
+        &self,
+        table: &PgTableDescriptor,
+        col: &PgColumnDescriptor,
+        val: &Value,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<(), DbError> {
+        if props.is_root || props.is_master_admin {
+            return Ok(());
+        }
+        let Some(gate) = self.billing_gates.get_column(table.table_name, col.name) else {
+            return Ok(());
+        };
+        let Some(required_plan) = gate.required_for(op) else {
+            return Ok(());
+        };
+        if matches!(
+            op,
+            DatabaseRequestType::Create | DatabaseRequestType::Update
+        ) && is_plan_gated_column_default(col, val)
+        {
+            return Ok(());
+        }
+        let Some(current_plan) = props.current_plan else {
+            if self.is_billing_enabled
+                && props.normalized_tenant_id().is_some()
+                && !PlanType::Free.satisfies(required_plan)
+            {
+                return Err(DbError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()));
+            }
+            return Ok(());
+        };
+        if current_plan.satisfies(required_plan) {
             return Ok(());
         }
         Err(DbError::PaymentRequired(plan_required_message(
@@ -2300,6 +2353,13 @@ impl RbacEngine {
                             ),
                         ));
                     }
+                    self.check_column_billing_permission(
+                        table,
+                        col,
+                        val,
+                        props,
+                        DatabaseRequestType::Create,
+                    )?;
                 }
                 data.insert(key.clone(), val.clone());
             } else if find_relation(table, key).is_some() {
@@ -2519,6 +2579,13 @@ impl RbacEngine {
                         ),
                     ));
                 }
+                self.check_column_billing_permission(
+                    table,
+                    col,
+                    val,
+                    props,
+                    DatabaseRequestType::Update,
+                )?;
                 clean_data.insert(key.clone(), val.clone());
             } else if find_relation(table, key).is_some() {
                 clean_data.insert(key.clone(), val.clone());
@@ -2583,6 +2650,39 @@ fn is_disable_only_update(update_data: Option<&Map<String, Value>>) -> bool {
                 "disableActiveMonitoring" | "isDisabled" | "isArchived"
             ) && v == &Value::Bool(true))
     })
+}
+
+/// Returns `true` when `val` matches the column's default ("feature off") value
+/// per Node's `PlanGatedColumnDefault.isPlanGatedColumnDefault`.
+fn is_plan_gated_column_default(col: &PgColumnDescriptor, val: &Value) -> bool {
+    if val.is_null() {
+        return true;
+    }
+    if let Some(def) = col.default_value {
+        return match col.column_type {
+            Some("Boolean") => match def {
+                "true" => val == &Value::Bool(true),
+                "false" => val == &Value::Bool(false),
+                _ => false,
+            },
+            Some("Number") => def.parse::<i64>().ok().is_some_and(|n| {
+                val.as_i64() == Some(n)
+                    || val
+                        .as_f64()
+                        .is_some_and(|f| f.is_finite() && f.fract() == 0.0 && f as i64 == n)
+            }),
+            _ => val.as_str() == Some(def),
+        };
+    }
+    match col.column_type {
+        Some("Boolean") => val == &Value::Bool(false),
+        Some(
+            "Text" | "Short Text" | "Long Text" | "Very Long Text" | "HTML" | "CSS" | "JavaScript"
+            | "JavaSCript" | "Markdown" | "Description",
+        ) => val.as_str() == Some(""),
+        Some("EntityArray") => val.as_array().is_some_and(Vec::is_empty),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -4575,9 +4675,13 @@ mod tests {
         let self_hosted = RbacEngine::new().with_billing_enabled(false);
         let sso = find_table("ProjectSSO").ok_or("ProjectSSO")?;
         let scim = find_table("ProjectSCIM").ok_or("ProjectSCIM")?;
+        let sp_scim = find_table("StatusPageSCIM").ok_or("StatusPageSCIM")?;
+        let api_key_perm = find_table("ApiKeyPermission").ok_or("ApiKeyPermission")?;
         let ai_agent = find_table("AIAgent").ok_or("AIAgent")?;
         let workflow = find_table("Workflow").ok_or("Workflow")?;
+        let cloud_account = find_table("CloudAccount").ok_or("CloudAccount")?;
         let incident = find_table("Incident").ok_or("Incident")?;
+        let status_page = find_table("StatusPage").ok_or("StatusPage")?;
 
         let mut tenant_no_plan = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
         tenant_no_plan.current_plan = None;
@@ -4586,9 +4690,11 @@ mod tests {
         for (table, op) in [
             (sso, DatabaseRequestType::Create),
             (scim, DatabaseRequestType::Create),
-            (scim, DatabaseRequestType::Delete),
+            (sp_scim, DatabaseRequestType::Create),
+            (api_key_perm, DatabaseRequestType::Delete),
             (sso, DatabaseRequestType::Update),
             (ai_agent, DatabaseRequestType::Create),
+            (workflow, DatabaseRequestType::Create),
         ] {
             let err = hosted
                 .check_billing_permissions(table, &tenant_no_plan, op, None)
@@ -4600,12 +4706,20 @@ mod tests {
             );
         }
 
-        // Disable-only update leftover is still allowed without knowing the plan (matches Node).
+        // Downgrade leftovers: disable-only update, readableBelowPlan reads, and non-deleteStaysGated deletes
+        // are allowed without knowing the plan (matches Node `PlanGatedTable.ts`).
         hosted.check_billing_permissions(
             sso,
             &tenant_no_plan,
             DatabaseRequestType::Update,
             Some(&object(json!({ "isEnabled": false }))),
+        )?;
+        hosted.check_billing_permissions(scim, &tenant_no_plan, DatabaseRequestType::Read, None)?;
+        hosted.check_billing_permissions(
+            scim,
+            &tenant_no_plan,
+            DatabaseRequestType::Delete,
+            None,
         )?;
 
         // Operations met by every plan (Free or ungated) pass even without plan metadata.
@@ -4616,7 +4730,7 @@ mod tests {
             None,
         )?;
         hosted.check_billing_permissions(
-            workflow,
+            cloud_account,
             &tenant_no_plan,
             DatabaseRequestType::Create,
             None,
@@ -4632,6 +4746,72 @@ mod tests {
             &tenant_no_plan,
             DatabaseRequestType::Delete,
             None,
+        )?;
+
+        // Scale and Enterprise plans are allowed on ProjectSCIM & StatusPageSCIM; Free & Growth are refused.
+        for scim_tbl in [scim, sp_scim] {
+            for allowed_plan in [PlanType::Scale, PlanType::Enterprise] {
+                let mut props = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+                props.current_plan = Some(allowed_plan);
+                hosted.check_billing_permissions(
+                    scim_tbl,
+                    &props,
+                    DatabaseRequestType::Create,
+                    None,
+                )?;
+            }
+            for denied_plan in [PlanType::Free, PlanType::Growth] {
+                let mut props = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+                props.current_plan = Some(denied_plan);
+                assert!(matches!(
+                    hosted.check_billing_permissions(
+                        scim_tbl,
+                        &props,
+                        DatabaseRequestType::Create,
+                        None,
+                    ),
+                    Err(DbError::PaymentRequired(_))
+                ));
+            }
+        }
+
+        // Column-level billing gates enforce plan tier, while writing the default value stays allowed.
+        let custom_css_col = find_column(status_page, "customCSS").ok_or("customCSS")?;
+        let mut free_props = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+        free_props.current_plan = Some(PlanType::Free);
+        assert!(matches!(
+            hosted.check_column_billing_permission(
+                status_page,
+                custom_css_col,
+                &json!("body { color: red; }"),
+                &free_props,
+                DatabaseRequestType::Update,
+            ),
+            Err(DbError::PaymentRequired(_))
+        ));
+        // Clearing customCSS back to empty string / null is allowed on Free plan.
+        hosted.check_column_billing_permission(
+            status_page,
+            custom_css_col,
+            &json!(""),
+            &free_props,
+            DatabaseRequestType::Update,
+        )?;
+        hosted.check_column_billing_permission(
+            status_page,
+            custom_css_col,
+            &Value::Null,
+            &free_props,
+            DatabaseRequestType::Update,
+        )?;
+        let mut growth_props = free_props.clone();
+        growth_props.current_plan = Some(PlanType::Growth);
+        hosted.check_column_billing_permission(
+            status_page,
+            custom_css_col,
+            &json!("body { color: red; }"),
+            &growth_props,
+            DatabaseRequestType::Update,
         )?;
 
         // Root, master admin, tenantless, and billing-disabled installs pass without plan metadata.

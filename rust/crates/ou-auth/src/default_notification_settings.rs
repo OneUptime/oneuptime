@@ -537,7 +537,7 @@ pub async fn seed_default_notification_settings_via_service(
                 data.insert("userEmailId".to_string(), json!(email_id));
                 data.insert("ruleType".to_string(), json!(rule_type));
                 data.insert("notifyAfterMinutes".to_string(), json!(0));
-                let _ = service.create(rule_table, data, &root, Vec::new()).await;
+                service.create(rule_table, data, &root, Vec::new()).await?;
             }
         }
     }
@@ -556,7 +556,7 @@ pub async fn seed_default_notification_settings_via_service(
                 "minutesBeforeShift".to_string(),
                 json!(DEFAULT_SHIFT_REMINDER_MINUTES),
             );
-            let _ = service.create(rem_table, data, &root, Vec::new()).await;
+            service.create(rem_table, data, &root, Vec::new()).await?;
         }
     }
 
@@ -599,13 +599,10 @@ pub async fn seed_default_notification_settings_via_service(
         data.insert("eventType".to_string(), json!(event_type));
         data.insert("alertByEmail".to_string(), json!(true));
         data.insert("alertByPush".to_string(), json!(alert_by_push));
-        if service
+        service
             .create(setting_table, data, &root, Vec::new())
-            .await
-            .is_ok()
-        {
-            inserted = inserted.saturating_add(1);
-        }
+            .await?;
+        inserted = inserted.saturating_add(1);
     }
 
     Ok(inserted)

@@ -18,16 +18,22 @@
 //! - `MonitorBillingHooks`: enqueues `ActiveMonitoring:ReportUsage` (60s delay, deduplicated
 //!   per project) on monitor create/delete and active/archived updates when billing is enabled.
 
-use crate::billing::{BillingError, BillingProvider, SubscriptionPlans};
+use crate::billing::{
+    BillingError, BillingProvider, BillingSettings, CustomerBusinessDetails, SubscriptionPlans,
+};
 use crate::pg_billing::{PgBillingStore, PgPayAsYouGoService, INVOICE_LIST_LOCK_NAMESPACE};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_billing::{
+    active_monitor_limit_refusal_message, ActiveMonitorPlanLimit,
+    ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN, ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN,
+};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::CacheBackend;
 use ou_db_pg::{
-    CarryForward, CountBy, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
-    HookRegistryError, InteractionProps, ModelHooks, OnDelete, OnFind, OnUpdate, PgHookRegistry,
-    PgRow, RbacEngine, UpdateBy,
+    CarryForward, CountBy, CreateBy, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
+    HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate,
+    PgHookRegistry, PgRow, RbacEngine, UpdateBy,
 };
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_workers::queues::QueueName;
@@ -52,6 +58,18 @@ pub const TEAM_MEMBER_TABLE: &str = "TeamMember";
 
 /// Table name for `Monitor`.
 pub const MONITOR_TABLE: &str = "Monitor";
+
+/// Table name for `Project`.
+pub const PROJECT_TABLE: &str = "Project";
+
+/// Table name for `StatusPage`.
+pub const STATUS_PAGE_TABLE: &str = "StatusPage";
+
+/// Table name for `StatusPageSubscriber`.
+pub const STATUS_PAGE_SUBSCRIBER_TABLE: &str = "StatusPageSubscriber";
+
+/// Table name for `TelemetryIngestionKey`.
+pub const TELEMETRY_INGESTION_KEY_TABLE: &str = "TelemetryIngestionKey";
 
 /// Minimum interval between best-effort subscription pin cleanups per customer (10 minutes).
 pub const SUBSCRIPTION_PIN_SYNC_THROTTLE_MS: i64 = 10 * 60 * 1000;
@@ -153,7 +171,26 @@ pub fn register_billing_model_hooks(
         TEAM_MEMBER_TABLE,
         Arc::new(TeamMemberBillingHooks::new(Arc::clone(&runtime))),
     )?;
-    registry.register_additional(MONITOR_TABLE, Arc::new(MonitorBillingHooks::new(runtime)))?;
+    registry.register_additional(
+        MONITOR_TABLE,
+        Arc::new(MonitorBillingHooks::new(Arc::clone(&runtime))),
+    )?;
+    registry.register_additional(
+        PROJECT_TABLE,
+        Arc::new(ProjectBillingHooks::new(Arc::clone(&runtime))),
+    )?;
+    registry.register_additional(
+        STATUS_PAGE_TABLE,
+        Arc::new(StatusPageBillingHooks::new(Arc::clone(&runtime))),
+    )?;
+    registry.register_additional(
+        STATUS_PAGE_SUBSCRIBER_TABLE,
+        Arc::new(StatusPageSubscriberBillingHooks::new(Arc::clone(&runtime))),
+    )?;
+    registry.register_additional(
+        TELEMETRY_INGESTION_KEY_TABLE,
+        Arc::new(TelemetryIngestionKeyBillingHooks::new(runtime)),
+    )?;
     Ok(())
 }
 
@@ -533,7 +570,14 @@ impl ModelHooks for BillingInvoiceHooks {
             let now = Utc::now();
 
             store
-                .refresh_subscription_status(project_id, provider.as_ref(), &runtime.semaphore, now)
+                .refresh_subscription_status_with_plans(
+                    project_id,
+                    provider.as_ref(),
+                    &runtime.plans,
+                    &BillingSettings::default(),
+                    &runtime.semaphore,
+                    now,
+                )
                 .await
                 .map_err(billing_to_db_error)?;
 
@@ -759,6 +803,55 @@ impl MonitorBillingHooks {
 
 #[async_trait]
 impl ModelHooks for MonitorBillingHooks {
+    /// Enforces OneUptime Cloud Free/reseller active monitor limits and PAYG card check
+    /// on create (`MonitorService.onBeforeCreate`, `#14483` Finding 3).
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let runtime = self.runtime.get();
+        if !runtime.is_billing_enabled || create_by.props.ignore_hooks {
+            return Ok(OnCreate::new(create_by));
+        }
+        let monitor_type = create_by
+            .data
+            .get("monitorType")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if monitor_type == "Manual" {
+            return Ok(OnCreate::new(create_by));
+        }
+        if let (Some(pool), Some(project_id)) =
+            (runtime.pool.as_ref(), resolve_create_project_id(&create_by))
+        {
+            enforce_payg_required(&runtime, pool, project_id).await?;
+            let (plan_name, is_unpaid, active_monitors_limit) =
+                load_project_plan_state(pool, &runtime.plans, project_id).await?;
+            if is_unpaid {
+                return Err(DbError::BadData(
+                    "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more monitors.".to_string(),
+                ));
+            }
+            if let Some(limit) = ActiveMonitorPlanLimit::resolve(
+                active_monitors_limit.map(i64::from),
+                plan_name.as_deref() == Some("Free"),
+            ) {
+                let store = PgBillingStore::new(pool.clone());
+                let count = store
+                    .count_active_monitors(project_id)
+                    .await
+                    .map_err(sqlx_db_err)?;
+                if let Some(refusal) =
+                    active_monitor_limit_refusal_message(limit, count as usize, 1)
+                {
+                    return Err(DbError::BadData(refusal));
+                }
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
     async fn on_create_success(
         &self,
         _ctx: HookContext<'_>,
@@ -880,5 +973,663 @@ impl ModelHooks for MonitorBillingHooks {
             }
         }
         Ok(())
+    }
+}
+
+// ============================================================================
+// Project, StatusPage, StatusPageSubscriber & TelemetryIngestionKey Billing Hooks
+// (#14483 Findings 1, 3, 6; #14484 Finding 8)
+// ============================================================================
+
+fn resolve_create_project_id(create_by: &CreateBy) -> Option<Uuid> {
+    create_by
+        .props
+        .normalized_tenant_id()
+        .and_then(|s| Uuid::parse_str(&s).ok())
+        .or_else(|| extract_uuid_from_row(&create_by.data, "projectId"))
+}
+
+async fn enforce_payg_required(
+    runtime: &BillingHookRuntime,
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<(), DbError> {
+    let store = Arc::new(PgBillingStore::new(pool.clone()));
+    let payg = PgPayAsYouGoService::new(store, runtime.cache.clone(), runtime.plans.clone());
+    let authorized = payg
+        .authorize_usage_now(
+            project_id,
+            runtime.is_billing_enabled,
+            runtime.provider.as_deref(),
+            Utc::now(),
+        )
+        .await
+        .map_err(DbError::Database)?;
+    if authorized.is_none() {
+        return Err(DbError::PaymentRequired(
+            crate::billing::NO_PAYMENT_METHODS_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
+async fn load_project_plan_state(
+    pool: &PgPool,
+    plans: &SubscriptionPlans,
+    project_id: Uuid,
+) -> Result<(Option<String>, bool, Option<i32>), DbError> {
+    type PlanStateRow = (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+    );
+    let row: Option<PlanStateRow> = sqlx::query_as(
+        r#"SELECT "paymentProviderPlanId", "planName",
+                  "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
+                  "activeMonitorsLimit"
+           FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(sqlx_db_err)?;
+    let Some((plan_id, plan_name, sub_status, metered_status, monitors_limit)) = row else {
+        return Ok((None, false, None));
+    };
+    let resolved_name = plan_id
+        .as_deref()
+        .and_then(|id| plans.by_id(id).map(|p| p.name().to_string()))
+        .or(plan_name);
+    let is_unpaid = sub_status
+        .as_deref()
+        .is_some_and(ou_billing::SubscriptionPlan::is_unpaid)
+        || metered_status
+            .as_deref()
+            .is_some_and(ou_billing::SubscriptionPlan::is_unpaid);
+    Ok((resolved_name, is_unpaid, monitors_limit))
+}
+
+#[derive(Debug, Clone)]
+struct PromoCodeCreateCarry {
+    promo_code: String,
+    reseller_id: Option<Uuid>,
+    reseller_plan_id: Option<Uuid>,
+    reseller_license_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct DeletedProjectRowCarry {
+    id: Uuid,
+    name: String,
+    slug: Option<String>,
+    plan_name: Option<String>,
+    plan_id: Option<String>,
+    customer_id: Option<String>,
+    subscription_id: Option<String>,
+    subscription_status: Option<String>,
+    subscription_seats: Option<i32>,
+    created_by_user_id: Option<Uuid>,
+    created_owner_name: Option<String>,
+    created_owner_email: Option<String>,
+}
+
+/// Enterprise `ModelHooks` layered onto `Project`:
+/// - `on_before_create` / `on_create_success`: validates & redeems `"PromoCode"` table entries
+///   and applies reseller limits (`#14483` #1).
+/// - `on_update_success`: syncs `businessDetails`, `businessDetailsCountry`,
+///   `financeAccountingEmail`, `sendInvoicesByEmail` to Stripe (`#14484` #8).
+/// - `on_before_delete` / `on_delete_success`: records deleted projects into `"DeletedProject"`
+///   (`#14483` #6).
+pub struct ProjectBillingHooks {
+    runtime: Arc<BillingHookRuntimeCell>,
+}
+
+impl fmt::Debug for ProjectBillingHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProjectBillingHooks").finish()
+    }
+}
+
+impl ProjectBillingHooks {
+    /// Creates hooks bound to `runtime`.
+    pub fn new(runtime: Arc<BillingHookRuntimeCell>) -> Self {
+        Self { runtime }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for ProjectBillingHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let runtime = self.runtime.get();
+        if !runtime.is_billing_enabled || create_by.props.is_root || create_by.props.ignore_hooks {
+            return Ok(OnCreate::new(create_by));
+        }
+        let promo_code = create_by
+            .data
+            .get("paymentProviderPromoCode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let (Some(pool), Some(code)) = (runtime.pool.as_ref(), promo_code) else {
+            return Ok(OnCreate::new(create_by));
+        };
+
+        type PromoRow = (
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<Uuid>,
+            Option<Uuid>,
+            Option<String>,
+            Option<i32>,
+            Option<i32>,
+        );
+        let promo: Option<PromoRow> = sqlx::query_as(
+            r#"SELECT pc."isPromoCodeUsed", pc."userEmail", pc."planType",
+                      pc."resellerId", pc."resellerPlanId", pc."resellerLicenseId",
+                      rp."monitorLimit", rp."teamMemberLimit"
+               FROM "PromoCode" pc
+               LEFT JOIN "ResellerPlan" rp ON rp._id = pc."resellerPlanId" AND rp."deletedAt" IS NULL
+               WHERE pc."promoCodeId" = $1 AND pc."deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(&code)
+        .fetch_optional(pool)
+        .await
+        .map_err(sqlx_db_err)?;
+
+        let Some((
+            is_used,
+            promo_email,
+            promo_plan_type,
+            reseller_id,
+            reseller_plan_id,
+            reseller_license_id,
+            monitor_limit,
+            seat_limit,
+        )) = promo
+        else {
+            return Ok(OnCreate::with_carry_forward(
+                create_by,
+                CarryForward::new(PromoCodeCreateCarry {
+                    promo_code: code,
+                    reseller_id: None,
+                    reseller_plan_id: None,
+                    reseller_license_id: None,
+                }),
+            ));
+        };
+
+        if let Some(expected_email) = promo_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let creator_email: Option<String> = match create_by
+                .props
+                .user_id
+                .as_deref()
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                Some(uid) => sqlx::query_scalar(
+                    r#"SELECT email FROM "User" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+                )
+                .bind(uid)
+                .fetch_optional(pool)
+                .await
+                .map_err(sqlx_db_err)?,
+                None => None,
+            };
+            if creator_email
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(|e| !e.eq_ignore_ascii_case(expected_email))
+            {
+                return Err(DbError::BadData(
+                    "This promo code belongs to another account. Leave Promo Code empty to create the project without it.".to_string(),
+                ));
+            }
+        }
+        if is_used {
+            return Err(DbError::BadData(
+                "This promo code has already been used. Leave Promo Code empty to create the project without it.".to_string(),
+            ));
+        }
+        let requested_plan_name = create_by
+            .data
+            .get("paymentProviderPlanId")
+            .and_then(Value::as_str)
+            .and_then(|pid| runtime.plans.by_id(pid).map(|p| p.name().to_string()));
+        if let Some(expected_plan) = promo_plan_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if requested_plan_name.as_deref() != Some(expected_plan) {
+                return Err(DbError::BadData(format!(
+                    "Promocode is not valid for this plan. Please select the {expected_plan} plan."
+                )));
+            }
+        }
+        if let Some(ml) = monitor_limit.filter(|&v| v > 0) {
+            create_by
+                .data
+                .insert("activeMonitorsLimit".to_string(), json!(ml));
+        }
+        if let Some(sl) = seat_limit.filter(|&v| v > 0) {
+            create_by.data.insert("seatLimit".to_string(), json!(sl));
+        }
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(PromoCodeCreateCarry {
+                promo_code: code,
+                reseller_id,
+                reseller_plan_id,
+                reseller_license_id,
+            }),
+        ))
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let runtime = self.runtime.get();
+        if let (Some(pool), Some(pid), Some(carry)) = (
+            runtime.pool.as_ref(),
+            extract_uuid_from_row(&created, "_id"),
+            on_create.carry_forward.take::<PromoCodeCreateCarry>(),
+        ) {
+            let store = PgBillingStore::new(pool.clone());
+            let _ = store
+                .redeem_promo_code(&carry.promo_code, pid, Utc::now())
+                .await;
+            if carry.reseller_id.is_some()
+                || carry.reseller_plan_id.is_some()
+                || carry.reseller_license_id.is_some()
+            {
+                let _ = sqlx::query(
+                    r#"UPDATE "Project"
+                       SET "resellerId" = COALESCE($2, "resellerId"),
+                           "resellerPlanId" = COALESCE($3, "resellerPlanId"),
+                           "resellerLicenseId" = COALESCE($4, "resellerLicenseId"),
+                           "updatedAt" = NOW()
+                       WHERE _id = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(pid)
+                .bind(carry.reseller_id)
+                .bind(carry.reseller_plan_id)
+                .bind(carry.reseller_license_id.as_deref())
+                .execute(pool)
+                .await;
+            }
+        }
+        Ok(created)
+    }
+
+    async fn on_update_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let runtime = self.runtime.get();
+        let touches_invoice_details = on_update.update_by.data.contains_key("businessDetails")
+            || on_update
+                .update_by
+                .data
+                .contains_key("businessDetailsCountry")
+            || on_update
+                .update_by
+                .data
+                .contains_key("financeAccountingEmail")
+            || on_update.update_by.data.contains_key("sendInvoicesByEmail");
+        if !runtime.is_billing_enabled || !touches_invoice_details {
+            return Ok(());
+        }
+        let (Some(pool), Some(provider)) = (runtime.pool.as_ref(), runtime.provider.as_ref())
+        else {
+            return Ok(());
+        };
+        for &pid in updated_ids {
+            type InvoiceDetailsRow = (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<bool>,
+            );
+            let row: Option<InvoiceDetailsRow> = sqlx::query_as(
+                r#"SELECT "paymentProviderCustomerId", "businessDetails",
+                          "businessDetailsCountry", "financeAccountingEmail",
+                          "sendInvoicesByEmail"
+                   FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+            )
+            .bind(pid)
+            .fetch_optional(pool)
+            .await
+            .map_err(sqlx_db_err)?;
+            if let Some((Some(cid), details, country, finance, send_email)) = row {
+                if !cid.trim().is_empty() {
+                    if let Err(err) = provider
+                        .update_customer_business_details(CustomerBusinessDetails {
+                            customer_id: &cid,
+                            business_details: details.as_deref().unwrap_or_default(),
+                            country_code: country.as_deref(),
+                            finance_accounting_email: finance.as_deref(),
+                            send_invoices_by_email: send_email,
+                        })
+                        .await
+                    {
+                        tracing::error!(project_id = %pid, %err, "Failed to sync invoice details to Stripe");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let runtime = self.runtime.get();
+        let Some(pool) = runtime.pool.as_ref() else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let mut root_props = InteractionProps::root();
+        root_props.ignore_hooks = true;
+        let Ok(found) = ctx
+            .service
+            .find_by(
+                ctx.table,
+                delete_by.query.clone(),
+                None,
+                None,
+                delete_by.skip,
+                delete_by.limit,
+                &root_props,
+                false,
+            )
+            .await
+        else {
+            return Ok(OnDelete::new(delete_by));
+        };
+        let mut snaps = Vec::new();
+        for row in found.rows {
+            let Some(id) = extract_uuid_from_row(&row, "_id") else {
+                continue;
+            };
+            type SnapRow = (
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<i32>,
+                Option<Uuid>,
+                Option<String>,
+                Option<String>,
+            );
+            if let Ok(Some(r)) = sqlx::query_as::<_, SnapRow>(
+                r#"SELECT name, slug, "planName", "paymentProviderPlanId",
+                          "paymentProviderCustomerId", "paymentProviderSubscriptionId",
+                          "paymentProviderSubscriptionStatus", "paymentProviderSubscriptionSeats",
+                          "createdByUserId", "createdOwnerName", "createdOwnerEmail"
+                   FROM "Project" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+            )
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            {
+                snaps.push(DeletedProjectRowCarry {
+                    id,
+                    name: r.0,
+                    slug: r.1,
+                    plan_name: r.2,
+                    plan_id: r.3,
+                    customer_id: r.4,
+                    subscription_id: r.5,
+                    subscription_status: r.6,
+                    subscription_seats: r.7,
+                    created_by_user_id: r.8,
+                    created_owner_name: r.9,
+                    created_owner_email: r.10,
+                });
+            }
+        }
+        Ok(OnDelete::with_carry_forward(
+            delete_by,
+            CarryForward::new(snaps),
+        ))
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let runtime = self.runtime.get();
+        let (Some(pool), Some(snaps)) = (
+            runtime.pool.as_ref(),
+            on_delete
+                .carry_forward
+                .take::<Vec<DeletedProjectRowCarry>>(),
+        ) else {
+            return Ok(());
+        };
+        let deleted_by = on_delete
+            .delete_by
+            .props
+            .user_id
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok());
+        for snap in snaps {
+            if !deleted_ids.contains(&snap.id) {
+                continue;
+            }
+            let _ = sqlx::query(
+                r#"INSERT INTO "DeletedProject" (
+                       _id, version, "projectId", "projectName", "projectSlug",
+                       "projectDeletedAt", "projectDeletedByUserId",
+                       "projectCreatedByUserId", "projectCreatedByUserName", "projectCreatedByUserEmail",
+                       "planName", "paymentProviderPlanId", "paymentProviderCustomerId",
+                       "paymentProviderSubscriptionId", "paymentProviderSubscriptionStatus",
+                       "paymentProviderSubscriptionSeats"
+                   )
+                   VALUES ($1, 1, $2, $3, $4, NOW(), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(snap.id)
+            .bind(&snap.name)
+            .bind(snap.slug.as_deref())
+            .bind(deleted_by)
+            .bind(snap.created_by_user_id)
+            .bind(snap.created_owner_name.as_deref())
+            .bind(snap.created_owner_email.as_deref())
+            .bind(snap.plan_name.as_deref())
+            .bind(snap.plan_id.as_deref())
+            .bind(snap.customer_id.as_deref())
+            .bind(snap.subscription_id.as_deref())
+            .bind(snap.subscription_status.as_deref())
+            .bind(snap.subscription_seats)
+            .execute(pool)
+            .await;
+        }
+        Ok(())
+    }
+}
+
+/// Enforces Free plan status page cap (`1`) and unpaid refusal (`StatusPageService.onBeforeCreate`,
+/// `#14483` Finding 3).
+pub struct StatusPageBillingHooks {
+    runtime: Arc<BillingHookRuntimeCell>,
+}
+
+impl fmt::Debug for StatusPageBillingHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatusPageBillingHooks").finish()
+    }
+}
+
+impl StatusPageBillingHooks {
+    /// Creates hooks bound to `runtime`.
+    pub fn new(runtime: Arc<BillingHookRuntimeCell>) -> Self {
+        Self { runtime }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for StatusPageBillingHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let runtime = self.runtime.get();
+        if !runtime.is_billing_enabled || create_by.props.ignore_hooks {
+            return Ok(OnCreate::new(create_by));
+        }
+        if let (Some(pool), Some(project_id)) =
+            (runtime.pool.as_ref(), resolve_create_project_id(&create_by))
+        {
+            let (plan_name, is_unpaid, _) =
+                load_project_plan_state(pool, &runtime.plans, project_id).await?;
+            if is_unpaid {
+                return Err(DbError::BadData(
+                    "Your subscription is unpaid. Please update your payment method and pay all the outstanding invoices to add more status pages.".to_string(),
+                ));
+            }
+            if plan_name.as_deref() == Some("Free") {
+                let count: i64 = sqlx::query_scalar(
+                    r#"SELECT COUNT(*) FROM "StatusPage" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_id)
+                .fetch_one(pool)
+                .await
+                .map_err(sqlx_db_err)?;
+                if usize::try_from(count.max(0)).unwrap_or(0)
+                    >= ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN
+                {
+                    return Err(DbError::BadData(
+                        "You have reached the maximum allowed status page limit for the free plan. Please upgrade your plan to add more status pages.".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+/// Enforces Free plan subscriber cap (`100`) and unpaid refusal (`StatusPageSubscriberService`,
+/// `#14483` Finding 3).
+pub struct StatusPageSubscriberBillingHooks {
+    runtime: Arc<BillingHookRuntimeCell>,
+}
+
+impl fmt::Debug for StatusPageSubscriberBillingHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StatusPageSubscriberBillingHooks").finish()
+    }
+}
+
+impl StatusPageSubscriberBillingHooks {
+    /// Creates hooks bound to `runtime`.
+    pub fn new(runtime: Arc<BillingHookRuntimeCell>) -> Self {
+        Self { runtime }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for StatusPageSubscriberBillingHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let runtime = self.runtime.get();
+        if !runtime.is_billing_enabled || create_by.props.ignore_hooks {
+            return Ok(OnCreate::new(create_by));
+        }
+        if let (Some(pool), Some(project_id)) =
+            (runtime.pool.as_ref(), resolve_create_project_id(&create_by))
+        {
+            let (plan_name, is_unpaid, _) =
+                load_project_plan_state(pool, &runtime.plans, project_id).await?;
+            if is_unpaid {
+                return Err(DbError::BadData(
+                    "Your subscription is unpaid. Please update your payment method and to add subscribers.".to_string(),
+                ));
+            }
+            if plan_name.as_deref() == Some("Free") {
+                let count: i64 = sqlx::query_scalar(
+                    r#"SELECT COUNT(*) FROM "StatusPageSubscriber" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_id)
+                .fetch_one(pool)
+                .await
+                .map_err(sqlx_db_err)?;
+                if usize::try_from(count.max(0)).unwrap_or(0)
+                    >= ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN
+                {
+                    return Err(DbError::BadData(
+                        "You have reached the maximum allowed subscriber limit for the free plan. Please upgrade your plan to add more subscribers.".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+/// Enforces PAYG payment method check on `TelemetryIngestionKey` create
+/// (`TelemetryIngestionKeyService.onBeforeCreate`, `#14483` Finding 3).
+pub struct TelemetryIngestionKeyBillingHooks {
+    runtime: Arc<BillingHookRuntimeCell>,
+}
+
+impl fmt::Debug for TelemetryIngestionKeyBillingHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TelemetryIngestionKeyBillingHooks").finish()
+    }
+}
+
+impl TelemetryIngestionKeyBillingHooks {
+    /// Creates hooks bound to `runtime`.
+    pub fn new(runtime: Arc<BillingHookRuntimeCell>) -> Self {
+        Self { runtime }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for TelemetryIngestionKeyBillingHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let runtime = self.runtime.get();
+        if !runtime.is_billing_enabled || create_by.props.ignore_hooks {
+            return Ok(OnCreate::new(create_by));
+        }
+        if let (Some(pool), Some(project_id)) =
+            (runtime.pool.as_ref(), resolve_create_project_id(&create_by))
+        {
+            enforce_payg_required(&runtime, pool, project_id).await?;
+        }
+        Ok(OnCreate::new(create_by))
     }
 }

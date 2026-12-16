@@ -15,6 +15,7 @@ pub mod default_notification_settings;
 pub mod first_admin;
 pub mod invitation_email_window;
 pub mod invitation_sso_sign_in;
+pub mod leave_cleanup;
 pub mod message_limits;
 pub mod message_page;
 pub mod oidc;
@@ -31,6 +32,7 @@ pub mod saml;
 pub mod server_sending;
 pub mod session_length;
 pub mod sign_up_attempt;
+pub mod sso_hooks;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;

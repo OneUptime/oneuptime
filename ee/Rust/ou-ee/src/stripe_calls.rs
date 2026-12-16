@@ -13,14 +13,16 @@ use crate::billing::{
     BillingError, BillingSubscription, Invoice, InvoicePaymentResult, MeteredPlanPrice,
     MeteredUsageWriteOptions, PaymentIntentState, PaymentMethod, SubscriptionItemSpec,
     SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
-    DEFAULT_STRIPE_INVOICE_FOOTER, RETIRED_LICENSED_METERED_PRICE_IDS,
+    DEFAULT_STRIPE_INVOICE_FOOTER, MAX_TRIAL_LENGTH_IN_DAYS, RETIRED_LICENSED_METERED_PRICE_IDS,
 };
 use crate::stripe_api::{
     encode_path_segment, id_of, list_data, CallError, StripeApi, StripeFailure,
 };
+use ou_auth::oidc::is_valid_email;
 use ou_billing::{
+    ChangePlanOutcome, ChangePlanRequest, CustomerBusinessDetails, ExtendTrialRequest,
     InvoiceCharge, MeteredPlanReportOptions, MeteredSubscription, NewCustomer, PlanSubscription,
-    SubscribeToMeteredPlan, SubscribeToPlan, Trial, INVOICE_NOT_GENERATED,
+    ResellerCouponRequest, SubscribeToMeteredPlan, SubscribeToPlan, Trial, INVOICE_NOT_GENERATED,
     MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID,
     SUBSCRIPTION_ITEM_NOT_FOUND, UNEXPECTED_INVOICE_DISCOUNT,
 };
@@ -977,6 +979,362 @@ impl StripeApi<'_> {
         }
         Ok(invoice_id.to_string())
     }
+
+    // ------------------------------------------------------------------
+    // Full plan change, reactivation, trial extension, business details, coupons
+    // ------------------------------------------------------------------
+
+    /// Node's `StripeBillingProvider.changePlan`: preserves paid seats, keeps the longer
+    /// trial, swaps price in place when alive or replaces finished/canceled flat-fee and
+    /// metered subscriptions cleanly (`#14483` Findings 4 & 5).
+    pub(crate) async fn change_plan_full(
+        &self,
+        request: ChangePlanRequest<'_>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        let now = Utc::now();
+        let flat_path = subscription_path(request.subscription_id);
+        let flat_sub = self.get(&flat_path, &[]).await?;
+        let customer_id = id_of(&flat_sub["customer"]).unwrap_or_default().to_string();
+
+        let payment_methods = self.get_payment_methods(&customer_id).await?;
+        if payment_methods.is_empty() && request.require_payment_method {
+            return Err(BillingError::BadData(
+                NO_PAYMENT_METHODS_MESSAGE.to_string(),
+            ));
+        }
+
+        let flat_trial_end = subscription_trial_end(&flat_sub);
+        let end_trial_at = resolve_end_trial_at(request.end_trial_at, flat_trial_end, now);
+
+        let metered_sub = match request.metered_subscription_id.filter(|s| !s.is_empty()) {
+            Some(mid) => Some(self.get(&subscription_path(mid), &[]).await?),
+            None => None,
+        };
+
+        let target_price = if request.is_yearly {
+            request.new_plan.yearly_plan_id()
+        } else {
+            request.new_plan.monthly_plan_id()
+        }
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| BillingError::BadData("Plan ID is invalid".to_string()))?;
+
+        let flat_status = flat_sub["status"].as_str().unwrap_or_default();
+        let flat_items = list_data(&flat_sub["items"]);
+        let flat_item_id = flat_items.first().and_then(|it| id_of(&it["id"]));
+        let can_swap_flat = !FINISHED_SUBSCRIPTION_STATUSES.contains(&flat_status)
+            && flat_status != "incomplete"
+            && flat_item_id.is_some();
+
+        let mut to_cancel: Vec<String> = Vec::new();
+        let new_subscription_id = if can_swap_flat {
+            let item_id = flat_item_id.unwrap_or_default();
+            let qty_str = request.quantity.max(1).to_string();
+            let proration = if end_trial_at.is_some() {
+                "none"
+            } else {
+                "create_prorations"
+            };
+            let extended_trial = end_trial_at
+                .filter(|target| flat_trial_end.is_none_or(|cur| *target > cur))
+                .map(|dt| dt.timestamp().to_string());
+            let mut params = vec![
+                ("items[0][id]", item_id),
+                ("items[0][price]", target_price),
+                ("items[0][quantity]", qty_str.as_str()),
+                ("proration_behavior", proration),
+            ];
+            if let Some(ref ts) = extended_trial {
+                params.push(("trial_end", ts.as_str()));
+            }
+            self.post(&flat_path, &params, None).await?;
+            request.subscription_id.to_string()
+        } else {
+            let qty_str = request.quantity.max(1).to_string();
+            let trial_str = trial_end(end_trial_at, now);
+            let created = self
+                .post(
+                    "/subscriptions",
+                    &[
+                        ("customer", customer_id.as_str()),
+                        ("items[0][price]", target_price),
+                        ("items[0][quantity]", qty_str.as_str()),
+                        ("proration_behavior", "always_invoice"),
+                        ("trial_end", trial_str.as_str()),
+                        ("metadata[projectId]", request.project_id),
+                        ("metadata[replacedSubscriptionId]", request.subscription_id),
+                    ],
+                    None,
+                )
+                .await?;
+            if !FINISHED_SUBSCRIPTION_STATUSES.contains(&flat_status) {
+                to_cancel.push(request.subscription_id.to_string());
+            }
+            text(&created["id"])
+        };
+
+        let new_metered_subscription_id = match (request.metered_subscription_id, metered_sub) {
+            (Some(mid), Some(msub))
+                if !FINISHED_SUBSCRIPTION_STATUSES
+                    .contains(&msub["status"].as_str().unwrap_or_default()) =>
+            {
+                let metered_trial_end = subscription_trial_end(&msub);
+                if let Some(target) =
+                    end_trial_at.filter(|target| metered_trial_end.is_none_or(|cur| *target > cur))
+                {
+                    let ts = target.timestamp().to_string();
+                    self.post(
+                        &subscription_path(mid),
+                        &[("trial_end", ts.as_str()), ("proration_behavior", "none")],
+                        None,
+                    )
+                    .await?;
+                }
+                mid.to_string()
+            }
+            (old_mid, _) => {
+                let mut metadata = vec![("projectId", request.project_id)];
+                if let Some(old_id) = old_mid.filter(|s| !s.is_empty()) {
+                    metadata.push(("replacedSubscriptionId", old_id));
+                }
+                let created = self
+                    .subscribe_to_metered_plan(SubscribeToMeteredPlan {
+                        project_id: request.project_id,
+                        customer_id: &customer_id,
+                        server_metered_plans: request.server_metered_plans,
+                        trial_date: end_trial_at,
+                        default_payment_method_id: None,
+                        promo_code: None,
+                        metadata: &metadata,
+                    })
+                    .await?;
+                created.metered_subscription_id
+            }
+        };
+
+        let mut pending_cancel = Vec::new();
+        for old_id in to_cancel {
+            if self.delete(&subscription_path(&old_id), &[]).await.is_err() {
+                pending_cancel.push(old_id);
+            }
+        }
+
+        Ok(ChangePlanOutcome {
+            subscription_id: new_subscription_id,
+            metered_subscription_id: new_metered_subscription_id,
+            trial_ends_at: end_trial_at,
+            subscription_ids_pending_cancellation: pending_cancel,
+        })
+    }
+
+    /// Node's `StripeBillingProvider.extendTrial` (`#14484` Finding 5): validates all
+    /// subscriptions are active first, clears accrued metered usage on non-trialing
+    /// subscriptions, then moves `trial_end` with `proration_behavior = "none"` in Node's
+    /// order (metered subscription first, then flat-fee subscription).
+    pub(crate) async fn extend_trial_to_date(
+        &self,
+        request: ExtendTrialRequest<'_>,
+    ) -> Result<(), BillingError> {
+        if !is_in_the_future(request.trial_ends_at, request.now) {
+            return Err(BillingError::BadData(
+                "Trial end date must be in the future.".to_string(),
+            ));
+        }
+        let max_end = request.now + TimeDelta::days(i64::from(MAX_TRIAL_LENGTH_IN_DAYS));
+        if request.trial_ends_at > max_end {
+            return Err(BillingError::BadData(format!(
+                "Trial end date cannot be more than {MAX_TRIAL_LENGTH_IN_DAYS} days in the future."
+            )));
+        }
+
+        let mut sub_ids: Vec<&str> = vec![request.subscription_id];
+        if let Some(mid) = request.metered_subscription_id.filter(|s| !s.is_empty()) {
+            sub_ids.push(mid);
+        }
+
+        let mut loaded: Vec<(&str, Value)> = Vec::with_capacity(sub_ids.len());
+        for &sub_id in &sub_ids {
+            let path = subscription_path(sub_id);
+            let sub = self.read(|| self.get(&path, &[])).await?;
+            let status = sub["status"].as_str().unwrap_or_default();
+            if FINISHED_SUBSCRIPTION_STATUSES.contains(&status) {
+                return Err(BillingError::BadData(
+                    "Cannot extend trial on a cancelled subscription.".to_string(),
+                ));
+            }
+            loaded.push((sub_id, sub));
+        }
+
+        // Step 1: Clear accrued usage on non-trialing metered items BEFORE moving trial_end.
+        for (sub_id, sub) in &loaded {
+            if is_trialing(sub, request.now) {
+                continue;
+            }
+            let metered_items: Vec<(&str, &str)> = list_data(&sub["items"])
+                .iter()
+                .filter(|item| item["price"]["recurring"]["usage_type"].as_str() == Some("metered"))
+                .filter_map(|item| Some((id_of(&item["id"])?, id_of(&item["price"]["id"])?)))
+                .collect();
+            if metered_items.is_empty() {
+                continue;
+            }
+            let mut owned: Vec<(String, String)> = Vec::new();
+            let mut idx = 0usize;
+            for (item_id, _) in &metered_items {
+                owned.push((format!("items[{idx}][id]"), (*item_id).to_string()));
+                owned.push((format!("items[{idx}][deleted]"), "true".to_string()));
+                owned.push((format!("items[{idx}][clear_usage]"), "true".to_string()));
+                idx += 1;
+            }
+            for (_, price_id) in &metered_items {
+                owned.push((format!("items[{idx}][price]"), (*price_id).to_string()));
+                idx += 1;
+            }
+            owned.push(("proration_behavior".to_string(), "none".to_string()));
+            let params: Vec<(&str, &str)> = owned
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            self.write(
+                "clear the usage accrued before extending the trial",
+                self.post(&subscription_path(sub_id), &params, None),
+            )
+            .await?;
+        }
+
+        // Steps 2 & 3: Move metered subscription first, then flat-fee subscription.
+        let move_order: Vec<&str> = match request.metered_subscription_id.filter(|s| !s.is_empty())
+        {
+            Some(mid) => vec![mid, request.subscription_id],
+            None => vec![request.subscription_id],
+        };
+        let trial_end_ts = request.trial_ends_at.timestamp().to_string();
+        for sub_id in move_order {
+            self.write(
+                "extend the trial",
+                self.post(
+                    &subscription_path(sub_id),
+                    &[
+                        ("trial_end", trial_end_ts.as_str()),
+                        ("proration_behavior", "none"),
+                    ],
+                    None,
+                ),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Node's `StripeBillingProvider.updateCustomerBusinessDetails` (`#14484` Finding 8).
+    pub(crate) async fn update_customer_business_details(
+        &self,
+        details: CustomerBusinessDetails<'_>,
+    ) -> Result<(), BillingError> {
+        let lines: Vec<&str> = details
+            .business_details
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let line1 = lines.first().map(|s| truncate_chars(s, 200));
+        let line2 = (lines.len() > 1).then(|| truncate_chars(&lines[1..].join(", "), 200));
+        let country = details
+            .country_code
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|c| c.to_ascii_uppercase());
+
+        let parsed_emails: Vec<String> = details
+            .finance_accounting_email
+            .unwrap_or_default()
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|e| is_valid_email(e))
+            .map(|e| e.to_ascii_lowercase())
+            .collect();
+        let normalized_emails = truncate_chars(&parsed_emails.join(", "), 500);
+        let details_full = truncate_chars(details.business_details, 5000);
+
+        let mut params: Vec<(&str, &str)> = vec![
+            ("metadata[business_details_full]", details_full.as_str()),
+            (
+                "metadata[finance_accounting_email]",
+                normalized_emails.as_str(),
+            ),
+        ];
+        if let Some(send_by_email) = details.send_invoices_by_email {
+            params.push((
+                "metadata[send_invoices_by_email]",
+                if send_by_email { "true" } else { "false" },
+            ));
+        }
+        if let Some(first_email) = parsed_emails.first() {
+            params.push(("email", first_email.as_str()));
+        }
+        if line1.is_none() && line2.is_none() && country.is_none() {
+            params.push(("address[line1]", ""));
+            params.push(("address[line2]", ""));
+        } else {
+            if let Some(ref l1) = line1 {
+                params.push(("address[line1]", l1.as_str()));
+            }
+            if let Some(ref l2) = line2 {
+                params.push(("address[line2]", l2.as_str()));
+            }
+            if let Some(ref c) = country {
+                params.push(("address[country]", c.as_str()));
+            }
+        }
+        self.post(&customer_path(details.customer_id), &params, None)
+            .await?;
+        Ok(())
+    }
+
+    /// Node's `StripeBillingProvider.createCoupon` for reseller plans (`#14484` Finding 10).
+    pub(crate) async fn create_coupon(
+        &self,
+        coupon: ResellerCouponRequest<'_>,
+    ) -> Result<String, BillingError> {
+        let pct = coupon.percent_off.to_string();
+        let max_red = coupon.max_redemptions.map(|m| m.to_string());
+        let months = coupon.duration_in_months.map(|m| m.to_string());
+        let mut params = vec![("name", coupon.name), ("percent_off", pct.as_str())];
+        if let Some(ref m) = months {
+            params.push(("duration", "repeating"));
+            params.push(("duration_in_months", m.as_str()));
+        } else {
+            params.push(("duration", "forever"));
+        }
+        if let Some(ref mr) = max_red {
+            params.push(("max_redemptions", mr.as_str()));
+        }
+        let created = self.post("/coupons", &params, None).await?;
+        Ok(text(&created["id"]))
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+fn subscription_trial_end(subscription: &Value) -> Option<DateTime<Utc>> {
+    subscription["trial_end"]
+        .as_i64()
+        .filter(|&ts| ts > 0)
+        .and_then(|ts| DateTime::from_timestamp(ts, 0))
+}
+
+fn resolve_end_trial_at(
+    caller: Option<DateTime<Utc>>,
+    subscription: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let best = match (caller, subscription) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    best.filter(|dt| is_in_the_future(*dt, now))
 }
 
 /// Node's `StripeBillingProvider.canRetryWithDifferentPaymentMethod`.

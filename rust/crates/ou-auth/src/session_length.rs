@@ -49,6 +49,76 @@ pub const LONGEST_INACTIVITY_FIELD: &str = "longestInactivity";
 /// (`REPORTS_ACTIVITY_WHILE_IN_USE_FIELD`), kept with the session.
 pub const REPORTS_ACTIVITY_WHILE_IN_USE_FIELD: &str = "reportsActivityWhileInUse";
 
+/// Exact Node refusal message for invalid session length values (`SessionLength.ts`, `#14489` #13).
+pub const SESSION_LENGTH_PROBLEM: &str = "A session length must be a whole number of minutes from 15 to 525600 (a year), or empty for no limit.";
+
+/// Exact Node refusal message for invalid idle timeout values (`SessionLength.ts`, `#14489` #13).
+pub const SESSION_IDLE_TIMEOUT_PROBLEM: &str = "An idle timeout must be a whole number of minutes from 15 to 43200 (30 days), or empty for 30 days.";
+
+/// Exact Node refusal message for invalid `useSeparateSsoSessionLengths` values (`SessionLength.ts`, `#14489` #13).
+pub const SEPARATE_SSO_SESSION_LENGTHS_PROBLEM: &str =
+    "Separate lengths for SSO sign-ins must be true or false.";
+
+/// All five `GlobalConfig` columns validated by `validate_session_length_settings`.
+pub const SESSION_LENGTH_SETTING_COLUMNS: [&str; 5] = [
+    "sessionLengthInMinutes",
+    "sessionIdleTimeoutInMinutes",
+    "useSeparateSsoSessionLengths",
+    "ssoSessionLengthInMinutes",
+    "ssoSessionIdleTimeoutInMinutes",
+];
+
+/// Validates a single session-length `GlobalConfig` column value, returning Node's exact
+/// refusal text when invalid (`getSessionLengthSettingProblem`, `#14489` #13).
+pub fn session_length_setting_problem(column: &str, value: Option<&Value>) -> Option<&'static str> {
+    let val = value?;
+    if val.is_null() {
+        return None;
+    }
+    if column == "useSeparateSsoSessionLengths" {
+        return (!val.is_boolean()).then_some(SEPARATE_SSO_SESSION_LENGTHS_PROBLEM);
+    }
+    let (min, max, problem) = match column {
+        "sessionLengthInMinutes" | "ssoSessionLengthInMinutes" => (
+            MIN_SESSION_LENGTH_IN_MINUTES,
+            MAX_SESSION_LENGTH_IN_MINUTES,
+            SESSION_LENGTH_PROBLEM,
+        ),
+        "sessionIdleTimeoutInMinutes" | "ssoSessionIdleTimeoutInMinutes" => (
+            MIN_SESSION_IDLE_TIMEOUT_IN_MINUTES,
+            DEFAULT_SESSION_IDLE_TIMEOUT_IN_MINUTES,
+            SESSION_IDLE_TIMEOUT_PROBLEM,
+        ),
+        _ => return None,
+    };
+    // Match JS `typeof value === "number" && Number.isInteger(value)`: reject strings, booleans,
+    // floats with a fractional part, and out-of-range integers.
+    let n = val.as_i64().or_else(|| {
+        val.as_f64()
+            .filter(|f| {
+                f.is_finite() && f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64
+            })
+            .map(|f| f as i64)
+    });
+    match n {
+        Some(v) if (min..=max).contains(&v) => None,
+        _ => Some(problem),
+    }
+}
+
+/// Validates all session-length settings present in a `GlobalConfig` write payload
+/// (`GlobalConfigService.assertSessionLengthsAreValid`, `#14489` #13).
+pub fn validate_session_length_settings(
+    row: &serde_json::Map<String, Value>,
+) -> Result<(), &'static str> {
+    for column in SESSION_LENGTH_SETTING_COLUMNS {
+        if let Some(problem) = session_length_setting_problem(column, row.get(column)) {
+            return Err(problem);
+        }
+    }
+    Ok(())
+}
+
 /// What one kind of sign-in is held to (`SessionLengthRule`): how long a
 /// session may last, and how long it may go without activity (30 days when
 /// unset), in minutes.

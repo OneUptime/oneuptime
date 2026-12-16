@@ -246,7 +246,7 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
             .await?,
         2
     );
-    assert_eq!(store.populate_missing_plan_names().await?, 2);
+    assert_eq!(store.populate_missing_plan_names().await?, 1);
 
     // Add a user + team member + active monitor + telemetry usage billing row.
     let uid = Uuid::new_v4();
@@ -305,7 +305,8 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
     .bind(Uuid::new_v4())
     .execute(&pool)
     .await?;
-    assert_eq!(store.report_telemetry_metered_plan(now).await?, 1);
+    // Without a Stripe provider, usage rows must NOT be marked reported (#14484 #1).
+    assert_eq!(store.report_telemetry_metered_plan(now).await?, 0);
 
     // Webhook event dispatch: invoice, payment_method attach/detach, subscription update, unknown.
     for ev in [

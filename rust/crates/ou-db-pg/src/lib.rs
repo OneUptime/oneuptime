@@ -69,11 +69,13 @@ pub use metadata::{
     is_retired_column, is_scope_exempt_permission, is_server_owned_on_create,
     is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
     operational_wildcard_for, parent_access_rule, parent_list_rule, table_name_to_join_fk,
-    target_table_of, BillingPlanGate, BillingPlanGateRegistry, LinkTableRelation, ListOrderSpec,
-    OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
-    COUNT_BY_GROUP_COLUMN_TYPES, EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS, LIST_ORDER_SPECS,
-    NUMBERED_LIST_TABLES, OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS, RETIRED_COLUMNS,
-    SCOPE_EXEMPT_PERMISSIONS, SYSTEM_SERVER_OWNED_COLUMNS,
+    target_table_of, BillingPlanGate, BillingPlanGateRegistry, ColumnBillingPlanGate,
+    LinkTableRelation, ListOrderSpec, OwnerTableEntry, OwnerTableRegistry, ParentAccessRule,
+    ParentListRule, TableBillingLeftoverPolicy, COUNT_BY_GROUP_COLUMN_TYPES,
+    EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS, LIST_ORDER_SPECS, NUMBERED_LIST_TABLES,
+    OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS, RETIRED_COLUMNS,
+    SCHEMA_COLUMN_BILLING_GATES, SCHEMA_TABLE_BILLING_GATES, SCOPE_EXEMPT_PERMISSIONS,
+    SYSTEM_SERVER_OWNED_COLUMNS,
 };
 pub use props::{
     DatabaseRequestType, DbError, InteractionProps, PermissionScope, PlanType,

@@ -193,6 +193,144 @@ impl SubscriptionPlans {
     }
 }
 
+/// Maximum active monitors allowed on the Free plan (`AllowedActiveMonitorCountInFreePlan`).
+pub const ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN: usize = 10;
+
+/// Maximum status pages allowed on the Free plan (`AllowedStatusPageCountInFreePlan`).
+pub const ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN: usize = 1;
+
+/// Maximum status page subscribers allowed on the Free plan (`AllowedSubscribersCountInFreePlan`).
+pub const ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN: usize = 100;
+
+/// The switch column that turns a plan-gated table's record off below the plan
+/// (`PlanGatedTable.ts`).
+pub const PLAN_GATED_TABLE_SWITCH_COLUMN: &str = "isEnabled";
+
+/// Formats Node's 402 plan-upgrade refusal (`BillingPermission.ts`).
+pub fn plan_upgrade_required_message(required_plan: &str) -> String {
+    format!("Please upgrade your plan to {required_plan} to access this feature")
+}
+
+/// Returns `true` when an update payload writes at least one key and every written key is
+/// `isEnabled = false` on a table that has a boolean `isEnabled` switch column
+/// (`PlanGatedTable.isPlanGatedTableSwitchOff`).
+pub fn is_plan_gated_table_switch_off(
+    table_has_is_enabled_bool: bool,
+    written_columns: &[(String, bool)],
+) -> bool {
+    if !table_has_is_enabled_bool || written_columns.is_empty() {
+        return false;
+    }
+    written_columns
+        .iter()
+        .all(|(col, is_false)| col == PLAN_GATED_TABLE_SWITCH_COLUMN && *is_false)
+}
+
+/// Which plan sets a project's active monitor limit (`ActiveMonitorLimitKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveMonitorLimitKind {
+    /// A reseller or project-specific limit (`Project.activeMonitorsLimit`).
+    Plan,
+    /// OneUptime Cloud's Free plan cap (`10`).
+    FreePlan,
+}
+
+/// Active monitor limit applied to a project (`ActiveMonitorPlanLimit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveMonitorPlanLimit {
+    /// Maximum allowed active monitors.
+    pub limit: usize,
+    /// Which plan enforces this limit.
+    pub kind: ActiveMonitorLimitKind,
+}
+
+impl ActiveMonitorPlanLimit {
+    /// Resolves the lower of `project_limit` (`Project.activeMonitorsLimit`, ignoring `<= 0`)
+    /// and the Free plan cap (`10`, when `is_free_plan` is true), matching Node's
+    /// `ActiveMonitorLimit.getLimitOfPlan`.
+    pub fn resolve(project_limit: Option<i64>, is_free_plan: bool) -> Option<Self> {
+        let project = project_limit
+            .filter(|&v| v >= 1)
+            .and_then(|v| usize::try_from(v).ok())
+            .map(|limit| Self {
+                limit,
+                kind: ActiveMonitorLimitKind::Plan,
+            });
+        let free = is_free_plan.then_some(Self {
+            limit: ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN,
+            kind: ActiveMonitorLimitKind::FreePlan,
+        });
+        match (project, free) {
+            (Some(p), Some(f)) => {
+                if p.limit <= f.limit {
+                    Some(p)
+                } else {
+                    Some(f)
+                }
+            }
+            (Some(p), None) => Some(p),
+            (None, Some(f)) => Some(f),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Formats Node's `ActiveMonitorLimit.getRefusalMessage` when adding `adding` active monitors
+/// exceeds `limit`, or returns `None` when there is room.
+pub fn active_monitor_limit_refusal_message(
+    limit: ActiveMonitorPlanLimit,
+    active_monitors: usize,
+    adding: usize,
+) -> Option<String> {
+    if active_monitors.saturating_add(adding) <= limit.limit {
+        return None;
+    }
+    let is_free = limit.kind == ActiveMonitorLimitKind::FreePlan;
+    let room = limit.limit.saturating_sub(active_monitors);
+    let plan = if is_free {
+        "the Free plan allows"
+    } else {
+        "its plan includes"
+    };
+    let monitors = |n: usize| {
+        if n == 1 {
+            "1 active monitor".to_string()
+        } else {
+            format!("{n} active monitors")
+        }
+    };
+    let state = if room > 0 {
+        format!(
+            "This project has {} and {plan} {}, so it has room for {room} more, not {adding}.",
+            monitors(active_monitors),
+            limit.limit
+        )
+    } else if active_monitors > limit.limit {
+        format!(
+            "This project has {} and {plan} {}, so no more can be added until it has fewer than {}. All of its monitors keep running.",
+            monitors(active_monitors),
+            limit.limit,
+            limit.limit
+        )
+    } else {
+        format!(
+            "This project has reached {} limit of {}, so no more can be added.",
+            if is_free {
+                "the Free plan's"
+            } else {
+                "its plan's"
+            },
+            monitors(limit.limit)
+        )
+    };
+    let what_to_do = if is_free {
+        "Upgrade the plan in Project Settings > Billing and Invoices > Billing to add more."
+    } else {
+        "Change the plan in Project Settings > Billing and Invoices > Billing to add more."
+    };
+    Some(format!("{state} {what_to_do}"))
+}
+
 /// JavaScript's `parseInt(text)` without a radix: past leading white space
 /// and a sign, the longest run of digits, hexadecimal after `0x`. `None`
 /// where it gives `NaN`: no text, no digits, or more than an `i64` holds.
@@ -377,5 +515,80 @@ mod tests {
         for status in ["active", "trialing", "paused", ""] {
             assert!(!SubscriptionPlan::is_unpaid(status), "{status}");
         }
+    }
+
+    #[test]
+    fn plan_gated_table_and_active_monitor_limit_helpers_match_node() {
+        assert_eq!(
+            plan_upgrade_required_message("Scale"),
+            "Please upgrade your plan to Scale to access this feature"
+        );
+        assert!(is_plan_gated_table_switch_off(
+            true,
+            &[("isEnabled".to_string(), true)]
+        ));
+        assert!(!is_plan_gated_table_switch_off(
+            false,
+            &[("isEnabled".to_string(), true)]
+        ));
+        assert!(!is_plan_gated_table_switch_off(true, &[]));
+        assert!(!is_plan_gated_table_switch_off(
+            true,
+            &[("isEnabled".to_string(), false)]
+        ));
+        assert!(!is_plan_gated_table_switch_off(
+            true,
+            &[("isEnabled".to_string(), true), ("name".to_string(), true)]
+        ));
+
+        let free = ActiveMonitorPlanLimit::resolve(None, true);
+        assert_eq!(
+            free,
+            Some(ActiveMonitorPlanLimit {
+                limit: 10,
+                kind: ActiveMonitorLimitKind::FreePlan,
+            })
+        );
+        let tie = ActiveMonitorPlanLimit::resolve(Some(10), true);
+        assert_eq!(
+            tie,
+            Some(ActiveMonitorPlanLimit {
+                limit: 10,
+                kind: ActiveMonitorLimitKind::Plan,
+            })
+        );
+        let higher_project = ActiveMonitorPlanLimit::resolve(Some(25), true);
+        assert_eq!(higher_project, free);
+        let reseller = ActiveMonitorPlanLimit::resolve(Some(5), false);
+        assert_eq!(
+            reseller,
+            Some(ActiveMonitorPlanLimit {
+                limit: 5,
+                kind: ActiveMonitorLimitKind::Plan,
+            })
+        );
+        assert_eq!(ActiveMonitorPlanLimit::resolve(Some(0), false), None);
+
+        let free_lim = free.unwrap_or(ActiveMonitorPlanLimit {
+            limit: 10,
+            kind: ActiveMonitorLimitKind::FreePlan,
+        });
+        assert_eq!(active_monitor_limit_refusal_message(free_lim, 9, 1), None);
+        let at_limit = active_monitor_limit_refusal_message(free_lim, 10, 1).unwrap_or_default();
+        assert!(at_limit.contains("the Free plan's limit of 10 active monitors"));
+        assert!(at_limit.contains("Upgrade the plan"));
+        let over_limit = active_monitor_limit_refusal_message(free_lim, 12, 1).unwrap_or_default();
+        assert!(over_limit.contains("fewer than 10"));
+        assert!(over_limit.contains("All of its monitors keep running."));
+        let partial = active_monitor_limit_refusal_message(free_lim, 8, 5).unwrap_or_default();
+        assert!(partial.contains("room for 2 more, not 5"));
+
+        let res_lim = ActiveMonitorPlanLimit {
+            limit: 1,
+            kind: ActiveMonitorLimitKind::Plan,
+        };
+        let one_mon = active_monitor_limit_refusal_message(res_lim, 1, 1).unwrap_or_default();
+        assert!(one_mon.contains("1 active monitor"));
+        assert!(one_mon.contains("Change the plan"));
     }
 }

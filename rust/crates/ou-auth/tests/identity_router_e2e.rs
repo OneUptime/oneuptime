@@ -1322,7 +1322,7 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // Different Entra objectId for same email MUST fail with 403 sso_identity_mismatch!
+    // Different Entra objectId for same email renders HTML refusal page (#14488 #6)!
     let mismatch_xml = sign_saml_assertion_xml(
         &idp_kp,
         &idp_cert,
@@ -1331,14 +1331,19 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         "samluser@example.com",
         Some("99999999-2222-4333-8444-555555555555"),
     )?;
-    let (st, _, _) = app
+    let (st, hdrs, body) = app
         .post_form(
             &format!("/api/identity/idp-login/{proj_id}/{proj_sso_id}"),
             &[("SAMLResponse", &STANDARD.encode(&mismatch_xml))],
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::OK);
+    assert!(hdrs
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("text/html")));
+    assert!(String::from_utf8_lossy(&body).contains("This account is linked to someone else."));
 
     // Project SLO POST (signed IdP LogoutRequest)
     let slo_url = sp_proj.single_logout_url.as_deref().ok_or("slo")?;
@@ -1563,8 +1568,8 @@ async fn e2e_all_five_saml_scopes_slo_and_mobile_sso_exchange(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let check_email: Value = serde_json::from_slice(&bytes)?;
-    assert_eq!(check_email["title"], "Check your email.");
+    let check_email_html = String::from_utf8(bytes)?;
+    assert!(check_email_html.contains("Check your email."));
     // The link goes to the mailbox; the test reads it where the owner would.
     let mailed = hosted.state.after_answer.wait();
     tokio::time::timeout(std::time::Duration::from_secs(30), mailed).await?;
@@ -1621,6 +1626,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
             jwks_uri: "https://oidc.example.com/jwks".to_string(),
             userinfo_endpoint: None,
             id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
+            token_endpoint_auth_methods_supported: None,
         })?,
     );
     app.fetcher
@@ -2276,7 +2282,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
     let proj_full = Uuid::new_v4().to_string();
     let team_full = Uuid::new_v4().to_string();
     app.store
-        .seed_project(&proj_full, vec![team_full.clone()], Some(0)); // 0 seats!
+        .seed_project(&proj_full, vec![team_full.clone()], Some(1)); // 1 seat!
     let sso_full = Uuid::new_v4().to_string();
     app.store.seed_saml_provider(SamlProviderConfig {
         id: sso_full.clone(),
@@ -2299,7 +2305,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         &proj_full,
         &sso_full,
     );
-    // Master admin MUST be blocked from project SAML!
+    // Master admin MUST be blocked from project SAML with HTML refusal page (#14488 #6)!
     let admin_xml = sign_saml_assertion_xml(
         &idp_kp,
         &idp_cert,
@@ -2308,16 +2314,37 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         "master@example.com",
         None,
     )?;
-    let (st, _, _) = app
+    let (st, _, body) = app
         .post_form(
             &format!("/api/identity/idp-login/{proj_full}/{sso_full}"),
             &[("SAMLResponse", &STANDARD.encode(&admin_xml))],
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        String::from_utf8_lossy(&body).contains("We could not sign you in with single sign-on.")
+    );
 
-    // Seat limit -> NoRoom -> 403
+    // Fill the 1 seat, then verify the 2nd newcomer gets HTML "No room in this project." (#14488 #6 & #12)
+    let first_seat_xml = sign_saml_assertion_xml(
+        &idp_kp,
+        &idp_cert,
+        "https://idp.example.com",
+        &sp_full,
+        "firstseat@example.com",
+        None,
+    )?;
+    let (st, _, _) = app
+        .post_form(
+            &format!("/api/identity/idp-login/{proj_full}/{sso_full}"),
+            &[("SAMLResponse", &STANDARD.encode(&first_seat_xml))],
+            &[],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::FOUND);
+
+    // Seat limit -> NoRoom -> HTML page (#14488 #6)
     let full_xml = sign_saml_assertion_xml(
         &idp_kp,
         &idp_cert,
@@ -2326,14 +2353,15 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         "newseat@example.com",
         None,
     )?;
-    let (st, _, _) = app
+    let (st, _, body) = app
         .post_form(
             &format!("/api/identity/idp-login/{proj_full}/{sso_full}"),
             &[("SAMLResponse", &STANDARD.encode(&full_xml))],
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&body).contains("No room in this project."));
 
     // Private resource negative branches: require_sign_in=false, allow_password_sign_in=false, wrong password
     let no_signin_id = Uuid::new_v4().to_string();
@@ -2440,6 +2468,7 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
             jwks_uri: "https://mob-oidc.example.com/jwks".to_string(),
             userinfo_endpoint: None,
             id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
+            token_endpoint_auth_methods_supported: None,
         })?,
     );
     app.fetcher.set(
@@ -3607,16 +3636,18 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         "noteam@example.com",
         None,
     )?;
-    let (st, _, _) = app
+    let (st, _, body) = app
         .post_form(
             &format!("/api/identity/idp-login/{proj_e}/{empty_teams_saml}"),
             &[("SAMLResponse", &STANDARD.encode(&xml_nt))],
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
+    assert!(String::from_utf8_lossy(&body).contains("No teams added."));
 
-    // Global SAML: blocked user (403), newcomer refused when disable_sign_up_with_sso=true (403), restricted from every project (403)
+    // Global SAML: blocked user, newcomer refused when disable_sign_up_with_sso=true,
+    // and user with no projects -> HTML refusal pages (#14488 #6 & #10)
     let g_restrict_id = Uuid::new_v4().to_string();
     app.store.seed_saml_provider(SamlProviderConfig {
         id: g_restrict_id.clone(),
@@ -3642,21 +3673,25 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         "oneuptime.example.com",
         &g_restrict_id,
     );
-    for email in [
-        "blocked@example.com",
-        "brandnew-global@example.com",
-        "nopass@example.com",
+    for (email, expected_title) in [
+        ("blocked@example.com", "Account blocked."),
+        ("brandnew-global@example.com", "You need to be invited."),
+        ("nopass@example.com", "No project access."),
     ] {
         let xml_g =
             sign_saml_assertion_xml(&idp_kp, &idp_cert, "https://idp.edge", &sp_gr, email, None)?;
-        let (st, _, _) = app
+        let (st, _, body) = app
             .post_form(
                 &format!("/api/identity/global-idp-login/{g_restrict_id}"),
                 &[("SAMLResponse", &STANDARD.encode(&xml_g))],
                 &[],
             )
             .await?;
-        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            String::from_utf8_lossy(&body).contains(expected_title),
+            "expected {expected_title} for {email}"
+        );
     }
 
     // OIDC 404s, disabled provider, Sign In Again, mobile without PKCE, callback cookie/state/code errors
@@ -3697,7 +3732,11 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             "Invalid OIDC discovery JSON document.",
         ),
     ] {
-        app.fetcher.set(disc, status, body);
+        app.fetcher.set(
+            format!("{disc}/.well-known/openid-configuration"),
+            status,
+            body,
+        );
         let undiscovered = Uuid::new_v4().to_string();
         app.store.seed_oidc_provider(OidcProviderConfig {
             id: undiscovered.clone(),

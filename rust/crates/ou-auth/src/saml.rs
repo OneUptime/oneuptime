@@ -302,7 +302,9 @@ pub fn create_saml_request_url(
             format!("_{}", hex::encode(buf).to_ascii_uppercase())
         }
     };
-    let instant = now.unwrap_or_else(Utc::now).to_rfc3339();
+    let instant = now
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let xml = format!(
         r#"<samlp:AuthnRequest xmlns="urn:oasis:names:tc:SAML:2.0:metadata" ID="{}" Version="2.0" IssueInstant="{}" IsPassive="false" AssertionConsumerServiceURL="{}" xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ForceAuthn="{}"><Issuer xmlns="urn:oasis:names:tc:SAML:2.0:assertion">{}</Issuer></samlp:AuthnRequest>"#,
         escape_xml(&req_id),
@@ -2015,9 +2017,9 @@ impl SamlSingleLogout {
         let xml = format!(
             r#"<samlp:LogoutRequest xmlns:samlp="{SAML_PROTOCOL_NS}" xmlns:saml="{SAML2_ASSERTION_NS}" ID="{}" Version="2.0" IssueInstant="{}" Destination="{}" NotOnOrAfter="{}" Reason="{SAML_LOGOUT_REASON_USER}"><saml:Issuer>{}</saml:Issuer><saml:NameID{nid_attrs}>{}</saml:NameID>{si_xml}</samlp:LogoutRequest>"#,
             escape_xml(&id),
-            escape_xml(&now.to_rfc3339()),
+            escape_xml(&now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             escape_xml(idp_sign_out_url),
-            escape_xml(&not_on_or_after.to_rfc3339()),
+            escape_xml(&not_on_or_after.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             escape_xml(sp_entity_id),
             escape_xml(&name_id.value),
         );
@@ -2046,7 +2048,7 @@ impl SamlSingleLogout {
         let id = format!("_{}", hex::encode(id_bytes));
         let xml = format!(
             r#"<samlp:LogoutResponse xmlns:samlp="{SAML_PROTOCOL_NS}" xmlns:saml="{SAML2_ASSERTION_NS}" ID="{id}" Version="2.0" IssueInstant="{}" Destination="{}" InResponseTo="{}"><saml:Issuer>{}</saml:Issuer><samlp:Status><samlp:StatusCode Value="{}"/></samlp:Status></samlp:LogoutResponse>"#,
-            escape_xml(&now.to_rfc3339()),
+            escape_xml(&now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             escape_xml(idp_sign_out_url),
             escape_xml(in_response_to),
             escape_xml(sp_entity_id),

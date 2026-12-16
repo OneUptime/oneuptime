@@ -288,16 +288,20 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     let status = post_form(&app, &acs, &fields).await?;
     assert_eq!(status, StatusCode::FOUND);
 
-    // A project with no seat left lets no newcomer in.
+    // seatLimit = 0 means unlimited (#14488 #12), while seatLimit = 1 with 1 existing
+    // member refuses the next newcomer with an HTML "No room in this project." page (#14488 #6).
     app.store
-        .seed_project(FULL, vec![FULL_TEAM.to_string()], Some(0));
+        .seed_project(FULL, vec![FULL_TEAM.to_string()], Some(1));
     app.store
         .seed_saml_provider(provider(FULL_SSO, Some(FULL), &idp, &[FULL_TEAM]));
     let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, FULL, FULL_SSO);
-    let response = STANDARD.encode(idp.response(&sp, "newcomer@example.com")?);
     let acs = format!("/api/identity/idp-login/{FULL}/{FULL_SSO}");
+    let first = STANDARD.encode(idp.response(&sp, "first-seat@example.com")?);
+    let status = post_form(&app, &acs, &[("SAMLResponse", &first)]).await?;
+    assert_eq!(status, StatusCode::FOUND);
+    let response = STANDARD.encode(idp.response(&sp, "newcomer@example.com")?);
     let status = post_form(&app, &acs, &[("SAMLResponse", &response)]).await?;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::OK);
 
     // A status page's provider: refused while the status page is not set
     // up, then the person it names signs in with a code on its page.
@@ -365,8 +369,9 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
         .body(Body::from(form(&[("SAMLResponse", &response)])))?;
     let (status, _, body) = cloud.send(request).await?;
     assert_eq!(status, StatusCode::OK);
-    let body: serde_json::Value = serde_json::from_slice(&body)?;
-    assert!(body["confirmationToken"].is_null());
+    let html = String::from_utf8(body)?;
+    assert!(html.contains("Check your email."));
+    assert!(!html.contains("confirmationToken"));
     Ok(())
 }
 

@@ -6,26 +6,29 @@
 
 use crate::billing::{
     verify_stripe_webhook_signature, BillingError, BillingProvider, BillingService,
-    BillingSettings, BillingSubscription, Invoice, InvoiceCharge, InvoiceEmailOptions,
+    BillingSettings, BillingSubscription, ChangePlanOutcome, ChangePlanRequest,
+    CustomerBusinessDetails, ExtendTrialRequest, Invoice, InvoiceCharge, InvoiceEmailOptions,
     InvoicePaymentResult, LiveUsageAuthorization, MarketplaceBalanceRecharge,
     MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice, MeteredUsageWriteOptions,
     NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription, ProductType,
-    StripeBillingProvider, StripeInvoiceEmailDetails, StripeWebhookEvent, SubscribeToMeteredPlan,
-    SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
-    SubscriptionStatusPage, NO_PAYMENT_METHODS_MESSAGE, PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
+    ResellerCouponRequest, StripeBillingProvider, StripeInvoiceEmailDetails, StripeWebhookEvent,
+    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans,
+    SubscriptionStatus, SubscriptionStatusPage, NO_PAYMENT_METHODS_MESSAGE,
+    PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
 };
 use crate::caller::{thrown, unexplained, with_callers, Caller, EeAuth};
 use crate::marketplace::CloudMarketplaceKind;
 use crate::pg_marketplace::PgMarketplaceStore;
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::session_token::is_valid_email;
+use ou_billing::{MeteredPlanReportOptions, ServerMeteredPlan, SubscriptionPlan, Trial};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
 use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
@@ -913,6 +916,34 @@ impl BillingProvider for EnterpriseBillingProvider {
             .await
             .map_err(BillingError::Api)?;
         Ok(charge_id.to_string())
+    }
+
+    async fn change_plan_full(
+        &self,
+        request: ChangePlanRequest<'_>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        self.stripe.change_plan_full(request).await
+    }
+
+    async fn extend_trial_to_date(
+        &self,
+        request: ExtendTrialRequest<'_>,
+    ) -> Result<(), BillingError> {
+        self.stripe.extend_trial_to_date(request).await
+    }
+
+    async fn update_customer_business_details(
+        &self,
+        details: CustomerBusinessDetails<'_>,
+    ) -> Result<(), BillingError> {
+        self.stripe.update_customer_business_details(details).await
+    }
+
+    async fn create_coupon(
+        &self,
+        coupon: ResellerCouponRequest<'_>,
+    ) -> Result<String, BillingError> {
+        self.stripe.create_coupon(coupon).await
     }
 }
 
@@ -2137,6 +2168,29 @@ impl PgBillingStore {
         semaphore: &Semaphore,
         now: DateTime<Utc>,
     ) -> Result<(), BillingError> {
+        self.refresh_subscription_status_with_plans(
+            project_id,
+            provider,
+            &SubscriptionPlans::default(),
+            &BillingSettings::default(),
+            semaphore,
+            now,
+        )
+        .await
+    }
+
+    /// Like [`Self::refresh_subscription_status`], also reactivating canceled/expired
+    /// subscriptions at Stripe via `change_plan_full` when `plans` resolves the project's
+    /// plan and every invoice has been paid (`#14483` Finding 4, Node's `reactiveSubscription`).
+    pub async fn refresh_subscription_status_with_plans(
+        &self,
+        project_id: Uuid,
+        provider: &dyn BillingProvider,
+        plans: &SubscriptionPlans,
+        billing_settings: &BillingSettings,
+        semaphore: &Semaphore,
+        now: DateTime<Utc>,
+    ) -> Result<(), BillingError> {
         let lock_req = LockRequest {
             namespace: REFRESH_SUBSCRIPTION_LOCK_NAMESPACE.to_string(),
             key: project_id.to_string(),
@@ -2147,7 +2201,7 @@ impl PgBillingStore {
         let held = semaphore.lock(lock_req).await.ok();
 
         let result = self
-            .refresh_subscription_status_inner(project_id, provider, now)
+            .refresh_subscription_status_inner(project_id, provider, plans, billing_settings, now)
             .await;
 
         release_optional_lock(semaphore, held).await;
@@ -2158,6 +2212,8 @@ impl PgBillingStore {
         &self,
         project_id: Uuid,
         provider: &dyn BillingProvider,
+        plans: &SubscriptionPlans,
+        billing_settings: &BillingSettings,
         now: DateTime<Utc>,
     ) -> Result<(), BillingError> {
         type RefreshRow = (
@@ -2165,10 +2221,15 @@ impl PgBillingStore {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<String>,
+            Option<i32>,
+            Option<DateTime<Utc>>,
         );
         let row: Option<RefreshRow> = sqlx::query_as(
             r#"SELECT "paymentProviderCustomerId", "paymentProviderSubscriptionId",
-                      "paymentProviderMeteredSubscriptionId", "billingMarketplace"
+                      "paymentProviderMeteredSubscriptionId", "billingMarketplace",
+                      "paymentProviderPlanId", "paymentProviderSubscriptionSeats",
+                      "trialEndsAt"
                FROM "Project"
                WHERE _id = $1 AND "deletedAt" IS NULL
                LIMIT 1"#,
@@ -2178,7 +2239,16 @@ impl PgBillingStore {
         .await
         .map_err(pg_billing_err)?;
 
-        let Some((customer_id, plan_sub_id, metered_sub_id, billing_marketplace)) = row else {
+        let Some((
+            customer_id,
+            plan_sub_id,
+            metered_sub_id,
+            billing_marketplace,
+            plan_id,
+            stored_seats,
+            trial_ends_at,
+        )) = row
+        else {
             return Err(BillingError::BadData("Project not found".to_string()));
         };
         if billing_marketplace.is_some() {
@@ -2236,6 +2306,32 @@ impl PgBillingStore {
                     .read_served_projects(&[project_id])
                     .await
                     .unwrap_or_default();
+                if let (Some(sub_id), Some(pid)) = (
+                    plan_sub_id.as_deref().filter(|s| !s.is_empty()),
+                    plan_id.as_deref().filter(|s| !s.is_empty()),
+                ) {
+                    if let Some(plan) = plans.by_id(pid) {
+                        if let Err(err) = self
+                            .reactivate_project_subscription(
+                                project_id,
+                                sub_id,
+                                metered_sub_id.as_deref().filter(|s| !s.is_empty()),
+                                plan,
+                                plans.is_yearly_plan(pid),
+                                stored_seats,
+                                trial_ends_at,
+                                provider,
+                                billing_settings,
+                                now,
+                            )
+                            .await
+                        {
+                            log_billing_error(&format!(
+                                "refreshSubscriptionStatus project={project_id}: reactiveSubscription failed ({err}); marking active because all invoices are paid"
+                            ));
+                        }
+                    }
+                }
                 sqlx::query(
                     r#"UPDATE "Project"
                        SET "paymentProviderSubscriptionStatus" = CASE WHEN "paymentProviderSubscriptionId" IS NOT NULL THEN 'active' ELSE "paymentProviderSubscriptionStatus" END,
@@ -2256,6 +2352,85 @@ impl PgBillingStore {
             }
         }
         Ok(())
+    }
+
+    /// Node's `ProjectService.reactiveSubscription` (`#14483` Finding 4): recreates finished
+    /// flat-fee/metered subscriptions via `change_plan_full`, reads live statuses of the new
+    /// subscriptions, and updates only the billing columns on `"Project"`.
+    #[allow(clippy::too_many_arguments)]
+    async fn reactivate_project_subscription(
+        &self,
+        project_id: Uuid,
+        subscription_id: &str,
+        metered_subscription_id: Option<&str>,
+        plan: &SubscriptionPlan,
+        is_yearly: bool,
+        stored_seats: Option<i32>,
+        trial_ends_at: Option<DateTime<Utc>>,
+        provider: &dyn BillingProvider,
+        billing_settings: &BillingSettings,
+        now: DateTime<Utc>,
+    ) -> Result<bool, BillingError> {
+        let seats = match stored_seats.filter(|&s| s > 0) {
+            Some(s) => u64::try_from(s).unwrap_or(1),
+            None => {
+                let count: i64 = sqlx::query_scalar(
+                    r#"SELECT COUNT(DISTINCT "userId") FROM "TeamMember"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(pg_billing_err)?;
+                u64::try_from(count.max(1)).unwrap_or(1)
+            }
+        };
+        let metered_plans = build_initial_metered_plans(billing_settings);
+        let pid_str = project_id.to_string();
+        let outcome = provider
+            .change_plan_full(ChangePlanRequest {
+                project_id: &pid_str,
+                subscription_id,
+                metered_subscription_id,
+                server_metered_plans: &metered_plans,
+                new_plan: plan,
+                quantity: seats,
+                is_yearly,
+                end_trial_at: trial_ends_at.filter(|dt| *dt > now),
+                require_payment_method: true,
+            })
+            .await?;
+        let flat_status = provider
+            .get_subscription_status(&outcome.subscription_id)
+            .await?;
+        let metered_status = provider
+            .get_subscription_status(&outcome.metered_subscription_id)
+            .await?;
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderSubscriptionId" = $2,
+                   "paymentProviderMeteredSubscriptionId" = $3,
+                   "paymentProviderSubscriptionStatus" = $4,
+                   "paymentProviderMeteredSubscriptionStatus" = $5,
+                   "paymentProviderSubscriptionSeats" = $6,
+                   "trialEndsAt" = $7,
+                   "paymentFailedDate" = NULL,
+                   "paymentSuccessDate" = $8,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&outcome.subscription_id)
+        .bind(&outcome.metered_subscription_id)
+        .bind(flat_status.as_str())
+        .bind(metered_status.as_str())
+        .bind(i32::try_from(seats).unwrap_or(i32::MAX))
+        .bind(outcome.trial_ends_at)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(pg_billing_err)?;
+        Ok(true)
     }
 
     /// Lists `"BillingInvoice"` rows for `project_id`.
@@ -2720,13 +2895,10 @@ impl PgBillingStore {
         now: DateTime<Utc>,
         start_pass_when_done: bool,
     ) -> Result<u64, String> {
-        let trial_updates = self
-            .check_trial_expiry(now)
-            .await
-            .map_err(billing_err_str)?;
         let Some(provider) = provider else {
-            return Ok(trial_updates);
+            return self.check_trial_expiry(now).await.map_err(billing_err_str);
         };
+        let trial_updates = 0u64;
 
         let existing: Option<SubscriptionStatusPassState> = match cache {
             Some(c) => c
@@ -2796,15 +2968,22 @@ impl PgBillingStore {
                     } else if let Some(cid) = sub.customer_id.as_deref() {
                         match unpaid_cache.get(cid) {
                             Some(&u) => u,
-                            None => {
-                                let invs =
-                                    provider.get_invoices(cid).await.map_err(billing_err_str)?;
-                                let unpaid = invs
-                                    .iter()
-                                    .any(|i| matches!(i.status.as_str(), "open" | "uncollectible"));
-                                unpaid_cache.insert(cid.to_string(), unpaid);
-                                unpaid
-                            }
+                            None => match provider.get_invoices(cid).await {
+                                Ok(invs) => {
+                                    let unpaid = invs.iter().any(|i| {
+                                        matches!(i.status.as_str(), "open" | "uncollectible")
+                                    });
+                                    unpaid_cache.insert(cid.to_string(), unpaid);
+                                    unpaid
+                                }
+                                Err(err) => {
+                                    log_billing_error(&format!(
+                                        "CheckSubscriptionStatus project={} customer={cid}: get_invoices failed ({err}); continuing",
+                                        sub.project_id
+                                    ));
+                                    continue;
+                                }
+                            },
                         }
                     } else {
                         false
@@ -2814,10 +2993,16 @@ impl PgBillingStore {
                         continue;
                     }
                     // Re-read fresh status before writing so a concurrent webhook is never overwritten.
-                    let fresh = provider
-                        .get_subscription_status(&sub.subscription_id)
-                        .await
-                        .map_err(billing_err_str)?;
+                    let fresh = match provider.get_subscription_status(&sub.subscription_id).await {
+                        Ok(status) => status,
+                        Err(err) => {
+                            log_billing_error(&format!(
+                                "CheckSubscriptionStatus project={} subscription={}: get_subscription_status failed ({err}); continuing",
+                                sub.project_id, sub.subscription_id
+                            ));
+                            continue;
+                        }
+                    };
                     let fresh_target = status_to_store(fresh, has_unpaid);
                     if sub.stored_status.as_deref() == Some(fresh_target.as_str()) {
                         continue;
@@ -2877,7 +3062,9 @@ impl PgBillingStore {
         let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
             r#"SELECT _id, "paymentProviderPlanId"
                FROM "Project"
-               WHERE "planName" IS NULL AND "deletedAt" IS NULL"#,
+               WHERE "planName" IS NULL
+                 AND "paymentProviderPlanId" IS NOT NULL
+                 AND "deletedAt" IS NULL"#,
         )
         .fetch_all(&self.pool)
         .await?;
@@ -2885,11 +3072,13 @@ impl PgBillingStore {
         let mut updated = 0u64;
         let has_configured_plans = !plans.plans().is_empty();
         for (pid, plan_id) in rows {
-            let trimmed = plan_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let resolved_name: Option<&str> = match trimmed {
-                None => Some("Free"),
-                Some(id) if has_configured_plans => plans.by_id(id).map(|p| p.name()),
-                Some(id) => Some(id),
+            let Some(id) = plan_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let resolved_name: Option<&str> = if has_configured_plans {
+                plans.by_id(id).map(|p| p.name())
+            } else {
+                Some(id)
             };
             let Some(name) = resolved_name else {
                 tracing::warn!(project_id = %pid, "Skipping unknown paymentProviderPlanId during PopulatePlanNameInProject");
@@ -2991,23 +3180,34 @@ impl PgBillingStore {
                 break;
             }
             for pid in &drifted {
-                self.sync_project_seats_locked(*pid, provider, semaphore)
-                    .await?;
-                synced += 1;
                 after = *pid;
+                match self
+                    .sync_project_seats_locked(*pid, provider, semaphore)
+                    .await
+                {
+                    Ok(_) => synced += 1,
+                    Err(err) => {
+                        log_billing_error(&format!(
+                            "UpdateTeamMembersIfNull project={pid}: seat sync failed ({err}); continuing"
+                        ));
+                    }
+                }
             }
         }
         Ok(synced)
     }
 
-    /// Increments `"unpaidSubscriptionNotificationCount"` on overdue projects.
+    /// Increments `"unpaidSubscriptionNotificationCount"` on past-due projects (`#14484` #6).
     pub async fn process_overdue_subscriptions(&self) -> Result<u64, sqlx::Error> {
         let res = sqlx::query(
             r#"UPDATE "Project"
                SET "unpaidSubscriptionNotificationCount" = COALESCE("unpaidSubscriptionNotificationCount", 0) + 1,
                    "updatedAt" = NOW()
                WHERE "deletedAt" IS NULL
-                 AND "paymentProviderSubscriptionStatus" IN ('past_due', 'unpaid', 'incomplete_expired')"#,
+                 AND (
+                     "paymentProviderSubscriptionStatus" = 'past_due'
+                     OR "paymentProviderMeteredSubscriptionStatus" = 'past_due'
+                 )"#,
         )
         .execute(&self.pool)
         .await?;
@@ -3053,7 +3253,7 @@ impl PgBillingStore {
                FROM "Project"
                WHERE "deletedAt" IS NULL
                  AND (
-                     "paymentProviderSubscriptionStatus" IN ('past_due', 'unpaid', 'incomplete_expired')
+                     "paymentProviderSubscriptionStatus" = 'past_due'
                      OR "paymentProviderMeteredSubscriptionStatus" = 'past_due'
                  )"#,
         )
@@ -3184,6 +3384,22 @@ impl PgBillingStore {
         res
     }
 
+    /// Counts billed active monitors for `project_id` using Node's canonical
+    /// `ActiveMonitorLimit.COUNT_STATEMENT`: every non-deleted monitor except `Manual`
+    /// (`#14483` #3, `#14484` #3).
+    pub async fn count_active_monitors(&self, project_id: Uuid) -> Result<u64, sqlx::Error> {
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "Monitor"
+               WHERE "projectId" = $1
+                 AND "monitorType" <> 'Manual'
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(count.max(0)).unwrap_or(0))
+    }
+
     /// Updates active monitor count meters on `"Project"` for `project_id` (or all projects when `None`).
     pub async fn report_active_monitor_usage(
         &self,
@@ -3199,17 +3415,8 @@ impl PgBillingStore {
         };
         let mut updated = 0u64;
         for pid in project_ids {
-            let count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "Monitor"
-                   WHERE "projectId" = $1
-                     AND "deletedAt" IS NULL
-                     AND "disableActiveMonitoring" = false
-                     AND "isArchived" = false"#,
-            )
-            .bind(pid)
-            .fetch_one(&self.pool)
-            .await?;
-            let count_i32 = i32::try_from(count).unwrap_or(i32::MAX);
+            let count_u64 = self.count_active_monitors(pid).await?;
+            let count_i32 = i32::try_from(count_u64).unwrap_or(i32::MAX);
             sqlx::query(
                 r#"UPDATE "Project"
                    SET "currentActiveMonitorsCount" = $2,
@@ -3226,9 +3433,10 @@ impl PgBillingStore {
         Ok(updated)
     }
 
-    /// Node's `ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider`: counts active monitors,
-    /// updates `currentActiveMonitorsCount`, reports quantity to Stripe metered subscription
-    /// (for non-marketplace projects authorized for PAYG), and records `paymentProviderActiveMonitorsCount`.
+    /// Node's `ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider`: counts non-Manual
+    /// monitors, updates `currentActiveMonitorsCount`, reports quantity (or `0` when the project
+    /// may no longer be charged) to Stripe metered subscription, and records
+    /// `paymentProviderActiveMonitorsCount` (`#14484` #3).
     pub async fn report_active_monitor_usage_with_provider(
         &self,
         project_id: Option<Uuid>,
@@ -3256,18 +3464,10 @@ impl PgBillingStore {
         let mut updated = 0u64;
 
         for pid in project_ids {
-            let count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*) FROM "Monitor"
-                   WHERE "projectId" = $1
-                     AND "deletedAt" IS NULL
-                     AND "disableActiveMonitoring" = false
-                     AND "isArchived" = false"#,
-            )
-            .bind(pid)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(billing_err_str)?;
-            let count_u64 = u64::try_from(count.max(0)).unwrap_or(0);
+            let count_u64 = self
+                .count_active_monitors(pid)
+                .await
+                .map_err(billing_err_str)?;
             let count_i32 = i32::try_from(count_u64).unwrap_or(i32::MAX);
 
             sqlx::query(
@@ -3296,27 +3496,29 @@ impl PgBillingStore {
                 .and_then(|(sub_id, marketplace)| marketplace.is_none().then_some(sub_id).flatten())
                 .filter(|s| !s.is_empty());
             if let Some(metered_sub_id) = metered_sub {
-                if let Some(auth) = payg
+                let auth = payg
                     .authorize_usage_now(pid, true, Some(provider.as_ref()), now)
-                    .await?
-                {
-                    let mut opts = MeteredUsageWriteOptions::new(&payment_check);
-                    opts.live_authorization = Some(&auth);
-                    provider
-                        .add_or_update_metered_pricing(&metered_sub_id, &plan, count_u64, opts)
-                        .await
-                        .map_err(billing_err_str)?;
-                    sqlx::query(
-                        r#"UPDATE "Project"
-                           SET "paymentProviderActiveMonitorsCount" = $2, "updatedAt" = NOW()
-                           WHERE _id = $1 AND "deletedAt" IS NULL"#,
-                    )
-                    .bind(pid)
-                    .bind(count_i32)
-                    .execute(&self.pool)
+                    .await?;
+                let (reported_qty, live_auth) = match auth {
+                    Some(a) => (count_u64, Some(a)),
+                    None => (0, None),
+                };
+                let mut opts = MeteredUsageWriteOptions::new(&payment_check);
+                opts.live_authorization = live_auth.as_ref();
+                provider
+                    .add_or_update_metered_pricing(&metered_sub_id, &plan, reported_qty, opts)
                     .await
                     .map_err(billing_err_str)?;
-                }
+                sqlx::query(
+                    r#"UPDATE "Project"
+                       SET "paymentProviderActiveMonitorsCount" = $2, "updatedAt" = NOW()
+                       WHERE _id = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(pid)
+                .bind(i32::try_from(reported_qty).unwrap_or(i32::MAX))
+                .execute(&self.pool)
+                .await
+                .map_err(billing_err_str)?;
             }
             updated += 1;
         }
@@ -3325,28 +3527,21 @@ impl PgBillingStore {
 
     /// Marks unreported `"TelemetryUsageBilling"` rows as reported and returns count processed
     /// (used when no Stripe provider is configured).
+    /// Never marks `"TelemetryUsageBilling"` rows reported without a configured billing provider
+    /// (`#14484` Finding 1); use [`Self::report_telemetry_metered_plan_with_alerts`] with a live
+    /// provider so usage is reported to Stripe before being marked reported.
     pub async fn report_telemetry_metered_plan(
         &self,
-        now: DateTime<Utc>,
+        _now: DateTime<Utc>,
     ) -> Result<u64, sqlx::Error> {
-        let res = sqlx::query(
-            r#"UPDATE "TelemetryUsageBilling"
-               SET "isReportedToBillingProvider" = true,
-                   "reportedToBillingProviderAt" = $1,
-                   "updatedAt" = NOW()
-               WHERE "isReportedToBillingProvider" = false
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected())
+        Ok(0)
     }
 
     /// Node's `MeteredPlan:ReportTelemetryMeteredPlan`: Valkey pass cursor
     /// (`billing-metered-report-pass-v1`), distributed lock, claim -> Stripe
     /// `add_or_update_metered_pricing` (idempotency key = `billingReportId`) -> release on
-    /// non-unknown failure (keep claim on `UsageWriteOutcomeUnknown`), plus active monitors.
+    /// non-unknown failure (keep claim on `UsageWriteOutcomeUnknown`), waives unauthorized/
+    /// pre-cutoff usage, reports active monitors, and fires telemetry spend alerts.
     pub async fn report_telemetry_metered_plan_with_provider(
         &self,
         billing_service: &BillingService,
@@ -3356,11 +3551,36 @@ impl PgBillingStore {
         now: DateTime<Utc>,
         start_pass_when_done: bool,
     ) -> Result<u64, String> {
+        self.report_telemetry_metered_plan_with_alerts(
+            billing_service,
+            payg,
+            cache,
+            semaphore,
+            None,
+            "",
+            now,
+            start_pass_when_done,
+        )
+        .await
+    }
+
+    /// Full daily metered report pass with optional [`BillingMailer`] for spend alerts
+    /// (`#14484` Findings 1, 3, 4).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn report_telemetry_metered_plan_with_alerts(
+        &self,
+        billing_service: &BillingService,
+        payg: &PgPayAsYouGoService,
+        cache: Option<&dyn CacheBackend>,
+        semaphore: &Semaphore,
+        mailer: Option<&dyn BillingMailer>,
+        dashboard_url: &str,
+        now: DateTime<Utc>,
+        start_pass_when_done: bool,
+    ) -> Result<u64, String> {
         let Some(provider) = billing_service.provider_if_enabled() else {
-            return self
-                .report_telemetry_metered_plan(now)
-                .await
-                .map_err(billing_err_str);
+            // Never mark usage rows reported when no payment provider is configured (#14484 #1).
+            return Ok(0);
         };
         let held = semaphore
             .lock(LockRequest {
@@ -3379,6 +3599,8 @@ impl PgBillingStore {
                 provider.as_ref(),
                 payg,
                 cache,
+                mailer,
+                dashboard_url,
                 now,
                 start_pass_when_done,
             )
@@ -3388,12 +3610,15 @@ impl PgBillingStore {
         res
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_metered_report_pass(
         &self,
         billing_service: &BillingService,
         provider: &dyn BillingProvider,
         payg: &PgPayAsYouGoService,
         cache: Option<&dyn CacheBackend>,
+        mailer: Option<&dyn BillingMailer>,
+        dashboard_url: &str,
         now: DateTime<Utc>,
         start_pass_when_done: bool,
     ) -> Result<u64, String> {
@@ -3453,7 +3678,7 @@ impl PgBillingStore {
             for (pid, metered_sub_id, marketplace) in &page {
                 if marketplace.is_none() {
                     if let Some(sub_id) = metered_sub_id.as_deref().filter(|s| !s.is_empty()) {
-                        let reported_for_project = self
+                        match self
                             .report_project_telemetry_usage(
                                 *pid,
                                 sub_id,
@@ -3463,8 +3688,39 @@ impl PgBillingStore {
                                 &payment_check,
                                 now,
                             )
-                            .await?;
-                        rows_reported += reported_for_project;
+                            .await
+                        {
+                            Ok(count) => rows_reported += count,
+                            Err(err) => {
+                                log_billing_error(&format!(
+                                    "ReportTelemetryMeteredPlan project={pid}: project telemetry report failed ({err}); continuing"
+                                ));
+                            }
+                        }
+                        if let Err(err) = self
+                            .report_active_monitor_usage_with_provider(
+                                Some(*pid),
+                                billing_service,
+                                payg,
+                                now,
+                            )
+                            .await
+                        {
+                            log_billing_error(&format!(
+                                "ReportTelemetryMeteredPlan project={pid}: active monitor report failed ({err}); continuing"
+                            ));
+                        }
+                        if let Some(m) = mailer {
+                            let _ = self
+                                .send_telemetry_spend_alerts_for_project(
+                                    *pid,
+                                    m,
+                                    cache,
+                                    dashboard_url,
+                                    now,
+                                )
+                                .await;
+                        }
                     }
                 }
                 state.after_project_id = Some(*pid);
@@ -3473,6 +3729,76 @@ impl PgBillingStore {
             self.save_metered_pass(cache, &state).await;
         }
         Ok(rows_reported)
+    }
+
+    /// Waives unreported `"TelemetryUsageBilling"` rows by setting `totalCostInUSD = 0`
+    /// (`TelemetryUsageBillingService.waiveUnreportedUsageBilling`, `#14484` #1).
+    pub async fn waive_unreported_telemetry_usage(
+        &self,
+        project_id: Uuid,
+        product_type: Option<ProductType>,
+        before: Option<DateTime<Utc>>,
+    ) -> Result<u64, sqlx::Error> {
+        let res = sqlx::query(
+            r#"UPDATE "TelemetryUsageBilling"
+               SET "totalCostInUSD" = 0, "updatedAt" = NOW()
+               WHERE "projectId" = $1
+                 AND "isReportedToBillingProvider" = false
+                 AND "totalCostInUSD" > 0
+                 AND "deletedAt" IS NULL
+                 AND ($2::text IS NULL OR "productType" = $2)
+                 AND ($3::timestamptz IS NULL OR "createdAt" < $3)"#,
+        )
+        .bind(project_id)
+        .bind(product_type.map(ProductType::as_str))
+        .bind(before)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Stages one daily `"TelemetryUsageBilling"` row with NOT NULL `primaryEntityId` and
+    /// Node's canonical retention-prorated cost formula (`$0.10/GB * max(retention_days, 7) / 15.0`,
+    /// `0.0` when `is_billable` is `false`, `#14484` Findings 1 & 2).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn stage_telemetry_usage_row(
+        &self,
+        project_id: Uuid,
+        primary_entity_id: Uuid,
+        primary_entity_type: Option<&str>,
+        day_utc: &str,
+        product_type: ProductType,
+        retention_days: i32,
+        data_ingested_in_gb: f64,
+        is_billable: bool,
+    ) -> Result<Uuid, sqlx::Error> {
+        let effective_retention = retention_days.max(7);
+        let cost_usd = calculate_telemetry_usage_cost_usd(
+            data_ingested_in_gb,
+            effective_retention,
+            is_billable,
+        );
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "TelemetryUsageBilling" (
+                   _id, version, "projectId", "primaryEntityId", "primaryEntityType",
+                   day, "productType", "retainTelemetryDataForDays",
+                   "dataIngestedInGB", "totalCostInUSD", "isReportedToBillingProvider"
+               )
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, false)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(primary_entity_id)
+        .bind(primary_entity_type)
+        .bind(day_utc)
+        .bind(product_type.as_str())
+        .bind(effective_retention)
+        .bind(data_ingested_in_gb)
+        .bind(cost_usd)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3486,11 +3812,40 @@ impl PgBillingStore {
         payment_check: &PgMeteredPaymentCheck<'_>,
         now: DateTime<Utc>,
     ) -> Result<u64, String> {
+        let Some(auth) = payg
+            .authorize_usage_now(project_id, true, Some(provider), now)
+            .await?
+        else {
+            let _ = self
+                .waive_unreported_telemetry_usage(project_id, None, None)
+                .await;
+            return Ok(0);
+        };
+
+        // Waive unreported usage recorded before the project's billing start cutoff (#14484 #1).
+        let billing_cutoff: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "trialEndsAt" FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+                 AND "trialEndsAt" IS NOT NULL AND "trialEndsAt" <= $2"#,
+        )
+        .bind(project_id)
+        .bind(now)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(billing_err_str)?
+        .flatten();
+        if let Some(cutoff) = billing_cutoff {
+            let _ = self
+                .waive_unreported_telemetry_usage(project_id, None, Some(cutoff))
+                .await;
+        }
+
         let rows: Vec<(Uuid, String, f64)> = sqlx::query_as(
             r#"SELECT _id, "productType", COALESCE("totalCostInUSD"::float8, 0.0)
                FROM "TelemetryUsageBilling"
                WHERE "projectId" = $1
                  AND "isReportedToBillingProvider" = false
+                 AND "totalCostInUSD" > 0
                  AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC"#,
         )
@@ -3502,13 +3857,6 @@ impl PgBillingStore {
         if rows.is_empty() {
             return Ok(0);
         }
-
-        let Some(auth) = payg
-            .authorize_usage_now(project_id, true, Some(provider), now)
-            .await?
-        else {
-            return Ok(0);
-        };
 
         let mut by_product: HashMap<ProductType, (Vec<Uuid>, f64)> = HashMap::new();
         for (id, raw_product, cost) in rows {
@@ -3651,8 +3999,10 @@ impl PgBillingStore {
                             .or_else(|| obj["amount_due"].as_i64())
                             .unwrap_or(0);
                         let currency = obj["currency"].as_str().unwrap_or("usd");
-                        let link = obj["hosted_invoice_url"]
+                        let link = obj["invoice_pdf"]
                             .as_str()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| obj["hosted_invoice_url"].as_str())
                             .unwrap_or("https://billing.stripe.com");
                         let status = if event.event_type == "invoice.payment_failed" {
                             "open"
@@ -3664,7 +4014,7 @@ impl PgBillingStore {
                             cid,
                             obj["subscription"].as_str(),
                             inv_id,
-                            amount_cents as f64 / 100.0,
+                            amount_cents as f64,
                             currency,
                             link,
                             status,
@@ -4063,6 +4413,10 @@ pub fn build_pg_billing_router(state: Arc<PgBillingApiState>, auth: EeAuth) -> R
             post(pg_payment_method_set_default),
         )
         .route("/billing-invoices/pay", post(pg_invoice_pay))
+        .route(
+            "/reseller-plan/action/{reseller_id}",
+            post(pg_reseller_plan_action),
+        )
         .with_state(state);
     with_callers(router, auth)
 }
@@ -4245,7 +4599,14 @@ async fn finish_settled_invoice_payment(
     }
     let _ = state
         .store
-        .refresh_subscription_status(project_id, provider, &state.semaphore, now)
+        .refresh_subscription_status_with_plans(
+            project_id,
+            provider,
+            &state.plans,
+            &BillingSettings::default(),
+            &state.semaphore,
+            now,
+        )
         .await;
 }
 
@@ -4727,6 +5088,1065 @@ async fn pg_customer_balance(
     }
 }
 
+/// Static [`ServerMeteredPlan`] carrying one product's Stripe price ID for initial
+/// subscription creation and reactivation.
+#[derive(Debug, Clone)]
+struct StaticMeteredPlan {
+    price: MeteredPlanPrice,
+}
+
+#[async_trait]
+impl ServerMeteredPlan for StaticMeteredPlan {
+    fn price(&self) -> MeteredPlanPrice {
+        self.price.clone()
+    }
+
+    async fn report_quantity_to_billing_provider(
+        &self,
+        _project_id: &str,
+        _options: MeteredPlanReportOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+}
+
+fn build_initial_metered_plans(settings: &BillingSettings) -> Vec<Arc<dyn ServerMeteredPlan>> {
+    let svc = BillingService::new(settings.clone(), None);
+    ProductType::ALL
+        .into_iter()
+        .map(|pt| {
+            Arc::new(StaticMeteredPlan {
+                price: svc.metered_plan(pt),
+            }) as Arc<dyn ServerMeteredPlan>
+        })
+        .collect()
+}
+
+/// Node's telemetry usage cost formula (`$0.10/GB` for 15-day retention, 7-day minimum,
+/// `$0.0` when `is_billable` is `false`, `#14484` Findings 1 & 2).
+pub fn calculate_telemetry_usage_cost_usd(
+    data_ingested_in_gb: f64,
+    retention_days: i32,
+    is_billable: bool,
+) -> f64 {
+    if !is_billable || !data_ingested_in_gb.is_finite() || data_ingested_in_gb <= 0.0 {
+        return 0.0;
+    }
+    let effective_days = f64::from(retention_days.max(7));
+    data_ingested_in_gb * 0.10 * (effective_days / 15.0)
+}
+
+/// Monthly spend alert milestones in USD (`ee/Server/Billing/TelemetrySpendAlertService.ts`).
+pub const TELEMETRY_SPEND_ALERT_MILESTONES_USD: &[f64] =
+    &[50.0, 200.0, 500.0, 1000.0, 2500.0, 5000.0];
+
+/// Minimum daily spend in USD before a daily 3x spike alert fires.
+pub const TELEMETRY_SPEND_SPIKE_MIN_DAILY_USD: f64 = 25.0;
+
+/// Minimum trailing 7-day baseline daily spend in USD for a spike alert.
+pub const TELEMETRY_SPEND_SPIKE_MIN_BASELINE_USD: f64 = 1.0;
+
+/// Minimum prior days with positive spend in the trailing 7-day baseline window.
+pub const TELEMETRY_SPEND_SPIKE_MIN_BASELINE_DAYS: usize = 3;
+
+/// Spike ratio threshold (`latest_day >= 3x baseline`).
+pub const TELEMETRY_SPEND_SPIKE_MULTIPLIER: f64 = 3.0;
+
+/// One daily telemetry billing row input to [`evaluate_telemetry_spend_alert`].
+#[derive(Debug, Clone)]
+pub struct TelemetrySpendRow {
+    /// UTC date string `YYYY-MM-DD`.
+    pub utc_day: String,
+    /// Product type (`Logs`, `Traces`, `Metrics`, etc.).
+    pub product_type: String,
+    /// Total cost in USD.
+    pub total_cost_in_usd: f64,
+}
+
+/// Evaluated spend-alert triggers for a project (`#14484` Finding 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TelemetrySpendEvaluation {
+    /// Current UTC month key `YYYY-MM`.
+    pub month_key: String,
+    /// Total month-to-date cost in USD.
+    pub month_to_date_usd: f64,
+    /// Highest crossed milestone in USD this month, if any.
+    pub milestone_usd: Option<f64>,
+    /// Daily spike trigger `(latest_day, latest_day_usd, baseline_daily_usd)`, if any.
+    pub spike: Option<(String, f64, f64)>,
+    /// Product with the highest month-to-date cost, if any.
+    pub top_signal: Option<String>,
+}
+
+/// Evaluates monthly milestone and 3x daily spike spend alerts from `rows`
+/// (Node's `evaluateTelemetrySpendAlert`, `#14484` Finding 1).
+pub fn evaluate_telemetry_spend_alert(
+    rows: &[TelemetrySpendRow],
+    now: DateTime<Utc>,
+) -> TelemetrySpendEvaluation {
+    let month_key = now.format("%Y-%m").to_string();
+    let month_prefix = format!("{month_key}-");
+    let mut cost_by_day: BTreeMap<String, f64> = BTreeMap::new();
+    let mut signal_totals: BTreeMap<String, f64> = BTreeMap::new();
+    let mut month_to_date_usd = 0.0f64;
+
+    for row in rows {
+        if !row.total_cost_in_usd.is_finite() || row.total_cost_in_usd <= 0.0 {
+            continue;
+        }
+        *cost_by_day.entry(row.utc_day.clone()).or_insert(0.0) += row.total_cost_in_usd;
+        if row.utc_day.starts_with(&month_prefix) {
+            month_to_date_usd += row.total_cost_in_usd;
+            *signal_totals.entry(row.product_type.clone()).or_insert(0.0) += row.total_cost_in_usd;
+        }
+    }
+
+    let milestone_usd = TELEMETRY_SPEND_ALERT_MILESTONES_USD
+        .iter()
+        .copied()
+        .rfind(|&m| month_to_date_usd >= m);
+
+    let top_signal = signal_totals
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(k, _)| k);
+
+    let latest_month_day = cost_by_day
+        .keys()
+        .rfind(|d| d.starts_with(&month_prefix))
+        .cloned();
+
+    let spike = latest_month_day.and_then(|latest_day| {
+        let latest_cost = cost_by_day.get(&latest_day).copied().unwrap_or(0.0);
+        let latest_date = chrono::NaiveDate::parse_from_str(&latest_day, "%Y-%m-%d").ok()?;
+        let window_start = (latest_date - ChronoDuration::days(7))
+            .format("%Y-%m-%d")
+            .to_string();
+        let prior: Vec<f64> = cost_by_day
+            .iter()
+            .filter(|(d, c)| {
+                d.as_str() >= window_start.as_str() && d.as_str() < latest_day.as_str() && **c > 0.0
+            })
+            .map(|(_, c)| *c)
+            .collect();
+        if prior.len() < TELEMETRY_SPEND_SPIKE_MIN_BASELINE_DAYS {
+            return None;
+        }
+        let baseline = prior.iter().sum::<f64>() / prior.len() as f64;
+        (latest_cost >= TELEMETRY_SPEND_SPIKE_MIN_DAILY_USD
+            && baseline >= TELEMETRY_SPEND_SPIKE_MIN_BASELINE_USD
+            && latest_cost >= baseline * TELEMETRY_SPEND_SPIKE_MULTIPLIER)
+            .then_some((latest_day, latest_cost, baseline))
+    });
+
+    TelemetrySpendEvaluation {
+        month_key,
+        month_to_date_usd,
+        milestone_usd,
+        spike,
+        top_signal,
+    }
+}
+
+/// Counts of active API keys and SCIM connections stopped by a plan downgrade
+/// (`PlanDowngradeOwnerNotice.ts`, `#14484` Finding 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlanDowngradeStoppedCounts {
+    /// Active API keys in the project stopped below Growth.
+    pub api_keys: usize,
+    /// Active ProjectSCIM + StatusPageSCIM connections stopped below Scale.
+    pub scim_connections: usize,
+}
+
+impl PgBillingStore {
+    /// Evaluates and emails telemetry spend alerts (`TelemetrySpendAlert.hbs`) to project
+    /// owners and `Project.financeAccountingEmail`, deduplicated via `cache` (`#14484` #1).
+    pub async fn send_telemetry_spend_alerts_for_project(
+        &self,
+        project_id: Uuid,
+        mailer: &dyn BillingMailer,
+        cache: Option<&dyn CacheBackend>,
+        dashboard_url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<u64, sqlx::Error> {
+        let project_meta: Option<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT name, "financeAccountingEmail" FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((project_name, finance_email)) = project_meta else {
+            return Ok(0);
+        };
+
+        let lookback_start = (now - ChronoDuration::days(40))
+            .format("%Y-%m-%d")
+            .to_string();
+        let db_rows: Vec<(String, String, f64)> = sqlx::query_as(
+            r#"SELECT day, "productType", COALESCE("totalCostInUSD"::float8, 0.0)
+               FROM "TelemetryUsageBilling"
+               WHERE "projectId" = $1 AND day >= $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&lookback_start)
+        .fetch_all(&self.pool)
+        .await?;
+        let spend_rows: Vec<TelemetrySpendRow> = db_rows
+            .into_iter()
+            .map(
+                |(utc_day, product_type, total_cost_in_usd)| TelemetrySpendRow {
+                    utc_day,
+                    product_type,
+                    total_cost_in_usd,
+                },
+            )
+            .collect();
+        let eval = evaluate_telemetry_spend_alert(&spend_rows, now);
+        if eval.milestone_usd.is_none() && eval.spike.is_none() {
+            return Ok(0);
+        }
+
+        let mut recipients: Vec<String> = self
+            .find_project_owners(project_id)
+            .await?
+            .into_iter()
+            .map(|(_, email)| email.to_ascii_lowercase())
+            .collect();
+        if let Some(fin) = finance_email.as_deref() {
+            for addr in parse_email_list(fin) {
+                let lower = addr.to_ascii_lowercase();
+                if !recipients.contains(&lower) {
+                    recipients.push(lower);
+                }
+            }
+        }
+        let base = dashboard_url.trim_end_matches('/');
+        let usage_link = format!("{base}/dashboard/{project_id}/settings/usage-history");
+        let billing_link = format!("{base}/dashboard/{project_id}/settings/billing");
+        let mut sent = 0u64;
+
+        let mut alerts: Vec<(String, Duration, String, String)> = Vec::new();
+        if let Some(threshold) = eval.milestone_usd {
+            let dedup = format!(
+                "Billing.TelemetrySpendAlert:milestone:{project_id}:{}:{threshold:.0}",
+                eval.month_key
+            );
+            let subject =
+                format!("[{project_name}] Telemetry spend reached ${threshold:.0} this month");
+            let summary = format!(
+                "{project_name} reached ${:.2} in month-to-date telemetry spend (milestone: ${threshold:.0}).",
+                eval.month_to_date_usd
+            );
+            alerts.push((dedup, Duration::from_secs(45 * 86_400), subject, summary));
+        }
+        if let Some((day, latest_usd, baseline_usd)) = eval.spike {
+            let dedup = format!("Billing.TelemetrySpendAlert:spike:{project_id}:{day}");
+            let subject = format!("[{project_name}] Unusual telemetry spend spike on {day}");
+            let summary = format!(
+                "{project_name} spent ${latest_usd:.2} on {day}, more than 3x its trailing daily average (${baseline_usd:.2})."
+            );
+            alerts.push((dedup, Duration::from_secs(14 * 86_400), subject, summary));
+        }
+
+        for (dedup_key, ttl, subject, summary) in alerts {
+            if let Some(c) = cache {
+                if c.get(&dedup_key).await.ok().flatten().is_some() {
+                    continue;
+                }
+                let _ = c.set(&dedup_key, "1".to_string(), ttl).await;
+            }
+            for email in &recipients {
+                let mut vars = Map::new();
+                vars.insert(
+                    "projectName".to_string(),
+                    Value::String(project_name.clone()),
+                );
+                vars.insert("title".to_string(), Value::String(subject.clone()));
+                vars.insert("summary".to_string(), Value::String(summary.clone()));
+                vars.insert(
+                    "monthToDateSpend".to_string(),
+                    Value::String(format!("${:.2}", eval.month_to_date_usd)),
+                );
+                vars.insert(
+                    "topSignal".to_string(),
+                    Value::String(eval.top_signal.clone().unwrap_or_default()),
+                );
+                vars.insert("usageLink".to_string(), Value::String(usage_link.clone()));
+                vars.insert(
+                    "billingLink".to_string(),
+                    Value::String(billing_link.clone()),
+                );
+                let _ = mailer
+                    .send_template(
+                        email,
+                        &subject,
+                        "TelemetrySpendAlert.hbs",
+                        vars,
+                        Some(project_id),
+                    )
+                    .await;
+                sent += 1;
+            }
+        }
+        Ok(sent)
+    }
+
+    /// One-off repair pass for OneUptime Cloud projects created without a Stripe customer
+    /// (`#14483` Finding 1): creates customer + flat-fee & metered subscriptions and writes
+    /// only billing columns on `"Project"`.
+    pub async fn repair_projects_missing_stripe_customer(
+        &self,
+        billing_service: &BillingService,
+        plans: &SubscriptionPlans,
+        billing_settings: &BillingSettings,
+    ) -> Result<u64, String> {
+        let Some(provider) = billing_service.provider_if_enabled() else {
+            return Ok(0);
+        };
+        type MissingCustomerRow = (Uuid, String, Option<String>, Option<String>, Option<String>);
+        let rows: Vec<MissingCustomerRow> = sqlx::query_as(
+            r#"SELECT _id, name, "paymentProviderPlanId", "createdOwnerEmail", "paymentProviderPromoCode"
+               FROM "Project"
+               WHERE "deletedAt" IS NULL
+                 AND "billingMarketplace" IS NULL
+                 AND "paymentProviderPlanId" IS NOT NULL
+                 AND ("paymentProviderCustomerId" IS NULL OR TRIM("paymentProviderCustomerId") = '')
+               ORDER BY "createdAt" ASC"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(billing_err_str)?;
+
+        let metered_plans = build_initial_metered_plans(billing_settings);
+        let mut repaired = 0u64;
+        for (pid, name, plan_id_opt, owner_email_opt, promo_opt) in rows {
+            let Some(plan_id) = plan_id_opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(plan) = plans.by_id(plan_id) else {
+                continue;
+            };
+            let pid_str = pid.to_string();
+            let customer_id = match provider
+                .create_customer(NewCustomer {
+                    name: &name,
+                    id: &pid_str,
+                    email: owner_email_opt.as_deref().unwrap_or_default(),
+                })
+                .await
+            {
+                Ok(cid) => cid,
+                Err(err) => {
+                    tracing::error!(project_id = %pid, %err, "repair_projects_missing_stripe_customer: create_customer failed");
+                    continue;
+                }
+            };
+            let _ = sqlx::query(
+                r#"UPDATE "Project"
+                   SET "paymentProviderCustomerId" = $2, "planName" = $3, "updatedAt" = NOW()
+                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .bind(&customer_id)
+            .bind(plan.name())
+            .execute(&self.pool)
+            .await;
+
+            match provider
+                .subscribe_to_plan(SubscribeToPlan {
+                    project_id: &pid_str,
+                    customer_id: &customer_id,
+                    server_metered_plans: &metered_plans,
+                    plan,
+                    quantity: 1,
+                    is_yearly: plans.is_yearly_plan(plan_id),
+                    trial: Trial::PlansTrial,
+                    default_payment_method_id: None,
+                    promo_code: promo_opt.as_deref(),
+                })
+                .await
+            {
+                Ok(sub) => {
+                    sqlx::query(
+                        r#"UPDATE "Project"
+                           SET "paymentProviderSubscriptionId" = $2,
+                               "paymentProviderMeteredSubscriptionId" = $3,
+                               "paymentProviderSubscriptionSeats" = 1,
+                               "trialEndsAt" = $4,
+                               "updatedAt" = NOW()
+                           WHERE _id = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(pid)
+                    .bind(&sub.subscription_id)
+                    .bind(&sub.metered_subscription_id)
+                    .bind(sub.trial_ends_at)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(billing_err_str)?;
+                    repaired += 1;
+                }
+                Err(err) => {
+                    tracing::error!(project_id = %pid, %err, "repair_projects_missing_stripe_customer: subscribe_to_plan failed");
+                }
+            }
+        }
+        Ok(repaired)
+    }
+
+    /// Atomic partial-column plan change preserving paid seats, replacing dead subscriptions,
+    /// invalidating PAYG cache, sending downgrade owner notices, and notifying the operator
+    /// Slack webhook (`#14483` #4 & #5, `#14484` #7 & #9).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn change_project_plan_atomic(
+        &self,
+        project_id: Uuid,
+        target_plan_id: &str,
+        require_payment_method: bool,
+        provider: &dyn BillingProvider,
+        plans: &SubscriptionPlans,
+        billing_settings: &BillingSettings,
+        payg: &PgPayAsYouGoService,
+        mailer: Option<&dyn BillingMailer>,
+        dashboard_url: &str,
+        slack_webhook_url: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        let target_plan = plans
+            .by_id(target_plan_id)
+            .ok_or_else(|| BillingError::BadData("Invalid plan.".to_string()))?;
+        type PlanRow = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<i32>,
+            Option<DateTime<Utc>>,
+        );
+        let row: Option<PlanRow> = sqlx::query_as(
+            r#"SELECT name, "paymentProviderPlanId", "paymentProviderSubscriptionId",
+                      "paymentProviderMeteredSubscriptionId", "planName",
+                      "paymentProviderSubscriptionSeats", "trialEndsAt"
+               FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(pg_billing_err)?;
+        let Some((
+            project_name,
+            old_plan_id,
+            sub_id_opt,
+            metered_sub_id_opt,
+            old_plan_name,
+            stored_seats,
+            trial_ends_at,
+        )) = row
+        else {
+            return Err(BillingError::BadData("Project not found".to_string()));
+        };
+        let sub_id = sub_id_opt
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| BillingError::BadData("Subscription not found.".to_string()))?;
+        let seats = match stored_seats.filter(|&s| s > 0) {
+            Some(s) => u64::try_from(s).unwrap_or(1),
+            None => {
+                let count: i64 = sqlx::query_scalar(
+                    r#"SELECT COUNT(DISTINCT "userId") FROM "TeamMember"
+                       WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_id)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(pg_billing_err)?;
+                u64::try_from(count.max(1)).unwrap_or(1)
+            }
+        };
+
+        let metered_plans = build_initial_metered_plans(billing_settings);
+        let pid_str = project_id.to_string();
+        let outcome = provider
+            .change_plan_full(ChangePlanRequest {
+                project_id: &pid_str,
+                subscription_id: &sub_id,
+                metered_subscription_id: metered_sub_id_opt.as_deref().filter(|s| !s.is_empty()),
+                server_metered_plans: &metered_plans,
+                new_plan: target_plan,
+                quantity: seats,
+                is_yearly: plans.is_yearly_plan(target_plan_id),
+                end_trial_at: trial_ends_at.filter(|dt| *dt > now),
+                require_payment_method,
+            })
+            .await?;
+
+        let flat_status = provider
+            .get_subscription_status(&outcome.subscription_id)
+            .await?;
+        let metered_status = provider
+            .get_subscription_status(&outcome.metered_subscription_id)
+            .await?;
+
+        // Update ONLY billing columns so concurrent balance/counter updates are never clobbered (#14484 #7).
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderPlanId" = $2,
+                   "planName" = $3,
+                   "paymentProviderSubscriptionId" = $4,
+                   "paymentProviderMeteredSubscriptionId" = $5,
+                   "paymentProviderSubscriptionStatus" = $6,
+                   "paymentProviderMeteredSubscriptionStatus" = $7,
+                   "paymentProviderSubscriptionSeats" = $8,
+                   "trialEndsAt" = $9,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(target_plan_id)
+        .bind(target_plan.name())
+        .bind(&outcome.subscription_id)
+        .bind(&outcome.metered_subscription_id)
+        .bind(flat_status.as_str())
+        .bind(metered_status.as_str())
+        .bind(i32::try_from(seats).unwrap_or(i32::MAX))
+        .bind(outcome.trial_ends_at)
+        .execute(&self.pool)
+        .await
+        .map_err(pg_billing_err)?;
+
+        payg.invalidate(project_id).await;
+
+        let from_plan = old_plan_id
+            .as_deref()
+            .and_then(|id| plans.by_id(id).map(|p| p.name().to_string()))
+            .or(old_plan_name);
+        if let (Some(mailer), Some(from)) = (mailer, from_plan.as_deref()) {
+            let _ = self
+                .notify_owners_of_plan_downgrade(
+                    project_id,
+                    &project_name,
+                    from,
+                    target_plan.name(),
+                    plans,
+                    mailer,
+                    dashboard_url,
+                    now,
+                )
+                .await;
+        }
+        if let Some(webhook) = slack_webhook_url.filter(|u| !u.trim().is_empty()) {
+            notify_operator_slack_subscription_update(
+                webhook,
+                &project_name,
+                project_id,
+                from_plan.as_deref().unwrap_or("Unknown"),
+                target_plan.name(),
+                seats,
+            )
+            .await;
+        }
+        Ok(outcome)
+    }
+
+    /// Extends a project's trial via Node's 3-step `extend_trial_to_date` and updates ONLY
+    /// the trial/status columns on `"Project"` (`#14484` Findings 5 & 7).
+    pub async fn extend_project_trial(
+        &self,
+        project_id: Uuid,
+        trial_ends_at: DateTime<Utc>,
+        provider: &dyn BillingProvider,
+        now: DateTime<Utc>,
+    ) -> Result<DateTime<Utc>, BillingError> {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId"
+               FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(pg_billing_err)?;
+        let Some((sub_id_opt, metered_sub_id_opt)) = row else {
+            return Err(BillingError::BadData("Project not found".to_string()));
+        };
+        let sub_id = sub_id_opt
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| BillingError::BadData("Subscription not found.".to_string()))?;
+
+        provider
+            .extend_trial_to_date(ExtendTrialRequest {
+                subscription_id: &sub_id,
+                metered_subscription_id: metered_sub_id_opt.as_deref().filter(|s| !s.is_empty()),
+                trial_ends_at,
+                now,
+            })
+            .await?;
+
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "trialEndsAt" = $2,
+                   "paymentProviderSubscriptionStatus" = 'trialing',
+                   "paymentProviderMeteredSubscriptionStatus" = CASE
+                       WHEN "paymentProviderMeteredSubscriptionId" IS NOT NULL THEN 'trialing'
+                       ELSE "paymentProviderMeteredSubscriptionStatus"
+                   END,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(trial_ends_at)
+        .execute(&self.pool)
+        .await
+        .map_err(pg_billing_err)?;
+        Ok(trial_ends_at)
+    }
+
+    /// Node's `PlanDowngradeOwnerNotice.notifyIfStopped` (`#14484` Finding 9): emails project
+    /// owners which active API keys and/or SCIM connections stopped after downgrading from
+    /// `from_plan` to `to_plan`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn notify_owners_of_plan_downgrade(
+        &self,
+        project_id: Uuid,
+        project_name: &str,
+        from_plan: &str,
+        to_plan: &str,
+        plans: &SubscriptionPlans,
+        mailer: &dyn BillingMailer,
+        dashboard_url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<PlanDowngradeStoppedCounts, sqlx::Error> {
+        let stopped_api = plans
+            .is_feature_accessible_on_current_plan("Growth", from_plan)
+            .unwrap_or(false)
+            && !plans
+                .is_feature_accessible_on_current_plan("Growth", to_plan)
+                .unwrap_or(true);
+        let stopped_scim = plans
+            .is_feature_accessible_on_current_plan("Scale", from_plan)
+            .unwrap_or(false)
+            && !plans
+                .is_feature_accessible_on_current_plan("Scale", to_plan)
+                .unwrap_or(true);
+
+        let api_keys = if stopped_api {
+            let count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "ApiKey" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .fetch_one(&self.pool)
+            .await?;
+            usize::try_from(count.max(0)).unwrap_or(0)
+        } else {
+            0
+        };
+        let scim_connections = if stopped_scim {
+            let p_count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "ProjectSCIM" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .fetch_one(&self.pool)
+            .await?;
+            let sp_count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "StatusPageSCIM" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .fetch_one(&self.pool)
+            .await?;
+            usize::try_from((p_count + sp_count).max(0)).unwrap_or(0)
+        } else {
+            0
+        };
+        let counts = PlanDowngradeStoppedCounts {
+            api_keys,
+            scim_connections,
+        };
+        if counts.api_keys == 0 && counts.scim_connections == 0 {
+            return Ok(counts);
+        }
+        let owners = self.find_project_owners(project_id).await?;
+        let mut parts: Vec<String> = Vec::new();
+        if counts.api_keys > 0 {
+            parts.push(format!(
+                "{} API key(s) stopped working because {project_name} moved from {from_plan} to {to_plan} (Growth plan required).",
+                counts.api_keys
+            ));
+        }
+        if counts.scim_connections > 0 {
+            parts.push(format!(
+                "{} SCIM connection(s) can no longer add or change people because {project_name} moved from {from_plan} to {to_plan} (Scale plan required).",
+                counts.scim_connections
+            ));
+        }
+        let subject =
+            format!("[{project_name}] Plan change stopped integrations on the {to_plan} plan");
+        let body = format!(
+            "{} Nothing was deleted. Upgrade the project in Project Settings > Billing and Invoices > Billing.",
+            parts.join(" ")
+        );
+        let billing_link = format!(
+            "{}/dashboard/{project_id}/settings/billing",
+            dashboard_url.trim_end_matches('/')
+        );
+        for (_, email) in owners {
+            let mut vars = Map::new();
+            vars.insert("title".to_string(), Value::String(subject.clone()));
+            vars.insert("message".to_string(), Value::String(body.clone()));
+            vars.insert(
+                "dashboardLink".to_string(),
+                Value::String(billing_link.clone()),
+            );
+            let _ = mailer
+                .send_template(
+                    &email,
+                    &subject,
+                    "SimpleMessage.hbs",
+                    vars,
+                    Some(project_id),
+                )
+                .await;
+        }
+        let _ = sqlx::query(
+            r#"UPDATE "Project" SET "planCutoffNoticeSentAt" = $2, "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await;
+        Ok(counts)
+    }
+}
+
+/// Posts a best-effort operator notification to `NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`
+/// on plan changes (`#14484` Finding 9).
+pub async fn notify_operator_slack_subscription_update(
+    webhook_url: &str,
+    project_name: &str,
+    project_id: Uuid,
+    from_plan: &str,
+    to_plan: &str,
+    seats: u64,
+) {
+    let text = format!(
+        "Project {project_name} ({project_id}) changed plan from {from_plan} to {to_plan} ({seats} seat(s))."
+    );
+    let client = reqwest::Client::new();
+    let _ = client
+        .post(webhook_url)
+        .json(&json!({ "text": text }))
+        .send()
+        .await;
+}
+
+impl PgNotificationRechargeService {
+    /// Atomically charges and credits a project's AI credit balance under the project's
+    /// distributed lock (`#14484` Finding 7).
+    pub async fn recharge_ai_balance(
+        &self,
+        req: NotificationRechargeRequest,
+        provider: &dyn BillingProvider,
+    ) -> Result<i64, BillingError> {
+        let held = self
+            .semaphore
+            .lock(LockRequest {
+                namespace: NOTIFICATION_RECHARGE_LOCK_NAMESPACE.to_string(),
+                key: format!("ai-{}", req.project_id),
+                lock_timeout: Some(Duration::from_secs(30)),
+                acquire_timeout: Some(self.lock_acquire_timeout),
+                ..LockRequest::default()
+            })
+            .await
+            .map_err(|err| BillingError::ServiceUnavailable(err.to_string()))?;
+
+        let result = self.recharge_ai_balance_locked(req, provider).await;
+        let _ = self.semaphore.release(&held).await;
+        result
+    }
+
+    async fn recharge_ai_balance_locked(
+        &self,
+        req: NotificationRechargeRequest,
+        provider: &dyn BillingProvider,
+    ) -> Result<i64, BillingError> {
+        if !req.amount_in_usd.is_finite() || req.amount_in_usd <= 0.0 {
+            return Err(BillingError::BadData("Invalid recharge amount".to_string()));
+        }
+        type AiProjRow = (Option<String>, Option<String>, Option<bool>, Option<String>);
+        let row: Option<AiProjRow> = sqlx::query_as(
+            r#"SELECT "paymentProviderCustomerId", "billingMarketplace",
+                      "sendInvoicesByEmail", "financeAccountingEmail"
+               FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(req.project_id)
+        .fetch_optional(&self.store.pool)
+        .await
+        .map_err(pg_billing_err)?;
+        let Some((customer_id, marketplace, send_invoices, finance_email)) = row else {
+            return Err(BillingError::BadData("Project not found".to_string()));
+        };
+        let pid_str = req.project_id.to_string();
+        if marketplace.is_some() {
+            provider
+                .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
+                    project_id: &pid_str,
+                    balance_type: MarketplaceBalanceType::Ai,
+                    amount_in_usd: req.amount_in_usd,
+                    is_automatic: req.is_automatic,
+                })
+                .await?;
+        } else {
+            let cid = customer_id.filter(|s| !s.is_empty()).ok_or_else(|| {
+                BillingError::BadData("Payment Provider customer not found".to_string())
+            })?;
+            let finance_emails = finance_email
+                .as_deref()
+                .map(parse_email_list)
+                .unwrap_or_default();
+            let refs: Vec<&str> = finance_emails.iter().map(String::as_str).collect();
+            provider
+                .generate_invoice_and_charge_customer_with_email(
+                    InvoiceCharge {
+                        customer_id: &cid,
+                        item_text: "AI Balance Recharge",
+                        amount_in_usd: req.amount_in_usd,
+                    },
+                    Some(InvoiceEmailOptions {
+                        send_invoice_by_email: send_invoices.unwrap_or(false),
+                        recipient_emails: &refs,
+                        project_id: Some(&pid_str),
+                    }),
+                )
+                .await?;
+        }
+
+        let added_cents = (req.amount_in_usd * 100.0).round() as i64;
+        let new_balance: i64 = sqlx::query_scalar(
+            r#"UPDATE "Project"
+               SET "aiCurrentBalanceInUSDCents" = COALESCE("aiCurrentBalanceInUSDCents", 0) + $2,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               RETURNING "aiCurrentBalanceInUSDCents"::bigint"#,
+        )
+        .bind(req.project_id)
+        .bind(added_cents)
+        .fetch_one(&self.store.pool)
+        .await
+        .map_err(pg_billing_err)?;
+        Ok(new_balance)
+    }
+}
+
+/// `POST /api/reseller-plan/action/:resellerId` (Node's `ResellerPlanAPI.ts`, `#14484` #10):
+/// supports `activate` (Stripe 100% coupon + `PromoCode` creation), `enhance_tier`,
+/// `reduce_tier`, and `refund`.
+async fn pg_reseller_plan_action(
+    State(state): State<Arc<PgBillingApiState>>,
+    AxumPath(reseller_id): AxumPath<String>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    if let Err(refusal) = caller.signed_in().await {
+        return refusal;
+    }
+    let body = parse_optional_json_object(&raw_body);
+    let action = body
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let plan_id = body
+        .get("plan_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let license_key = body
+        .get("uuid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if action.is_empty() {
+        return thrown(StatusCode::BAD_REQUEST, "Invalid action.");
+    }
+    if plan_id.is_empty() {
+        return thrown(StatusCode::BAD_REQUEST, "Invalid reseller plan id.");
+    }
+    if license_key.is_empty() {
+        return thrown(StatusCode::BAD_REQUEST, "Invalid license key.");
+    }
+
+    match execute_reseller_plan_action(
+        &state,
+        &reseller_id,
+        action,
+        plan_id,
+        license_key,
+        &body,
+        &headers,
+    )
+    .await
+    {
+        Ok(resp) => resp,
+        Err(err) => {
+            tracing::error!(%err, "Reseller plan action failed");
+            unexplained(&headers)
+        }
+    }
+}
+
+async fn execute_reseller_plan_action(
+    state: &PgBillingApiState,
+    reseller_id: &str,
+    action: &str,
+    plan_id: &str,
+    license_key: &str,
+    body: &Map<String, Value>,
+    headers: &HeaderMap,
+) -> Result<Response, sqlx::Error> {
+    type ResellerPlanRow = (Uuid, Uuid, String, Option<i32>, Option<i32>, String);
+    let plan_row: Option<ResellerPlanRow> = sqlx::query_as(
+        r#"SELECT rp._id, rp."resellerId", r."resellerId", rp."monitorLimit",
+                  rp."teamMemberLimit", rp."planType"
+           FROM "ResellerPlan" rp
+           INNER JOIN "Reseller" r ON r._id = rp."resellerId" AND r."deletedAt" IS NULL
+           WHERE rp."planId" = $1 AND rp."deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(plan_id)
+    .fetch_optional(&state.store.pool)
+    .await?;
+
+    let Some((rp_id, reseller_obj_id, row_reseller_id, monitor_limit, seat_limit, plan_type)) =
+        plan_row
+    else {
+        return Ok(thrown(StatusCode::BAD_REQUEST, "Invalid reseller plan id."));
+    };
+    if row_reseller_id != reseller_id {
+        return Ok(thrown(
+            StatusCode::BAD_REQUEST,
+            &format!("This plan does not belong to reseller: {reseller_id}"),
+        ));
+    }
+
+    match action {
+        "activate" => {
+            let activation_email = body
+                .get("activation_email")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|e| is_valid_email(e))
+                .unwrap_or_default();
+            if activation_email.is_empty() {
+                return Ok(thrown(StatusCode::BAD_REQUEST, "Invalid activation email."));
+            }
+            let Some(provider) = state.provider.as_ref() else {
+                return Ok(thrown(
+                    StatusCode::BAD_REQUEST,
+                    "Billing is not enabled for this server",
+                ));
+            };
+            let coupon_id = match provider
+                .create_coupon(ResellerCouponRequest {
+                    name: reseller_id,
+                    percent_off: 100.0,
+                    max_redemptions: Some(2),
+                    duration_in_months: Some(12 * 20),
+                })
+                .await
+            {
+                Ok(id) => id,
+                Err(err) => return Ok(billing_error_response(err, headers)),
+            };
+            sqlx::query(
+                r#"INSERT INTO "PromoCode"
+                   (_id, version, "promoCodeId", "resellerId", "resellerPlanId",
+                    "userEmail", "planType", "resellerLicenseId", "isPromoCodeUsed")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7, false)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(&coupon_id)
+            .bind(reseller_obj_id)
+            .bind(rp_id)
+            .bind(activation_email)
+            .bind(&plan_type)
+            .bind(license_key)
+            .execute(&state.store.pool)
+            .await?;
+            let base = state.dashboard_url.trim_end_matches('/');
+            let redirect_url = format!(
+                "{base}/accounts/register?email={activation_email}&promoCode={coupon_id}&partnerId={reseller_id}"
+            );
+            Ok((
+                StatusCode::CREATED,
+                Json(json!({
+                    "message": "product activated",
+                    "redirect_url": redirect_url,
+                })),
+            )
+                .into_response())
+        }
+        "enhance_tier" | "reduce_tier" => {
+            let r = sqlx::query(
+                r#"UPDATE "Project"
+                   SET "activeMonitorsLimit" = $3,
+                       "seatLimit" = $4,
+                       "resellerPlanId" = $5,
+                       "updatedAt" = NOW()
+                   WHERE "resellerLicenseId" = $1
+                     AND "resellerId" = $2
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(license_key)
+            .bind(reseller_obj_id)
+            .bind(monitor_limit)
+            .bind(seat_limit)
+            .bind(rp_id)
+            .execute(&state.store.pool)
+            .await?;
+            if r.rows_affected() > 0 {
+                Ok((
+                    StatusCode::OK,
+                    Json(json!({
+                        "message": if action == "enhance_tier" { "product enhanced" } else { "product reduced" }
+                    })),
+                )
+                    .into_response())
+            } else {
+                Ok(thrown(
+                    StatusCode::BAD_REQUEST,
+                    "Project not found with this license key",
+                ))
+            }
+        }
+        "refund" => {
+            sqlx::query(
+                r#"UPDATE "Project"
+                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "resellerLicenseId" = $1
+                     AND "resellerId" = $2
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(license_key)
+            .bind(reseller_obj_id)
+            .execute(&state.store.pool)
+            .await?;
+            Ok((
+                StatusCode::OK,
+                Json(json!({ "message": "product refunded" })),
+            )
+                .into_response())
+        }
+        _ => Ok(thrown(StatusCode::BAD_REQUEST, "Invalid action.")),
+    }
+}
+
 const CLAIM_RELEASE_FAILED: &str =
     "Failed to release TelemetryUsageBilling claim after provider refusal";
 
@@ -4743,6 +6163,10 @@ fn format_claim_release_outcome(
             format!("{provider_err}; failed to release billing claim: {db_err}")
         }
     }
+}
+
+fn log_billing_error(message: &str) {
+    tracing::error!("{message}");
 }
 
 #[cfg(test)]

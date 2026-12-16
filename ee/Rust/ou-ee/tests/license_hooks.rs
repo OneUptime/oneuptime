@@ -331,8 +331,11 @@ fn the_enterprise_module_registers_the_hooks_once() -> TestResult {
             "Monitor",
             "Project",
             "ProjectSCIM",
+            "StatusPage",
             "StatusPageSCIM",
+            "StatusPageSubscriber",
             "TeamMember",
+            "TelemetryIngestionKey",
         ]
     );
     assert!(matches!(

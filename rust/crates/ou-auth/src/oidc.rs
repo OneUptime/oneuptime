@@ -16,11 +16,12 @@ use aws_lc_rs::signature::{
     ED25519, RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
     RSA_PSS_2048_8192_SHA256, RSA_PSS_2048_8192_SHA384, RSA_PSS_2048_8192_SHA512,
 };
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderValue, Method};
+use ou_config::EnvSource;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use rand::RngCore;
@@ -358,6 +359,10 @@ pub struct OidcDiscoveryDocument {
     /// Optional advertised ID token signing algorithms.
     #[serde(default)]
     pub id_token_signing_alg_values_supported: Option<Vec<String>>,
+    /// Optional advertised token endpoint client authentication methods
+    /// (`client_secret_basic`, `client_secret_post`, etc., `#14488` #7).
+    #[serde(default)]
+    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
 }
 
 /// Resolves the intersection of provider-advertised algorithms and `ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS`.
@@ -422,6 +427,29 @@ impl Default for SsrfGuardedOidcHttpFetcher {
 }
 
 impl SsrfGuardedOidcHttpFetcher {
+    /// Builds an OIDC fetcher from the server environment matching Node's `EgressGuard.ts`:
+    /// private networks (RFC 1918 / ULA / CGNAT) stay reachable on self-hosted installs and
+    /// are blocked only when `BILLING_ENABLED=true` or `DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES=true`
+    /// (`#14488` Finding 2). Loopback, link-local, and cloud metadata IPs remain always blocked.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
+        let block_private = env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            &mut Vec::new(),
+        );
+        Self {
+            policy: SsrfPolicy {
+                allowed_protocols: vec!["https".to_string(), "http".to_string()],
+                allow_private_networks: !(billing_enabled || block_private),
+                allowlist: Vec::new(),
+                opaque_errors: false,
+            },
+            retry: RetryConfig::default(),
+        }
+    }
+
     /// Validates a URL and resolved IPs against `self.policy` (exposed for direct egress checks).
     pub fn validate_target(
         &self,
@@ -662,7 +690,20 @@ fn verify_id_token_and_alg(
             .get("iss")
             .and_then(Value::as_str)
             .ok_or_else(|| AuthError::BadData("ID token missing iss claim.".to_string()))?;
-        if !validation.expected_issuers.contains(&iss) {
+        let tid = claims.get("tid").and_then(Value::as_str);
+        let issuer_matches = validation.expected_issuers.iter().any(|&expected| {
+            if expected == iss {
+                return true;
+            }
+            // Entra / Azure AD multi-tenant discovery returns `.../{tenantid}/v2.0` (#14488 #16).
+            if expected.contains("{tenantid}") {
+                if let Some(tenant_id) = tid.filter(|t| !t.is_empty()) {
+                    return expected.replace("{tenantid}", tenant_id) == iss;
+                }
+            }
+            false
+        });
+        if !issuer_matches {
             return Err(AuthError::BadData(format!(
                 "ID token issuer '{iss}' does not match expected issuer."
             )));
@@ -926,14 +967,39 @@ impl std::fmt::Debug for OidcCallbackOutcome {
     }
 }
 
+/// Completes an OIDC discovery URL lacking `/.well-known/` just as `openid-client`'s
+/// `Issuer.discover` does (`#14488` Finding 16).
+pub fn normalize_oidc_discovery_url(discovery_url: &str) -> String {
+    let trimmed = discovery_url.trim();
+    if trimmed.contains("/.well-known/") {
+        trimmed.to_string()
+    } else {
+        format!(
+            "{}/.well-known/openid-configuration",
+            trimmed.trim_end_matches('/')
+        )
+    }
+}
+
+/// Chooses between `client_secret_basic` (HTTP Basic, default per OIDC Core §9 / openid-client)
+/// and `client_secret_post` based on `token_endpoint_auth_methods_supported` (`#14488` #7).
+fn should_use_client_secret_post(advertised: Option<&[String]>) -> bool {
+    let Some(methods) = advertised else {
+        return false;
+    };
+    !methods.iter().any(|m| m == "client_secret_basic")
+        && methods.iter().any(|m| m == "client_secret_post")
+}
+
 /// The provider's discovery document, fetched from its `discoveryURL` as
 /// openid-client's `Issuer.discover` does (SSRF-guarded by `fetcher`).
 pub async fn discover_oidc_provider(
     fetcher: &dyn OidcHttpFetcher,
     discovery_url: &str,
 ) -> Result<OidcDiscoveryDocument, AuthError> {
+    let resolved_url = normalize_oidc_discovery_url(discovery_url);
     let disc_resp = fetcher
-        .fetch(Method::GET, discovery_url, HeaderMap::new(), None)
+        .fetch(Method::GET, &resolved_url, HeaderMap::new(), None)
         .await?;
     if !(200..300).contains(&disc_resp.status) {
         return Err(AuthError::BadData(format!(
@@ -959,6 +1025,38 @@ pub async fn complete_oidc_code_exchange(
     email_claim_name: &str,
     now: Option<DateTime<Utc>>,
 ) -> Result<OidcCallbackOutcome, AuthError> {
+    complete_oidc_code_exchange_with_name_claim(
+        fetcher,
+        discovery_url,
+        client_id,
+        client_secret,
+        redirect_uri,
+        code,
+        code_verifier,
+        expected_nonce,
+        email_claim_name,
+        None,
+        now,
+    )
+    .await
+}
+
+/// Like [`complete_oidc_code_exchange`], also honoring a provider-configured `name_claim_name`
+/// before falling back to `name` or `given_name` + `family_name` (`#14488` Finding 16).
+#[allow(clippy::too_many_arguments)]
+pub async fn complete_oidc_code_exchange_with_name_claim(
+    fetcher: &dyn OidcHttpFetcher,
+    discovery_url: &str,
+    client_id: &str,
+    client_secret: &str,
+    redirect_uri: &str,
+    code: &str,
+    code_verifier: &str,
+    expected_nonce: &str,
+    email_claim_name: &str,
+    name_claim_name: Option<&str>,
+    now: Option<DateTime<Utc>>,
+) -> Result<OidcCallbackOutcome, AuthError> {
     // 1. Discovery (SSRF-guarded)
     let discovery = discover_oidc_provider(fetcher, discovery_url).await?;
 
@@ -972,20 +1070,38 @@ pub async fn complete_oidc_code_exchange(
         ));
     }
 
-    // 2. Token endpoint exchange (SSRF-guarded)
-    let form_body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("code", code)
-        .append_pair("redirect_uri", redirect_uri)
-        .append_pair("client_id", client_id)
-        .append_pair("client_secret", client_secret)
-        .append_pair("code_verifier", code_verifier)
-        .finish();
-    let mut token_headers = HeaderMap::new();
-    token_headers.insert(
-        http::header::CONTENT_TYPE,
-        HeaderValue::from_static("application/x-www-form-urlencoded"),
-    );
+    // 2. Token endpoint exchange (SSRF-guarded): HTTP Basic (`client_secret_basic`) by default,
+    // or form body (`client_secret_post`) when discovery omits `client_secret_basic` (#14488 #7).
+    let use_post =
+        should_use_client_secret_post(discovery.token_endpoint_auth_methods_supported.as_deref());
+    let (token_headers, form_body) = {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("code", code)
+            .append_pair("redirect_uri", redirect_uri)
+            .append_pair("code_verifier", code_verifier);
+        let mut token_headers = HeaderMap::new();
+        token_headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        if use_post {
+            serializer
+                .append_pair("client_id", client_id)
+                .append_pair("client_secret", client_secret);
+        } else {
+            let encoded_id: String =
+                url::form_urlencoded::byte_serialize(client_id.as_bytes()).collect();
+            let encoded_secret: String =
+                url::form_urlencoded::byte_serialize(client_secret.as_bytes()).collect();
+            let credentials = STANDARD.encode(format!("{encoded_id}:{encoded_secret}"));
+            if let Ok(auth_header) = HeaderValue::from_str(&format!("Basic {credentials}")) {
+                token_headers.insert(http::header::AUTHORIZATION, auth_header);
+            }
+        }
+        (token_headers, serializer.finish())
+    };
     let token_resp = fetcher
         .fetch(
             Method::POST,
@@ -1113,25 +1229,45 @@ pub async fn complete_oidc_code_exchange(
     let email_verification =
         OidcEmailVerification::read(email_claim_name, email_source_claims.get("email_verified"));
 
-    let name = extract_oidc_name(&email_source_claims).or_else(|| extract_oidc_name(&claims));
+    let name = extract_oidc_name(&email_source_claims, name_claim_name)
+        .or_else(|| extract_oidc_name(&claims, name_claim_name));
     let auth_time = claims
         .get("auth_time")
         .and_then(Value::as_i64)
         .filter(|&v| v > 0)
         .and_then(|s| DateTime::from_timestamp(s, 0));
 
+    let resolved_issuer = claims
+        .get("iss")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .unwrap_or(discovery.issuer);
+
     Ok(OidcCallbackOutcome {
         email: email.to_ascii_lowercase(),
         email_verification,
         name,
-        issuer: discovery.issuer,
+        issuer: resolved_issuer,
         id_token,
         claims,
         auth_time,
     })
 }
 
-fn extract_oidc_name(claims: &Map<String, Value>) -> Option<String> {
+fn extract_oidc_name(
+    claims: &Map<String, Value>,
+    configured_claim: Option<&str>,
+) -> Option<String> {
+    if let Some(claim_key) = configured_claim.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(val) = claims
+            .get(claim_key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(val.to_string());
+        }
+    }
     if let Some(full) = claims
         .get("name")
         .and_then(Value::as_str)
@@ -2516,6 +2652,7 @@ mod tests {
                     jwks_uri: "https://idp.example.com/jwks".to_string(),
                     userinfo_endpoint: Some("https://idp.example.com/userinfo".to_string()),
                     id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
+                    token_endpoint_auth_methods_supported: None,
                 })?,
             },
         );
@@ -2901,6 +3038,7 @@ mod tests {
                     jwks_uri: "https://idp.example.com/jwks".to_string(),
                     userinfo_endpoint: Some("https://idp.example.com/userinfo".to_string()),
                     id_token_signing_alg_values_supported: Some(vec!["ES256".to_string()]),
+                    token_endpoint_auth_methods_supported: None,
                 })?,
             },
         );
@@ -3471,7 +3609,10 @@ mod tests {
                         jwks_r: Option<OidcHttpResponse>,
                         ui: Option<OidcHttpResponse>| {
             let mut m = HashMap::new();
-            m.insert("https://idp.test/disc".to_string(), disc);
+            m.insert(
+                "https://idp.test/disc/.well-known/openid-configuration".to_string(),
+                disc,
+            );
             if let Some(t) = tok {
                 m.insert("https://idp.test/tok".to_string(), t);
             }
@@ -3817,14 +3958,21 @@ mod tests {
         .await
         .is_err());
 
-        // extract_oidc_name single given/family branches
+        // extract_oidc_name single given/family + custom nameClaimName branches
         let mut gm = Map::new();
         gm.insert("given_name".into(), Value::String("Ada".into()));
-        assert_eq!(extract_oidc_name(&gm).as_deref(), Some("Ada"));
+        assert_eq!(extract_oidc_name(&gm, None).as_deref(), Some("Ada"));
         let mut fm = Map::new();
         fm.insert("family_name".into(), Value::String("Lovelace".into()));
-        assert_eq!(extract_oidc_name(&fm).as_deref(), Some("Lovelace"));
-        assert_eq!(extract_oidc_name(&Map::new()), None);
+        assert_eq!(extract_oidc_name(&fm, None).as_deref(), Some("Lovelace"));
+        assert_eq!(extract_oidc_name(&Map::new(), None), None);
+        let mut custom = Map::new();
+        custom.insert("full_name".into(), Value::String("Grace Hopper".into()));
+        custom.insert("name".into(), Value::String("Fallback".into()));
+        assert_eq!(
+            extract_oidc_name(&custom, Some("full_name")).as_deref(),
+            Some("Grace Hopper")
+        );
 
         // GoogleSignIn::read_identity & MicrosoftSignIn::read_identity remaining error/value branches
         let mut gc = Map::new();

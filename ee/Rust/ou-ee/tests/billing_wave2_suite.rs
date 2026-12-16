@@ -1447,6 +1447,22 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
             list(json!([]), false),
             list(json!([]), false),
             list(json!([]), false),
+            // 3rd PaymentMethod check (inside reactiveSubscription -> change_plan_full, 4 types):
+            list(
+                json!([{ "id": "pm_h1", "card": { "brand": "visa", "last4": "4242" } }]),
+                false,
+            ),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
+            // 4th PaymentMethod check (inside MonitorBillingHooks PAYG check, 4 types):
+            list(
+                json!([{ "id": "pm_h1", "card": { "brand": "visa", "last4": "4242" } }]),
+                false,
+            ),
+            list(json!([]), false),
+            list(json!([]), false),
+            list(json!([]), false),
         ],
     );
     mock.on("GET /customers/cus_hooks", vec![
@@ -1477,13 +1493,20 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         vec![reply(200, json!({ "id": "pm_h2" }))],
     );
 
-    // Invoice hooks: refreshSubscriptionStatus sees past_due -> getInvoices sees all paid -> reactivates to active & resumes MonitorProbe!
+    // Invoice hooks: refreshSubscriptionStatus sees past_due -> getInvoices sees all paid -> calls reactiveSubscription -> marks active & resumes MonitorProbe!
     mock.on("GET /subscriptions/sub_hooks_plan", vec![
-        reply(200, json!({ "id": "sub_hooks_plan", "status": "past_due", "customer": "cus_hooks", "items": { "data": [] } })),
-        reply(200, json!({ "id": "sub_hooks_plan", "status": "active", "customer": "cus_hooks", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_hooks_plan", "status": "past_due", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
+        // Inside reactiveSubscription -> change_plan_full:
+        reply(200, json!({ "id": "sub_hooks_plan", "status": "past_due", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
+        // Post-reactivation status read:
+        reply(200, json!({ "id": "sub_hooks_plan", "status": "active", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
+        // Second BillingInvoice find after cache invalidation:
+        reply(200, json!({ "id": "sub_hooks_plan", "status": "active", "customer": "cus_hooks", "items": { "data": [{ "id": "si_h1", "price": { "id": "price_growth_m" } }] } })),
     ]);
     mock.on("GET /subscriptions/sub_hooks_metered", vec![
         reply(200, json!({ "id": "sub_hooks_metered", "status": "past_due", "customer": "cus_hooks", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_hooks_metered", "status": "past_due", "customer": "cus_hooks", "items": { "data": [] } })),
+        reply(200, json!({ "id": "sub_hooks_metered", "status": "active", "customer": "cus_hooks", "items": { "data": [] } })),
         reply(200, json!({ "id": "sub_hooks_metered", "status": "active", "customer": "cus_hooks", "items": { "data": [] } })),
     ]);
     mock.on("GET /invoices", vec![
