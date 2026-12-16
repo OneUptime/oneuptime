@@ -70255,5 +70255,11 @@
   "Reminder": "Påminnelse",
   "Sent Once Key": "Nyckel för engångsutskick",
   "Sent To": "Skickat till",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postmeddelandena som kunden för en Enterprise-licens fick och vad kunden gjorde på licenssidan."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postmeddelandena som kunden för en Enterprise-licens fick och vad kunden gjorde på licenssidan.",
+  "Not counted on this server yet": "Räknas inte på den här servern ännu",
+  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "Den här servern läser inte företagets AI-verktyg ännu, så inga konversationer kommer in från de här verktygen.",
+  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "Den här servern läser inte leverantörskonton ännu, så varken användning eller kostnad kommer in från de här kontona.",
+  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "Vad varje konto använde och vad det kostade, per dag, modell, projekt, nyckel och person. Den här servern läser inte leverantörskonton ännu, så inget kommer in från ett konto som ansluts här.",
+  "What your connected accounts were billed. This server does not read provider accounts yet, so their spend is not counted. Pick Your AI calls to count spend.": "Vad dina anslutna konton fakturerades. Den här servern läser inte leverantörskonton ännu, så deras kostnader räknas inte. Välj Dina AI-anrop för att räkna kostnaderna.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. This server does not read company AI tools yet, so nothing arrives from a tool connected here.": "Vad dina medarbetare frågar de AI-verktyg som ditt företag betalar för, som konversationer per person. Endast Projektägare och Projektadministratörer kan läsa dem, om du inte väljer något annat. Den här servern läser inte företagets AI-verktyg ännu, så inget kommer in från ett verktyg som ansluts här."
 }

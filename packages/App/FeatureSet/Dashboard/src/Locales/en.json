@@ -70255,5 +70255,11 @@
   "Reminder": "Reminder",
   "Sent Once Key": "Sent Once Key",
   "Sent To": "Sent To",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "The emails an enterprise license's customer was sent, and what they did on their license page."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "The emails an enterprise license's customer was sent, and what they did on their license page.",
+  "Not counted on this server yet": "Not counted on this server yet",
+  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "This server does not read company AI tools yet, so no conversation arrives from these tools.",
+  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.",
+  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.",
+  "What your connected accounts were billed. This server does not read provider accounts yet, so their spend is not counted. Pick Your AI calls to count spend.": "What your connected accounts were billed. This server does not read provider accounts yet, so their spend is not counted. Pick Your AI calls to count spend.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. This server does not read company AI tools yet, so nothing arrives from a tool connected here.": "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. This server does not read company AI tools yet, so nothing arrives from a tool connected here."
 }

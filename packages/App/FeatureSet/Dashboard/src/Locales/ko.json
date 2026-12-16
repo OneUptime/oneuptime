@@ -70255,5 +70255,11 @@
   "Reminder": "리마인더",
   "Sent Once Key": "중복 발송 방지 키",
   "Sent To": "받는 사람",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 라이선스 고객이 받은 이메일과 고객이 라이선스 페이지에서 한 작업입니다."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 라이선스 고객이 받은 이메일과 고객이 라이선스 페이지에서 한 작업입니다.",
+  "Not counted on this server yet": "이 서버에서는 아직 집계되지 않음",
+  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "이 서버는 아직 회사 AI 도구를 읽지 않으므로 이 도구들에서는 대화가 도착하지 않습니다.",
+  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "이 서버는 아직 공급자 계정을 읽지 않으므로 이 계정들에서는 사용량이나 비용이 도착하지 않습니다.",
+  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "각 계정의 사용 내역과 비용을 일, 모델, 프로젝트, 키, 사람별로 보여 줍니다. 이 서버는 아직 공급자 계정을 읽지 않으므로 여기에 연결한 계정에서는 아무것도 도착하지 않습니다.",
+  "What your connected accounts were billed. This server does not read provider accounts yet, so their spend is not counted. Pick Your AI calls to count spend.": "연결된 계정에 청구된 금액. 이 서버는 아직 공급자 계정을 읽지 않으므로 해당 지출은 집계되지 않습니다. 지출을 집계하려면 내 AI 호출을 선택하세요.",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. This server does not read company AI tools yet, so nothing arrives from a tool connected here.": "회사가 비용을 내는 AI 도구에 구성원이 묻는 내용을 사람별 대화로 보여 줍니다. 다르게 선택하지 않는 한 프로젝트 소유자와 프로젝트 관리자만 읽을 수 있습니다. 이 서버는 아직 회사 AI 도구를 읽지 않으므로 여기에 연결한 도구에서는 아무것도 도착하지 않습니다."
 }

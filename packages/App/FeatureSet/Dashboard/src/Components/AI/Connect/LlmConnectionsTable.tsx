@@ -253,9 +253,10 @@ const LlmConnectionsTable: FunctionComponent<ComponentProps> = (
         showRefreshButton={true}
         cardProps={{
           title: isTool ? "Connected AI tools" : "Connected provider accounts",
+          // No connector reads them on this server yet (#14466).
           description: isTool
-            ? "Read every 15 minutes. Each answer arrives as an AI call of the person who asked, in Conversations."
-            : "Read every 15 minutes, Cursor every hour. Usage and cost arrive in Usage, under Provider accounts, and a budget can count them.",
+            ? "This server does not read company AI tools yet, so no conversation arrives from these tools."
+            : "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.",
         }}
         noItemsMessage={
           isTool

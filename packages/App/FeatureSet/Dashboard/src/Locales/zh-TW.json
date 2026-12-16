@@ -70255,5 +70255,11 @@
   "Reminder": "提醒",
   "Sent Once Key": "防重複寄送鍵",
   "Sent To": "寄送至",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。"
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。",
+  "Not counted on this server yet": "此伺服器尚未計入",
+  "This server does not read company AI tools yet, so no conversation arrives from these tools.": "此伺服器尚不讀取公司的 AI 工具，因此這些工具不會傳入任何對話。",
+  "This server does not read provider accounts yet, so no usage or cost arrives from these accounts.": "此伺服器尚不讀取提供者帳戶，因此這些帳戶不會傳入使用量或成本。",
+  "What each account used and what it cost, by day, model, project, key and person. This server does not read provider accounts yet, so nothing arrives from an account connected here.": "每個帳戶的使用量與成本，依日、模型、專案、金鑰和人員統計。此伺服器尚不讀取提供者帳戶，因此在這裡連線的帳戶不會傳入任何資料。",
+  "What your connected accounts were billed. This server does not read provider accounts yet, so their spend is not counted. Pick Your AI calls to count spend.": "你已連線帳戶的帳單金額。此伺服器尚不讀取提供者帳戶，因此不計入其支出。選擇「你的 AI 呼叫」即可計入支出。",
+  "What your people ask the AI tools your company pays for, as conversations by person. Only Project Owners and Project Admins can read them, unless you choose otherwise. This server does not read company AI tools yet, so nothing arrives from a tool connected here.": "你的員工向公司付費的 AI 工具提出的問題，以依人員的對話形式呈現。除非你另行選擇，否則只有專案擁有者與專案管理員可以閱讀。此伺服器尚不讀取公司的 AI 工具，因此在這裡連線的工具不會傳入任何資料。"
 }
