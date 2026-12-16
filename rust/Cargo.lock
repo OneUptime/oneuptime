@@ -2615,6 +2615,7 @@ dependencies = [
  "http",
  "http-body-util",
  "ou-ai",
+ "ou-auth",
  "ou-base-api",
  "ou-cache",
  "ou-config",

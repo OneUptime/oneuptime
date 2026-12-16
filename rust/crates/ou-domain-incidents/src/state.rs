@@ -4942,6 +4942,8 @@ pub struct IncidentsDomainState {
     is_billing_enabled: RwLock<bool>,
     /// Per-user test page rate tracking for basic abuse protection.
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
+    /// Setup Health's settings, its findings kept a minute and its computations under way.
+    pub setup_health: crate::setup_health::SetupHealthHub,
 }
 
 impl fmt::Debug for IncidentsDomainState {
@@ -5030,6 +5032,7 @@ impl IncidentsDomainState {
             audit_events: RwLock::new(Vec::new()),
             is_billing_enabled: RwLock::new(false),
             extra_metadata: RwLock::new(BTreeMap::new()),
+            setup_health: crate::setup_health::SetupHealthHub::default(),
         })
     }
 
