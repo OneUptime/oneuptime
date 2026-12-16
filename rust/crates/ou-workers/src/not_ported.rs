@@ -548,11 +548,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Makes one call to Esper, Intune, Workspace ONE or SOTI and records a device count; Node read the fleet's devices, groups, apps and check-ins.",
     ),
     partial(
-        "Docker:CleanupStaleResources",
-        14440,
-        "Archives stale containers, but does not refresh each host's running, stopped and paused counts as Node did.",
-    ),
-    partial(
         "DockerHostOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
@@ -941,11 +936,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "OpenStackCloudOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "Podman:CleanupStaleResources",
-        14440,
-        "Archives stale containers, but does not refresh each host's running, stopped and paused counts as Node did.",
     ),
     partial(
         "PodmanHostOwner:SendOwnerAddedNotification",
