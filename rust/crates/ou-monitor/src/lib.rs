@@ -32,6 +32,7 @@ pub mod evidence_redaction;
 pub mod grouping;
 pub mod heartbeat_state;
 pub mod history;
+pub mod incident_lifecycle;
 pub mod incoming_jobs;
 pub mod incoming_request;
 pub mod incoming_secrets;

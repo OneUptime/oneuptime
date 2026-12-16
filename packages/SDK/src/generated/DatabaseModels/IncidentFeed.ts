@@ -27,6 +27,8 @@ export interface IncidentFeed {
   feedInfoInMarkdown?: string;
   incidentFeedEventType?: string;
   incidentId?: string;
+  incidentSeverityChangedFromName?: string | null;
+  incidentSeverityChangedToName?: string | null;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -60,6 +62,8 @@ export type IncidentFeedColumn =
   | "feedInfoInMarkdown"
   | "incidentFeedEventType"
   | "incidentId"
+  | "incidentSeverityChangedFromName"
+  | "incidentSeverityChangedToName"
   | "lastModifiedAt"
   | "lastModifiedByActorId"
   | "lastModifiedByActorType"
@@ -126,6 +130,8 @@ export const IncidentFeedDescriptor: DatabaseModelDescriptor<
     feedInfoInMarkdown: { type: "Markdown", sqlType: "text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     incidentFeedEventType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     incidentId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    incidentSeverityChangedFromName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
+    incidentSeverityChangedToName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

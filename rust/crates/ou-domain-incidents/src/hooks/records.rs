@@ -52,7 +52,7 @@ use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::service_references::check_create_for_table;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -694,6 +694,7 @@ struct CarriedIncidentAlerts {
 #[derive(Debug, Clone)]
 struct RecordUpdateCarry {
     rows: Vec<(String, String)>,
+    severity_before: HashMap<String, String>,
 }
 
 /// Rows and episode IDs captured before an incident/alert delete so `on_delete_success` can
@@ -750,11 +751,19 @@ impl ModelHooks for RecordHooks {
             || update_by.data.contains_key("monitors")
             || update_by.data.contains_key("enableReminders");
         if needs_rows {
-            let select = columns(&["_id", "projectId"]);
+            let select = if self.record == Record::Incident {
+                columns(&["_id", "projectId", "incidentSeverityId"])
+            } else {
+                columns(&["_id", "projectId"])
+            };
             let rows = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
                 .await?;
+            let severity_before = rows
+                .iter()
+                .map(|row| (id_of(row, "_id"), id_of(row, "incidentSeverityId")))
+                .collect();
             let pairs: Vec<(String, String)> = rows
                 .iter()
                 .filter_map(|r| {
@@ -765,7 +774,10 @@ impl ModelHooks for RecordHooks {
                 .collect();
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(RecordUpdateCarry { rows: pairs }),
+                CarryForward::new(RecordUpdateCarry {
+                    rows: pairs,
+                    severity_before,
+                }),
             ));
         }
         Ok(OnUpdate::new(update_by))
@@ -778,10 +790,10 @@ impl ModelHooks for RecordHooks {
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
         let data = &on_update.update_by.data;
-        let carried_rows = on_update
+        let (carried_rows, severity_before) = on_update
             .carry_forward
             .take::<RecordUpdateCarry>()
-            .map(|c| c.rows)
+            .map(|c| (c.rows, c.severity_before))
             .unwrap_or_default();
 
         let feed_kind = match self.record {
@@ -816,6 +828,7 @@ impl ModelHooks for RecordHooks {
                     proj_id,
                     rec_id,
                     data,
+                    severity_before.get(rec_id).map(String::as_str),
                     &on_update.update_by.props,
                 )
                 .await;
@@ -3604,7 +3617,10 @@ impl ModelHooks for EpisodeHooks {
                 .collect();
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(RecordUpdateCarry { rows: pairs }),
+                CarryForward::new(RecordUpdateCarry {
+                    rows: pairs,
+                    severity_before: HashMap::new(),
+                }),
             ));
         }
         Ok(OnUpdate::new(update_by))
@@ -4665,6 +4681,66 @@ fn has_record_feed_update(data: &PgRow) -> bool {
         || data.contains_key("labels")
 }
 
+/// Only actual changes leave public snapshots, never the private update text or actor.
+async fn post_severity_change(
+    ctx: HookContext<'_>,
+    record_id: &str,
+    project_id: &str,
+    before: Option<&str>,
+    data: &PgRow,
+    props: &InteractionProps,
+    markdown: &str,
+) -> bool {
+    let Some(after) = data.get("incidentSeverityId").and_then(read_id) else {
+        return false;
+    };
+    if before == Some(after.as_str()) {
+        return false;
+    }
+    let names = read(
+        ctx,
+        "IncidentSeverity",
+        object([("projectId", json!(project_id))]),
+        &["_id", "name"],
+        None,
+    )
+    .await;
+    let names = match names {
+        Ok(names) => names,
+        Err(error) => {
+            tracing::warn!(%record_id, %error, "Could not read incident severity history names");
+            return false;
+        }
+    };
+    let name = |id: &str| {
+        names
+            .iter()
+            .find(|row| id_of(row, "_id") == id)
+            .and_then(|row| row.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let Some(to) = name(&after).filter(|name| !name.is_empty()) else {
+        return false;
+    };
+    let mut entry = ou_model_hooks::incident_feed::IncidentFeedItem::new(
+        record_id,
+        project_id,
+        ou_model_hooks::incident_feed::IncidentFeedEventType::INCIDENT_UPDATED,
+        markdown,
+    );
+    entry.incident_severity_changed_from_name = before.and_then(name);
+    entry.incident_severity_changed_to_name = Some(to);
+    entry.user_id.clone_from(&props.user_id);
+    entry.api_key_actor = Some(ou_model_hooks::incident_feed::FeedApiKeyActor::from_props(
+        props,
+    ));
+    entry.display_color = Some(BLUE_500.to_string());
+    ou_model_hooks::incident_feed::post_incident_feed_item(ctx.service, entry).await;
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn post_record_update_feeds(
     ctx: HookContext<'_>,
     feed_kind: FeedRecordKind,
@@ -4672,6 +4748,7 @@ async fn post_record_update_feeds(
     project_id: &str,
     record_id: &str,
     data: &PgRow,
+    severity_before: Option<&str>,
     props: &InteractionProps,
 ) {
     if let Some(rc) = data.get("rootCause").and_then(Value::as_str) {
@@ -4748,13 +4825,28 @@ async fn post_record_update_feeds(
         } else {
             "Alert"
         };
+        let markdown = format!("{capitalized} updated ({label}).");
+        if feed_kind == FeedRecordKind::Incident
+            && post_severity_change(
+                ctx,
+                record_id,
+                project_id,
+                severity_before,
+                data,
+                props,
+                &markdown,
+            )
+            .await
+        {
+            return;
+        }
         feeds::write_feed_entry(
             ctx.service,
             feed_kind,
             project_id,
             record_id,
             event_type,
-            format!("{capitalized} updated ({label})."),
+            markdown,
             None,
             Some(BLUE_500.to_string()),
             props,

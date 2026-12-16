@@ -155,6 +155,9 @@ impl FeedApiKeyActor {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct IncidentFeedItem {
+    /// Public severity history snapshots; never a private feed message.
+    pub incident_severity_changed_from_name: Option<String>,
+    pub incident_severity_changed_to_name: Option<String>,
     /// The incident.
     pub incident_id: String,
     /// Its project.
@@ -191,6 +194,8 @@ impl IncidentFeedItem {
         feed_info_in_markdown: impl Into<String>,
     ) -> Self {
         Self {
+            incident_severity_changed_from_name: None,
+            incident_severity_changed_to_name: None,
             incident_id: incident_id.to_string(),
             project_id: project_id.to_string(),
             event_type,
@@ -330,6 +335,12 @@ async fn try_write(service: &PgService, item: IncidentFeedItem) -> Result<PgRow,
         return Err(DbError::BadData(refusal.to_string()));
     }
     let mut extra = Map::new();
+    if let Some(name) = item.incident_severity_changed_from_name {
+        extra.insert("incidentSeverityChangedFromName".to_string(), json!(name));
+    }
+    if let Some(name) = item.incident_severity_changed_to_name {
+        extra.insert("incidentSeverityChangedToName".to_string(), json!(name));
+    }
     if let Some(ai_run_id) = item.ai_run_id.filter(|id| !id.is_empty()) {
         extra.insert("aiRunId".to_string(), json!(ai_run_id));
     }
