@@ -18,7 +18,7 @@ members = ["ou-ee", "oneuptime-enterprise"]
 [workspace.package]
 # rust/Cargo.toml's, so the Enterprise crates ship as one release with the
 # Community crates they are built from.
-version = "18.7.0"
+version = "18.8.0"
 edition = "2021"
 
 # rust/Cargo.toml's lints.

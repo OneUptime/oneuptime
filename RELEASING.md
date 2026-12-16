@@ -18,7 +18,10 @@ section says how to title a change.
 ## What a release is
 
 - `VERSION` holds the version (`14.0.106`). Every internal `package.json` and the
-  `package-lock.json` beside it carry the same version;
+  `package-lock.json` beside it carry the same version, and so do the Rust
+  workspaces (`rust/` and `ee/Rust/`: their `Cargo.toml` files and the local
+  crates of each `Cargo.lock`), whose version the server, the CLI, the Runner
+  and the agent report where `APP_VERSION` is not set;
   `node Scripts/Install/SyncPackageVersions.js` writes them and
   `node Scripts/Install/SyncPackageVersions.js --check` (run by the commit hook
   and by the release run) fails on any drift.

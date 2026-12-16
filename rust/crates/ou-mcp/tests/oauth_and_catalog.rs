@@ -542,10 +542,14 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
     assert_eq!(create_inc.crud_api_path.as_deref(), Some("/incident"));
     assert!(create_inc.is_mutating());
 
-    let list_logs = catalog.find_tool("list_logs").ok_or("list_logs")?;
-    assert!(list_logs.is_analytics);
-    assert!(!list_logs.is_mutating());
+    // The ClickHouse models' tools are not offered until this server's MCP tools read
+    // ClickHouse: a call is told so, rather than failing on a table no Postgres model has.
+    assert!(catalog.find_tool("list_logs").is_none());
+    assert!(catalog
+        .not_offered_yet("list_logs")
+        .is_some_and(|why| why.contains("ClickHouse")));
     assert!(catalog.find_tool("create_log").is_none()); // ClickHouse analytics are strictly read-only!
+    assert!(catalog.not_offered_yet("create_log").is_none());
 
     // Critical UX/Token Budget Invariant: default `core` profile <= 60 tools AND < 64 KiB serialized!
     let core_tools = catalog.list_tools(None, WritePolicy::default());

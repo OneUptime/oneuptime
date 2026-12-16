@@ -7,6 +7,7 @@ use crate::catalog::{
     parse_toolsets_param, unknown_toolsets_message, InMemoryMcpBackend, McpCatalog, McpToolAccess,
     McpToolBackend, McpToolDescriptor, ToolCallRefusal, ToolExecutionContext, WritePolicy,
     ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS,
+    NOT_OFFERED_YET_SUGGESTION,
 };
 use crate::closed_loop_events::{
     format_sse_comment, format_sse_event, format_sse_retry, parse_mcp_event_filter_query,
@@ -2043,6 +2044,15 @@ async fn call_tool(
                 name,
                 &refusal.message(),
                 Some(suggestion),
+            ));
+        }
+        // One of OneUptime's tools this server does not offer yet: in-band, so the agent reads
+        // that nothing was done rather than a protocol error it may not show (#14465).
+        Err(refusal @ ToolCallRefusal::NotOfferedYet { .. }) => {
+            return Ok(tool_error_result(
+                name,
+                &refusal.message(),
+                Some(NOT_OFFERED_YET_SUGGESTION),
             ));
         }
         Err(refusal) => return Err(refusal.message()),
