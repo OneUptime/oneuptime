@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -31,13 +33,19 @@ use ou_ops::doctor::config_checks::{
     host_findings, http2_findings, image_registry_findings, log_level_findings,
     picked_port_findings, proxy_protocol_findings,
 };
-use ou_ops::doctor::kubernetes::{logs_since_of, run as run_k8s_doctor, KubernetesDoctorArgs};
+use ou_ops::doctor::kubernetes::{
+    logs_since_of, otlp_grpc_env_of, otlp_grpc_service_of, run as run_k8s_doctor, GatewayEnv,
+    KubernetesDoctorArgs, OtlpGrpcService,
+};
 use ou_ops::doctor::{run as run_doctor, DoctorArgs, DoctorContext};
 use ou_ops::encryption_secret::{
     adopt_database, generate_secret, keyed_lookup_hash_column, rotate_database, rotation_state_of,
     run_adopt, run_rotate, with_setting, AdoptEncryptionSecretArgs, RotateEncryptionSecretArgs,
     RotationState, ENCRYPTION_KEY_CHECK_TEXT, EXIT_REFUSED, KEYED_LOOKUP_HASH_COLUMNS,
     KEY_CHECK_ROW_ID,
+};
+use ou_ops::in_container_diagnose::{
+    otlp_grpc_finding_of, run_otlp_grpc, OtlpGrpcAnswer, OtlpGrpcArgs,
 };
 use ou_ops::install::{Context, Install, RunningVersionSource};
 use ou_ops::offsite::{
@@ -62,8 +70,9 @@ use ou_ops::upgrade_postgres::{
     UpgradePostgresArgs,
 };
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
 
-use crate::common::{serve, FakeRunner, Terminal, TestResult};
+use crate::common::{closed_port, serve, FakeRunner, Terminal, TestResult};
 use crate::world::{failed, noon, ok, World};
 
 fn env_of(config: &str, extra: &[(&str, &str)]) -> Environment {
@@ -1030,9 +1039,12 @@ struct FakeKubectl {
     dir: tempfile::TempDir,
 }
 
+/// The exit code of an answer that never comes: kubectl hangs until it is killed.
+const HANGS: i32 = -1;
+
 impl FakeKubectl {
-    /// `answers`: each command line (the words after `kubectl`), the exit code, what it
-    /// prints, and what it says on standard error.
+    /// `answers`: each command line (the words after `kubectl`), the exit code ([`HANGS`]
+    /// for one that never answers), what it prints, and what it says on standard error.
     fn new(answers: &[(&str, i32, &str, &str)]) -> std::io::Result<Self> {
         let dir = tempfile::tempdir()?;
         let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
@@ -1041,9 +1053,24 @@ impl FakeKubectl {
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in\n",
             quoted(&log.display().to_string())
         );
+        // The fake runs with only itself on PATH: it sleeps by sleep's own path.
+        let sleep = std::env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .map(|folder| Path::new(folder).join("sleep"))
+            .find(|path| path.is_file())
+            .map_or_else(
+                || "/bin/sleep".to_string(),
+                |path| path.display().to_string(),
+            );
         for (line, code, out, err) in answers {
+            let end = if *code == HANGS {
+                format!("exec {} 30", quoted(&sleep))
+            } else {
+                format!("exit {code}")
+            };
             script.push_str(&format!(
-                "  {})\n    printf '%s' {}\n    printf '%s' {} >&2\n    exit {code};;\n",
+                "  {})\n    printf '%s' {}\n    printf '%s' {} >&2\n    {end};;\n",
                 quoted(line),
                 quoted(out),
                 quoted(err)
@@ -1054,6 +1081,15 @@ impl FakeKubectl {
         fs::write(&kubectl, script)?;
         fs::set_permissions(&kubectl, fs::Permissions::from_mode(0o755))?;
         Ok(Self { dir })
+    }
+
+    /// [`FakeKubectl::new`], of answers made at run time.
+    fn of(answers: &[(String, i32, String, String)]) -> std::io::Result<Self> {
+        let borrowed: Vec<(&str, i32, &str, &str)> = answers
+            .iter()
+            .map(|(line, code, out, err)| (line.as_str(), *code, out.as_str(), err.as_str()))
+            .collect();
+        Self::new(&borrowed)
     }
 
     /// The command lines kubectl was run with, in order.
@@ -1230,6 +1266,13 @@ async fn kubernetes_doctor_reports_what_stops_a_release_with_diagnose_sh_ids() -
             HEALTHY_ANSWER,
             "",
         ),
+        // No gateway Service (nginx.enabled: false): no OTLP over gRPC port to check.
+        (
+            "--context prod-ctx -n oneuptime get service ou-nginx -o json",
+            1,
+            "",
+            "Error from server (NotFound): services \"ou-nginx\" not found\n",
+        ),
         (
             "--context prod-ctx -n oneuptime logs ou-app-0 -c ou-app --timestamps --since=1h",
             0,
@@ -1316,6 +1359,7 @@ async fn kubernetes_doctor_reports_what_stops_a_release_with_diagnose_sh_ids() -
             "--context prod-ctx -n oneuptime get hpa -o json",
             "--context prod-ctx -n oneuptime get configmap ou-chart-findings -o json",
             "--context prod-ctx -n oneuptime exec ou-app-0 -- oneuptime in-container doctor",
+            "--context prod-ctx -n oneuptime get service ou-nginx -o json",
             "--context prod-ctx -n oneuptime logs ou-app-0 -c ou-app --timestamps --since=1h",
             "--context prod-ctx -n oneuptime logs ou-probe-0 -c ou-probe --timestamps --since=1h",
         ]
@@ -1454,6 +1498,26 @@ async fn kubernetes_doctor_finds_the_namespace_and_says_a_healthy_release_is_hea
             HEALTHY_ANSWER,
             "",
         ),
+        // The gateway publishes OTLP over gRPC in the cluster only (a ClusterIP Service).
+        (
+            "--context prod -n ou get service ou-nginx -o json",
+            0,
+            r#"{"spec":{"type":"ClusterIP","ports":[{"name":"http","port":80},{"name":"otlp-grpc","port":4317}]}}"#,
+            "",
+        ),
+        // No gateway pod was listed: how it takes OTLP over gRPC is read from its Deployment.
+        (
+            "--context prod -n ou get deployment ou-nginx -o json",
+            0,
+            r#"{"spec":{"template":{"spec":{"containers":[{"name":"ou-nginx","env":[{"name":"NGINX_PROXY_PROTOCOL","value":"false"},{"name":"NGINX_PROXY_PROTOCOL","value":" true "}]}]}}}}"#,
+            "",
+        ),
+        (
+            "--context prod -n ou exec ou-app-0 -- oneuptime in-container otlp-grpc cluster ou-nginx 4317 ou ou kubectl --context prod true false",
+            0,
+            "ok|otlp-grpc-answers|nginx|OneUptime takes OTLP over gRPC without TLS at ou-nginx:4317 (nginx.ports.otlpGrpc): its telemetry ingest answered a call there with grpc-status 12 UNIMPLEMENTED.|\n",
+            "",
+        ),
     ])?;
     let mut term = Terminal::default();
     let mut console = term.console();
@@ -1471,9 +1535,580 @@ async fn kubernetes_doctor_finds_the_namespace_and_says_a_healthy_release_is_hea
     assert_eq!(code, 0, "{}", term.said());
     assert_eq!(
         term.said(),
-        "Checking OneUptime on Kubernetes: namespace ou, release ou, context prod.\n  \u{2713} The migrate Job ou-migrate-18 applied its release's migrations 2 hours ago.\n  \u{2713} The chart found nothing wrong with your values when it last rendered them.\n  \u{2713} PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.\n  \u{2713} OneUptime 18.7.0.\n\nEverything looks right.\n"
+        "Checking OneUptime on Kubernetes: namespace ou, release ou, context prod.\n  \u{2713} The migrate Job ou-migrate-18 applied its release's migrations 2 hours ago.\n  \u{2713} The chart found nothing wrong with your values when it last rendered them.\n  \u{2713} PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.\n  \u{2713} OneUptime 18.7.0.\n  \u{2713} OneUptime takes OTLP over gRPC without TLS at ou-nginx:4317 (nginx.ports.otlpGrpc): its telemetry ingest answered a call there with grpc-status 12 UNIMPLEMENTED.\n\nEverything looks right.\n"
     );
-    assert_eq!(kubectl.calls().len(), 16);
+    assert_eq!(kubectl.calls().len(), 19);
+    Ok(())
+}
+
+/// What a test gateway answers a call to its OTLP over gRPC port.
+#[derive(Clone, Copy)]
+enum GrpcReply {
+    /// HTTP 200 with this grpc-status, as OneUptime's telemetry ingest answers an empty export.
+    Status(&'static str),
+    /// This HTTP status and no grpc-status: an ingest that is down behind the gateway, or
+    /// something else on the port.
+    Http(u16),
+}
+
+/// An HTTP/2 server without TLS on 127.0.0.1 that answers each call with `reply`; with
+/// `proxy`, a connection must open with `PROXY UNKNOWN\r\n`, as the gateway with
+/// nginx.proxyProtocol.enabled wants, or it is dropped. Its port, and how many calls it answered.
+async fn serve_grpc(reply: GrpcReply, proxy: bool) -> std::io::Result<(u16, Arc<AtomicUsize>)> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let answered = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&answered);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let counted = Arc::clone(&counted);
+            tokio::spawn(async move {
+                if proxy {
+                    let mut header = [0_u8; 15];
+                    if stream.read_exact(&mut header).await.is_err()
+                        || &header != b"PROXY UNKNOWN\r\n"
+                    {
+                        return;
+                    }
+                }
+                let service = hyper::service::service_fn(
+                    move |_call: hyper::Request<hyper::body::Incoming>| {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        let answer = match reply {
+                            GrpcReply::Status(code) => hyper::Response::builder()
+                                .status(200)
+                                .header("content-type", "application/grpc")
+                                .header("grpc-status", code),
+                            GrpcReply::Http(status) => hyper::Response::builder().status(status),
+                        }
+                        .body(http_body_util::Empty::<Bytes>::new());
+                        async move { answer }
+                    },
+                );
+                let _ =
+                    hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                        .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                        .await;
+            });
+        }
+    });
+    Ok((port, answered))
+}
+
+fn otlp_args(mode: &str, port: u16) -> OtlpGrpcArgs {
+    OtlpGrpcArgs {
+        mode: mode.to_string(),
+        address: "127.0.0.1".to_string(),
+        port,
+        release: "ou".to_string(),
+        namespace: "ns".to_string(),
+        kubectl: "kubectl --context prod".to_string(),
+        proxy_protocol: false,
+        http2_off: false,
+    }
+}
+
+/// What `oneuptime in-container otlp-grpc` prints for `args`.
+async fn otlp_line(args: &OtlpGrpcArgs) -> String {
+    let mut out = Vec::new();
+    assert_eq!(run_otlp_grpc(args, &mut out).await, 0);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[tokio::test]
+async fn in_container_otlp_grpc_says_what_answers_at_the_gateway_port() -> TestResult {
+    let (answers, _) = serve_grpc(GrpcReply::Status("12"), false).await?;
+    assert_eq!(
+        otlp_line(&otlp_args("cluster", answers)).await,
+        format!("ok|otlp-grpc-answers|nginx|OneUptime takes OTLP over gRPC without TLS at 127.0.0.1:{answers} (nginx.ports.otlpGrpc): its telemetry ingest answered a call there with grpc-status 12 UNIMPLEMENTED.|\n")
+    );
+    assert_eq!(
+        otlp_line(&otlp_args("from-here", answers)).await,
+        format!("ok|otlp-grpc-answers-from-here|nginx|From this computer, OTLP over gRPC without TLS answers at 127.0.0.1:{answers} (ou-nginx): grpc-status 12 UNIMPLEMENTED.|\n")
+    );
+    let (ingest_down, _) = serve_grpc(GrpcReply::Http(502), false).await?;
+    assert_eq!(
+        otlp_line(&otlp_args("cluster", ingest_down)).await,
+        format!("warn|otlp-grpc-ingest-down|nginx|The gateway answers OTLP over gRPC at 127.0.0.1:{ingest_down} (nginx.ports.otlpGrpc), but the telemetry ingest behind it does not (HTTP 502): telemetry sent over gRPC is lost.|Check that the app or ingest pods are running (kubectl --context prod -n ns get pods -l appname=oneuptime), and read their logs for the reason: kubectl --context prod -n ns logs deploy/ou-app --tail=200.\n")
+    );
+    assert!(otlp_line(&otlp_args("from-here", ingest_down))
+        .await
+        .starts_with("warn|otlp-grpc-ingest-down-from-here|nginx|From this computer, 127.0.0.1:"));
+    let (taken, _) = serve_grpc(GrpcReply::Http(404), false).await?;
+    assert!(otlp_line(&otlp_args("cluster", taken)).await.starts_with(&format!(
+        "warn|otlp-grpc-port-taken|nginx|Something answers at 127.0.0.1:{taken} (nginx.ports.otlpGrpc) with HTTP 404 and no grpc-status"
+    )));
+    assert!(otlp_line(&otlp_args("from-here", taken))
+        .await
+        .starts_with("warn|otlp-grpc-port-taken-from-here|"));
+    let closed = closed_port().await?;
+    assert_eq!(
+        otlp_line(&otlp_args("cluster", closed)).await,
+        format!("warn|otlp-grpc-unreachable|nginx|Nothing answers OTLP over gRPC at 127.0.0.1:{closed}, which the Service ou-nginx publishes as nginx.ports.otlpGrpc (ECONNREFUSED): exporters that send OTLP over gRPC get nothing through.|Check that the gateway pods are running and on the chart's image (kubectl --context prod -n ns get pods -l app=ou-nginx; kubectl --context prod -n ns logs deploy/ou-nginx --tail=200), and that no NetworkPolicy blocks the app pod from reaching ou-nginx on port {closed}. To close the port instead, set nginx.ports.otlpGrpc: null in your Helm values and run helm upgrade. See \"Send OTLP over gRPC\" in the chart's docs/configuration.md.\n")
+    );
+    let http2_off = OtlpGrpcArgs {
+        http2_off: true,
+        ..otlp_args("cluster", closed)
+    };
+    assert!(otlp_line(&http2_off)
+        .await
+        .starts_with("warn|otlp-grpc-http2-off|nginx|The Service ou-nginx publishes OTLP over gRPC at 127.0.0.1:"));
+
+    // A gateway that wants the PROXY protocol answers the app pod, which sends it, and drops
+    // a call from here, which does not.
+    let (proxied, calls) = serve_grpc(GrpcReply::Status("0"), true).await?;
+    let with_proxy = |mode: &str| OtlpGrpcArgs {
+        proxy_protocol: true,
+        ..otlp_args(mode, proxied)
+    };
+    assert!(otlp_line(&with_proxy("cluster"))
+        .await
+        .contains("answered a call there with grpc-status 0 OK."));
+    let from_here = otlp_line(&with_proxy("from-here")).await;
+    assert!(
+        from_here.starts_with("warn|otlp-grpc-unreachable-from-here|nginx|From this computer, nothing answers OTLP over gRPC at 127.0.0.1:"),
+        "{from_here}"
+    );
+    assert!(from_here.contains("With nginx.proxyProtocol.enabled, also check that the load balancer sends the PROXY protocol"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // No port, nothing to say; an answer that never came, as diagnose.sh says it.
+    assert_eq!(otlp_line(&otlp_args("cluster", 0)).await, "");
+    let timed_out = otlp_grpc_finding_of(
+        &OtlpGrpcArgs {
+            address: String::new(),
+            ..otlp_args("cluster", 4317)
+        },
+        &OtlpGrpcAnswer::failed("ETIMEDOUT"),
+    )
+    .ok_or("no finding")?;
+    assert_eq!(
+        (timed_out.level, timed_out.id),
+        ("warn", "otlp-grpc-unreachable")
+    );
+    assert!(timed_out.message.starts_with(
+        "Nothing answers OTLP over gRPC at ou-nginx:4317, which the Service ou-nginx publishes as nginx.ports.otlpGrpc (ETIMEDOUT)"
+    ));
+    assert!(otlp_grpc_finding_of(&otlp_args("cluster", 0), &OtlpGrpcAnswer::default()).is_none());
+    Ok(())
+}
+
+#[test]
+fn the_gateway_service_says_where_it_takes_otlp_over_grpc() {
+    let service = json!({
+        "spec": {"ports": [{"name": "http", "port": 80}, {"name": "otlp-grpc", "port": 4317}], "externalIPs": ["203.0.113.9"]},
+        "status": {"loadBalancer": {"ingress": [{"hostname": "bad host!"}, {"ip": " 198.51.100.7 ", "hostname": "lb.example.com"}]}}
+    });
+    assert_eq!(
+        otlp_grpc_service_of(Some(&service)),
+        Some(OtlpGrpcService {
+            port: 4317,
+            external_address: Some("198.51.100.7".to_string()),
+        })
+    );
+    let only_external_ip = json!({"spec": {"ports": [{"name": "otlp-grpc", "port": "4317"}], "externalIPs": ["2001:db8::1"]}});
+    assert_eq!(
+        otlp_grpc_service_of(Some(&only_external_ip)).and_then(|found| found.external_address),
+        Some("2001:db8::1".to_string())
+    );
+    for closed in [
+        json!({"spec": {"ports": [{"name": "http", "port": 80}]}}),
+        json!({"spec": {"ports": [{"name": "otlp-grpc", "port": 0}]}}),
+        json!({"spec": {"ports": [{"name": "otlp-grpc", "port": 70000}]}}),
+        json!({"spec": {"ports": [{"name": "otlp-grpc"}]}}),
+        json!({"spec": {"ports": [{"name": "otlp-grpc", "port": null}]}}),
+        json!({"status": {}}),
+    ] {
+        assert_eq!(otlp_grpc_service_of(Some(&closed)), None, "{closed}");
+    }
+    assert_eq!(otlp_grpc_service_of(None), None);
+    assert_eq!(
+        otlp_grpc_service_of(Some(
+            &json!({"spec": {"ports": [{"name": "otlp-grpc", "port": 4317}]}})
+        )),
+        Some(OtlpGrpcService {
+            port: 4317,
+            external_address: None,
+        })
+    );
+
+    let pod = json!({"spec": {"containers": [
+        {"name": "ou-nginx", "env": [{"name": "NGINX_HTTP2", "value": "on"}, {"name": "NGINX_PROXY_PROTOCOL", "value": "true"}]},
+        {"name": "sidecar", "env": [{"name": "NGINX_HTTP2", "value": " Off "}, {"name": "NGINX_PROXY_PROTOCOL", "valueFrom": {}}]}
+    ]}});
+    assert_eq!(
+        otlp_grpc_env_of(&pod),
+        GatewayEnv {
+            proxy_protocol: true,
+            http2_off: true,
+        }
+    );
+    assert_eq!(otlp_grpc_env_of(&json!({})), GatewayEnv::default());
+}
+
+/// What kubectl answers of a release `ou` in namespace `ou` of context `prod` whose pods are
+/// `pods`, up to the app pod's doctor, which `doctor` answers.
+fn release_answers(pods: &Value, doctor: (i32, &str, &str)) -> Vec<(String, i32, String, String)> {
+    let said = |line: &str, out: &str| (line.to_string(), 0, out.to_string(), String::new());
+    vec![
+        said("version --client=true --output=json", "{}"),
+        said(
+            "--context prod get --raw /version --request-timeout=10s",
+            "{}",
+        ),
+        said("--context prod auth can-i list pods -n ou", "yes\n"),
+        said(
+            "--context prod auth can-i create pods --subresource=exec -n ou",
+            "yes\n",
+        ),
+        said(
+            "--context prod auth can-i get pods --subresource=log -n ou",
+            "yes\n",
+        ),
+        said("--context prod auth can-i list events -n ou", "yes\n"),
+        said(
+            "--context prod auth can-i list persistentvolumeclaims -n ou",
+            "yes\n",
+        ),
+        said("--context prod -n ou get pods -o json", &pods.to_string()),
+        said("--context prod -n ou get events -o json", r#"{"items":[]}"#),
+        said("--context prod get nodes -o json", r#"{"items":[]}"#),
+        said(
+            "--context prod -n ou get jobs -l app=ou-migrate -o json",
+            r#"{"items":[]}"#,
+        ),
+        said("--context prod -n ou get pvc -o json", r#"{"items":[]}"#),
+        said("--context prod -n ou get hpa -o json", r#"{"items":[]}"#),
+        said(
+            "--context prod -n ou get configmap ou-chart-findings -o json",
+            r#"{"data":{"findings.txt":""}}"#,
+        ),
+        (
+            "--context prod -n ou exec ou-app-0 -- oneuptime in-container doctor".to_string(),
+            doctor.0,
+            doctor.1.to_string(),
+            doctor.2.to_string(),
+        ),
+    ]
+}
+
+fn running_pod(name: &str, app: &str, env: Value) -> Value {
+    json!({
+        "metadata": {"name": name, "namespace": "ou", "labels": {"appname": "oneuptime", "app": app}},
+        "spec": {"nodeName": "node-1", "containers": [{"name": app, "env": env}]},
+        "status": {
+            "phase": "Running",
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "containerStatuses": [{"name": app, "restartCount": 0, "state": {"running": {}}}]
+        }
+    })
+}
+
+/// The pods of a release whose gateway pod runs with `gateway_env`.
+fn pods_with_gateway(gateway_env: Value) -> Value {
+    json!({"items": [
+        running_pod("ou-app-0", "ou-app", json!([])),
+        running_pod("ou-nginx-0", "ou-nginx", gateway_env),
+    ]})
+}
+
+/// A gateway Service of type LoadBalancer that publishes OTLP over gRPC on `port`, at 127.0.0.1.
+fn gateway_service(port: u16) -> String {
+    json!({
+        "spec": {"type": "LoadBalancer", "ports": [{"name": "https", "port": 443}, {"name": "otlp-grpc", "port": port}]},
+        "status": {"loadBalancer": {"ingress": [{"hostname": "not a host!"}, {"ip": " 127.0.0.1 "}]}}
+    })
+    .to_string()
+}
+
+/// Runs the doctor --kubernetes of release `ou` in namespace `ou` of context `prod` with `kubectl`,
+/// and its report.
+async fn k8s_report(
+    kubectl: &FakeKubectl,
+    args: KubernetesDoctorArgs,
+) -> Result<(i32, Value), Box<dyn std::error::Error>> {
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_k8s_doctor(
+        &KubernetesDoctorArgs {
+            namespace: Some("ou".to_string()),
+            context: Some("prod".to_string()),
+            json: true,
+            ..args
+        },
+        &mut console,
+        &kubectl.runner(),
+        noon(),
+    )
+    .await;
+    let report: Value = serde_json::from_str(&term.said())?;
+    Ok((code, report))
+}
+
+fn entry_of<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| entry["id"] == id)
+}
+
+const GATEWAY_READ: &str = "--context prod -n ou get service ou-nginx -o json";
+
+#[tokio::test]
+async fn kubernetes_doctor_checks_the_gateway_otlp_grpc_port_in_the_cluster_and_from_here(
+) -> TestResult {
+    let (port, answered) = serve_grpc(GrpcReply::Status("12"), false).await?;
+    let mut answers = release_answers(
+        &pods_with_gateway(json!([{"name": "NGINX_PROXY_PROTOCOL", "value": "true"}])),
+        (0, HEALTHY_ANSWER, ""),
+    );
+    let in_the_cluster = format!("--context prod -n ou exec ou-app-0 -- oneuptime in-container otlp-grpc cluster ou-nginx {port} ou ou kubectl --context prod true false");
+    answers.push((
+        GATEWAY_READ.to_string(),
+        0,
+        gateway_service(port),
+        String::new(),
+    ));
+    answers.push((
+        in_the_cluster.clone(),
+        0,
+        format!("warn|otlp-grpc-ingest-down|nginx|The gateway answers OTLP over gRPC at ou-nginx:{port} (nginx.ports.otlpGrpc), but the telemetry ingest behind it does not (HTTP 503): telemetry sent over gRPC is lost.|Check that the app or ingest pods are running (kubectl --context prod -n ou get pods -l appname=oneuptime), and read their logs for the reason: kubectl --context prod -n ou logs deploy/ou-app --tail=200.\n"),
+        String::new(),
+    ));
+    let kubectl = FakeKubectl::of(&answers)?;
+    let (code, report) = k8s_report(&kubectl, KubernetesDoctorArgs::default()).await?;
+    assert_eq!(code, 0, "{report}");
+    let in_cluster =
+        entry_of(&report["findings"], "otlp-grpc-ingest-down").ok_or("no otlp-grpc-ingest-down")?;
+    assert_eq!(
+        (&in_cluster["level"], &in_cluster["component"]),
+        (&json!("warn"), &json!("nginx"))
+    );
+    assert_eq!(in_cluster["title"], format!("The gateway answers OTLP over gRPC at ou-nginx:{port} (nginx.ports.otlpGrpc), but the telemetry ingest behind it does not (HTTP 503): telemetry sent over gRPC is lost."));
+    assert_eq!(in_cluster["fix"], "Check that the app or ingest pods are running (kubectl --context prod -n ou get pods -l appname=oneuptime), and read their logs for the reason: kubectl --context prod -n ou logs deploy/ou-app --tail=200.");
+    // From this computer, at the Service's external address, without the PROXY header.
+    let from_here = entry_of(&report["findings"], "otlp-grpc-answers-from-here")
+        .ok_or("no otlp-grpc-answers-from-here")?;
+    assert_eq!(
+        from_here["title"],
+        format!("From this computer, OTLP over gRPC without TLS answers at 127.0.0.1:{port} (ou-nginx): grpc-status 12 UNIMPLEMENTED.")
+    );
+    assert_eq!(answered.load(Ordering::SeqCst), 1);
+    let calls = kubectl.calls();
+    assert_eq!(
+        &calls[calls.len() - 2..],
+        [GATEWAY_READ.to_string(), in_the_cluster]
+    );
+    assert_eq!(report["skipped"], json!([]));
+
+    // With HTTP/2 off at the gateway, the app pod says so, and nothing is asked from here.
+    let (port, answered) = serve_grpc(GrpcReply::Status("12"), false).await?;
+    let mut answers = release_answers(
+        &pods_with_gateway(json!([{"name": "NGINX_HTTP2", "value": " Off "}])),
+        (0, HEALTHY_ANSWER, ""),
+    );
+    answers.push((
+        GATEWAY_READ.to_string(),
+        0,
+        gateway_service(port),
+        String::new(),
+    ));
+    answers.push((
+        format!("--context prod -n ou exec ou-app-0 -- oneuptime in-container otlp-grpc cluster ou-nginx {port} ou ou kubectl --context prod false true"),
+        0,
+        format!("warn|otlp-grpc-http2-off|nginx|The Service ou-nginx publishes OTLP over gRPC at ou-nginx:{port} (nginx.ports.otlpGrpc), but nginx.http2: false (NGINX_HTTP2=off) turns HTTP/2 off there, and gRPC runs over HTTP/2 only: exporters that send OTLP over gRPC get nothing through.|Remove nginx.http2: false from your Helm values.\n"),
+        String::new(),
+    ));
+    let kubectl = FakeKubectl::of(&answers)?;
+    let (_, report) = k8s_report(&kubectl, KubernetesDoctorArgs::default()).await?;
+    assert!(
+        entry_of(&report["findings"], "otlp-grpc-http2-off").is_some(),
+        "{report}"
+    );
+    assert!(!report["findings"].to_string().contains("-from-here"));
+    assert_eq!(answered.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn kubernetes_doctor_says_why_the_otlp_grpc_port_was_not_checked() -> TestResult {
+    let pods = pods_with_gateway(json!([]));
+    // The app image runs no oneuptime that knows the check, and nothing answers from here.
+    let closed = closed_port().await?;
+    let mut answers = release_answers(&pods, (0, HEALTHY_ANSWER, ""));
+    answers.push((
+        GATEWAY_READ.to_string(),
+        0,
+        gateway_service(closed),
+        String::new(),
+    ));
+    answers.push((
+        format!("--context prod -n ou exec ou-app-0 -- oneuptime in-container otlp-grpc cluster ou-nginx {closed} ou ou kubectl --context prod false false"),
+        2,
+        String::new(),
+        "error: unrecognized subcommand 'otlp-grpc'\ncommand terminated with exit code 2\n".to_string(),
+    ));
+    let kubectl = FakeKubectl::of(&answers)?;
+    let (code, report) = k8s_report(&kubectl, KubernetesDoctorArgs::default()).await?;
+    let unchecked =
+        entry_of(&report["skipped"], "otlp-grpc-unchecked").ok_or("no otlp-grpc-unchecked")?;
+    assert!(
+        unchecked["title"].as_str().is_some_and(|title| title
+            .starts_with("Could not run oneuptime in the app pod ou-app-0")
+            && title.ends_with(&format!(
+                ", so the gateway's OTLP over gRPC port (ou-nginx:{closed}) was not checked"
+            ))),
+        "{unchecked}"
+    );
+    assert_eq!(unchecked["component"], "nginx");
+    let unreachable = entry_of(&report["findings"], "otlp-grpc-unreachable-from-here")
+        .ok_or("no otlp-grpc-unreachable-from-here")?;
+    assert_eq!(unreachable["title"], format!("From this computer, nothing answers OTLP over gRPC at 127.0.0.1:{closed} (ou-nginx, ECONNREFUSED): exporters outside the cluster get nothing through."));
+    assert_eq!(code, 2, "{report}");
+
+    // kubectl may not read Services.
+    let mut answers = release_answers(&pods, (0, HEALTHY_ANSWER, ""));
+    answers.push((
+        GATEWAY_READ.to_string(),
+        1,
+        String::new(),
+        "Error from server (Forbidden): services \"ou-nginx\" is forbidden: User \"dev\" cannot get resource \"services\" in API group \"\" in the namespace \"ou\"\n".to_string(),
+    ));
+    let kubectl = FakeKubectl::of(&answers)?;
+    let (_, report) = k8s_report(&kubectl, KubernetesDoctorArgs::default()).await?;
+    let refused = entry_of(&report["skipped"], "access-services-refused")
+        .ok_or("no access-services-refused")?;
+    assert!(
+        refused["title"].to_string().contains("get Services"),
+        "{refused}"
+    );
+    assert!(!report.to_string().contains("otlp-grpc-"));
+
+    // The Service could not be read for another reason.
+    let mut answers = release_answers(&pods, (0, HEALTHY_ANSWER, ""));
+    answers.push((
+        GATEWAY_READ.to_string(),
+        1,
+        String::new(),
+        "Unable to connect to the server: EOF\n".to_string(),
+    ));
+    let kubectl = FakeKubectl::of(&answers)?;
+    let (_, report) = k8s_report(&kubectl, KubernetesDoctorArgs::default()).await?;
+    let unread =
+        entry_of(&report["skipped"], "otlp-grpc-unchecked").ok_or("no otlp-grpc-unchecked")?;
+    assert_eq!(
+        (&unread["title"], &unread["fix"]),
+        (
+            &json!("Could not read the Service ou-nginx (Unable to connect to the server: EOF), so its OTLP over gRPC port was not checked"),
+            &json!("Run oneuptime doctor --kubernetes again. If it fails the same way, kubectl's error says what stopped it.")
+        )
+    );
+
+    // Refused exec into the app pod is said once, and not tried again for the gateway's port.
+    let mut answers = release_answers(
+        &pods,
+        (
+            1,
+            "",
+            "Error from server (Forbidden): pods \"ou-app-0\" is forbidden: User \"dev\" cannot create resource \"pods/exec\" in API group \"\" in the namespace \"ou\"\n",
+        ),
+    );
+    answers.push((
+        GATEWAY_READ.to_string(),
+        0,
+        gateway_service(closed),
+        String::new(),
+    ));
+    let kubectl = FakeKubectl::of(&answers)?;
+    let (_, report) = k8s_report(&kubectl, KubernetesDoctorArgs::default()).await?;
+    assert!(
+        entry_of(&report["skipped"], "access-exec-refused").is_some(),
+        "{report}"
+    );
+    assert!(!kubectl
+        .calls()
+        .iter()
+        .any(|call| call.contains("otlp-grpc")));
+    assert!(entry_of(&report["findings"], "otlp-grpc-unreachable-from-here").is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn kubernetes_doctor_gives_up_on_a_kubectl_that_does_not_answer() -> TestResult {
+    assert_eq!(
+        (
+            KubernetesDoctorArgs::default().kubectl_timeout,
+            KubernetesDoctorArgs::default().exec_timeout
+        ),
+        (Duration::from_secs(60), Duration::from_secs(40))
+    );
+    let limits = || KubernetesDoctorArgs {
+        kubectl_timeout: Duration::from_millis(1500),
+        exec_timeout: Duration::from_millis(700),
+        ..KubernetesDoctorArgs::default()
+    };
+
+    // A cluster that does not answer.
+    let kubectl = FakeKubectl::new(&[
+        ("version --client=true --output=json", 0, "{}", ""),
+        (
+            "--context prod get --raw /version --request-timeout=10s",
+            HANGS,
+            "",
+            "",
+        ),
+    ])?;
+    let started = std::time::Instant::now();
+    let (code, report) = k8s_report(&kubectl, limits()).await?;
+    assert!(started.elapsed() < Duration::from_secs(15));
+    assert_eq!(code, 2);
+    assert_eq!(
+        report["skipped"][0]["title"],
+        "The cluster of context prod cannot be reached (kubectl did not finish in time), so nothing could be checked"
+    );
+
+    // An app pod whose commands do not finish: OneUptime did not answer in time, and neither
+    // did the gateway's port from inside the cluster.
+    let pods = json!({"items": [running_pod("ou-app-0", "ou-app", json!([]))]});
+    let mut answers = release_answers(&pods, (HANGS, "", ""));
+    answers.push((
+        GATEWAY_READ.to_string(),
+        0,
+        json!({"spec": {"ports": [{"name": "otlp-grpc", "port": 4317}]}}).to_string(),
+        String::new(),
+    ));
+    answers.push((
+        "--context prod -n ou get deployment ou-nginx -o json".to_string(),
+        HANGS,
+        String::new(),
+        String::new(),
+    ));
+    answers.push((
+        "--context prod -n ou exec ou-app-0 -- oneuptime in-container otlp-grpc cluster ou-nginx 4317 ou ou kubectl --context prod false false".to_string(),
+        HANGS,
+        String::new(),
+        String::new(),
+    ));
+    let kubectl = FakeKubectl::of(&answers)?;
+    let started = std::time::Instant::now();
+    let (code, report) = k8s_report(&kubectl, limits()).await?;
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(code, 1, "{report}");
+    let server =
+        entry_of(&report["findings"], "server-not-answering").ok_or("no server-not-answering")?;
+    assert!(
+        server["title"].as_str().is_some_and(
+            |title| title.starts_with("OneUptime did not answer its own health check within")
+        ),
+        "{server}"
+    );
+    let otlp =
+        entry_of(&report["findings"], "otlp-grpc-unreachable").ok_or("no otlp-grpc-unreachable")?;
+    assert_eq!(otlp["title"], "Nothing answers OTLP over gRPC at ou-nginx:4317, which the Service ou-nginx publishes as nginx.ports.otlpGrpc (ETIMEDOUT): exporters that send OTLP over gRPC get nothing through.");
+    assert!(kubectl
+        .calls()
+        .iter()
+        .any(|call| call.contains("otlp-grpc cluster")));
     Ok(())
 }
 

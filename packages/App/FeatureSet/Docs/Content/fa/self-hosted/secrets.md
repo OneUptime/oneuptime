@@ -88,7 +88,7 @@ npm run adopt-encryption-secret -- --apply
 روی آن یافته، **پذیرفتن ENCRYPTION_SECRET** را بزنید. در یک پایگاه دادهٔ بزرگ، فهرست آن ممکن است پس از ۲۰ ثانیه متوقف شود: اجرای آزمایشی در یک پاد app همهٔ مقادیر را فهرست می‌کند و چیزی را تغییر نمی‌دهد:
 
 ```bash
-kubectl exec deploy/<release>-app -n <namespace> -- node AdoptEncryptionSecret.js
+kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only
 ```
 
 سپس `ALLOW_ENCRYPTION_SECRET_MISMATCH` را از `extraEnv` بردارید و `helm upgrade` را اجرا کنید.

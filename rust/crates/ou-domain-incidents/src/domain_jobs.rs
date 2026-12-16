@@ -23,21 +23,17 @@ use crate::rules::{
     on_incident_state_changed_sla, AlertIncidentRuleResult, ReminderRecordKind,
 };
 use crate::sla::{IncidentSlaBreachType, IncidentSlaEngine, IncidentSlaRecord, IncidentSlaStatus};
+use crate::sla_breach_notice;
 use crate::state::{is_acknowledged_among, is_resolved_among};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{CreateBy, InteractionProps};
-use ou_notifications::email_templates::EmailEnvelope;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
-use ou_workers::executors::owner_notifications::resolve_resource_owners;
 use ou_workers::executors::support::{failed, root, ExecutorDeps};
-use ou_workers::user_notifications::{
-    NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
-    UserNotificationService, EVENT_INCIDENT_SLA_BREACHED,
-};
+use ou_workers::user_notifications::UserNotificationService;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
 use std::sync::Arc;
@@ -866,13 +862,6 @@ pub async fn check_sla_breaches(
             let incident_id: Uuid = row.try_get("incidentId").map_err(failed)?;
             let rule_id: Option<Uuid> = row.try_get("incidentSlaRuleId").ok().flatten();
             let cur_state_id: Option<Uuid> = row.try_get("currentIncidentStateId").ok().flatten();
-            let incident_title: String = row.try_get("incidentTitle").unwrap_or_default();
-            let inc_num: String = row
-                .try_get::<Option<String>, _>("incidentNumberWithPrefix")
-                .ok()
-                .flatten()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Incident".to_string());
             let sla_started_at: DateTime<Utc> = row.try_get("slaStartedAt").unwrap_or(now);
             let response_deadline: Option<DateTime<Utc>> =
                 row.try_get("responseDeadline").ok().flatten();
@@ -883,13 +872,7 @@ pub async fn check_sla_breaches(
             let status_raw: String = row
                 .try_get("status")
                 .unwrap_or_else(|_| "On Track".to_string());
-            let breach_notified_at: Option<DateTime<Utc>> =
-                row.try_get("breachNotificationSentAt").ok().flatten();
-            let rule_name: String = row
-                .try_get::<Option<String>, _>("ruleName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "SLA".to_string());
+            let rule_name: Option<String> = row.try_get("ruleName").ok().flatten();
             let at_risk_pct: Option<i32> =
                 row.try_get("atRiskThresholdInPercentage").ok().flatten();
 
@@ -951,71 +934,32 @@ pub async fn check_sla_breaches(
                     .await
                     .map_err(|e| e.to_string())?;
 
-                    if breach_notified_at.is_none() {
-                        let breach_label = match check.breach_type {
-                            Some(IncidentSlaBreachType::Response) => "response",
-                            Some(IncidentSlaBreachType::Resolution) => "resolution",
-                            None => "SLA",
-                        };
-                        let (owners, _) = resolve_resource_owners(
+                    // Each breach is told of, as Node's job told of it: the response
+                    // deadline's, then the resolution deadline's (`sendBreachNotification`).
+                    let breach = match check.breach_type {
+                        Some(IncidentSlaBreachType::Response) => Some((
+                            sla_breach_notice::SlaBreachType::Response,
+                            response_deadline,
+                        )),
+                        Some(IncidentSlaBreachType::Resolution) => Some((
+                            sla_breach_notice::SlaBreachType::Resolution,
+                            resolution_deadline,
+                        )),
+                        None => None,
+                    };
+                    if let Some((breach_type, missed_deadline)) = breach {
+                        sla_breach_notice::tell_owners_of_breach(
                             &deps.pool,
+                            &notif_service,
+                            &deps.public_base_url(),
                             project_id,
-                            "IncidentOwnerUser",
-                            "IncidentOwnerTeam",
-                            "incidentId",
                             incident_id,
-                            true,
+                            breach_type,
+                            missed_deadline,
+                            rule_name.clone(),
+                            now,
                         )
-                        .await
-                        .map_err(|e| e.to_string())?;
-
-                        let subject = format!(
-                            "[SLA Breached] {inc_num}: {incident_title} missed {breach_label} deadline"
-                        );
-                        let body = format!(
-                            "Incident {inc_num} ({incident_title}) breached its {breach_label} SLA deadline under rule {rule_name}."
-                        );
-                        for user_id in owners {
-                            let mut vars = Map::new();
-                            vars.insert("incidentTitle".to_string(), json!(incident_title));
-                            vars.insert("incidentNumber".to_string(), json!(inc_num));
-                            vars.insert("slaRuleName".to_string(), json!(rule_name));
-                            vars.insert("breachType".to_string(), json!(breach_label));
-                            let req = SendUserNotificationRequest {
-                                project_id,
-                                user_id,
-                                event_type: EVENT_INCIDENT_SLA_BREACHED.to_string(),
-                                channels: NotificationChannelsScope::All,
-                                email_envelope: EmailEnvelope {
-                                    template_type: Some("IncidentOwnerSlaBreached".to_string()),
-                                    subject: subject.clone(),
-                                    is_subject_literal: true,
-                                    vars,
-                                    body: Some(body.clone()),
-                                    language: None,
-                                },
-                                sms_message: body.clone(),
-                                call_message: body.clone(),
-                                push_title: subject.clone(),
-                                push_body: body.clone(),
-                                push_url: None,
-                                whatsapp: None,
-                                telegram_html: None,
-                                workspace_markdown: Some(body.clone()),
-                                about: NotificationAbout {
-                                    incident_id: Some(incident_id),
-                                    ..NotificationAbout::default()
-                                },
-                            };
-                            if let Err(err) = notif_service.send_user_notification(&req).await {
-                                tracing::warn!(
-                                    incident_id = %incident_id,
-                                    user_id = %user_id,
-                                    error = %err,
-                                    "Failed sending SLA breach notification to owner"
-                                );
-                            }
-                        }
+                        .await;
                     }
                 } else {
                     sqlx::query(

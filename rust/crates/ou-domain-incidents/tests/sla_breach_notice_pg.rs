@@ -1,0 +1,306 @@
+//! `IncidentSla:CheckSlaBreaches` as the server runs it, on an incident made the way the
+//! product makes one (its SLA comes from the incident's hooks): each deadline it misses tells
+//! the incident's owners, in the words of Node's `IncidentSlaBreachNotice`, by the email they
+//! actually receive.
+
+use async_trait::async_trait;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::user_notifications::{EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_SLA_BREACHED};
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const JOB: &str = "IncidentSla:CheckSlaBreaches";
+const SECRET: &str = "sla-breach-notice-secret";
+
+#[derive(Debug, Default)]
+struct Mailbox {
+    sent: Mutex<Vec<EmailMessage>>,
+}
+
+#[derive(Debug)]
+struct ToMailbox(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for ToMailbox {
+    fn provider_name(&self) -> &'static str {
+        "Mailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.sent.lock().push(message.clone());
+        Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
+    }
+}
+
+#[async_trait]
+impl MailTransports for ToMailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(ToMailbox(Arc::clone(&self.0)))
+    }
+}
+
+/// The service the product writes records through: its model hooks give an incident its SLA.
+fn service(pool: &PgPool) -> TestResult<PgService> {
+    let mut hooks = PgHookRegistry::new();
+    let base = ModelHookDeps::default().with_postgres(pool.clone());
+    register_base_model_hooks(&mut hooks, &base)?;
+    let incidents = IncidentsHookDeps::new(false)
+        .with_postgres(pool.clone())
+        .with_encryption_secret(SECRET);
+    register_model_hooks(&mut hooks, &incidents)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: SECRET.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>) -> TestResult<ExecutorDeps> {
+    let service = Arc::new(service(pool)?);
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(ToMailbox(Arc::clone(mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://app.example.com/admin".to_owned(),
+    ));
+    Ok(ExecutorDeps::new(
+        pool.clone(),
+        service,
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_env(Arc::new(EnvSource::from_pairs([
+        ("HTTP_PROTOCOL", "https"),
+        ("HOST", "app.example.com"),
+    ])))
+    .with_mail_service(mail))
+}
+
+async fn run(deps: &ExecutorDeps) -> TestResult<u64> {
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut registry, deps);
+    ou_domain_incidents::register_executors(&mut registry, deps);
+    let spec = find_job_spec(JOB, false).ok_or("the job is in the catalog")?;
+    assert!(registry.runs(spec), "{JOB} runs on the server");
+    let ctx = WorkerJobContext::new(JOB, spec.queue, json!({}), JobDeadline::none());
+    Ok(registry
+        .resolve(spec)
+        .execute(spec, &ctx)
+        .await?
+        .records_processed)
+}
+
+async fn exec(pool: &PgPool, sql: &str, ids: &[Uuid]) -> TestResult {
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.to_string()));
+    for id in ids {
+        query = query.bind(*id);
+    }
+    query.execute(pool).await?;
+    Ok(())
+}
+
+/// The queue the incident's hooks put their follow-up jobs on.
+async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
+    sqlx::query(
+        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
+               "id" BIGSERIAL PRIMARY KEY NOT NULL,
+               "queue" VARCHAR(100) NOT NULL,
+               "payload" JSONB NOT NULL,
+               "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
+               "priority" INT4 NOT NULL DEFAULT 0,
+               "attempts" INT4 NOT NULL DEFAULT 0,
+               "max_attempts" INT4 NOT NULL DEFAULT 5,
+               "idempotency_key" VARCHAR(200) NULL,
+               "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+               "locked_by" VARCHAR(128) NULL,
+               "lease_expires_at" TIMESTAMPTZ NULL,
+               "last_error" TEXT NULL,
+               "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+               "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+           )"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_missed_deadline_tells_the_incidents_owner_in_the_notices_words() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+
+    // A project, and Ana, who owns the incident and gets "Incident created" by email: the
+    // SLA breach setting she has none of yet is made from it.
+    let (project, ana, team) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    exec(pool, r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version") VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#, &[Uuid::nil()]).await?;
+    exec(pool, r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local', "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime' WHERE "_id" = $1"#, &[Uuid::nil()]).await?;
+    exec(pool, r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, 'Acme', 'acme-' || $1::text, NOW(), NOW(), 1)"#, &[project]).await?;
+    exec(pool, r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified", "createdAt", "updatedAt", "version") VALUES ($1, 'ana@acme.test', 'Ana Owner', 'ana-' || $1::text, TRUE, NOW(), NOW(), 1)"#, &[ana]).await?;
+    exec(pool, r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Owners', 'owners-' || $1::text, NOW(), NOW(), 1)"#, &[team, project]).await?;
+    exec(pool, r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, team, ana]).await?;
+    exec(pool, r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "isVerified", "verificationCode", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, 'ana@acme.test', TRUE, '000000', NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, ana]).await?;
+    exec(pool, r#"INSERT INTO "UserNotificationEmailRollupSetting" ("_id", "projectId", "userId", "isEnabled", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, FALSE, NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, ana]).await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting" ("_id", "projectId", "userId", "eventType", "alertByEmail", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(ana)
+    .bind(EVENT_INCIDENT_CREATED_OWNER)
+    .execute(pool)
+    .await?;
+    for (name, order, flag) in [
+        ("Created", 1, "isCreatedState"),
+        ("Acknowledged", 2, "isAcknowledgedState"),
+        ("Resolved", 3, "isResolvedState"),
+    ] {
+        exec(
+            pool,
+            &format!(
+                r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "{flag}", "createdAt", "updatedAt", "version")
+                   VALUES ($1, $2, '{name}', lower('{name}'), '#facc15', {order}, TRUE, NOW(), NOW(), 1)"#
+            ),
+            &[Uuid::new_v4(), project],
+        )
+        .await?;
+    }
+    let severity = Uuid::new_v4();
+    exec(pool, r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Critical', 'critical', '#dc2626', 1, NOW(), NOW(), 1)"#, &[severity, project]).await?;
+    let rule = Uuid::new_v4();
+    exec(pool, r#"INSERT INTO "IncidentSlaRule" ("_id", "version", "projectId", "name", "order", "isEnabled", "responseTimeInMinutes", "resolutionTimeInMinutes", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Critical SLA', 1, TRUE, 10, 60, NOW(), NOW())"#, &[rule, project]).await?;
+    exec(pool, r#"INSERT INTO "IncidentSlaRuleIncidentSeverity" ("incidentSlaRuleId", "incidentSeverityId") VALUES ($1, $2)"#, &[rule, severity]).await?;
+
+    // The incident, made as the product makes it, owned by Ana.
+    let created = service(pool)?
+        .create(
+            find_table("Incident").ok_or("the Incident table")?,
+            json!({
+                "projectId": project,
+                "title": "Checkout is down",
+                "incidentSeverityId": severity,
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let incident = Uuid::parse_str(
+        created
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("the incident's id")?,
+    )?;
+    exec(pool, r#"INSERT INTO "IncidentOwnerUser" ("_id", "projectId", "incidentId", "userId", "isOwnerNotified", "createdAt", "updatedAt", "version") VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#, &[Uuid::new_v4(), project, incident, ana]).await?;
+    let number: String = sqlx::query_scalar(
+        r#"SELECT COALESCE(NULLIF("incidentNumberWithPrefix", ''), '#' || "incidentNumber"::text) FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(incident)
+    .fetch_one(pool)
+    .await?;
+
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox)?;
+    let sla_status = || async {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT "status" FROM "IncidentSla" WHERE "incidentId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(incident)
+        .fetch_one(pool)
+        .await
+    };
+
+    // 1. Nobody acknowledged it in time.
+    exec(pool, r#"UPDATE "IncidentSla" SET "slaStartedAt" = NOW() - INTERVAL '20 minutes', "responseDeadline" = NOW() - INTERVAL '10 minutes', "resolutionDeadline" = NOW() + INTERVAL '40 minutes' WHERE "incidentId" = $1"#, &[incident]).await?;
+    run(&deps).await?;
+    assert_eq!(sla_status().await?, "Response Breached");
+    let emails = std::mem::take(&mut *mailbox.sent.lock());
+    assert_eq!(emails.len(), 1, "{emails:?}");
+    assert_eq!(emails[0].to, "ana@acme.test");
+    assert_eq!(
+        emails[0].subject,
+        format!("[SLA breached] Incident {number} missed its response deadline - Checkout is down")
+    );
+    assert!(emails[0]
+        .html
+        .contains("Nobody acknowledged this incident before its SLA response deadline."));
+    assert!(emails[0].html.contains("Response Deadline:"));
+    assert!(emails[0].html.contains("Critical SLA"));
+    // The severity's name reads on the card: a shade of its red, never white.
+    assert!(!emails[0].html.contains("color: #ffffff; font-weight: 600"));
+    let setting: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "UserNotificationSetting" WHERE "userId" = $1 AND "eventType" = $2 AND "alertByEmail" = TRUE"#,
+    )
+    .bind(ana)
+    .bind(EVENT_INCIDENT_SLA_BREACHED)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        setting, 1,
+        "the setting is made from her incident-created one"
+    );
+
+    // 2. Nothing changed: nobody is told again.
+    run(&deps).await?;
+    assert!(mailbox.sent.lock().is_empty());
+
+    // 3. Nor resolved in time: she is told of that breach too.
+    exec(pool, r#"UPDATE "IncidentSla" SET "resolutionDeadline" = NOW() - INTERVAL '1 minute' WHERE "incidentId" = $1"#, &[incident]).await?;
+    run(&deps).await?;
+    assert_eq!(sla_status().await?, "Resolution Breached");
+    let emails = std::mem::take(&mut *mailbox.sent.lock());
+    assert_eq!(emails.len(), 1, "{emails:?}");
+    assert_eq!(
+        emails[0].subject,
+        format!(
+            "[SLA breached] Incident {number} missed its resolution deadline - Checkout is down"
+        )
+    );
+    assert!(emails[0]
+        .html
+        .contains("This incident was not resolved before its SLA resolution deadline."));
+    Ok(())
+}

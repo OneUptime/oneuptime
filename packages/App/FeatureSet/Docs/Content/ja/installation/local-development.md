@@ -111,6 +111,17 @@ npx jest Tests/path/to/YourChange.test.ts
 ```
 :::
 
+### Rust サーバーをビルドする
+
+サーバーは Rust で書かれています。クレートは `rust/` に、Enterprise Edition のクレートは `ee/Rust/` にあります。開発スタックは、チェックアウトしたコードから Linux コンテナー (`rust/Dockerfile.app`) の中でサーバーをビルドします。macOS でも同じです。
+
+コンテナーの外で `cargo` を使ってビルドするには、Linux を使ってください。Debian または Ubuntu では、`build-essential`、`pkg-config`、`libssl-dev` をインストールし、rustup で Rust をインストールします。rustup はバージョンを `rust/rust-toolchain.toml` から読み取ります。macOS では、Linux の VM または Linux コンテナーで `cargo` を実行してください。macOS でのネイティブな `cargo build` はまだ動作しません ([#14564](https://github.com/OneUptime/oneuptime/issues/14564))。
+
+```bash
+cd rust
+cargo build -p oneuptime
+```
+
 ### データベースのマイグレーション
 
 | データベース | マイグレーションの追加方法 |
