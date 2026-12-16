@@ -131,40 +131,18 @@ impl QueuedAiRun {
     /// The products the run works on (`getProductsOfAIRun`): a switched-off product's data
     /// does not change, not even by OneUptime AI.
     pub fn products(&self) -> Vec<ProductKey> {
-        let mut products: Vec<ProductKey> = match self.run_type.as_str() {
-            // A conversation with OneUptime AI: Ask AI's, or the investigation box's.
-            "Chat" => vec![ProductKey::AIChat],
-            // A pull request in one of Code's repositories.
-            "CodeFix" => vec![ProductKey::Code],
-            // The runbook that fits, picked from Runbooks'.
-            "RemediationPlan" => vec![ProductKey::Runbooks],
-            _ => Vec::new(),
-        };
-        let mut add = |product: ProductKey, when: bool| {
-            if when && !products.contains(&product) {
-                products.push(product);
-            }
-        };
-        add(ProductKey::Incidents, self.incident_id.is_some());
-        add(
-            ProductKey::Alerts,
-            self.alert_id.is_some() || self.follow_up_for_alert_id.is_some(),
-        );
-        add(
-            ProductKey::Exceptions,
-            self.telemetry_exception_id.is_some(),
-        );
-        add(ProductKey::AIInsights, self.insight_id.is_some());
-        add(ProductKey::SecurityEvents, self.security_case_id.is_some());
-        add(
-            ProductKey::DataSecurity,
-            self.data_security_issue_id.is_some(),
-        );
-        add(
-            ProductKey::Code,
-            self.code_task_id.is_some() || self.code_repository_id.is_some(),
-        );
-        products
+        crate::hooks::ai_run::products_of_ai_run(&self.run_type, |column| match column {
+            "triggeredByIncidentId" => self.incident_id.is_some(),
+            "triggeredByAlertId" => self.alert_id.is_some(),
+            "followUpForAlertId" => self.follow_up_for_alert_id.is_some(),
+            "triggeredByTelemetryExceptionId" => self.telemetry_exception_id.is_some(),
+            "triggeredByAiInsightId" => self.insight_id.is_some(),
+            "triggeredBySecurityCaseId" => self.security_case_id.is_some(),
+            "triggeredByDataSecurityIssueId" => self.data_security_issue_id.is_some(),
+            "codeTaskId" => self.code_task_id.is_some(),
+            "codeRepositoryId" => self.code_repository_id.is_some(),
+            _ => false,
+        })
     }
 
     /// The run's lane.
