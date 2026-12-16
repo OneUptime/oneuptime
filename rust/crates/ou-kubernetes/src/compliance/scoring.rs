@@ -1167,3 +1167,10 @@ pub fn score_kubernetes_frameworks(
         .map(|framework| score_kubernetes_framework(*framework, snapshot, settings, acceptances))
         .collect()
 }
+
+#[cfg(test)]
+mod acceptance_tests;
+#[cfg(test)]
+mod template_tests;
+#[cfg(test)]
+mod tests;

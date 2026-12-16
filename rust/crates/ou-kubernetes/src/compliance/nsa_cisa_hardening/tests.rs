@@ -1,21 +1,34 @@
-//! The cases of Node's `NsaCisaHardening.test.ts` that need only the guide, the CIS
-//! benchmark, the Pod Security Standards and the types they read (#9875): its controls,
-//! each mapped to the one source that answers it, what it does not score and why, and
-//! its own checks. The cases that score the guide (`scoreKubernetesFramework`), read the
-//! node benchmark's catalog or the catalog, or summarize it, are ported with those
-//! modules.
+//! Node's `NsaCisaHardening.test.ts`: the NSA/CISA Kubernetes Hardening Guide, as what
+//! OneUptime can read (#9875). Each of the guide's controls is answered from the pods, the
+//! RBAC and NetworkPolicies the agent sends, or kube-bench's node checks (#9873); what
+//! none answers is listed as not scored, never passed. A control whose source the cluster
+//! has not told is not evaluated and counts neither way.
 
 use super::*;
-use crate::compliance::kube_bench_fixtures::{CONTROL_PLANE_CIS_1_12, WORKER_CIS_1_12};
+use crate::compliance::api_types::{
+    ComplianceRequirementStatus, KubernetesComplianceFrameworkResponse,
+};
+use crate::compliance::catalog::get_kubernetes_compliance_controls;
+use crate::compliance::framework::KubernetesComplianceFramework;
+use crate::compliance::kube_bench_fixtures::{
+    CONTROL_PLANE_CIS_1_12, WORKER_CIS_1_12, WORKER_EKS_1_8_0, WORKER_GKE_1_9_0,
+};
+use crate::compliance::node_benchmark_catalog::get_named_node_benchmark_checks;
 use crate::compliance::rbac::{
     KubernetesComplianceBinding, KubernetesComplianceRole, KubernetesLabels,
+};
+use crate::compliance::scoring::{
+    score_kubernetes_framework, score_kubernetes_frameworks, KubernetesComplianceFrameworkResult,
+    KubernetesComplianceNotEvaluatedReason, KubernetesComplianceRequirementResult,
+    KubernetesComplianceSetting,
 };
 use crate::compliance::snapshot::{
     KubernetesComplianceNamespace, KubernetesComplianceNodeBenchmarkRun, KubernetesCompliancePod,
     KubernetesCompliancePodRef, KubernetesComplianceServiceAccount,
 };
+use crate::compliance::summary::summarize_kubernetes_framework;
 use crate::compliance::version::KubernetesVersion;
-use crate::js_builtins::trim;
+use crate::js_builtins::{math_round, trim};
 use crate::node_benchmark::{read_node_benchmark_message, KubernetesNodeBenchmarkBlock};
 use crate::plain::Plain;
 use crate::pod_security::{read_pod_security, to_pod_security};
@@ -63,6 +76,21 @@ fn hardened_spec() -> Value {
                 "resources": { "limits": { "cpu": "500m", "memory": "256Mi" } },
             },
         ],
+    })
+}
+
+/// `PRIVILEGED_SPEC`: a node agent - privileged on the host, mounting /var/log, as root.
+fn privileged_spec() -> Value {
+    json!({
+        "hostPID": true,
+        "hostNetwork": true,
+        "containers": [
+            {
+                "name": "agent",
+                "securityContext": { "privileged": true, "runAsUser": 0 },
+            },
+        ],
+        "volumes": [{ "name": "logs", "hostPath": { "path": "/var/log" } }],
     })
 }
 
@@ -183,6 +211,35 @@ fn cluster() -> Result<KubernetesComplianceSnapshot, String> {
     })
 }
 
+const NSA: KubernetesComplianceFramework = KubernetesComplianceFramework::NsaCisaHardening;
+
+/// `requirementOf`: a control's result, by its requirement.
+fn requirement_of<'a>(
+    result: &'a KubernetesComplianceFrameworkResult,
+    requirement: &str,
+) -> Result<&'a KubernetesComplianceRequirementResult, String> {
+    result
+        .requirements
+        .iter()
+        .find(|each| each.requirement == requirement)
+        .ok_or_else(|| format!("No requirement {requirement}"))
+}
+
+/// `statusOf`: a control's status, and why it is not evaluated.
+fn status_of(
+    result: &KubernetesComplianceFrameworkResult,
+    requirement: &str,
+) -> Result<
+    (
+        ComplianceRequirementStatus,
+        Option<KubernetesComplianceNotEvaluatedReason>,
+    ),
+    String,
+> {
+    let row = requirement_of(result, requirement)?;
+    Ok((row.status, row.not_evaluated_reason))
+}
+
 mod the_guides_controls_mapped_to_what_one_uptime_reads {
     use super::*;
 
@@ -217,6 +274,45 @@ mod the_guides_controls_mapped_to_what_one_uptime_reads {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn every_kube_bench_check_a_control_names_is_one_the_benchmark_scores_or_marks_manual(
+    ) -> Result<(), String> {
+        let manual_in_generic = ["1.2.1", "4.2.4"];
+
+        for control in &NSA_CISA_CONTROLS {
+            for (family, checks) in control.node_checks.unwrap_or(&[]) {
+                let named = get_named_node_benchmark_checks(*family);
+
+                for check_id in *checks {
+                    assert!(
+                        named.iter().any(|each| each == check_id)
+                            || manual_in_generic.contains(check_id),
+                        "{} {} {check_id}",
+                        control.requirement,
+                        family.as_str()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_catalog_holds_them_in_the_guides_order_keyed_by_their_english_titles(
+    ) -> Result<(), String> {
+        assert_eq!(
+            get_kubernetes_compliance_controls(NSA)
+                .into_iter()
+                .map(|control| control.requirement)
+                .collect::<Vec<_>>(),
+            NSA_CISA_CONTROLS
+                .iter()
+                .map(|control| control.requirement.to_string())
+                .collect::<Vec<_>>()
+        );
         Ok(())
     }
 
@@ -465,6 +561,471 @@ mod the_guides_own_checks {
                     ],
                 },
             ])
+        );
+        Ok(())
+    }
+}
+
+mod scoring_the_guide {
+    use super::*;
+
+    #[test]
+    fn a_hardened_workload_default_deny_policies_and_a_kube_bench_run_each_control_answered_from_its_source(
+    ) -> Result<(), String> {
+        let result = score_kubernetes_framework(NSA, &cluster()?, &[], &[]);
+
+        assert_eq!(result.framework, NSA);
+        assert_eq!(result.full_name, "NSA/CISA Kubernetes Hardening Guide v1.2");
+        assert_eq!(result.requirements.len(), 24);
+        for requirement in [
+            "Non-root containers",
+            "Immutable container file systems",
+            "No privileged containers",
+            "No host namespaces",
+            "Resource limits on every container",
+            "Default-deny network policies",
+            "Pod security enforced",
+            "Nothing granted to anonymous users",
+            "etcd over TLS, with client certificates",
+            "No static token authentication",
+            "RBAC and Node authorization",
+            "Anonymous requests refused",
+        ] {
+            assert_eq!(
+                status_of(&result, requirement)?,
+                (ComplianceRequirementStatus::Passing, None),
+                "{requirement}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_node_check_fails_a_guide_control_by_the_node_said_by_the_cis_controls_number(
+    ) -> Result<(), String> {
+        let result = score_kubernetes_framework(NSA, &cluster()?, &[], &[]);
+        let audit = requirement_of(&result, "API server audit logging")?;
+        let tls = requirement_of(&result, "Control plane traffic over TLS")?;
+
+        assert_eq!(audit.status, ComplianceRequirementStatus::Failing);
+        assert_eq!(
+            to_json(&audit.findings)?,
+            json!([
+                {
+                    "object": { "kind": "Node", "namespace": "", "name": "kind-control-plane" },
+                    "details": [
+                        { "field": "CIS 1.2.16" },
+                        { "field": "CIS 1.2.17" },
+                        { "field": "CIS 1.2.18" },
+                        { "field": "CIS 1.2.19" },
+                    ],
+                },
+            ])
+        );
+        assert_eq!(
+            to_json(&tls.findings.first().ok_or("a finding")?.details)?,
+            json!([{ "field": "CIS 1.2.5" }])
+        );
+        assert_eq!(
+            requirement_of(&result, "Kubeconfig and credential files protected")?.status,
+            ComplianceRequirementStatus::Passing
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_privileged_node_agent_fails_the_pod_controls_by_its_workload_once_each(
+    ) -> Result<(), String> {
+        let result = score_kubernetes_framework(
+            NSA,
+            &KubernetesComplianceSnapshot {
+                pods: vec![
+                    pod(
+                        "payments",
+                        "api-1",
+                        ("Deployment", "api"),
+                        Some(hardened_spec()),
+                    )?,
+                    pod(
+                        "kube-system",
+                        "agent-a",
+                        ("DaemonSet", "agent"),
+                        Some(privileged_spec()),
+                    )?,
+                    pod(
+                        "kube-system",
+                        "agent-b",
+                        ("DaemonSet", "agent"),
+                        Some(privileged_spec()),
+                    )?,
+                ],
+                ..cluster()?
+            },
+            &[],
+            &[],
+        );
+
+        for requirement in [
+            "Non-root containers",
+            "No privileged containers",
+            "No host namespaces",
+            "No HostPath volumes",
+            "Immutable container file systems",
+            "Resource limits on every container",
+        ] {
+            let row = requirement_of(&result, requirement)?;
+
+            assert_eq!(
+                (
+                    row.status,
+                    row.failing_count,
+                    row.findings.first().and_then(|finding| finding.pod_count),
+                ),
+                (ComplianceRequirementStatus::Failing, 1, Some(2)),
+                "{requirement}"
+            );
+        }
+        assert_eq!(result.workloads_evaluated, 2);
+        assert_eq!(result.workloads_passing, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn its_score_is_the_share_of_the_evaluated_controls_that_pass() -> Result<(), String> {
+        let result = score_kubernetes_framework(NSA, &cluster()?, &[], &[]);
+        let evaluated: Vec<&KubernetesComplianceRequirementResult> = result
+            .requirements
+            .iter()
+            .filter(|row| {
+                row.status == ComplianceRequirementStatus::Passing
+                    || row.status == ComplianceRequirementStatus::Failing
+            })
+            .collect();
+        let passing = evaluated
+            .iter()
+            .filter(|row| row.status == ComplianceRequirementStatus::Passing)
+            .count();
+
+        assert!(!evaluated.is_empty());
+        assert_eq!(
+            result.score,
+            Some(math_round(passing as f64 / evaluated.len() as f64 * 100.0))
+        );
+        Ok(())
+    }
+}
+
+mod what_the_guide_cannot_be_scored_on_yet_and_says_so {
+    use super::*;
+
+    #[test]
+    fn without_kube_bench_its_node_controls_wait_for_it_and_count_neither_way() -> Result<(), String>
+    {
+        let result = score_kubernetes_framework(
+            NSA,
+            &KubernetesComplianceSnapshot {
+                node_benchmarks: Some(Vec::new()),
+                ..cluster()?
+            },
+            &[],
+            &[],
+        );
+
+        for requirement in [
+            "etcd over TLS, with client certificates",
+            "API server audit logging",
+            "Anonymous requests refused",
+        ] {
+            assert_eq!(
+                status_of(&result, requirement)?,
+                (
+                    ComplianceRequirementStatus::NotEvaluated,
+                    Some(KubernetesComplianceNotEvaluatedReason::NodeBenchmarkNotRun),
+                ),
+                "{requirement}"
+            );
+        }
+        // The pod and policy controls are scored all the same.
+        assert_eq!(
+            status_of(&result, "Default-deny network policies")?.0,
+            ComplianceRequirementStatus::Passing
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn on_eks_what_only_the_control_plane_answers_is_the_providers_with_or_without_kube_bench(
+    ) -> Result<(), String> {
+        for node_benchmarks in [Vec::new(), vec![node_run("ip-10-0-1-5", WORKER_EKS_1_8_0)?]] {
+            let runs = node_benchmarks.len();
+            let result = score_kubernetes_framework(
+                NSA,
+                &KubernetesComplianceSnapshot {
+                    provider: Some("EKS".to_string()),
+                    node_benchmarks: Some(node_benchmarks),
+                    ..cluster()?
+                },
+                &[],
+                &[],
+            );
+
+            assert_eq!(
+                status_of(&result, "etcd over TLS, with client certificates")?,
+                (
+                    ComplianceRequirementStatus::NotEvaluated,
+                    Some(KubernetesComplianceNotEvaluatedReason::ManagedControlPlane),
+                ),
+                "{runs} runs"
+            );
+            assert_eq!(
+                status_of(&result, "API server audit logging")?.1,
+                Some(KubernetesComplianceNotEvaluatedReason::ManagedControlPlane),
+                "{runs} runs"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn on_eks_with_kube_bench_the_kubelets_controls_are_scored_from_eks_own_benchmark(
+    ) -> Result<(), String> {
+        let result = score_kubernetes_framework(
+            NSA,
+            &KubernetesComplianceSnapshot {
+                provider: Some("EKS".to_string()),
+                node_benchmarks: Some(vec![node_run("ip-10-0-1-5", WORKER_EKS_1_8_0)?]),
+                ..cluster()?
+            },
+            &[],
+            &[],
+        );
+        let anonymous = requirement_of(&result, "Anonymous requests refused")?;
+
+        // EKS 3.2.4: the read-only port is open on kind's kubelet.
+        assert_eq!(anonymous.status, ComplianceRequirementStatus::Failing);
+        assert_eq!(
+            to_json(&anonymous.findings.first().ok_or("a finding")?.details)?,
+            json!([{ "field": "EKS 3.2.4" }])
+        );
+        assert_eq!(
+            status_of(&result, "RBAC and Node authorization")?.0,
+            ComplianceRequirementStatus::Passing
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn on_gke_whose_benchmark_reads_only_the_kubelets_files_the_kubelets_settings_are_the_providers(
+    ) -> Result<(), String> {
+        let result = score_kubernetes_framework(
+            NSA,
+            &KubernetesComplianceSnapshot {
+                provider: Some("GKE".to_string()),
+                node_benchmarks: Some(vec![node_run("gke-node-1", WORKER_GKE_1_9_0)?]),
+                ..cluster()?
+            },
+            &[],
+            &[],
+        );
+
+        assert_eq!(
+            status_of(&result, "Anonymous requests refused")?.1,
+            Some(KubernetesComplianceNotEvaluatedReason::ManagedControlPlane)
+        );
+        assert_eq!(
+            status_of(&result, "Kubeconfig and credential files protected")?.0,
+            ComplianceRequirementStatus::Failing
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_self_managed_cluster_kube_bench_read_no_control_plane_node_of_its_control_plane_controls_wait(
+    ) -> Result<(), String> {
+        let result = score_kubernetes_framework(
+            NSA,
+            &KubernetesComplianceSnapshot {
+                node_benchmarks: Some(vec![node_run("kind-worker", WORKER_CIS_1_12)?]),
+                ..cluster()?
+            },
+            &[],
+            &[],
+        );
+
+        assert_eq!(
+            status_of(&result, "API server audit logging")?,
+            (
+                ComplianceRequirementStatus::NotEvaluated,
+                Some(KubernetesComplianceNotEvaluatedReason::NodeBenchmarkNotChecked),
+            )
+        );
+        // The kubelet's are read on the worker.
+        assert_eq!(
+            status_of(&result, "Anonymous requests refused")?.0,
+            ComplianceRequirementStatus::Passing
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_control_only_checks_its_benchmark_marks_manual_answer_waits_for_a_person(
+    ) -> Result<(), String> {
+        let message = json!({
+            "oneuptimeNodeBenchmark": 1,
+            "benchmark": "cis-1.12",
+            "targets": "node",
+            "pass": "4.2.2",
+            "fail": "",
+            "warn": "",
+            "manual": "4.2.1 4.2.4",
+        })
+        .to_string();
+        let result = score_kubernetes_framework(
+            NSA,
+            &KubernetesComplianceSnapshot {
+                node_benchmarks: Some(vec![node_run("kind-worker", &message)?]),
+                ..cluster()?
+            },
+            &[],
+            &[],
+        );
+
+        assert_eq!(
+            status_of(&result, "Anonymous requests refused")?.1,
+            Some(KubernetesComplianceNotEvaluatedReason::NodeBenchmarkManual)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_agent_that_sends_no_rbac_the_rbac_and_network_policy_controls_wait_for_it(
+    ) -> Result<(), String> {
+        let result = score_kubernetes_framework(
+            NSA,
+            &KubernetesComplianceSnapshot {
+                has_policy_objects: false,
+                roles: Vec::new(),
+                ..cluster()?
+            },
+            &[],
+            &[],
+        );
+
+        for requirement in [
+            "cluster-admin bound only where needed",
+            "No wildcards in roles",
+            "Least access to Secrets",
+            "Nothing granted to anonymous users",
+            "Default-deny network policies",
+            "Service account tokens mounted only where needed",
+        ] {
+            assert_eq!(
+                status_of(&result, requirement)?.1,
+                Some(KubernetesComplianceNotEvaluatedReason::PolicyObjectsNotRead),
+                "{requirement}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pods_stored_before_their_limits_were_read_are_not_counted_as_having_none(
+    ) -> Result<(), String> {
+        let mut old_block = read(&hardened_spec())?;
+        old_block.resources_read = None;
+        for container in &mut old_block.containers {
+            container.limits = None;
+        }
+
+        let result = score_kubernetes_framework(
+            NSA,
+            &KubernetesComplianceSnapshot {
+                pods: vec![KubernetesCompliancePod {
+                    security: Some(old_block),
+                    ..pod("payments", "api-1", ("Deployment", "api"), None)?
+                }],
+                ..cluster()?
+            },
+            &[],
+            &[],
+        );
+
+        assert_eq!(
+            status_of(&result, "Resource limits on every container")?,
+            (
+                ComplianceRequirementStatus::NotEvaluated,
+                Some(KubernetesComplianceNotEvaluatedReason::PodsNotRead),
+            )
+        );
+        // Every other pod control reads the old block as it always has.
+        assert_eq!(
+            status_of(&result, "No privileged containers")?.0,
+            ComplianceRequirementStatus::Passing
+        );
+        Ok(())
+    }
+}
+
+mod the_guide_on_the_projects_page_with_no_special_case {
+    use super::*;
+
+    #[test]
+    fn every_cluster_is_scored_against_it_with_the_others_and_its_summary_is_the_others_shape(
+    ) -> Result<(), String> {
+        let results = score_kubernetes_frameworks(&cluster()?, &[], &[]);
+        let guide = results
+            .iter()
+            .find(|result| result.framework == NSA)
+            .ok_or("the guide is scored")?;
+
+        let summary = summarize_kubernetes_framework(&KubernetesComplianceFrameworkResponse {
+            result: guide.clone(),
+            turned_off: Vec::new(),
+            acceptances: Some(Vec::new()),
+        });
+
+        assert_eq!(summary.framework, "NSA/CISA Hardening");
+        assert_eq!(
+            summary.full_name,
+            "NSA/CISA Kubernetes Hardening Guide v1.2"
+        );
+        assert!(summary.controls_evaluated > 0);
+        assert_eq!(
+            summary
+                .failing_controls
+                .iter()
+                .map(|control| control.requirement.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Control plane traffic over TLS", "API server audit logging"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn turning_the_guide_off_for_the_cluster_leaves_the_other_frameworks_as_they_were(
+    ) -> Result<(), String> {
+        let results = score_kubernetes_frameworks(
+            &cluster()?,
+            &[KubernetesComplianceSetting {
+                framework: NSA,
+                requirement: String::new(),
+                namespace: String::new(),
+                is_enabled: false,
+            }],
+            &[],
+        );
+
+        assert_eq!(
+            results
+                .iter()
+                .map(|result| (result.framework, result.is_turned_off))
+                .collect::<Vec<_>>(),
+            vec![
+                (KubernetesComplianceFramework::PssBaseline, false),
+                (KubernetesComplianceFramework::PssRestricted, false),
+                (KubernetesComplianceFramework::CisKubernetes, false),
+                (NSA, true),
+            ]
         );
         Ok(())
     }
