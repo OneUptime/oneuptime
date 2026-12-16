@@ -453,6 +453,9 @@ pub fn is_node_benchmark_requirement(requirement: &str) -> bool {
 }
 
 #[cfg(test)]
+mod kube_bench_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
