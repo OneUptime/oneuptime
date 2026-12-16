@@ -171,7 +171,10 @@ mod tests {
         ];
         let found = offer_on_card(&widgets);
         assert_eq!(found.as_ref().map(|found| found.index), Some(3));
-        assert_eq!(found.as_ref().and_then(OfferOnCard::policy_id), Some(POLICY));
+        assert_eq!(
+            found.as_ref().and_then(OfferOnCard::policy_id),
+            Some(POLICY)
+        );
         assert_eq!(
             offer_on_card(&widgets[..3]).map(|found| found.index),
             Some(1)
@@ -221,8 +224,20 @@ mod tests {
 
         let kind = kind_of(Some(policy), Some(me), &to_someone);
         assert_eq!(kind, TestPageKind::Policy);
-        assert!(is_test_page_of_offer(&policys, kind, Some(policy), &to_someone, me));
-        assert!(!is_test_page_of_offer(&policys, kind, Some(me), &to_someone, me));
+        assert!(is_test_page_of_offer(
+            &policys,
+            kind,
+            Some(policy),
+            &to_someone,
+            me
+        ));
+        assert!(!is_test_page_of_offer(
+            &policys,
+            kind,
+            Some(me),
+            &to_someone,
+            me
+        ));
         Ok(())
     }
 }

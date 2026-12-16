@@ -272,7 +272,9 @@ fn assert_authenticated_project_principal(props: &InteractionProps) -> Result<Uu
 }
 
 /// `CommonAPI.assertAuthenticatedProjectMember`: a person in the project.
-pub(crate) fn assert_authenticated_project_member(props: &InteractionProps) -> Result<Uuid, DbError> {
+pub(crate) fn assert_authenticated_project_member(
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
     assert_credentials_present(props)?;
     let project_id = tenant_of(props)?;
     if props.user_id.is_none() || props.tenant_access(&project_id.to_string()).is_none() {
@@ -285,7 +287,11 @@ pub(crate) fn assert_authenticated_project_member(props: &InteractionProps) -> R
 
 /// Whether the caller holds any of `permissions` in `project_id` (`CallerPermission.holdsAnyOf`):
 /// an allow row for one, and no block row without labels on any of them.
-pub(crate) fn holds_any_of(props: &InteractionProps, project_id: &str, permissions: &[&str]) -> bool {
+pub(crate) fn holds_any_of(
+    props: &InteractionProps,
+    project_id: &str,
+    permissions: &[&str],
+) -> bool {
     let rows = props
         .tenant_access(project_id)
         .map(|access| access.permissions.as_slice())

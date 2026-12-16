@@ -179,7 +179,8 @@ fn read_permissions_of(table: &str) -> Option<(Vec<&'static str>, Option<&'stati
             model.wildcard(DatabaseRequestType::Read),
         ));
     }
-    ou_schema_ir::find_ch_table(table).map(|descriptor| (descriptor.read_permissions().to_vec(), None))
+    ou_schema_ir::find_ch_table(table)
+        .map(|descriptor| (descriptor.read_permissions().to_vec(), None))
 }
 
 /// Whether `held` reads every record of `table` in the project: a grant that reaches the
@@ -195,9 +196,10 @@ fn reads_whole_table(held: &HeldPermissions, table: &str) -> bool {
         || wildcard.is_some_and(|wildcard| {
             held.allowed_project_wide.contains(wildcard) && !held.blocked.contains(wildcard)
         });
-    let is_blocked = names.iter().chain(wildcard.iter()).any(|name| {
-        held.blocked.contains(*name) || held.blocked_for_some_labels.contains(*name)
-    });
+    let is_blocked = names
+        .iter()
+        .chain(wildcard.iter())
+        .any(|name| held.blocked.contains(*name) || held.blocked_for_some_labels.contains(*name));
     is_granted && !is_blocked
 }
 
@@ -220,7 +222,11 @@ pub fn offered_tool_names(props: &InteractionProps, reads_clickhouse: bool) -> V
             let private_ok = reads_private_records
                 || !(tool.reads_ai_runs
                     || tool.tables.iter().any(|table| holds_private_records(table)));
-            private_ok && tool.tables.iter().all(|table| reads_whole_table(&held, table))
+            private_ok
+                && tool
+                    .tables
+                    .iter()
+                    .all(|table| reads_whole_table(&held, table))
         })
         .map(|tool| tool.name.to_string())
         .collect()
@@ -294,7 +300,7 @@ mod tests {
             UserTenantAccessPermission {
                 permissions: permissions
                     .iter()
-                    .map(|permission| UserPermission::allow(permission))
+                    .map(|permission| UserPermission::allow(*permission))
                     .collect(),
                 is_sso_sign_in_awaited: false,
             },

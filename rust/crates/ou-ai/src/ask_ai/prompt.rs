@@ -573,7 +573,15 @@ fn how_to_investigate(offered: &[String], has: &impl Fn(&str) -> bool) -> String
         _ => {}
     }
     lines.push("- No tool here runs commands on the infrastructure itself (a host's uptime, systemctl or journalctl, docker, kubectl, …). If you are asked to run one, never pretend a command ran: say that Ask AI on this server cannot run commands.".to_string());
-    let aggregations = offered_among(has, &["query_traces", "log_histogram", "query_metrics", "top_exceptions"]);
+    let aggregations = offered_among(
+        has,
+        &[
+            "query_traces",
+            "log_histogram",
+            "query_metrics",
+            "top_exceptions",
+        ],
+    );
     let raw = offered_among(has, &["search_logs", "get_trace"]);
     if !aggregations.is_empty() && !raw.is_empty() {
         lines.push(format!(
@@ -582,24 +590,45 @@ fn how_to_investigate(offered: &[String], has: &impl Fn(&str) -> bool) -> String
             raw.join(", ")
         ));
     }
-    let reads_telemetry = ["search_logs", "log_histogram", "query_metrics", "query_traces", "query_resource_telemetry"]
-        .iter()
-        .any(|tool| has(tool));
+    let reads_telemetry = [
+        "search_logs",
+        "log_histogram",
+        "query_metrics",
+        "query_traces",
+        "query_resource_telemetry",
+    ]
+    .iter()
+    .any(|tool| has(tool));
     if reads_telemetry {
         lines.push("- When a tool takes a time window, pass an explicit one. If the user did not specify one, use the last hour for logs and the last 24 hours for metrics and traces, and say which window you used.".to_string());
-        lines.push("- When durations are involved they are in milliseconds unless stated otherwise.".to_string());
+        lines.push(
+            "- When durations are involved they are in milliseconds unless stated otherwise."
+                .to_string(),
+        );
     }
     let platform: Vec<String> = [
-        (vec!["get_on_call_status", "query_on_call_policies"], "who is on call or how escalation works"),
+        (
+            vec!["get_on_call_status", "query_on_call_policies"],
+            "who is on call or how escalation works",
+        ),
         (vec!["query_on_call_pages"], "whether a page was sent"),
         (vec!["query_teams"], "which teams there are"),
         (vec!["query_runbooks"], "what the runbooks are"),
-        (vec!["query_status_pages", "query_status_page_announcements"], "what is public or has been announced to subscribers"),
+        (
+            vec!["query_status_pages", "query_status_page_announcements"],
+            "what is public or has been announced to subscribers",
+        ),
         (vec!["query_slos"], "how much SLO error budget is left"),
         (vec!["query_workflows"], "which automation there is"),
         (vec!["query_probes"], "probe health"),
-        (vec!["query_ai_insights"], "early warnings that predate an incident"),
-        (vec!["get_setup_health"], "whether the project's setup is OK"),
+        (
+            vec!["query_ai_insights"],
+            "early warnings that predate an incident",
+        ),
+        (
+            vec!["get_setup_health"],
+            "whether the project's setup is OK",
+        ),
         (vec!["who_is_told"], "who is told when a monitor goes down"),
     ]
     .into_iter()
@@ -624,9 +653,7 @@ pub fn build_system_prompt(inputs: &PromptInputs<'_>) -> String {
     let has = |tool: &str| inputs.offered_tools.iter().any(|offered| offered == tool);
     let mut reader = String::new();
     if let Some(name) = inputs.language.and_then(language_name) {
-        reader.push_str(&format!(
-            " The person asking reads OneUptime in {name}."
-        ));
+        reader.push_str(&format!(" The person asking reads OneUptime in {name}."));
     }
     if let Some(zone) = inputs.timezone {
         reader.push_str(&format!(
@@ -712,14 +739,20 @@ mod tests {
 
     #[test]
     fn only_a_known_language_and_a_zone_name_are_kept() {
-        assert_eq!(requested_reader_language(Some(&json!("zh-TW"))), Some("zh-TW"));
+        assert_eq!(
+            requested_reader_language(Some(&json!("zh-TW"))),
+            Some("zh-TW")
+        );
         assert_eq!(requested_reader_language(Some(&json!("de-AT"))), None);
         assert_eq!(requested_reader_language(Some(&json!(7))), None);
         assert_eq!(
             requested_timezone(Some(&json!("America/Argentina/Buenos_Aires"))),
             Some("America/Argentina/Buenos_Aires".to_string())
         );
-        assert_eq!(requested_timezone(Some(&json!("UTC"))), Some("UTC".to_string()));
+        assert_eq!(
+            requested_timezone(Some(&json!("UTC"))),
+            Some("UTC".to_string())
+        );
         for zone in ["Mars/Base", "Europe", "Europe/Ber lin", "'; DROP", ""] {
             assert_eq!(requested_timezone(Some(&json!(zone))), None, "{zone}");
         }

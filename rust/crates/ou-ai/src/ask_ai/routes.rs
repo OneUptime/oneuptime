@@ -29,7 +29,9 @@ use crate::pipelines::{AiState, SPOOFABLE_HEADERS};
 use super::page_context::{collapse_white_space, is_uuid_text, utf16_prefix, RequestedPageContext};
 use super::prompt::{requested_reader_language, requested_timezone};
 use super::store::{AskAiStore, RunEvent};
-use super::test_page::{is_test_page_of_offer, kind_of, offer_on_card, sent_of, with_test_page_sent};
+use super::test_page::{
+    is_test_page_of_offer, kind_of, offer_on_card, sent_of, with_test_page_sent,
+};
 use super::tools::offered_tool_names;
 use super::turn::{spawn_turn, TurnDeps, TurnRequest, TERMINAL_EVENT_SEQUENCE};
 
@@ -373,7 +375,15 @@ async fn send(
         ));
     }
     let user_message_id = store
-        .create_message(project_id, conversation_id, user_id, "User", "Completed", Some(content), None)
+        .create_message(
+            project_id,
+            conversation_id,
+            user_id,
+            "User",
+            "Completed",
+            Some(content),
+            None,
+        )
         .await?;
     let assistant_message_id = store
         .create_message(
@@ -575,7 +585,13 @@ async fn cancel(
             ..RunEvent::default()
         };
         if let Err(error) = store
-            .append_event(project_id, ai_run_id, user_id, TERMINAL_EVENT_SEQUENCE, event)
+            .append_event(
+                project_id,
+                ai_run_id,
+                user_id,
+                TERMINAL_EVENT_SEQUENCE,
+                event,
+            )
             .await
         {
             tracing::error!("Failed to emit AI chat cancel event: {error}");
@@ -615,9 +631,15 @@ async fn feedback(
         }
     };
     let store = store_of(state)?;
-    let message = own_message(&store, props, project_id, user_id, body_id(body, "messageId"))
-        .await?
-        .ok_or_else(|| bad("Message not found."))?;
+    let message = own_message(
+        &store,
+        props,
+        project_id,
+        user_id,
+        body_id(body, "messageId"),
+    )
+    .await?
+    .ok_or_else(|| bad("Message not found."))?;
     if message.role != "Assistant" {
         return Err(bad("Feedback can only be left on assistant messages."));
     }
@@ -659,8 +681,8 @@ async fn test_page(
         .await?
         .filter(|message| message.role == "Assistant")
         .ok_or_else(|| bad("Message not found."))?;
-    let offer = offer_on_card(&message.widgets)
-        .ok_or_else(|| bad("This answer offers no test page."))?;
+    let offer =
+        offer_on_card(&message.widgets).ok_or_else(|| bad("This answer offers no test page."))?;
 
     let run = store
         .test_page_run(project_id, execution_log_id)
@@ -682,7 +704,11 @@ async fn test_page(
             NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
         ));
     }
-    let kind = kind_of(run.on_call_duty_policy_id, run.created_by_user_id, &recipients);
+    let kind = kind_of(
+        run.on_call_duty_policy_id,
+        run.created_by_user_id,
+        &recipients,
+    );
     if !is_test_page_of_offer(
         &offer,
         kind,
@@ -694,12 +720,14 @@ async fn test_page(
     }
     let sent = sent_of(
         execution_log_id,
-        &run
-            .created_at
+        &run.created_at
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     );
     store
-        .set_message_widgets(message.id, with_test_page_sent(&message.widgets, &offer, &sent))
+        .set_message_widgets(
+            message.id,
+            with_test_page_sent(&message.widgets, &offer, &sent),
+        )
         .await?;
     Ok(json!({ "messageId": message.id.to_string(), "testPage": sent }))
 }

@@ -331,7 +331,10 @@ fn sanitize_entity_title(title: &str) -> Option<String> {
         .chars()
         .map(|ch| if is_control(ch) { ' ' } else { ch })
         .collect();
-    let title = utf16_prefix(&collapse_white_space(&without_controls), MAX_ENTITY_TITLE_LENGTH);
+    let title = utf16_prefix(
+        &collapse_white_space(&without_controls),
+        MAX_ENTITY_TITLE_LENGTH,
+    );
     (!title.is_empty()).then_some(title)
 }
 
@@ -341,9 +344,7 @@ fn is_namespace(text: &str) -> bool {
     let edge = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     match (bytes.first(), bytes.last()) {
         (Some(first), Some(last)) => {
-            edge(first)
-                && edge(last)
-                && bytes.iter().all(|byte| edge(byte) || *byte == b'-')
+            edge(first) && edge(last) && bytes.iter().all(|byte| edge(byte) || *byte == b'-')
         }
         _ => false,
     }
@@ -566,7 +567,8 @@ mod tests {
 
     #[test]
     fn a_trace_page_takes_a_hex_id_and_an_area_page_takes_none() {
-        let trace = PageContext::sanitize(&json!({"type": "Trace", "entityId": "4bf92f3577b34da6"}));
+        let trace =
+            PageContext::sanitize(&json!({"type": "Trace", "entityId": "4bf92f3577b34da6"}));
         assert_eq!(
             trace.map(|context| context.entity_id),
             Some(Some("4bf92f3577b34da6".to_string()))
@@ -666,6 +668,9 @@ mod tests {
             RequestedPageContext::of_body(Some(&json!({"type": "Nope"}))),
             RequestedPageContext::Keep
         );
-        assert_eq!(RequestedPageContext::of_body(None), RequestedPageContext::Keep);
+        assert_eq!(
+            RequestedPageContext::of_body(None),
+            RequestedPageContext::Keep
+        );
     }
 }

@@ -74,7 +74,8 @@ const TITLE_SYSTEM_PROMPT: &str = "You title conversations. Reply with ONLY a co
 const SERVER_ERROR: &str = "Server Error";
 
 // A tool result's frame (`frameToolResult`), which the model cites it by.
-const TOOL_RESULT_FRAME_START: &str = "<tool_result source=\"untrusted_telemetry_data\" citation=\"";
+const TOOL_RESULT_FRAME_START: &str =
+    "<tool_result source=\"untrusted_telemetry_data\" citation=\"";
 const TOOL_RESULT_FRAME_ROWS: &str = "\" rows=\"";
 const TOOL_RESULT_FRAME_HEADER_END: &str = "\">\n";
 const TOOL_RESULT_FRAME_CLOSE: &str = "\n</tool_result>\nCite facts from this result as [";
@@ -253,7 +254,10 @@ fn manifest_of(answer: &AiLogResponse) -> Map<String, Value> {
     if let Some(model) = &log.model_name {
         manifest.insert("modelName".to_string(), json!(model));
     }
-    manifest.insert("isGlobalProvider".to_string(), json!(log.is_global_provider));
+    manifest.insert(
+        "isGlobalProvider".to_string(),
+        json!(log.is_global_provider),
+    );
     manifest.insert("llmCallCount".to_string(), json!(0));
     manifest.insert("totalTokens".to_string(), json!(0));
     manifest.insert("toolDataSentToLlm".to_string(), json!([]));
@@ -301,7 +305,8 @@ impl LlmCompletionBackend for TurnLlm {
         {
             let mut tally = turn.tally.lock();
             tally.counts.llm_call_count = tally.counts.llm_call_count.saturating_add(1);
-            tally.counts.total_tokens = tally.counts.total_tokens.saturating_add(tokens_of(&answer));
+            tally.counts.total_tokens =
+                tally.counts.total_tokens.saturating_add(tokens_of(&answer));
             tally.counts.total_cost_in_usd_cents = tally
                 .counts
                 .total_cost_in_usd_cents
@@ -314,7 +319,10 @@ impl LlmCompletionBackend for TurnLlm {
         turn.emit(event("LlmCallCompleted")).await;
         // A call whose arguments the model garbled is refused to it by the loop; its line in
         // the activity is written here, where the call is seen.
-        let offered_tools = request.tools.as_ref().is_some_and(|tools| !tools.is_empty());
+        let offered_tools = request
+            .tools
+            .as_ref()
+            .is_some_and(|tools| !tools.is_empty());
         if offered_tools && answer.stop_reason != Some(StopReason::Length) {
             for call in answer.tool_calls.iter().flatten() {
                 if let Some(parse_error) = &call.arguments_parse_error {
@@ -731,7 +739,11 @@ async fn answer(turn: &Arc<Turn>) -> Result<bool, String> {
     });
 
     store
-        .complete_message(request.assistant_message_id, &content, Value::Array(citations))
+        .complete_message(
+            request.assistant_message_id,
+            &content,
+            Value::Array(citations),
+        )
         .await
         .map_err(|error| failure_text(&error))?;
     let completed = store

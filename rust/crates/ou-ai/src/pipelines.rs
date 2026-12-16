@@ -11,6 +11,7 @@ use crate::agentic::{
 use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
+use crate::ask_ai;
 use crate::billing::AiBilling;
 use crate::code_fix::github_review::{
     parse_review_comments, GitHubTaskContext, BODY_REQUIRED_MESSAGE, MAX_REVIEW_BODY_LENGTH,
@@ -71,7 +72,6 @@ use crate::toolbox::{
     build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
     ProjectScopedToolExecutor, ToolCallerContext,
 };
-use crate::ask_ai;
 use crate::AiError;
 use async_trait::async_trait;
 use axum::body::Bytes;

@@ -136,7 +136,10 @@ impl AskAiStore {
     // --- The project -----------------------------------------------------------------------
 
     /// The project's Enable AI switch, `None` when there is no such project.
-    pub async fn project_enable_ai(&self, project_id: Uuid) -> Result<Option<Option<bool>>, DbError> {
+    pub async fn project_enable_ai(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<Option<bool>>, DbError> {
         let row = sqlx::query(
             r#"SELECT "enableAi" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -148,7 +151,10 @@ impl AskAiStore {
     }
 
     /// The project's AI context.
-    pub async fn project_ai_settings(&self, project_id: Uuid) -> Result<ProjectAiSettings, DbError> {
+    pub async fn project_ai_settings(
+        &self,
+        project_id: Uuid,
+    ) -> Result<ProjectAiSettings, DbError> {
         let row = sqlx::query(
             r#"SELECT "aiContext" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -156,9 +162,11 @@ impl AskAiStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(failed("Project"))?;
-        Ok(row.map_or_else(ProjectAiSettings::default, |row| ProjectAiSettings {
-            ai_context: row.try_get("aiContext").ok().flatten(),
-        }))
+        Ok(
+            row.map_or_else(ProjectAiSettings::default, |row| ProjectAiSettings {
+                ai_context: row.try_get("aiContext").ok().flatten(),
+            }),
+        )
     }
 
     /// The project a provider belongs to and whether it is the server's (global), `None` when
@@ -219,7 +227,11 @@ impl AskAiStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(failed("AIConversation"))?;
-        Ok(row.and_then(|row| row.try_get::<Option<Value>, _>("pageContext").ok().flatten()))
+        Ok(row.and_then(|row| {
+            row.try_get::<Option<Value>, _>("pageContext")
+                .ok()
+                .flatten()
+        }))
     }
 
     /// A new conversation of `user_id`'s, made by `actor` (its type and id, as
@@ -259,7 +271,12 @@ impl AskAiStore {
     }
 
     /// Sets one of a conversation's columns, as OneUptime.
-    async fn set_conversation(&self, id: Uuid, column: &'static str, value: Value) -> Result<(), DbError> {
+    async fn set_conversation(
+        &self,
+        id: Uuid,
+        column: &'static str,
+        value: Value,
+    ) -> Result<(), DbError> {
         // The column is one of this module's own names, never a caller's; every value is bound.
         let sql = format!(
             r#"UPDATE "AIConversation" SET "{column}" = $2, {} WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -287,7 +304,11 @@ impl AskAiStore {
     }
 
     /// The permission mode a conversation uses from now on.
-    pub async fn set_conversation_permission_mode(&self, id: Uuid, mode: &str) -> Result<(), DbError> {
+    pub async fn set_conversation_permission_mode(
+        &self,
+        id: Uuid,
+        mode: &str,
+    ) -> Result<(), DbError> {
         self.set_conversation(id, "permissionMode", Value::String(mode.to_string()))
             .await
     }
@@ -299,7 +320,11 @@ impl AskAiStore {
     }
 
     /// The page a conversation is about, or none.
-    pub async fn set_conversation_page_context(&self, id: Uuid, context: Option<Value>) -> Result<(), DbError> {
+    pub async fn set_conversation_page_context(
+        &self,
+        id: Uuid,
+        context: Option<Value>,
+    ) -> Result<(), DbError> {
         self.set_conversation(id, "pageContext", context.unwrap_or(Value::Null))
             .await
     }
@@ -413,7 +438,11 @@ impl AskAiStore {
     }
 
     /// The run of a conversation being answered or waiting for an approval.
-    pub async fn active_run(&self, project_id: Uuid, conversation_id: Uuid) -> Result<Option<Uuid>, DbError> {
+    pub async fn active_run(
+        &self,
+        project_id: Uuid,
+        conversation_id: Uuid,
+    ) -> Result<Option<Uuid>, DbError> {
         sqlx::query_scalar(
             r#"SELECT "_id" FROM "AIRun"
                WHERE "conversationId" = $1 AND "projectId" = $2
@@ -465,7 +494,12 @@ impl AskAiStore {
 
     /// Notes that a run is alive, with what it has done; only while it is being answered when
     /// `only_running`. How many runs it touched.
-    pub async fn heartbeat(&self, run_id: Uuid, counts: RunCounts, only_running: bool) -> Result<u64, DbError> {
+    pub async fn heartbeat(
+        &self,
+        run_id: Uuid,
+        counts: RunCounts,
+        only_running: bool,
+    ) -> Result<u64, DbError> {
         let sql = format!(
             r#"UPDATE "AIRun" SET "lastHeartbeatAt" = now(), "llmCallCount" = $2, "toolCallCount" = $3,
                    "totalTokens" = $4, "totalCostInUSDCents" = $5, {}
@@ -486,7 +520,12 @@ impl AskAiStore {
     }
 
     /// Completes a run still being answered; how many runs it completed.
-    pub async fn complete_run(&self, run_id: Uuid, counts: RunCounts, manifest: Option<Value>) -> Result<u64, DbError> {
+    pub async fn complete_run(
+        &self,
+        run_id: Uuid,
+        counts: RunCounts,
+        manifest: Option<Value>,
+    ) -> Result<u64, DbError> {
         let sql = format!(
             r#"UPDATE "AIRun" SET "status" = 'Completed', "completedAt" = now(), "lastHeartbeatAt" = now(),
                    "llmCallCount" = $2, "toolCallCount" = $3, "totalTokens" = $4,
@@ -630,7 +669,11 @@ impl AskAiStore {
     }
 
     /// Sets an answer's feedback ("Up", "Down", or none).
-    pub async fn set_message_feedback(&self, id: Uuid, feedback: Option<&str>) -> Result<(), DbError> {
+    pub async fn set_message_feedback(
+        &self,
+        id: Uuid,
+        feedback: Option<&str>,
+    ) -> Result<(), DbError> {
         let sql = format!(
             r#"UPDATE "AIConversationMessage" SET "userFeedback" = $2, {} WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             touched()
@@ -676,7 +719,12 @@ impl AskAiStore {
     }
 
     /// Completes an answer still being written.
-    pub async fn complete_message(&self, id: Uuid, content: &str, citations: Value) -> Result<u64, DbError> {
+    pub async fn complete_message(
+        &self,
+        id: Uuid,
+        content: &str,
+        citations: Value,
+    ) -> Result<u64, DbError> {
         let sql = format!(
             r#"UPDATE "AIConversationMessage" SET "contentInMarkdown" = $2, "citations" = $3,
                    "widgets" = '[]'::jsonb, "toolActions" = '[]'::jsonb, "status" = 'Completed', {}
@@ -789,7 +837,11 @@ impl AskAiStore {
     // --- Test pages ------------------------------------------------------------------------
 
     /// A run of the project's on-call engine, as a test page's is read.
-    pub async fn test_page_run(&self, project_id: Uuid, id: Uuid) -> Result<Option<TestPageRun>, DbError> {
+    pub async fn test_page_run(
+        &self,
+        project_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<TestPageRun>, DbError> {
         let row = sqlx::query(
             r#"SELECT "createdAt", "createdByUserId", "onCallDutyPolicyId", "userNotificationEventType"
                FROM "OnCallDutyPolicyExecutionLog"
@@ -811,7 +863,10 @@ impl AskAiStore {
     }
 
     /// Whom each line of a run paged, oldest first.
-    pub async fn test_page_recipients(&self, execution_log_id: Uuid) -> Result<Vec<Option<Uuid>>, DbError> {
+    pub async fn test_page_recipients(
+        &self,
+        execution_log_id: Uuid,
+    ) -> Result<Vec<Option<Uuid>>, DbError> {
         sqlx::query_scalar(
             r#"SELECT "alertSentToUserId" FROM "OnCallDutyPolicyExecutionLogTimeline"
                WHERE "onCallDutyPolicyExecutionLogId" = $1 AND "deletedAt" IS NULL

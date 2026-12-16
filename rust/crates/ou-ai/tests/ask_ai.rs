@@ -20,8 +20,7 @@ use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    DbError, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission, UserTenantAccessPermission,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -89,7 +88,11 @@ impl ScriptedProjectLlm {
     }
 }
 
-fn logged(request: &AiLogRequest, content: &str, tool_calls: Option<Vec<LLMToolCall>>) -> AiLogResponse {
+fn logged(
+    request: &AiLogRequest,
+    content: &str,
+    tool_calls: Option<Vec<LLMToolCall>>,
+) -> AiLogResponse {
     let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
     log.total_tokens = 120;
     log.completion_tokens = 20;
@@ -131,7 +134,9 @@ impl ProjectLlm for ScriptedProjectLlm {
         }
         let reply = {
             let mut script = self.script.lock();
-            script.pop_front().unwrap_or(Reply::Answer("Nothing more to add."))
+            script
+                .pop_front()
+                .unwrap_or(Reply::Answer("Nothing more to add."))
         };
         self.answered.fetch_add(1, Ordering::SeqCst);
         match reply {
@@ -358,7 +363,10 @@ impl Fixture {
         let request = Request::builder()
             .method(Method::POST)
             .uri(format!("/api/ai-chat/{route}"))
-            .header(header::AUTHORIZATION, format!("Bearer {}", self.session(user)?))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", self.session(user)?),
+            )
             .header("tenantid", project.to_string())
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(serde_json::to_vec(&body)?))?;
@@ -398,10 +406,11 @@ impl Fixture {
     /// The run's status once it is no longer Running.
     async fn finished(&self, run: Uuid) -> Result<String, Failure> {
         for _ in 0..400 {
-            let status: String = sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
-                .bind(run)
-                .fetch_one(&self.pool)
-                .await?;
+            let status: String =
+                sqlx::query_scalar(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#)
+                    .bind(run)
+                    .fetch_one(&self.pool)
+                    .await?;
             if status != "Running" {
                 return Ok(status);
             }
@@ -414,7 +423,12 @@ impl Fixture {
     async fn titled(&self, conversation: Uuid, expected: &str) -> Result<(), Failure> {
         let mut title = None;
         for _ in 0..200 {
-            title = self.text(r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#, conversation).await?;
+            title = self
+                .text(
+                    r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#,
+                    conversation,
+                )
+                .await?;
             if title.as_deref() == Some(expected) {
                 return Ok(());
             }
@@ -423,8 +437,11 @@ impl Fixture {
         Err(format!("the conversation is titled {title:?}, not {expected:?}").into())
     }
 
-    async fn text(&self, sql: &str, id: Uuid) -> Result<Option<String>, Failure> {
-        Ok(sqlx::query_scalar(sql).bind(id).fetch_one(&self.pool).await?)
+    async fn text(&self, sql: &'static str, id: Uuid) -> Result<Option<String>, Failure> {
+        Ok(sqlx::query_scalar(sql)
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?)
     }
 
     async fn event_types(&self, run: Uuid) -> Result<Vec<(i32, String)>, Failure> {
@@ -498,13 +515,23 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     assert_eq!(answer.try_get::<String, _>("role")?, "Assistant");
     assert_eq!(answer.try_get::<String, _>("status")?, "Completed");
     assert_eq!(
-        answer.try_get::<Option<String>, _>("contentInMarkdown")?.as_deref(),
+        answer
+            .try_get::<Option<String>, _>("contentInMarkdown")?
+            .as_deref(),
         Some(ANSWER)
     );
-    assert_eq!(answer.try_get::<Option<Uuid>, _>("aiRunId")?, Some(asked.run));
+    assert_eq!(
+        answer.try_get::<Option<Uuid>, _>("aiRunId")?,
+        Some(asked.run)
+    );
     assert_eq!(answer.try_get::<Option<Uuid>, _>("userId")?, Some(f.asker));
-    assert_eq!(answer.try_get::<Uuid, _>("conversationId")?, asked.conversation);
-    let citations = answer.try_get::<Option<Value>, _>("citations")?.unwrap_or_default();
+    assert_eq!(
+        answer.try_get::<Uuid, _>("conversationId")?,
+        asked.conversation
+    );
+    let citations = answer
+        .try_get::<Option<Value>, _>("citations")?
+        .unwrap_or_default();
     assert_eq!(citations[0]["id"], json!("C1"));
     assert_eq!(citations[0]["toolName"], json!(TOOL));
     assert_eq!(citations[0]["rowCount"], json!(1));
@@ -518,7 +545,9 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     assert_eq!(question.try_get::<String, _>("role")?, "User");
     assert_eq!(question.try_get::<String, _>("status")?, "Completed");
     assert_eq!(
-        question.try_get::<Option<String>, _>("contentInMarkdown")?.as_deref(),
+        question
+            .try_get::<Option<String>, _>("contentInMarkdown")?
+            .as_deref(),
         Some("Which incidents are open?")
     );
 
@@ -532,16 +561,24 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     .await?;
     assert_eq!(run.try_get::<String, _>("runType")?, "Chat");
     assert_eq!(run.try_get::<Option<Uuid>, _>("userId")?, Some(f.asker));
-    assert_eq!(run.try_get::<Option<Uuid>, _>("conversationId")?, Some(asked.conversation));
+    assert_eq!(
+        run.try_get::<Option<Uuid>, _>("conversationId")?,
+        Some(asked.conversation)
+    );
     assert_eq!(run.try_get::<Option<i32>, _>("llmCallCount")?, Some(2));
     assert_eq!(run.try_get::<Option<i32>, _>("toolCallCount")?, Some(1));
     assert!(run.try_get::<Option<i32>, _>("totalTokens")?.unwrap_or(0) > 0);
-    assert_eq!(run.try_get::<Option<i32>, _>("totalCostInUSDCents")?, Some(6));
+    assert_eq!(
+        run.try_get::<Option<i32>, _>("totalCostInUSDCents")?,
+        Some(6)
+    );
     assert!(run
         .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("completedAt")?
         .is_some());
     assert_eq!(run.try_get::<Option<String>, _>("errorMessage")?, None);
-    let manifest = run.try_get::<Option<Value>, _>("egressManifest")?.unwrap_or_default();
+    let manifest = run
+        .try_get::<Option<Value>, _>("egressManifest")?
+        .unwrap_or_default();
     assert_eq!(manifest["llmCallCount"], json!(2));
     assert_eq!(manifest["toolDataSentToLlm"][0]["toolName"], json!(TOOL));
 
@@ -554,13 +591,23 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     .fetch_one(&f.pool)
     .await?;
     assert_eq!(
-        conversation.try_get::<Option<String>, _>("permissionMode")?.as_deref(),
+        conversation
+            .try_get::<Option<String>, _>("permissionMode")?
+            .as_deref(),
         Some("AskForApproval")
     );
-    assert_eq!(conversation.try_get::<Option<Uuid>, _>("llmProviderId")?, Some(provider));
-    let page = conversation.try_get::<Option<Value>, _>("pageContext")?.unwrap_or_default();
+    assert_eq!(
+        conversation.try_get::<Option<Uuid>, _>("llmProviderId")?,
+        Some(provider)
+    );
+    let page = conversation
+        .try_get::<Option<Value>, _>("pageContext")?
+        .unwrap_or_default();
     assert_eq!(page["entityTitle"], json!("Checkout API down"));
-    assert_eq!(conversation.try_get::<Option<Uuid>, _>("createdByUserId")?, Some(f.asker));
+    assert_eq!(
+        conversation.try_get::<Option<Uuid>, _>("createdByUserId")?,
+        Some(f.asker)
+    );
 
     assert_eq!(
         f.event_types(asked.run).await?,
@@ -605,7 +652,10 @@ async fn a_question_is_answered_from_the_projects_data_on_the_provider_asked_for
     assert!(system.contains(&incident.to_string()), "{system}");
     assert!(system.contains("German"), "{system}");
     assert!(system.contains("Europe/Berlin"), "{system}");
-    let last = chat[0].messages.last().map(|message| message.content.clone());
+    let last = chat[0]
+        .messages
+        .last()
+        .map(|message| message.content.clone());
     assert_eq!(last.as_deref(), Some("Which incidents are open?"));
     // The tool's rows reach the model framed as data, under the citation the answer uses.
     let tool_message = chat[1]
@@ -679,7 +729,10 @@ async fn earlier_messages_and_the_page_reach_the_next_answer() -> TestResult {
     );
     assert_eq!(
         replayed[1],
-        (MessageRole::User, "What is wrong with checkout?".to_string())
+        (
+            MessageRole::User,
+            "What is wrong with checkout?".to_string()
+        )
     );
     assert_eq!(replayed[2].0, MessageRole::Assistant);
     assert!(replayed[2]
@@ -744,10 +797,12 @@ async fn stop_cancels_the_answer_being_written() -> TestResult {
         })
     );
     let read_back = || async {
-        let run = sqlx::query(r#"SELECT "status", "errorMessage", "completedAt" FROM "AIRun" WHERE "_id" = $1"#)
-            .bind(asked.run)
-            .fetch_one(&f.pool)
-            .await?;
+        let run = sqlx::query(
+            r#"SELECT "status", "errorMessage", "completedAt" FROM "AIRun" WHERE "_id" = $1"#,
+        )
+        .bind(asked.run)
+        .fetch_one(&f.pool)
+        .await?;
         let message = sqlx::query(
             r#"SELECT "status", "contentInMarkdown" FROM "AIConversationMessage" WHERE "_id" = $1"#,
         )
@@ -819,13 +874,20 @@ async fn stop_cancels_the_answer_being_written() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn feedback_is_saved_as_sent() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let f = fixture(pool, ScriptedProjectLlm::new(vec![Reply::Answer("Fine.")]), None).await?;
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Fine.")]),
+        None,
+    )
+    .await?;
     let asked = f.ask(the_question("Is everything fine?")).await?;
     assert_eq!(f.finished(asked.run).await?, "Completed");
-    let feedback = || f.text(
-        r#"SELECT "userFeedback" FROM "AIConversationMessage" WHERE "_id" = $1"#,
-        asked.assistant_message,
-    );
+    let feedback = || {
+        f.text(
+            r#"SELECT "userFeedback" FROM "AIConversationMessage" WHERE "_id" = $1"#,
+            asked.assistant_message,
+        )
+    };
 
     let message_id = asked.assistant_message.to_string();
     let (status, reply) = f
@@ -835,7 +897,10 @@ async fn feedback_is_saved_as_sent() -> TestResult {
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{reply}");
-    assert_eq!(reply, json!({ "messageId": message_id, "feedback": "Down" }));
+    assert_eq!(
+        reply,
+        json!({ "messageId": message_id, "feedback": "Down" })
+    );
     assert_eq!(feedback().await?.as_deref(), Some("Down"));
 
     let (status, reply) = f
@@ -844,7 +909,10 @@ async fn feedback_is_saved_as_sent() -> TestResult {
             json!({ "messageId": message_id, "feedback": "Up" }),
         )
         .await?;
-    assert_eq!((status, reply["feedback"].clone()), (StatusCode::OK, json!("Up")));
+    assert_eq!(
+        (status, reply["feedback"].clone()),
+        (StatusCode::OK, json!("Up"))
+    );
     assert_eq!(feedback().await?.as_deref(), Some("Up"));
 
     let (status, reply) = f
@@ -853,7 +921,10 @@ async fn feedback_is_saved_as_sent() -> TestResult {
             json!({ "messageId": message_id, "feedback": null }),
         )
         .await?;
-    assert_eq!((status, reply["feedback"].clone()), (StatusCode::OK, Value::Null));
+    assert_eq!(
+        (status, reply["feedback"].clone()),
+        (StatusCode::OK, Value::Null)
+    );
     assert_eq!(feedback().await?, None);
 
     let refusals = [
@@ -890,7 +961,12 @@ async fn feedback_is_saved_as_sent() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_persons_conversation_is_not_found() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let f = fixture(pool, ScriptedProjectLlm::new(vec![Reply::Answer("Mine.")]), None).await?;
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Mine.")]),
+        None,
+    )
+    .await?;
     let asked = f.ask(the_question("What changed today?")).await?;
     assert_eq!(f.finished(asked.run).await?, "Completed");
     f.titled(asked.conversation, TITLE).await?;
@@ -941,9 +1017,12 @@ async fn another_persons_conversation_is_not_found() -> TestResult {
         }
     }
     assert_eq!(
-        f.text(r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#, asked.conversation)
-            .await?
-            .as_deref(),
+        f.text(
+            r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#,
+            asked.conversation
+        )
+        .await?
+        .as_deref(),
         Some(TITLE)
     );
     assert_eq!(
@@ -965,7 +1044,12 @@ async fn another_persons_conversation_is_not_found() -> TestResult {
     // Someone outside the project, and no one at all.
     let stranger = seed_user(&f.pool).await?;
     let (status, reply) = f
-        .post_as(stranger, f.project, "rename-conversation", json!({ "conversationId": conversation, "title": "x" }))
+        .post_as(
+            stranger,
+            f.project,
+            "rename-conversation",
+            json!({ "conversationId": conversation, "title": "x" }),
+        )
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{reply}");
     let request = Request::builder()
@@ -982,7 +1066,12 @@ async fn another_persons_conversation_is_not_found() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rename_changes_only_the_title() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let f = fixture(pool, ScriptedProjectLlm::new(vec![Reply::Answer("Done.")]), None).await?;
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Done.")]),
+        None,
+    )
+    .await?;
     let asked = f.ask(the_question("Anything new?")).await?;
     assert_eq!(f.finished(asked.run).await?, "Completed");
     f.titled(asked.conversation, TITLE).await?;
@@ -1000,9 +1089,12 @@ async fn rename_changes_only_the_title() -> TestResult {
         json!({ "conversationId": conversation, "title": "Checkout outage" })
     );
     assert_eq!(
-        f.text(r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#, asked.conversation)
-            .await?
-            .as_deref(),
+        f.text(
+            r#"SELECT "title" FROM "AIConversation" WHERE "_id" = $1"#,
+            asked.conversation
+        )
+        .await?
+        .as_deref(),
         Some("Checkout outage")
     );
 
@@ -1035,14 +1127,21 @@ async fn rename_changes_only_the_title() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn approvals_are_answered_as_node_answers_them() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let f = fixture(pool, ScriptedProjectLlm::new(vec![Reply::Answer("Read only.")]), None).await?;
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Read only.")]),
+        None,
+    )
+    .await?;
     let asked = f.ask(the_question("Restart the checkout service.")).await?;
     assert_eq!(f.finished(asked.run).await?, "Completed");
     let conversation = asked.conversation.to_string();
     let message = asked.assistant_message.to_string();
     let decisions = json!([{ "toolCallId": "call-1", "approved": true }]);
 
-    let (status, reply) = f.post("respond-to-approval", json!({ "decisions": decisions })).await?;
+    let (status, reply) = f
+        .post("respond-to-approval", json!({ "decisions": decisions }))
+        .await?;
     assert_eq!(
         (status, error_of(&reply)),
         (
@@ -1110,9 +1209,12 @@ async fn approvals_are_answered_as_node_answers_them() -> TestResult {
         )
     );
     assert_eq!(
-        f.text(r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#, asked.run)
-            .await?
-            .as_deref(),
+        f.text(
+            r#"SELECT "status" FROM "AIRun" WHERE "_id" = $1"#,
+            asked.run
+        )
+        .await?
+        .as_deref(),
         Some("WaitingForApproval")
     );
     Ok(())
@@ -1194,8 +1296,14 @@ async fn ask_ai_switched_off_on_the_server_is_refused() -> TestResult {
     let f = fixture(pool, ScriptedProjectLlm::new(vec![]), Some("monitors")).await?;
     for (route, body) in [
         ("send-message", the_question("Hi")),
-        ("cancel-run", json!({ "conversationId": Uuid::new_v4().to_string() })),
-        ("rename-conversation", json!({ "conversationId": Uuid::new_v4().to_string(), "title": "x" })),
+        (
+            "cancel-run",
+            json!({ "conversationId": Uuid::new_v4().to_string() }),
+        ),
+        (
+            "rename-conversation",
+            json!({ "conversationId": Uuid::new_v4().to_string(), "title": "x" }),
+        ),
     ] {
         let (status, reply) = f.post(route, body).await?;
         assert_eq!(status, StatusCode::FORBIDDEN, "{route}: {reply}");
@@ -1221,9 +1329,12 @@ async fn a_failed_model_call_ends_the_answer_saying_why() -> TestResult {
     let asked = f.ask(the_question("Why is checkout slow?")).await?;
     assert_eq!(f.finished(asked.run).await?, "Error");
     assert_eq!(
-        f.text(r#"SELECT "errorMessage" FROM "AIRun" WHERE "_id" = $1"#, asked.run)
-            .await?
-            .as_deref(),
+        f.text(
+            r#"SELECT "errorMessage" FROM "AIRun" WHERE "_id" = $1"#,
+            asked.run
+        )
+        .await?
+        .as_deref(),
         Some("The provider refused the request.")
     );
     let message = sqlx::query(
@@ -1234,11 +1345,16 @@ async fn a_failed_model_call_ends_the_answer_saying_why() -> TestResult {
     .await?;
     assert_eq!(message.try_get::<String, _>("status")?, "Error");
     assert_eq!(
-        message.try_get::<Option<String>, _>("errorMessage")?.as_deref(),
+        message
+            .try_get::<Option<String>, _>("errorMessage")?
+            .as_deref(),
         Some("The provider refused the request.")
     );
     let events = f.event_types(asked.run).await?;
-    assert!(events.contains(&(2, "LlmCallFailed".to_string())), "{events:?}");
+    assert!(
+        events.contains(&(2, "LlmCallFailed".to_string())),
+        "{events:?}"
+    );
     assert_eq!(events.last(), Some(&(100_000, "RunFailed".to_string())));
     // A failed turn names nothing.
     assert!(f.llm.calls_of(CHAT_TITLE_FEATURE).is_empty());
@@ -1248,7 +1364,12 @@ async fn a_failed_model_call_ends_the_answer_saying_why() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let f = fixture(pool, ScriptedProjectLlm::new(vec![Reply::Answer("Try a test page.")]), None).await?;
+    let f = fixture(
+        pool,
+        ScriptedProjectLlm::new(vec![Reply::Answer("Try a test page.")]),
+        None,
+    )
+    .await?;
     let asked = f.ask(the_question("Will I get paged?")).await?;
     assert_eq!(f.finished(asked.run).await?, "Completed");
     let message = asked.assistant_message.to_string();
@@ -1261,7 +1382,10 @@ async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
         .await?;
     assert_eq!(
         (status, error_of(&reply)),
-        (StatusCode::BAD_REQUEST, Some("This answer offers no test page."))
+        (
+            StatusCode::BAD_REQUEST,
+            Some("This answer offers no test page.")
+        )
     );
 
     // An answer that offers one to the person themselves (written before this server).
@@ -1296,8 +1420,14 @@ async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
     .await?;
 
     let refusals = [
-        (json!({ "executionLogId": log.to_string() }), "A message id is required."),
-        (json!({ "messageId": message }), "A test page's run id is required."),
+        (
+            json!({ "executionLogId": log.to_string() }),
+            "A message id is required.",
+        ),
+        (
+            json!({ "messageId": message }),
+            "A test page's run id is required.",
+        ),
         (
             json!({ "messageId": message, "executionLogId": Uuid::new_v4().to_string() }),
             "Test page not found.",

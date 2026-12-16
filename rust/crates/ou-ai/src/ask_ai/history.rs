@@ -85,9 +85,7 @@ pub fn evidence_digest(citations: &[Value]) -> String {
             text("label")
         );
         let separator = if entries.is_empty() { 0 } else { 2 };
-        if !entries.is_empty()
-            && used + separator + js_length(&entry) > MAX_EVIDENCE_DIGEST_CHARS
-        {
+        if !entries.is_empty() && used + separator + js_length(&entry) > MAX_EVIDENCE_DIGEST_CHARS {
             break;
         }
         used += separator + js_length(&entry);
@@ -392,8 +390,16 @@ mod tests {
             sanitize_generated_title("\n## Title: \"Checkout latency spike.\"  \nmore"),
             "Checkout latency spike"
         );
-        assert_eq!(sanitize_generated_title("“Why   is   it   down?”"), "Why is it down");
+        assert_eq!(
+            sanitize_generated_title("“Why   is   it   down?”"),
+            "Why is it down"
+        );
         assert_eq!(sanitize_generated_title("   \n  "), "");
-        assert_eq!(sanitize_generated_title(&"word ".repeat(40)).chars().count(), 89);
+        assert_eq!(
+            sanitize_generated_title(&"word ".repeat(40))
+                .chars()
+                .count(),
+            89
+        );
     }
 }

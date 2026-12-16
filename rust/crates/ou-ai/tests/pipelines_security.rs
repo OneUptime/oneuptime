@@ -1306,12 +1306,10 @@ async fn viewer_readonly_and_zero_project_users_omitting_project_id_are_rejected
     .await?;
     assert_eq!(st_page, StatusCode::OK);
 
-    for (uri, body) in [
-        (
-            "/api/ai-investigation/conversation/cancel-run",
-            json!({"projectId": f.project_a, "runId": "missing-run-owner"}),
-        ),
-    ] {
+    for (uri, body) in [(
+        "/api/ai-investigation/conversation/cancel-run",
+        json!({"projectId": f.project_a, "runId": "missing-run-owner"}),
+    )] {
         let (st, resp) = send(&f.app, Method::POST, uri, &owner_a, Some(body)).await?;
         assert_eq!(
             st,
