@@ -45,6 +45,9 @@ pub struct StartupStep<'a> {
     pub lock_wait: Duration,
     /// The lock other processes' sign-ups take, when the server has one.
     pub election: Option<&'a dyn DistributedLock>,
+    /// The server's setup token, when this process knows it
+    /// ([`FirstAdminStep::setup_token`]).
+    pub setup_token: Option<&'a str>,
 }
 
 impl std::fmt::Debug for StartupStep<'_> {
@@ -53,6 +56,7 @@ impl std::fmt::Debug for StartupStep<'_> {
             .field("version", &self.version)
             .field("lock_wait", &self.lock_wait)
             .field("election", &self.election.is_some())
+            .field("setup_token", &self.setup_token.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -101,6 +105,7 @@ async fn run_one(pool: &PgPool, step: &StartupStep<'_>, name: &str) -> Result<Va
                 secret: &config.encryption.secret,
                 accounts_url: &config.accounts_url,
                 election: step.election,
+                setup_token: step.setup_token,
             };
             create_first_admin_from_configuration(pool, &first_admin)
                 .await
@@ -321,6 +326,7 @@ mod tests {
                 version: "18.8.0",
                 lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
                 election: Some(&election),
+                setup_token: None,
             };
             // A dry run says what the run then does.
             if run == 0 {
@@ -355,6 +361,7 @@ mod tests {
             version: "18.8.0",
             lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
             election: None,
+            setup_token: None,
         };
         let report = run_startup_migrations(&pool, &step).await;
         assert_eq!(
@@ -376,6 +383,7 @@ mod tests {
             version: "18.8.0",
             lock_wait: STARTUP_MIGRATION_LOCK_WAIT,
             election: None,
+            setup_token: None,
         };
         let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
         refuse(&pool, "LlmProvider", "INSERT").await?;
@@ -419,6 +427,7 @@ mod tests {
             version: "18.8.0",
             lock_wait: Duration::from_millis(200),
             election: None,
+            setup_token: None,
         };
         let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
         let mut holder = pool.acquire().await?.detach();

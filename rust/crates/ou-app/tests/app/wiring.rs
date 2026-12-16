@@ -237,11 +237,16 @@ async fn the_composed_server_holds_the_real_part_of_every_feature() -> TestResul
             .and_then(|wired| wired.has(part))
     };
 
-    // An OAuth 2.0 workflow variable's token is asked of its identity provider.
-    assert_eq!(
-        has("ou_workflow::api::build_router", "refreshes_oauth_tokens"),
-        Some(true)
-    );
+    // An OAuth 2.0 workflow variable's token is asked of its identity provider, and the
+    // workflow routes read the server's product switches for each request, so they are
+    // refused while Workflows is switched off.
+    for part in ["refreshes_oauth_tokens", "refuses_while_workflows_off"] {
+        assert_eq!(
+            has("ou_workflow::api::build_router", part),
+            Some(true),
+            "{part}"
+        );
+    }
     // The connect flows keep their states where every replica reads them, and a
     // subscriber's writes are told to the audit log, the workflows and open pages.
     for part in [
