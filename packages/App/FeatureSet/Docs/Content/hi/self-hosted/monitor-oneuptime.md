@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 इन्हें `config.env` में सेट करें, फिर `npm start` चलाएँ। हर सेवा का अपना स्विच है, और `config.example.env` में हर एक `true` है, इसलिए जब तक किसी सेवा का स्विच `false` नहीं होता, वह कुछ नहीं भेजती।
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` और `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, जो रनबुक और कोड फ़िक्स चलाता है |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, OneUptime के आगे वाला nginx |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, जिसे सिर्फ़ डेवलपमेंट सेटअप चलाते हैं |
 
 OneUptime एंडपॉइंट में `/v1/traces`, `/v1/metrics` और `/v1/logs` ख़ुद जोड़ता है। हेडर के बिना यह कुछ नहीं भेजता: हर हेडर को `name=value` के रूप में लिखें, और कई हेडर को `;` से अलग करें। जो कलेक्टर कोई हेडर नहीं माँगता, जैसे OpenTelemetry Collector, Datadog Agent या Prometheus, उसके लिए हेडर को `none` पर सेट करें। शुरू होते समय, जब OneUptime कुछ नहीं भेजता, तो वह एक चेतावनी लॉग करता है, और कारण बताता है।
 
@@ -440,8 +438,6 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 | `status.dependency.check.count` | काउंटर | `1` | `dependency`, `outcome` | `/status/database`, `/status/analytics-database` और `/status/global-cache` के जवाब, `dependency` और `outcome` के हिसाब से |
 | `oneuptime.log.count` | काउंटर | `1` | `severity` | OneUptime ने जो पंक्तियाँ लॉग कीं, `severity` के हिसाब से |
 | `oneuptime.fault.count` | काउंटर | `1` | `error.class`, `error.type` | OneUptime को मिली त्रुटियाँ, `error.class` और `error.type` के हिसाब से, उनमें वे भी शामिल हैं जिन्हें उसकी "समस्याएं" सूची से बाहर रखा गया |
-| `oneuptime.process.uncaught_exception.count` | काउंटर | `1` | `outcome` | वे त्रुटियाँ जिन्हें किसी ने नहीं पकड़ा, `outcome` के हिसाब से: `exit` जब प्रोसेस ख़त्म होती है ताकि उसे रीस्टार्ट किया जाए, `kept_running` जब `EXIT_ON_UNCAUGHT_EXCEPTION=false` हो या त्रुटि किसी सॉकेट की हो, `shutting_down` जब वह पहले से रुक रही थी |
-| `oneuptime.process.unhandled_rejection.count` | काउंटर | `1` | — | Promise रिजेक्शन जिन्हें किसी ने हैंडल नहीं किया; प्रोसेस चलती रहती है, जब तक `EXIT_ON_UNHANDLED_REJECTION=true` न हो |
 | `otel.sdk.processor.log.processed` | काउंटर | `1` | `error.type` | OTLP पर भेजी गई लॉग पंक्तियाँ; खोई गई पंक्तियों के लिए `error.type` में `queue_full` या `export_failed` होता है |
 | `otel.sdk.processor.log.queue.size` | गेज | `1` | — | भेजे जाने की प्रतीक्षा कर रही लॉग पंक्तियाँ |
 | `otel.sdk.processor.log.queue.capacity` | गेज | `1` | — | नई पंक्तियाँ छोड़ने से पहले वह क्यू अधिकतम कितनी पंक्तियाँ रखती है |
@@ -494,7 +490,7 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 
 ये मेट्रिक्स प्रोब दर्ज करते हैं, सिवाय `probe.scheduling.*`, `probe.dispatch.lag` और `probe.monitor_test.wait` के, जिन्हें वे `app` सर्वर दर्ज करते हैं जो प्रोब को उनका काम सौंपते हैं।
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |

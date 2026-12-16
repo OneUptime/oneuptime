@@ -16,6 +16,7 @@ pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;
 pub mod cloud_cost;
+pub mod created_rows;
 pub mod hashed_address;
 pub mod llm_conversations;
 pub mod network_traffic_api;

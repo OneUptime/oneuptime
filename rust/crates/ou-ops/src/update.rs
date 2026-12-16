@@ -32,13 +32,12 @@ const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrad
 const ENTERPRISE_TAG_PREFIX: &str = "enterprise-";
 
 /// Settings renamed in `config.example.env`: `(new_name, old_name)`.
-const RENAMED_FROM: [(&str, &str); 10] = [
+const RENAMED_FROM: [(&str, &str); 9] = [
     ("VALKEY_HOST", "REDIS_HOST"),
     ("VALKEY_PORT", "REDIS_PORT"),
     ("VALKEY_DB", "REDIS_DB"),
     ("VALKEY_USERNAME", "REDIS_USERNAME"),
     ("VALKEY_PASSWORD", "REDIS_PASSWORD"),
-    ("VALKEY_IP_FAMILY", "REDIS_IP_FAMILY"),
     ("VALKEY_TLS_CA", "REDIS_TLS_CA"),
     ("VALKEY_TLS_CERT", "REDIS_TLS_CERT"),
     ("VALKEY_TLS_KEY", "REDIS_TLS_KEY"),

@@ -3418,7 +3418,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "legacyServiceAlias": {
                     "type": [
@@ -4045,23 +4046,19 @@
                     "properties": {
                         "includedPerProject": {
                             "type": "integer",
-                            "minimum": 0,
-                            "description": "Tables every project watches free."
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "pricePerTableInUSD": {
                             "type": "number",
-                            "minimum": 0,
-                            "description": "What each table past the free ones costs a month, in USD."
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "volumeThreshold": {
                             "type": "integer",
-                            "minimum": 0,
-                            "description": "Past this many tables, each further table costs volumePricePerTableInUSD."
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "volumePricePerTableInUSD": {
                             "type": "number",
-                            "minimum": 0,
-                            "description": "What each table past volumeThreshold costs a month, in USD."
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "stripePriceId": {
                             "type": [
@@ -4078,30 +4075,31 @@
                     "properties": {
                         "averageSpanRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageLogRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageMetricRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageExceptionRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageProfileRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "averageProfileSampleRowSizeInBytes": {
                             "type": "integer",
-                            "minimum": 1
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 }
             },
             "additionalProperties": false
@@ -4167,30 +4165,33 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "existingSecret": {
                             "type": "object",
-                            "description": "A Secret of yours that holds the Measurement Protocol API secret, in place of measurementProtocolApiSecret (#12865).",
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400).",
                             "properties": {
                                 "name": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ]
+                                    ],
+                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                                 },
                                 "measurementProtocolApiSecretKey": {
                                     "type": [
                                         "string",
                                         "null"
                                     ],
-                                    "description": "The key that holds it. Empty: measurementProtocolApiSecret."
+                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                                 }
                             },
                             "additionalProperties": false
                         }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 }
             },
             "additionalProperties": false
@@ -4874,32 +4875,30 @@
                 },
                 "inlineStagingMaxBytes": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Chunks up to this many bytes ride in the queue job; a larger one waits in Valkey (SESSION_REPLAY_INLINE_STAGING_MAX_BYTES)."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "workerConcurrency": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Chunks one pod decodes and stores at once (SESSION_REPLAY_WORKER_CONCURRENCY)."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 }
             },
             "additionalProperties": false
         },
         "incomingRequests": {
             "type": "object",
-            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set (#14400).",
+            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400).",
             "properties": {
                 "maxPendingRequestsPerMonitor": {
                     "type": "integer",
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set (#14400)."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "maxPendingMegabytesPerMonitor": {
                     "type": "integer",
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set (#14400)."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "maxRequestsPerJob": {
                     "type": "integer",
-                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set (#14400)."
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 }
             },
             "additionalProperties": false
@@ -5923,7 +5922,8 @@
                     "type": "boolean"
                 },
                 "disableTelemetryCollection": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "disableAutoscaler": {
                     "type": "boolean"
@@ -6112,7 +6112,8 @@
                     "type": "object"
                 },
                 "enableProfiling": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "extraEnv": {
                     "type": [
@@ -6963,7 +6964,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "existingSecret": {
                     "type": "object",
@@ -7422,19 +7424,22 @@
                                     "type": [
                                         "string",
                                         "null"
-                                    ]
+                                    ],
+                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                                 },
                                 "onDeleteProject": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ]
+                                    ],
+                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                                 },
                                 "onCreateProject": {
                                     "type": [
                                         "string",
                                         "null"
-                                    ]
+                                    ],
+                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                                 },
                                 "onSubscriptionUpdate": {
                                     "type": [
@@ -7446,7 +7451,8 @@
                                     "type": [
                                         "string",
                                         "null"
-                                    ]
+                                    ],
+                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                                 }
                             },
                             "additionalProperties": false
@@ -8076,7 +8082,7 @@
                 },
                 "telemetryFanInMaxBatchRowsSessionReplay": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
@@ -8088,7 +8094,7 @@
                 },
                 "telemetryFanInMaxPendingRows": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxBatchBytes": {
                     "type": "integer",
@@ -8100,7 +8106,7 @@
                 },
                 "telemetryFanInRetryMaxAttempts": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInRetryBaseDelayMs": {
                     "type": "integer",
@@ -8655,7 +8661,7 @@
                 },
                 "telemetryFanInMaxBatchRowsSessionReplay": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
@@ -8667,7 +8673,7 @@
                 },
                 "telemetryFanInMaxPendingRows": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxBatchBytes": {
                     "type": "integer",
@@ -8679,7 +8685,7 @@
                 },
                 "telemetryFanInRetryMaxAttempts": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInRetryBaseDelayMs": {
                     "type": "integer",
@@ -9655,7 +9661,7 @@
                 },
                 "telemetryFanInMaxBatchRowsSessionReplay": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxWaitMs": {
                     "type": "integer",
@@ -9667,7 +9673,7 @@
                 },
                 "telemetryFanInMaxPendingRows": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInMaxBatchBytes": {
                     "type": "integer",
@@ -9679,7 +9685,7 @@
                 },
                 "telemetryFanInRetryMaxAttempts": {
                     "type": "integer",
-                    "minimum": 1
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "telemetryFanInRetryBaseDelayMs": {
                     "type": "integer",
@@ -10690,19 +10696,22 @@
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "serviceName": {
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "usageMetric": {
                             "type": [
                                 "string",
                                 "null"
-                            ]
+                            ],
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         },
                         "pubSubServiceAccountEmail": {
                             "type": [
@@ -10726,17 +10735,20 @@
                             "type": "object",
                             "properties": {
                                 "name": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                                 },
                                 "serviceAccountKeyKey": {
-                                    "type": "string"
+                                    "type": "string",
+                                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                                 }
                             },
                             "required": [
                                 "name",
                                 "serviceAccountKeyKey"
                             ],
-                            "additionalProperties": false
+                            "additionalProperties": false,
+                            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                         }
                     },
                     "additionalProperties": false
@@ -10785,7 +10797,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 },
                 "domain": {
                     "type": [
@@ -10964,10 +10977,12 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
                 }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "description": "Deprecated: OneUptime no longer reads it, and the chart's notes and OneUptime Health name it when it is set to a value no release shipped (#14400)."
         },
         "runner": {
             "type": [

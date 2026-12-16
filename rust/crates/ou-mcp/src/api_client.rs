@@ -45,4 +45,18 @@ pub trait McpApiClient: Send + Sync + std::fmt::Debug {
         body: Value,
         headers: &[(String, String)],
     ) -> Result<McpApiResponse, String>;
+
+    /// `GET`s `path`, query string included (such as `/api/setup-health?refresh=true`), with
+    /// `headers`, and answers with what the route answered. A client that cannot send a `GET`
+    /// fails the request, so a tool that needs one does nothing and says so.
+    async fn get_json(
+        &self,
+        path: &str,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let _ = headers;
+        Err(format!(
+            "This server's API client cannot send GET {path}, so nothing was read."
+        ))
+    }
 }
