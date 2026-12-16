@@ -668,7 +668,9 @@ describe.each(SUBSCRIBE_FORMS)("$page", (formCase: SubscribeFormCase) => {
       eventTypeOptions: SubscriberUtil.getDropdownPropsBasedOnEventTypes(),
       incidentCategoryOptions: getIncidentCategoryCheckboxOptions(
         props.incidentCategories,
-        (key: string): string => t(key),
+        (key: string): string => {
+          return t(key);
+        },
       ),
     }),
   ];`),
