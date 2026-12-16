@@ -7,9 +7,12 @@
 
 use super::budget::BudgetScope;
 use super::costs::{is_usd, CostBasis, DailyServiceTotals, DailyTotals};
-use super::rules::{rules_predicate, Facts, Rule, FACTS_PER_READ, RESOURCE_HASH_SQL};
+use super::rules::{
+    rules_predicate, Facts, PlatformResourceRow, Rule, FACTS_PER_READ, RESOURCE_HASH_SQL,
+};
 use super::words::{locale_order, round_cents};
 use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
+use ou_analytics_api::cloud_cost::platforms::CLOUD_PLATFORM_ALL_BILLED_SERVICES;
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
     Statement,
@@ -24,6 +27,9 @@ pub const MAX_DAYS_BY_DAY: i64 = 93;
 
 /// The table the costs are kept in.
 const COST_TABLE: &str = "CloudCostV1";
+
+/// The most billed resources of the App Platforms services one read finds an app's in.
+const PLATFORM_ROWS_PER_READ: i64 = 50_000;
 
 /// What a budget's reads count (`CloudBudgetScopeRead`), with the facts its filter reads.
 #[derive(Debug, Clone)]
@@ -291,6 +297,49 @@ impl ScopeRead {
             }
         }
         Ok(amounts)
+    }
+
+    /// `platformRows` (`platformResourcesStatement`): the App Platforms services' billed
+    /// resources in the read's costs from `start` to `last_day`, by account, Region, service
+    /// and resource - what an app's resources are found in.
+    pub async fn read_platform_rows(
+        &self,
+        client: &ClickHouseClient,
+        start: NaiveDate,
+        last_day: NaiveDate,
+    ) -> Result<Vec<PlatformResourceRow>, CostReadError> {
+        let services: Vec<String> = CLOUD_PLATFORM_ALL_BILLED_SERVICES
+            .iter()
+            .map(|service| service.to_lowercase())
+            .collect();
+        let mut statement = Statement::new();
+        statement.push_sql("SELECT accountId, region, service, resourceId FROM ");
+        statement.push_identifier(COST_TABLE);
+        statement.push_sql(" WHERE TRUE");
+        statement.append(&self.scoped_where(start, last_day));
+        statement.push_sql(" AND resourceId != '' AND has(");
+        statement.push_text_array_param(&services, ParamOptions::hex());
+        statement.push_sql(
+            ", lowerUTF8(service)) GROUP BY accountId, region, service, resourceId LIMIT ",
+        );
+        statement.push_param(ChParamType::Int64, PLATFORM_ROWS_PER_READ.to_string());
+        let text = |row: &Value, column: &str| {
+            row.get(column)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        Ok(self
+            .rows(client, &statement)
+            .await?
+            .iter()
+            .map(|row| PlatformResourceRow {
+                account_id: text(row, "accountId"),
+                region: text(row, "region"),
+                service: text(row, "service"),
+                resource_id: text(row, "resourceId"),
+            })
+            .collect())
     }
 
     /// `readDays`: what the scope cost each day from `start` to `last_day`.

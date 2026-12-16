@@ -1,12 +1,17 @@
 //! A filter budget's rules, as Node's `Types/Cloud/CloudCostRules` reads them and
 //! `CloudCostAllocationQuery` turns them into ClickHouse SQL: a rule matches a cost when all
 //! of its conditions do, the rules when any of them does. What a condition reads beyond the
-//! cost's own columns - the teams that own a resource, the labels of a resource or an account -
-//! is read from PostgreSQL first (`CloudCostAllocationFacts`) and sent along.
+//! cost's own columns - the teams that own a resource, the labels of a resource or an account,
+//! the App Platforms environments and apps it names - is read from PostgreSQL first
+//! (`CloudCostAllocationFacts`) and sent along.
 
 use md5::{Digest, Md5};
+use ou_analytics_api::cloud_cost::platforms::{
+    billed_app_name, billed_services, ELASTIC_BEANSTALK, ELASTIC_BEANSTALK_ENVIRONMENT_TAG,
+};
 use ou_db_ch::{ParamOptions, Statement};
 use ou_model_hooks::js;
+use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -416,8 +421,43 @@ pub fn rule_ids(rules: &[Rule], field: Field) -> Vec<String> {
     ids.into_iter().collect()
 }
 
-/// What the rules read beyond a cost's own columns (`CloudCostQueryFacts`), apart from the
-/// app platforms' environments and apps, which the Rust server does not read yet.
+/// What makes a cost an App Platforms environment's (`CloudCostEnvironmentFact`): its
+/// platform's services in its account and Region, or - an Elastic Beanstalk environment -
+/// what carries Elastic Beanstalk's tag there. A cost with no Region is the account's only
+/// environment of the platform's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentFact {
+    /// Its row id, lower case.
+    pub id: String,
+    /// Its platform (`ManagedCloudPlatform`): what its apps' resource ids are read by.
+    pub platform: String,
+    /// The account's id in its cloud, lower case.
+    pub account_id: String,
+    /// Its Region, lower case.
+    pub region: String,
+    /// The platform's billed services, lower case; none for Elastic Beanstalk.
+    pub services: Vec<String>,
+    /// Whether it is an Elastic Beanstalk environment.
+    pub is_elastic_beanstalk: bool,
+    /// Whether it is its account's only environment of its platform.
+    pub is_only_of_platform_in_account: bool,
+}
+
+/// What makes a cost an app's (`CloudCostAppFact`): its environment's, and billed to one of
+/// the app's resources - or, on Elastic Beanstalk, tagged with its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppFact {
+    /// Its row id, lower case.
+    pub id: String,
+    /// Its environment's row id, lower case.
+    pub environment_id: String,
+    /// The resources its platform bills it under, lower case.
+    pub resource_ids: Vec<String>,
+    /// An Elastic Beanstalk app's environment name, lower case.
+    pub elastic_beanstalk_name: Option<String>,
+}
+
+/// What the rules read beyond a cost's own columns (`CloudCostQueryFacts`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Facts {
     /// Each resource with a fact, by the hash ClickHouse matches it by.
@@ -430,8 +470,189 @@ pub struct Facts {
     pub class_labels: Vec<Vec<String>>,
     /// Each account's labels, by the account's row id in lower case.
     pub account_labels: BTreeMap<String, Vec<String>>,
+    /// The project's App Platforms environments, when a rule names an environment or an app.
+    pub environments: Vec<EnvironmentFact>,
+    /// The apps a rule names.
+    pub apps: Vec<AppFact>,
     /// Whether a cost of a resource several teams own is split among them.
     pub splits_by_owner: bool,
+}
+
+/// An App Platforms environment as it is stored: its id, platform, account and Region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentRow {
+    /// Its row id.
+    pub id: String,
+    /// Its platform.
+    pub platform: String,
+    /// The account's id in its cloud.
+    pub account_id: String,
+    /// Its Region.
+    pub region: String,
+}
+
+/// An app a rule names, as it is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppRow {
+    /// Its row id.
+    pub id: String,
+    /// Its environment's row id.
+    pub environment_id: String,
+    /// Its name.
+    pub name: String,
+    /// What keeps two apps of one name apart: an Elastic Beanstalk environment's name.
+    pub group_name: Option<String>,
+}
+
+/// A billed resource of an App Platforms service (`CloudCostPlatformResourceRow`): what an
+/// app's resources are found in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformResourceRow {
+    /// The account's id in its cloud.
+    pub account_id: String,
+    /// The Region.
+    pub region: String,
+    /// The service.
+    pub service: String,
+    /// The resource.
+    pub resource_id: String,
+}
+
+/// `CloudCostAllocationFacts.toEnvironmentFacts`: environments as a rule reads them - account
+/// and Region in lower case, the platform's services, and whether each is its account's only
+/// one of its platform, which takes the account's costs with no Region.
+pub fn to_environment_facts(environments: &[EnvironmentRow]) -> Vec<EnvironmentFact> {
+    let known: Vec<&EnvironmentRow> = environments
+        .iter()
+        .filter(|environment| !environment.id.is_empty() && !environment.platform.is_empty())
+        .collect();
+    known
+        .iter()
+        .map(|environment| {
+            let account_id = environment.account_id.trim().to_lowercase();
+            let same_kind = known
+                .iter()
+                .filter(|other| {
+                    other.platform == environment.platform
+                        && other.account_id.trim().to_lowercase() == account_id
+                })
+                .count();
+            EnvironmentFact {
+                id: environment.id.to_lowercase(),
+                platform: environment.platform.clone(),
+                account_id,
+                region: environment.region.trim().to_lowercase(),
+                services: billed_services(&environment.platform)
+                    .iter()
+                    .map(|service| service.to_lowercase())
+                    .collect(),
+                is_elastic_beanstalk: environment.platform == ELASTIC_BEANSTALK,
+                is_only_of_platform_in_account: same_kind == 1,
+            }
+        })
+        .collect()
+}
+
+/// `CloudCostAllocationFacts.findEnvironment`: the environment a platform's cost row is of -
+/// the one of its service in its account and Region, or, for a row with no Region, the
+/// account's only one of the service.
+pub fn find_environment<'a>(
+    row: &PlatformResourceRow,
+    environments: &'a [EnvironmentFact],
+) -> Option<&'a EnvironmentFact> {
+    let account_id = row.account_id.trim().to_lowercase();
+    let service = row.service.trim().to_lowercase();
+    let region = row.region.trim().to_lowercase();
+    let of_service: Vec<&EnvironmentFact> = environments
+        .iter()
+        .filter(|environment| {
+            !environment.is_elastic_beanstalk
+                && environment.account_id == account_id
+                && environment.services.contains(&service)
+        })
+        .collect();
+    if let Some(in_region) = of_service
+        .iter()
+        .find(|environment| environment.region == region)
+    {
+        return Some(in_region);
+    }
+    match of_service.as_slice() {
+        [only] if region.is_empty() => Some(only),
+        _ => None,
+    }
+}
+
+/// Whether the apps need the platforms' billed resources read to find theirs: one of them
+/// runs in an environment that is not Elastic Beanstalk's.
+pub fn apps_need_platform_rows(apps: &[AppRow], environments: &[EnvironmentFact]) -> bool {
+    apps.iter().any(|app| {
+        let environment_id = app.environment_id.to_lowercase();
+        environments.iter().any(|environment| {
+            environment.id == environment_id && !environment.is_elastic_beanstalk
+        })
+    })
+}
+
+/// `CloudCostAllocationFacts.toAppFacts`: each app with the resources its platform bills it
+/// under - found by its name in their ids, in its own environment - or, on Elastic Beanstalk,
+/// its environment's name.
+pub fn to_app_facts(
+    apps: &[AppRow],
+    environments: &[EnvironmentFact],
+    rows: &[PlatformResourceRow],
+) -> Vec<AppFact> {
+    apps.iter()
+        .map(|app| {
+            let environment_id = app.environment_id.to_lowercase();
+            let id = app.id.to_lowercase();
+            let Some(environment) = environments
+                .iter()
+                .find(|candidate| candidate.id == environment_id)
+            else {
+                return AppFact {
+                    id,
+                    environment_id,
+                    resource_ids: Vec::new(),
+                    elastic_beanstalk_name: None,
+                };
+            };
+            if environment.is_elastic_beanstalk {
+                return AppFact {
+                    id,
+                    environment_id,
+                    resource_ids: Vec::new(),
+                    elastic_beanstalk_name: Some(
+                        app.group_name
+                            .as_deref()
+                            .unwrap_or_default()
+                            .trim()
+                            .to_lowercase(),
+                    ),
+                };
+            }
+            let name = app.name.trim().to_lowercase();
+            let mut resource_ids: BTreeSet<String> = BTreeSet::new();
+            for row in rows {
+                let Some(of) = find_environment(row, environments) else {
+                    continue;
+                };
+                if of.id != environment_id {
+                    continue;
+                }
+                let billed = billed_app_name(&environment.platform, &row.resource_id);
+                if billed.is_some_and(|billed| billed.trim().to_lowercase() == name) {
+                    resource_ids.insert(row.resource_id.to_lowercase());
+                }
+            }
+            AppFact {
+                id,
+                environment_id,
+                resource_ids: resource_ids.into_iter().collect(),
+                elastic_beanstalk_name: None,
+            }
+        })
+        .collect()
 }
 
 /// `getCloudCostResourceKey`: an Azure ARM id in lower case, any other as its cloud writes it.
@@ -581,7 +802,87 @@ pub async fn load_facts(
     let mut facts = to_resource_classes(&owners, &resource_labels);
     facts.account_labels = account_labels;
     facts.splits_by_owner = asks_owners;
+    if fields.contains(&Field::Environment) || fields.contains(&Field::App) {
+        facts.environments = to_environment_facts(&read_environments(pool, project_id).await?);
+    }
     Ok(facts)
+}
+
+/// `CloudCostAllocationFacts.readEnvironments`: the project's App Platforms environments.
+pub async fn read_environments(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Vec<EnvironmentRow>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "_id"::text AS "id", "cloudPlatform", "cloudAccountId", "cloudRegion"
+             FROM "CloudResource"
+            WHERE "projectId" = $1
+              AND "cloudResourceKind" = 'environment'
+              AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC, "_id" ASC
+            LIMIT $2"#,
+    )
+    .bind(project_id)
+    .bind(i64::from(LIMIT_PER_PROJECT))
+    .fetch_all(pool)
+    .await?;
+    let mut environments = Vec::with_capacity(rows.len());
+    for row in rows {
+        environments.push(EnvironmentRow {
+            id: row.try_get("id")?,
+            platform: row
+                .try_get::<Option<String>, _>("cloudPlatform")?
+                .unwrap_or_default(),
+            account_id: row
+                .try_get::<Option<String>, _>("cloudAccountId")?
+                .unwrap_or_default(),
+            region: row
+                .try_get::<Option<String>, _>("cloudRegion")?
+                .unwrap_or_default(),
+        });
+    }
+    Ok(environments)
+}
+
+/// The apps a rule names (`CloudCostAllocationFacts.readApps`' lookup), of the project.
+pub async fn read_apps(
+    pool: &PgPool,
+    project_id: Uuid,
+    app_ids: &[String],
+) -> Result<Vec<AppRow>, sqlx::Error> {
+    if app_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query(
+        r#"SELECT "_id"::text AS "id", "cloudResourceId"::text AS "environmentId", "name", "groupName"
+             FROM "CloudApp"
+            WHERE "projectId" = $1
+              AND "_id"::text = ANY($2::text[])
+              AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC, "_id" ASC
+            LIMIT $3"#,
+    )
+    .bind(project_id)
+    .bind(app_ids)
+    .bind(i64::from(LIMIT_PER_PROJECT))
+    .fetch_all(pool)
+    .await?;
+    let mut apps = Vec::with_capacity(rows.len());
+    for row in rows {
+        apps.push(AppRow {
+            id: row.try_get("id")?,
+            environment_id: row
+                .try_get::<Option<String>, _>("environmentId")?
+                .unwrap_or_default(),
+            name: row
+                .try_get::<Option<String>, _>("name")?
+                .unwrap_or_default(),
+            group_name: row
+                .try_get::<Option<String>, _>("groupName")?
+                .filter(|name| !name.is_empty()),
+        });
+    }
+    Ok(apps)
 }
 
 /// `CloudCostAllocationFacts.toResourceClasses`: the resources with a fact, each in the class
@@ -779,9 +1080,28 @@ pub fn condition_predicate(condition: &Condition, facts: &Facts) -> Statement {
             }
             any_of(parts)
         }
-        // The Rust server reads no app platform facts: a filter naming them is refused before
-        // it is read (`unsupported_fields`), so these match nothing here.
-        Field::Environment | Field::App => any_of(Vec::new()),
+        Field::Environment => {
+            let asked: BTreeSet<String> = lower_all(&condition.values).into_iter().collect();
+            any_of(
+                facts
+                    .environments
+                    .iter()
+                    .filter(|environment| asked.contains(&environment.id))
+                    .map(environment_predicate)
+                    .collect(),
+            )
+        }
+        Field::App => {
+            let asked: BTreeSet<String> = lower_all(&condition.values).into_iter().collect();
+            any_of(
+                facts
+                    .apps
+                    .iter()
+                    .filter(|app| asked.contains(&app.id))
+                    .map(|app| app_predicate(app, facts))
+                    .collect(),
+            )
+        }
         _ if matches!(
             condition.operator,
             Operator::Exists | Operator::DoesNotExist
@@ -827,14 +1147,66 @@ pub fn rules_predicate(rules: &[Rule], facts: &Facts) -> Statement {
     )
 }
 
-/// The fields of a filter the Rust server cannot count costs by yet: the app platforms'
-/// environments and apps, whose facts it does not read.
-pub fn unsupported_fields(rules: &[Rule]) -> Vec<&'static str> {
-    rule_fields(rules)
-        .into_iter()
-        .filter(|field| matches!(field, Field::Environment | Field::App))
-        .map(Field::as_str)
-        .collect()
+/// `environmentPredicate`: whether a cost is an App Platforms environment's - in its account,
+/// in its Region (or with none, of the account's only environment of its platform), and of
+/// its platform's services or, on Elastic Beanstalk, carrying Elastic Beanstalk's tag.
+pub fn environment_predicate(environment: &EnvironmentFact) -> Statement {
+    let mut statement = Statement::new();
+    statement.push_sql("lowerUTF8(accountId) = ");
+    text(&mut statement, &environment.account_id);
+    statement.push_sql(" AND (lowerUTF8(region) = ");
+    text(&mut statement, &environment.region);
+    statement.push_sql(if environment.is_only_of_platform_in_account {
+        " OR region = '')"
+    } else {
+        ")"
+    });
+    if environment.is_elastic_beanstalk {
+        statement.push_sql(" AND tags[");
+        text(&mut statement, ELASTIC_BEANSTALK_ENVIRONMENT_TAG);
+        statement.push_sql("] != ''");
+        return statement;
+    }
+    let services = if environment.services.is_empty() {
+        vec![String::new()]
+    } else {
+        environment.services.clone()
+    };
+    statement.push_sql(" AND has(");
+    texts(&mut statement, &services);
+    statement.push_sql(", lowerUTF8(service))");
+    statement
+}
+
+/// `appPredicate`: whether a cost is an app's - its environment's, and billed to one of its
+/// resources or, on Elastic Beanstalk, tagged with its environment's name.
+fn app_predicate(app: &AppFact, facts: &Facts) -> Statement {
+    let Some(environment) = facts
+        .environments
+        .iter()
+        .find(|candidate| candidate.id == app.environment_id)
+    else {
+        return any_of(Vec::new());
+    };
+    if environment.is_elastic_beanstalk {
+        let mut tagged = Statement::new();
+        tagged.push_sql("lowerUTF8(tags[");
+        text(&mut tagged, ELASTIC_BEANSTALK_ENVIRONMENT_TAG);
+        tagged.push_sql("]) = ");
+        text(
+            &mut tagged,
+            app.elastic_beanstalk_name.as_deref().unwrap_or_default(),
+        );
+        return all_of(vec![environment_predicate(environment), tagged]);
+    }
+    if app.resource_ids.is_empty() {
+        return any_of(Vec::new());
+    }
+    let mut billed = Statement::new();
+    billed.push_sql("has(");
+    texts(&mut billed, &app.resource_ids);
+    billed.push_sql(", lowerUTF8(resourceId))");
+    all_of(vec![environment_predicate(environment), billed])
 }
 
 #[cfg(test)]
@@ -930,12 +1302,156 @@ mod tests {
         );
     }
 
+    fn environment_row(id: &str, platform: &str, account: &str, region: &str) -> EnvironmentRow {
+        EnvironmentRow {
+            id: id.to_string(),
+            platform: platform.to_string(),
+            account_id: account.to_string(),
+            region: region.to_string(),
+        }
+    }
+
+    fn platform_row(service: &str, region: &str, resource: &str) -> PlatformResourceRow {
+        PlatformResourceRow {
+            account_id: "111122223333".to_string(),
+            region: region.to_string(),
+            service: service.to_string(),
+            resource_id: resource.to_string(),
+        }
+    }
+
     #[test]
-    fn a_filter_naming_an_app_is_one_the_rust_server_cannot_count() -> Result<(), String> {
+    fn environments_read_as_node_reads_them() {
+        let facts = to_environment_facts(&[
+            environment_row("ENV-A", "aws_app_runner", " 111122223333 ", "EU-West-1"),
+            environment_row("env-b", "aws_app_runner", "111122223333", "us-east-1"),
+            environment_row(
+                "env-c",
+                "aws_elastic_beanstalk",
+                "111122223333",
+                "us-east-1",
+            ),
+            environment_row("env-d", "", "111122223333", "us-east-1"),
+        ]);
+        assert_eq!(facts.len(), 3);
+        let first = &facts[0];
+        assert_eq!(first.id, "env-a");
+        assert_eq!(first.account_id, "111122223333");
+        assert_eq!(first.region, "eu-west-1");
+        assert_eq!(first.services, vec!["aws app runner".to_string()]);
+        assert!(!first.is_only_of_platform_in_account);
+        let beanstalk = &facts[2];
+        assert!(beanstalk.is_elastic_beanstalk);
+        assert!(beanstalk.services.is_empty());
+        assert!(beanstalk.is_only_of_platform_in_account);
+    }
+
+    #[test]
+    fn a_platform_row_is_of_the_environment_in_its_region_or_the_only_one() {
+        let environments = to_environment_facts(&[
+            environment_row("east", "aws_app_runner", "111122223333", "us-east-1"),
+            environment_row("ecs", "aws_ecs", "111122223333", "eu-west-1"),
+        ]);
+        let found = |row: PlatformResourceRow| {
+            find_environment(&row, &environments).map(|environment| environment.id.clone())
+        };
+        assert_eq!(
+            found(platform_row("AWS App Runner", "us-east-1", "x")),
+            Some("east".to_string())
+        );
+        assert_eq!(
+            found(platform_row("AWS App Runner", "us-west-2", "x")),
+            None
+        );
+        assert_eq!(
+            found(platform_row("AWS App Runner", "", "x")),
+            Some("east".to_string())
+        );
+        assert_eq!(found(platform_row("Amazon EC2", "us-east-1", "x")), None);
+    }
+
+    #[test]
+    fn an_app_takes_the_resources_its_platform_bills_it_under() {
+        let environments = to_environment_facts(&[
+            environment_row("run", "aws_app_runner", "111122223333", "us-east-1"),
+            environment_row("eb", "aws_elastic_beanstalk", "111122223333", "us-east-1"),
+        ]);
+        let apps = vec![
+            AppRow {
+                id: "APP-1".to_string(),
+                environment_id: "RUN".to_string(),
+                name: "Checkout".to_string(),
+                group_name: None,
+            },
+            AppRow {
+                id: "app-2".to_string(),
+                environment_id: "eb".to_string(),
+                name: "web".to_string(),
+                group_name: Some(" Prod-Web ".to_string()),
+            },
+            AppRow {
+                id: "app-3".to_string(),
+                environment_id: "gone".to_string(),
+                name: "x".to_string(),
+                group_name: None,
+            },
+        ];
+        assert!(apps_need_platform_rows(&apps, &environments));
+        assert!(!apps_need_platform_rows(&apps[1..], &environments));
+        let rows = vec![
+            platform_row(
+                "AWS App Runner",
+                "us-east-1",
+                "arn:aws:apprunner:us-east-1:111122223333:service/checkout/0123",
+            ),
+            platform_row(
+                "AWS App Runner",
+                "us-east-1",
+                "arn:aws:apprunner:us-east-1:111122223333:service/other/0456",
+            ),
+            platform_row(
+                "AWS App Runner",
+                "eu-west-1",
+                "arn:aws:apprunner:eu-west-1:111122223333:service/checkout/0789",
+            ),
+        ];
+        let facts = to_app_facts(&apps, &environments, &rows);
+        assert_eq!(
+            facts[0],
+            AppFact {
+                id: "app-1".to_string(),
+                environment_id: "run".to_string(),
+                resource_ids: vec![
+                    "arn:aws:apprunner:us-east-1:111122223333:service/checkout/0123".to_string()
+                ],
+                elastic_beanstalk_name: None,
+            }
+        );
+        assert_eq!(facts[1].elastic_beanstalk_name.as_deref(), Some("prod-web"));
+        assert!(facts[2].resource_ids.is_empty());
+    }
+
+    #[test]
+    fn an_environment_condition_names_its_account_region_and_services() -> Result<(), String> {
         let rules = read_rules(Some(&json!([{"conditions": [
-            {"field": "app", "operator": "is", "values": ["0b6f3f9e-4d6c-4f43-9a8e-3c2f1d0e9b7a"]}
+            {"field": "environment", "operator": "is", "values": ["0B6F3F9E-4D6C-4F43-9A8E-3C2F1D0E9B7A"]}
         ]}])))?;
-        assert_eq!(unsupported_fields(&rules), vec!["app"]);
+        let facts = Facts {
+            environments: to_environment_facts(&[environment_row(
+                "0b6f3f9e-4d6c-4f43-9a8e-3c2f1d0e9b7a",
+                "aws_ecs",
+                "111122223333",
+                "us-east-1",
+            )]),
+            ..Facts::default()
+        };
+        let statement = rules_predicate(&rules, &facts);
+        assert!(statement.sql.contains("lowerUTF8(accountId) = "));
+        assert!(statement.sql.contains(" OR region = '')"));
+        assert!(statement.sql.contains(", lowerUTF8(service))"));
+        // An environment the project does not have matches nothing.
+        let none = rules_predicate(&rules, &Facts::default());
+        assert_eq!(none.sql, "((((0))))");
         Ok(())
     }
 }

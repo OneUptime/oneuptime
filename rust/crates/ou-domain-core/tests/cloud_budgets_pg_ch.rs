@@ -6,8 +6,10 @@
 //! - a threshold raises an alert its people own and its on-call policies page, or, below
 //!   100% with people who may read the budget, a notice told to them;
 //! - an alert of a window that is over is resolved;
-//! - a cost that cannot be read fails the run and writes nothing, and a cost group's budget
-//!   is refused as not ported, naming #14468;
+//! - a filter naming an App Platforms environment or app counts that environment's or app's
+//!   costs (#14582);
+//! - a cost that cannot be read fails the run and writes nothing; a cost group's budget is not
+//!   written either, named as not counted yet (#14581), and never fails the run;
 //! - a commitment alerts as its end nears, at low use and at low coverage, and resolves
 //!   them when they recover.
 
@@ -736,10 +738,11 @@ async fn a_cost_that_cannot_be_read_fails_the_run_and_its_budget_is_not_written(
     );
     assert!(
         message.contains(&format!(
-            "{group}: A budget of a cost group is not counted by the Rust server yet"
+            "{group}: A budget of a cost group is not counted by this OneUptime server yet"
         )),
         "{message}"
     );
+    assert!(message.contains("#14581"), "{message}");
 
     for budget in [quarter, group] {
         let left = written(&pool, budget).await?;
@@ -758,6 +761,231 @@ async fn a_cost_that_cannot_be_read_fails_the_run_and_its_budget_is_not_written(
     assert!(alerts_of(&pool, project.id, "cloud-budget:")
         .await?
         .is_empty());
+    Ok(())
+}
+
+/// One App Platforms cost of `CloudCostV1Local`, in dollars, of account 123456789012.
+fn platform_cost(
+    project_id: Uuid,
+    account: Uuid,
+    day: NaiveDate,
+    service: &str,
+    region: &str,
+    resource_id: &str,
+    billed: f64,
+) -> Value {
+    let mut row = cost_row(project_id, account, day, service, billed, billed, billed);
+    row["region"] = json!(region);
+    row["resourceId"] = json!(resource_id);
+    row
+}
+
+async fn seed_environment(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    platform: &str,
+    region: &str,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug",
+               "resourceIdentifier", "cloudResourceKind", "cloudPlatform", "cloudProvider",
+               "cloudAccountId", "cloudRegion")
+           VALUES ($1, 1, $2, $3, $4, $4, 'environment', $5, 'aws', '123456789012', $6)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("env-{}", id.simple()))
+    .bind(platform)
+    .bind(region)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_filter_naming_an_environment_or_an_app_counts_their_costs() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool, "Platforms").await?;
+    let web = seed_account(&pool, project.id, "web", "123456789012").await?;
+    let today = Utc::now().date_naive();
+    let runner =
+        seed_environment(&pool, project.id, "Runner", "aws_app_runner", "us-east-1").await?;
+    let ecs = seed_environment(&pool, project.id, "ECS", "aws_ecs", "eu-west-1").await?;
+    let checkout = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudApp" ("_id", "version", "projectId", "cloudResourceId", "name", "appKey", "lastSeenAt")
+           VALUES ($1, 1, $2, $3, 'Checkout', 'checkout', NOW())"#,
+    )
+    .bind(checkout)
+    .bind(project.id)
+    .bind(runner)
+    .execute(&pool)
+    .await?;
+    let checkout_arn = "arn:aws:apprunner:us-east-1:123456789012:service/checkout/0123";
+    insert_costs(
+        &clickhouse,
+        &[
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "AWS App Runner",
+                "us-east-1",
+                checkout_arn,
+                40.0,
+            ),
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "AWS App Runner",
+                "us-east-1",
+                "arn:aws:apprunner:us-east-1:123456789012:service/other/0456",
+                25.0,
+            ),
+            // The App Runner costs of another Region are no environment's.
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "AWS App Runner",
+                "us-west-2",
+                "arn:aws:apprunner:us-west-2:123456789012:service/checkout/0789",
+                9.0,
+            ),
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "Amazon Elastic Container Service",
+                "eu-west-1",
+                "",
+                70.0,
+            ),
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "Amazon EC2",
+                "us-east-1",
+                "i-0abc",
+                1000.0,
+            ),
+        ],
+    )
+    .await?;
+    let filter = |field: &str, id: Uuid| {
+        json!([{"conditions": [
+            {"field": field, "operator": "is", "values": [id.to_string().to_uppercase()]}
+        ]}])
+    };
+    let runner_budget = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(filter("environment", runner)),
+            ..NewBudget::new("Runner", "filter", 1000.0)
+        },
+    )
+    .await?;
+    let ecs_budget = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(filter("environment", ecs)),
+            ..NewBudget::new("ECS", "filter", 1000.0)
+        },
+    )
+    .await?;
+    let app_budget = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(filter("app", checkout)),
+            ..NewBudget::new("Checkout", "filter", 30.0)
+        },
+    )
+    .await?;
+    let not_app = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(json!([{"conditions": [
+                {"field": "app", "operator": "isNot", "values": [checkout.to_string()]},
+                {"field": "service", "operator": "is", "values": ["AWS App Runner"]},
+            ]}])),
+            ..NewBudget::new("Not checkout", "filter", 1000.0)
+        },
+    )
+    .await?;
+    // A cost group's budget is not counted yet: named in the run's summary, never its failure.
+    let view_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name") VALUES ($1, 1, $2, 'Teams')"#)
+        .bind(view_id)
+        .bind(project.id)
+        .execute(&pool)
+        .await?;
+    let group_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order")
+           VALUES ($1, 1, $2, $3, 'Payments', 1)"#,
+    )
+    .bind(group_id)
+    .bind(project.id)
+    .bind(view_id)
+    .execute(&pool)
+    .await?;
+    let group = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            cloud_cost_group_id: Some(group_id),
+            ..NewBudget::new("Payments", "costGroup", 1000.0)
+        },
+    )
+    .await?;
+
+    let deps = deps_for(&pool, Some(clickhouse.clone())).await?;
+    let result = run_job(&deps, EVALUATE_BUDGETS_JOB)
+        .await?
+        .map_err(|err| format!("a cost group's budget failed the run: {err:?}"))?;
+    assert_eq!(result.records_processed, 4, "{}", result.summary);
+    assert!(
+        result.summary.contains(&format!(
+            "{group}: A budget of a cost group is not counted by this OneUptime server yet"
+        )),
+        "{}",
+        result.summary
+    );
+
+    let runner_written = written(&pool, runner_budget).await?;
+    assert!(
+        close(runner_written.spent_this_month, 65.0),
+        "{runner_written:?}"
+    );
+    let ecs_written = written(&pool, ecs_budget).await?;
+    assert!(close(ecs_written.spent_this_month, 70.0), "{ecs_written:?}");
+    let app_written = written(&pool, app_budget).await?;
+    assert!(close(app_written.spent_this_month, 40.0), "{app_written:?}");
+    // The app's budget passed 100%: its alert is raised.
+    assert_eq!(
+        alerts_of(&pool, project.id, &format!("cloud-budget:{app_budget}:"))
+            .await?
+            .len(),
+        1
+    );
+    let not_app_written = written(&pool, not_app).await?;
+    assert!(
+        close(not_app_written.spent_this_month, 34.0),
+        "{not_app_written:?}"
+    );
+    let group_left = written(&pool, group).await?;
+    assert!(!group_left.last_checked, "{group_left:?}");
+    assert_eq!(group_left.version, 1);
     Ok(())
 }
 

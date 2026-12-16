@@ -1289,6 +1289,63 @@ impl RealtimeEventEmitter for PubSubRealtimeEmitter {
     }
 }
 
+/// In-memory realtime emitter for tests: keeps every event it is told.
+#[derive(Debug, Default)]
+pub struct RecordingRealtimeEmitter {
+    events: Mutex<Vec<RealtimeEvent>>,
+}
+
+impl RecordingRealtimeEmitter {
+    /// Returns a snapshot of all recorded realtime events.
+    pub fn events(&self) -> Vec<RealtimeEvent> {
+        self.events.lock().clone()
+    }
+}
+
+#[async_trait]
+impl RealtimeEventEmitter for RecordingRealtimeEmitter {
+    async fn emit_realtime(&self, event: RealtimeEvent) {
+        self.events.lock().push(event);
+    }
+}
+
+/// What a write tells beyond its own table, as Node's `DatabaseService` tells it after a
+/// create, an update or a delete: the audit log, the workflows listening for it, and the pages
+/// open on the record. A server takes them from its database layer, so that a route that
+/// writes without going through [`PgService`] tells the same ones.
+#[derive(Clone)]
+pub struct ModelEventEmitters {
+    /// The audit log: the Enterprise Edition's recorder; `None` in the Community Edition,
+    /// which keeps no audit log.
+    pub audit: Option<Arc<dyn AuditEmitter>>,
+    /// The workflows listening for the write.
+    pub workflow: Arc<dyn WorkflowTriggerEmitter>,
+    /// The pages open on the record: the realtime bus.
+    pub realtime: Arc<dyn RealtimeEventEmitter>,
+}
+
+impl std::fmt::Debug for ModelEventEmitters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelEventEmitters")
+            .field("has_audit", &self.audit.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl ModelEventEmitters {
+    /// Emitters that keep what they are told, for a test that does not read it back: a test
+    /// that does builds its own from [`RecordingAuditEmitter`], [`RecordingWorkflowEmitter`]
+    /// and [`RecordingRealtimeEmitter`].
+    pub fn recording() -> Self {
+        Self {
+            audit: Some(Arc::new(RecordingAuditEmitter::default())),
+            workflow: Arc::new(RecordingWorkflowEmitter::default()),
+            realtime: Arc::new(RecordingRealtimeEmitter::default()),
+        }
+    }
+}
+
 // ============================================================================
 // 6. PgExecutor Trait (`SqlxPgExecutor` + `InMemoryPgExecutor`)
 // ============================================================================
