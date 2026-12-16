@@ -37,10 +37,7 @@ use ou_security::entity_risk::{
 use ou_security::event_normalizer::{
     extract_security_events_from_body, normalize_security_event, NormalizedSecurityEvent,
 };
-use ou_security::sigma::{
-    compile_sigma_to_clickhouse, matches_sigma_event, parse_sigma_yaml, resolve_sigma_field,
-    ResolvedColumn, SigmaWatchlistValues, SqlPart,
-};
+use ou_security::sigma::{matches_sigma_event, parse_sigma_yaml, SigmaWatchlistValues};
 use ou_security::watchlist::{
     ip_in_cidr, is_ip_entity_type, parse_cidr, parse_watchlist_url_body, OBSERVABLE_FILE_HASH_MD5,
     OBSERVABLE_FILE_HASH_SHA1, OBSERVABLE_FILE_HASH_SHA256,
@@ -59,335 +56,7 @@ use uuid::Uuid;
 // 1. Detection Rules Engine (#14474 Finding 1)
 // ============================================================================
 
-/// Summary returned by [`evaluate_due_detection_rules`].
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct DetectionEvalSummary {
-    /// Rules inspected in this sweep.
-    pub rules_checked: u64,
-    /// Rules that compiled & queried cleanly and advanced `lastEvaluatedAt`.
-    pub rules_evaluated: u64,
-    /// Rules that failed (compile/query error) WITHOUT advancing `lastEvaluatedAt`.
-    pub rules_failed: u64,
-    /// Detections / cases created or updated.
-    pub detections_created: u64,
-}
-
-/// Evaluates all enabled, due `"DetectionRule"` rows against ClickHouse
-/// `SecurityEventItemV1`. NEVER advances `lastEvaluatedAt` on compile/query error.
-pub async fn evaluate_due_detection_rules(
-    deps: &ExecutorDeps,
-    now: DateTime<Utc>,
-) -> Result<DetectionEvalSummary, String> {
-    let mut summary = DetectionEvalSummary::default();
-
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "name", "description", "sigmaRuleYaml",
-                  "evaluationIntervalInMinutes", "groupByField", "distinctCountField",
-                  "matchCountThreshold", "shouldCreateCase", "riskScore", "lastEvaluatedAt"
-           FROM "DetectionRule"
-           WHERE "deletedAt" IS NULL
-             AND COALESCE("isEnabled", false) = true
-             AND (
-               "lastEvaluatedAt" IS NULL
-               OR "lastEvaluatedAt" + (GREATEST(COALESCE("evaluationIntervalInMinutes", 5), 1) || ' minutes')::interval <= $1
-             )
-           ORDER BY "lastEvaluatedAt" ASC NULLS FIRST, "_id" ASC
-           LIMIT 100"#,
-    )
-    .bind(now)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(|err| format!("Failed to fetch due DetectionRules: {err}"))?;
-
-    for row in rows {
-        summary.rules_checked += 1;
-        let rule_id: Uuid = row.try_get("_id").map_err(|e| e.to_string())?;
-        let project_id: Uuid = row.try_get("projectId").map_err(|e| e.to_string())?;
-        let rule_name: String = row.try_get("name").unwrap_or_default();
-        let sigma_yaml: String = row.try_get("sigmaRuleYaml").unwrap_or_default();
-        let interval_mins = i64::from(
-            row.try_get::<Option<i32>, _>("evaluationIntervalInMinutes")
-                .unwrap_or(Some(5))
-                .unwrap_or(5)
-                .max(1),
-        );
-        let group_by: Option<String> = row.try_get("groupByField").unwrap_or(None);
-        let distinct_field: Option<String> = row.try_get("distinctCountField").unwrap_or(None);
-        let threshold = i64::from(
-            row.try_get::<Option<i32>, _>("matchCountThreshold")
-                .unwrap_or(Some(1))
-                .unwrap_or(1)
-                .max(1),
-        );
-        let risk_points_override: Option<i64> = row
-            .try_get::<Option<i32>, _>("riskScore")
-            .unwrap_or(None)
-            .map(i64::from);
-        let last_eval: Option<DateTime<Utc>> = row.try_get("lastEvaluatedAt").unwrap_or(None);
-        let window_start = last_eval.unwrap_or_else(|| now - Duration::minutes(interval_mins));
-
-        match evaluate_one_detection_rule(
-            deps,
-            project_id,
-            rule_id,
-            &rule_name,
-            &sigma_yaml,
-            group_by.as_deref(),
-            distinct_field.as_deref(),
-            threshold,
-            risk_points_override,
-            window_start,
-            now,
-        )
-        .await
-        {
-            Ok(detections) => {
-                summary.rules_evaluated += 1;
-                summary.detections_created += detections;
-                sqlx::query(
-                    r#"UPDATE "DetectionRule"
-                       SET "lastEvaluatedAt" = $2,
-                           "lastMatchAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastMatchAt" END,
-                           "lastError" = NULL,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(rule_id)
-                .bind(now)
-                .bind(detections as i64)
-                .execute(&deps.pool)
-                .await
-                .map_err(|err| format!("Failed to advance DetectionRule cursor: {err}"))?;
-            }
-            Err(err) => {
-                // CRITICAL (#14474 Finding 1): NEVER advance `lastEvaluatedAt` on failure!
-                summary.rules_failed += 1;
-                let _ = sqlx::query(
-                    r#"UPDATE "DetectionRule"
-                       SET "lastError" = $2,
-                           "lastFailedAt" = $3,
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1"#,
-                )
-                .bind(rule_id)
-                .bind(err.chars().take(1000).collect::<String>())
-                .bind(now)
-                .execute(&deps.pool)
-                .await;
-            }
-        }
-    }
-
-    Ok(summary)
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn evaluate_one_detection_rule(
-    deps: &ExecutorDeps,
-    project_id: Uuid,
-    rule_id: Uuid,
-    rule_name: &str,
-    sigma_yaml: &str,
-    group_by_override: Option<&str>,
-    distinct_override: Option<&str>,
-    threshold_override: i64,
-    risk_points_override: Option<i64>,
-    window_start: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> Result<u64, String> {
-    let Some(ch) = deps.clickhouse.as_ref() else {
-        return Err("ClickHouse is unavailable; cannot evaluate Sigma detection rule.".to_string());
-    };
-
-    let parsed = parse_sigma_yaml(sigma_yaml).map_err(|e| format!("Sigma parse error: {e}"))?;
-    let watchlists = load_project_watchlists_map(&deps.pool, project_id).await?;
-    let compiled = compile_sigma_to_clickhouse(&parsed, &watchlists)
-        .map_err(|e| format!("Sigma compile error: {e}"))?;
-
-    let eff_group = group_by_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            compiled
-                .aggregation
-                .as_ref()
-                .and_then(|a| a.group_by_field.as_deref())
-        });
-    let eff_distinct = distinct_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            compiled
-                .aggregation
-                .as_ref()
-                .and_then(|a| a.distinct_field.as_deref())
-        });
-    let eff_threshold = compiled
-        .aggregation
-        .as_ref()
-        .map(|a| a.threshold)
-        .unwrap_or(threshold_override)
-        .max(1);
-
-    // Parameterized ClickHouse query against SecurityEventItemV1
-    let mut stmt = Statement::from_sql(
-        "SELECT eventUid, time, severityName, message, principalUser, principalHost, \
-         principalIp, targetUser, targetHost, targetIp, mitreTactics, mitreTechniques, attributes \
-         FROM ",
-    );
-    stmt.push_identifier(ch.database());
-    stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.to_string());
-    stmt.push_sql(" AND time > ");
-    stmt.push_param(
-        ChParamType::DateTime64,
-        format_clickhouse_datetime64(window_start),
-    );
-    stmt.push_sql(" AND time <= ");
-    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(now));
-    stmt.push_sql(" AND (");
-    append_compiled_sigma_parts(&mut stmt, &compiled.where_parts);
-    stmt.push_sql(") ORDER BY time DESC LIMIT 500");
-
-    let rows = ch
-        .query_statement_json_values(&stmt, &QuerySettings::background())
-        .await
-        .map_err(|err| {
-            format!("ClickHouse query failed for detection rule `{rule_name}`: {err}")
-        })?;
-
-    if rows.is_empty() {
-        return Ok(0);
-    }
-
-    // Group matches by `eff_group` (or single group "")
-    let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for r in rows {
-        let gval = eff_group
-            .map(|f| read_ch_event_field(&r, f))
-            .unwrap_or_default();
-        grouped.entry(gval).or_default().push(r);
-    }
-
-    let mut created = 0u64;
-    for (group_val, group_events) in grouped {
-        let metric_count = if let Some(df) = eff_distinct {
-            let distinct_vals: BTreeSet<String> = group_events
-                .iter()
-                .map(|r| read_ch_event_field(r, df))
-                .filter(|s| !s.is_empty())
-                .collect();
-            distinct_vals.len() as i64
-        } else {
-            group_events.len() as i64
-        };
-
-        if metric_count < eff_threshold {
-            continue;
-        }
-
-        let sample = &group_events[0];
-        let severity = sample
-            .get("severityName")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Medium");
-        let sample_msg = sample
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or(rule_name);
-        let event_uid = sample
-            .get("eventUid")
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-        let entities = extract_entities_from_ch_event(sample);
-        let (tactics, techniques) = extract_mitre_from_ch_event(sample);
-        let title = if group_val.is_empty() {
-            rule_name.to_string()
-        } else {
-            format!("{rule_name} ({group_val})")
-        };
-
-        let grouping_key = if group_val.is_empty() {
-            format!("rule:{rule_id}")
-        } else {
-            format!("rule:{rule_id}:{}", entity_risk_key(&group_val))
-        };
-
-        let case_id = ensure_security_case_for_detection(
-            &deps.pool,
-            project_id,
-            &title,
-            sample_msg,
-            severity,
-            "Detection Rule",
-            &grouping_key,
-            &entities,
-            &tactics,
-            &techniques,
-            now,
-        )
-        .await?;
-
-        let fingerprint = sha256_hex(&format!(
-            "rule:{rule_id}:{group_val}:{}",
-            now.timestamp() / 300
-        ));
-        let matched_snapshot: Vec<Value> = group_events.iter().take(10).cloned().collect();
-        insert_or_update_security_detection(
-            &deps.pool,
-            project_id,
-            case_id,
-            &title,
-            sample_msg,
-            severity,
-            "Detection Rule",
-            &fingerprint,
-            rule_name,
-            Some(rule_id),
-            None,
-            None,
-            if group_val.is_empty() {
-                None
-            } else {
-                Some(group_val.as_str())
-            },
-            &entities,
-            &tactics,
-            &techniques,
-            group_events.len() as i32,
-            event_uid.as_deref(),
-            &matched_snapshot,
-            now,
-        )
-        .await?;
-
-        // Update entity risk scores
-        let pts = risk_points_override.unwrap_or_else(|| risk_points_for_severity(severity));
-        if pts > 0 {
-            let obs = EntityRiskObservation {
-                source_key: format!("rule:{rule_id}"),
-                source: "Detection Rule".to_string(),
-                source_name: rule_name.to_string(),
-                severity: severity.to_string(),
-                points: pts,
-                seen_at_ms: now.timestamp_millis(),
-                mitre_tactics: tactics.clone(),
-                mitre_techniques: techniques.clone(),
-                detection_rule_id: Some(rule_id.to_string()),
-                threat_intel_feed_id: None,
-                security_event_connection_id: None,
-                firing_key: Some(fingerprint),
-            };
-            let _ =
-                record_entity_risk_for_entities(&deps.pool, project_id, &entities, &obs, now).await;
-        }
-
-        created += 1;
-    }
-
-    Ok(created)
-}
+pub use crate::detection_rule_evaluator::{evaluate_due_detection_rules, DetectionEvalSummary};
 
 /// Evaluates real-time enabled detection rules against an incoming event payload.
 pub async fn evaluate_realtime_detection(
@@ -494,26 +163,7 @@ pub async fn evaluate_realtime_detection(
     Ok(fired)
 }
 
-fn append_compiled_sigma_parts(stmt: &mut Statement, parts: &[SqlPart]) {
-    for p in parts {
-        match p {
-            SqlPart::Raw(sql) => {
-                stmt.push_sql(sql);
-            }
-            SqlPart::Param(param) => {
-                let ty = match param.ch_type {
-                    "Int64" => ChParamType::Int64,
-                    "Float64" => ChParamType::Double,
-                    "Array(String)" => ChParamType::ArrayString,
-                    _ => ChParamType::String,
-                };
-                stmt.push_param(ty, param.value.clone());
-            }
-        }
-    }
-}
-
-async fn load_project_watchlists_map(
+pub(crate) async fn load_project_watchlists_map(
     pool: &PgPool,
     project_id: Uuid,
 ) -> Result<BTreeMap<String, SigmaWatchlistValues>, String> {
@@ -2111,7 +1761,7 @@ pub async fn refresh_entity_risk_scores(
     Ok(updated)
 }
 
-async fn record_entity_risk_for_entities(
+pub(crate) async fn record_entity_risk_for_entities(
     pool: &PgPool,
     project_id: Uuid,
     entities: &[Value],
@@ -2855,32 +2505,6 @@ async fn insert_case_feed_entry(
     Ok(())
 }
 
-fn read_ch_event_field(ev: &Value, raw_field: &str) -> String {
-    match resolve_sigma_field(raw_field) {
-        ResolvedColumn::Text(col) | ResolvedColumn::Number(col) => ev
-            .get(col)
-            .and_then(|v| {
-                v.as_str()
-                    .map(ToString::to_string)
-                    .or_else(|| Some(v.to_string()))
-            })
-            .unwrap_or_default(),
-        ResolvedColumn::Array(col) => ev
-            .get(col)
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        ResolvedColumn::Attribute(key) => ev
-            .get("attributes")
-            .and_then(|a| a.get(&key))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-    }
-}
-
 fn extract_entities_from_ch_event(ev: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     let pairs = [
@@ -2906,21 +2530,6 @@ fn extract_entities_from_ch_event(ev: &Value) -> Vec<Value> {
         }
     }
     out
-}
-
-fn extract_mitre_from_ch_event(ev: &Value) -> (Vec<String>, Vec<String>) {
-    let read_arr = |k: &str| -> Vec<String> {
-        ev.get(k)
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(ToString::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    (read_arr("mitreTactics"), read_arr("mitreTechniques"))
 }
 
 fn merge_connection_config_and_secrets(deps: &ExecutorDeps, row: &sqlx::postgres::PgRow) -> Value {
@@ -3091,14 +2700,28 @@ impl DomainJobExecutor for SecurityDetectionAndOpsExecutor {
 
         match spec.name {
             "DetectionRules:EvaluateDetectionRules" => {
-                let s = evaluate_due_detection_rules(&self.deps, now)
+                // Rules are started while a minute of the job's time is left; a rule left over
+                // is due next minute and resumes from its own last run.
+                let budget = ctx
+                    .deadline
+                    .remaining_ms(now)
+                    .map_or(StdDuration::from_secs(9 * 60), StdDuration::from_millis)
+                    .saturating_sub(StdDuration::from_secs(60));
+                let s = evaluate_due_detection_rules(&self.deps, now, budget)
                     .await
                     .map_err(HandlerError::Failed)?;
                 Ok(JobExecutionResult {
                     records_processed: s.rules_evaluated,
                     summary: format!(
-                        "Evaluated {}/{} detection rules ({} failed, {} detections created)",
-                        s.rules_evaluated, s.rules_checked, s.rules_failed, s.detections_created
+                        "Evaluated {}/{} detection rules ({} failed): {} groups matched, {} alerts and {} incidents opened, {} Detection Findings written, {} cases opened",
+                        s.rules_evaluated,
+                        s.rules_checked,
+                        s.rules_failed,
+                        s.detections_created,
+                        s.alerts_created,
+                        s.incidents_created,
+                        s.findings_written,
+                        s.cases_opened
                     ),
                 })
             }

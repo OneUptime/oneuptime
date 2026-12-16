@@ -711,7 +711,6 @@ Selvhostede installationer kan justere registreringen med disse miljøvariabler 
 
 | Variabel | Standard | Hvad den styrer |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | De forespørgsler, et endpoint skal have inden for det 15-minutters vindue, hver 10-minutters kørsel ser på, før traces opretter en database til det (forbindelsesspans som `pg.connect` tæller ikke) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktive, ikke-arkiverede fundne databaser, et projekt kan have, før traces, Kubernetes, Docker, Podman og collectorer holder op med at oprette nye. Kun databaser, der er oprettet manuelt, er undtaget; `0` slår automatisk oprettelse fra |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dage uden observation, før en urørt fundet database arkiveres (mindst 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutters stilhed fra collectoren, før Motormetrikker viser Afbrudt (mindst 10): mindst så længe efter de sidste data og op til cirka 12 minutter mere (se [Livscyklus](#livscyklus-arkivering-og-opbevaring)) |
