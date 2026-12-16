@@ -63,8 +63,83 @@ pub fn is_same_server_redirect(origin: &Url, next: &Url) -> bool {
     origin.scheme() == "http" && p1 == Some(80) && next_scheme == "https" && p2 == Some(443)
 }
 
-/// Builds a `reqwest::Client` enforcing `sameServerRedirectsOnly` (max 10 hops).
-pub fn build_same_server_client(timeout: Duration) -> Result<reqwest::Client, CliError> {
+/// How long the CLI waits to connect to the server before it gives up.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the CLI waits for the server's answer to an API call, and then between two
+/// parts of it, before it gives up. Uploads (`post_ingest`) have no such limit: a large dSYM
+/// batch on a slow uplink takes as long as it takes, as with Node's CLI, which set none.
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What the CLI's connections trust and how long they wait, as the environment says. Node's
+/// runtime trusted the certificates of the file `NODE_EXTRA_CA_CERTS` names beside its own
+/// roots, and took any certificate with `NODE_TLS_REJECT_UNAUTHORIZED=0`; so does the CLI.
+#[derive(Clone, Default)]
+pub struct ConnectionSettings {
+    /// The certificates of `NODE_EXTRA_CA_CERTS`'s file.
+    extra_roots: Vec<reqwest::Certificate>,
+    /// `NODE_TLS_REJECT_UNAUTHORIZED=0`: no certificate is checked.
+    accept_invalid_certs: bool,
+}
+
+impl std::fmt::Debug for ConnectionSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionSettings")
+            .field("extra_roots", &self.extra_roots.len())
+            .field("accept_invalid_certs", &self.accept_invalid_certs)
+            .finish()
+    }
+}
+
+impl ConnectionSettings {
+    /// The settings `env` gives, and the warnings Node printed for them: a file of extra
+    /// certificates that could not be read, and certificate checks turned off.
+    pub fn from_env(env: &ou_config::EnvSource) -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut extra_roots = Vec::new();
+        if let Some(path) = env.get_non_empty("NODE_EXTRA_CA_CERTS") {
+            match std::fs::read(&path) {
+                Ok(pem) => match reqwest::Certificate::from_pem_bundle(&pem) {
+                    Ok(certificates) if !certificates.is_empty() => extra_roots = certificates,
+                    Ok(_) => warnings.push(format!(
+                        "Warning: Ignoring extra certs from `{path}`, load failed: the file holds no PEM certificate."
+                    )),
+                    Err(error) => warnings.push(format!(
+                        "Warning: Ignoring extra certs from `{path}`, load failed: {error}"
+                    )),
+                },
+                Err(error) => warnings.push(format!(
+                    "Warning: Ignoring extra certs from `{path}`, load failed: {error}"
+                )),
+            }
+        }
+        let accept_invalid_certs = env.get("NODE_TLS_REJECT_UNAUTHORIZED") == Some("0");
+        if accept_invalid_certs {
+            warnings.push("Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.".to_string());
+        }
+        (
+            Self {
+                extra_roots,
+                accept_invalid_certs,
+            },
+            warnings,
+        )
+    }
+
+    /// The settings of this process's own environment.
+    pub fn from_process() -> Self {
+        ou_config::EnvSource::from_process_env()
+            .map(|env| Self::from_env(&env).0)
+            .unwrap_or_default()
+    }
+}
+
+/// Builds a `reqwest::Client` enforcing `sameServerRedirectsOnly` (max 10 hops), trusting
+/// what `settings` names, that gives up on a connection after [`CONNECT_TIMEOUT`] and, when
+/// `answer_timeout` is given, on an answer that does not come.
+pub fn build_same_server_client(
+    settings: &ConnectionSettings,
+    answer_timeout: Option<Duration>,
+) -> Result<reqwest::Client, CliError> {
     let policy = Policy::custom(|attempt| {
         if attempt.previous().len() >= 10 {
             return attempt.error("Too many redirects");
@@ -82,16 +157,87 @@ pub fn build_same_server_client(timeout: Duration) -> Result<reqwest::Client, Cl
         }
     });
 
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .redirect(policy)
-        .timeout(timeout)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .tcp_keepalive(Duration::from_secs(60))
+        .danger_accept_invalid_certs(settings.accept_invalid_certs);
+    if let Some(timeout) = answer_timeout {
+        builder = builder.read_timeout(timeout);
+    }
+    settings
+        .extra_roots
+        .iter()
+        .cloned()
+        .fold(builder, reqwest::ClientBuilder::add_root_certificate)
         .build()
         .map_err(transport_error("Failed to initialize HTTP client"))
 }
 
 /// Turns a `reqwest` failure into a [`CliError`] that says what the CLI was doing.
 fn transport_error(context: &'static str) -> impl Fn(reqwest::Error) -> CliError {
-    move |e| CliError::new(format!("{context}: {e}"))
+    move |e| CliError::new(format!("{context}: {}", describe_transport_error(&e)))
+}
+
+/// A request that failed before the server answered, in words that say why, as Node's
+/// `Request failed to <url>. <reason>`: a host that could not be looked up, the connection
+/// refused or timed out, the server's certificate refused, and after it the cause the system
+/// gave. The words leave out "not found": the CLI exits 3 for a message that holds them, as
+/// for a record that does not exist.
+fn request_failed(error: &reqwest::Error) -> CliError {
+    let url = error.url().map(Url::as_str).unwrap_or_default();
+    CliError::new(format!(
+        "Request failed to {url}. {}",
+        describe_transport_error(error)
+    ))
+}
+
+/// Why a request failed: what kind of failure it was, then the deepest cause in the chain
+/// of errors behind it, which says what the system saw (`failed to lookup address
+/// information`, `Connection refused`, `invalid peer certificate: UnknownIssuer`).
+pub fn describe_transport_error(error: &reqwest::Error) -> String {
+    let mut causes: Vec<String> = Vec::new();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !text.is_empty() && !causes.contains(&text) {
+            causes.push(text);
+        }
+        source = cause.source();
+    }
+    let chain = causes.join(": ").to_lowercase();
+    let kind = if error.is_timeout() {
+        if error.is_connect() {
+            "Connection timed out"
+        } else {
+            "The server did not answer in time"
+        }
+    } else if chain.contains("certificate") || chain.contains("tls") || chain.contains("handshake")
+    {
+        "The server's certificate was not accepted"
+    } else if chain.contains("dns error") || chain.contains("lookup address") {
+        "Unknown host"
+    } else if chain.contains("connection refused") {
+        "Connection refused"
+    } else if chain.contains("connection reset") {
+        "Connection reset"
+    } else if error.is_connect() {
+        "Could not connect"
+    } else if error.is_redirect() {
+        "Redirect refused"
+    } else if error.is_body() || error.is_decode() {
+        "The answer could not be read"
+    } else {
+        "Request failed"
+    };
+    match causes.last() {
+        // The system's own words, when they say the same: `Connection refused (os error 111)`.
+        Some(deepest) if deepest.to_lowercase().starts_with(&kind.to_lowercase()) => {
+            deepest.clone()
+        }
+        Some(deepest) => format!("{kind}: {deepest}"),
+        None => kind.to_string(),
+    }
 }
 
 /// Wire-compatible OneUptime CLI HTTP client.
@@ -100,6 +246,8 @@ pub struct ApiClient {
     base_url: String,
     api_key: String,
     http: reqwest::Client,
+    /// The client of uploads, which wait for their answer however long it takes.
+    uploads: reqwest::Client,
 }
 
 impl std::fmt::Debug for ApiClient {
@@ -133,11 +281,20 @@ impl ApiClient {
     /// Creates a new API client for the instance at `base_url` with `api_key`: its requests
     /// go to the instance's `instance_origin`.
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self, CliError> {
-        let http = build_same_server_client(Duration::from_secs(60))?;
+        Self::with_settings(base_url, api_key, &ConnectionSettings::from_process())
+    }
+
+    /// [`ApiClient::new`], with the connection `settings` given.
+    pub fn with_settings(
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+        settings: &ConnectionSettings,
+    ) -> Result<Self, CliError> {
         Ok(Self {
             base_url: instance_origin(&base_url.into()),
             api_key: api_key.into(),
-            http,
+            http: build_same_server_client(settings, Some(ANSWER_TIMEOUT))?,
+            uploads: build_same_server_client(settings, None)?,
         })
     }
 
@@ -166,15 +323,25 @@ impl ApiClient {
         extra_headers: HeaderMap,
         expect_text: bool,
     ) -> Result<ApiResponse, CliError> {
+        self.send_json_with(&self.http, method, path, body, extra_headers, expect_text)
+            .await
+    }
+
+    async fn send_json_with(
+        &self,
+        http: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        extra_headers: HeaderMap,
+        expect_text: bool,
+    ) -> Result<ApiResponse, CliError> {
         let url = format!("{}{}", self.base_url, path);
-        let mut req = self.http.request(method, &url).headers(extra_headers);
+        let mut req = http.request(method, &url).headers(extra_headers);
         if let Some(payload) = body {
             req = req.json(&payload);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(transport_error("Request failed"))?;
+        let resp = req.send().await.map_err(|e| request_failed(&e))?;
         let status = resp.status().as_u16();
         let fields_left_out = header_string(resp.headers(), "x-oneuptime-fields-left-out");
         let retry_after = header_string(resp.headers(), "retry-after");
@@ -424,7 +591,7 @@ impl ApiClient {
             .headers(self.api_headers("application/json")?)
             .send()
             .await
-            .map_err(transport_error("Request failed"))?;
+            .map_err(|e| request_failed(&e))?;
         let status = resp.status().as_u16();
         let raw = resp
             .text()
@@ -465,23 +632,29 @@ impl ApiClient {
         .await
     }
 
-    /// Posts to a telemetry-ingestion endpoint authenticated via `x-oneuptime-token`.
+    /// Posts to a telemetry-ingestion endpoint of this client's instance, authenticated via
+    /// `x-oneuptime-token`: an upload, which waits for its answer however long it takes.
     pub async fn post_ingest(
-        base_url: &str,
+        &self,
         ingestion_key: &str,
         path: &str,
         body: Value,
     ) -> Result<ApiResponse, CliError> {
-        let client = Self::new(base_url, "")?;
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         let val = HeaderValue::from_str(ingestion_key)
             .map_err(|e| CliError::new(format!("Invalid ingestion key header: {e}")))?;
         headers.insert("x-oneuptime-token", val);
-        client
-            .send_json(reqwest::Method::POST, path, Some(body), headers, false)
-            .await
+        self.send_json_with(
+            &self.uploads,
+            reqwest::Method::POST,
+            path,
+            Some(body),
+            headers,
+            false,
+        )
+        .await
     }
 }
 
@@ -740,6 +913,41 @@ mod tests {
         Ok(())
     }
 
+    /// An API call waits [`ANSWER_TIMEOUT`] for an answer that does not come, and says so;
+    /// an upload's client waits however long the answer takes (#14472, finding 9).
+    #[tokio::test]
+    async fn an_answer_that_does_not_come_is_waited_for_only_by_uploads() -> TestResult {
+        let slow = Router::new().route(
+            "/api/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                "late"
+            }),
+        );
+        let (base, _server) = serve(slow).await?;
+        let url = format!("{base}/api/slow");
+        let settings = ConnectionSettings::default();
+
+        let impatient = build_same_server_client(&settings, Some(Duration::from_millis(100)))?;
+        let err = impatient
+            .get(&url)
+            .send()
+            .await
+            .err()
+            .ok_or("the answer came in time")?;
+        assert_eq!(
+            request_failed(&err).message,
+            format!(
+                "Request failed to {url}. The server did not answer in time: operation timed out"
+            )
+        );
+
+        let uploads = build_same_server_client(&settings, None)?;
+        let answer = uploads.get(&url).send().await?.text().await?;
+        assert_eq!(answer, "late");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn unreachable_server_fails_with_request_failed() -> TestResult {
         let (url, _bound) = refusing_url()?;
@@ -750,7 +958,9 @@ mod tests {
             .err()
             .ok_or("nothing listens on the port")?;
         assert!(
-            err.message.starts_with("Request failed: "),
+            err.message
+                .starts_with("Request failed to http://127.0.0.1:")
+                && err.message.contains(". Connection refused"),
             "{}",
             err.message
         );
@@ -780,7 +990,9 @@ mod tests {
             .err()
             .ok_or("nothing listens on the port")?;
         assert!(
-            err.message.starts_with("Request failed: "),
+            err.message
+                .starts_with("Request failed to http://127.0.0.1:")
+                && err.message.contains(". Connection refused"),
             "{}",
             err.message
         );
@@ -843,15 +1055,11 @@ mod tests {
     #[tokio::test]
     async fn ingestion_key_that_cannot_be_a_header_is_refused_before_sending() -> TestResult {
         let (url, _bound) = refusing_url()?;
-        let err = ApiClient::post_ingest(
-            &url,
-            "ing\n123",
-            "/telemetry/change-events/v1/ingest",
-            json!({}),
-        )
-        .await
-        .err()
-        .ok_or("a newline cannot travel in a header")?;
+        let err = ApiClient::new(&url, "")?
+            .post_ingest("ing\n123", "/telemetry/change-events/v1/ingest", json!({}))
+            .await
+            .err()
+            .ok_or("a newline cannot travel in a header")?;
         assert!(
             err.message.starts_with("Invalid ingestion key header: "),
             "{}",
@@ -957,7 +1165,8 @@ mod tests {
             );
         let (base, server) = serve(app).await?;
 
-        let refused = ApiClient::post_ingest(&base, "key-1", "/asks-to-wait", json!({}))
+        let refused = ApiClient::new(&base, "")?
+            .post_ingest("key-1", "/asks-to-wait", json!({}))
             .await
             .err()
             .ok_or("a 429 is an error")?;
@@ -974,7 +1183,8 @@ mod tests {
             );
         }
 
-        let silent = ApiClient::post_ingest(&base, "key-1", "/says-nothing", json!({}))
+        let silent = ApiClient::new(&base, "")?
+            .post_ingest("key-1", "/says-nothing", json!({}))
             .await
             .err()
             .ok_or("a 503 is an error")?;
@@ -1228,25 +1438,25 @@ mod tests {
         ));
 
         // Telemetry ingest + CSV post
-        let ing = ApiClient::post_ingest(
-            &base,
-            "ing-123",
-            "/telemetry/change-events/v1/ingest",
-            json!({ "events": [] }),
-        )
-        .await?;
+        let ing = ApiClient::new(&base, "")?
+            .post_ingest(
+                "ing-123",
+                "/telemetry/change-events/v1/ingest",
+                json!({ "events": [] }),
+            )
+            .await?;
         assert_eq!(ing.body["ingested"], 1);
 
         // A wrong ingestion key is an authentication failure (exit code 2)
-        let wrong_key = ApiClient::post_ingest(
-            &base,
-            "ing-wrong",
-            "/telemetry/change-events/v1/ingest",
-            json!({ "events": [] }),
-        )
-        .await
-        .err()
-        .ok_or("a wrong ingestion key must be refused")?;
+        let wrong_key = ApiClient::new(&base, "")?
+            .post_ingest(
+                "ing-wrong",
+                "/telemetry/change-events/v1/ingest",
+                json!({ "events": [] }),
+            )
+            .await
+            .err()
+            .ok_or("a wrong ingestion key must be refused")?;
         assert_eq!(wrong_key.status_code, Some(401));
         assert_eq!(wrong_key.message, "API error (401): bad token");
         assert_eq!(wrong_key.exit_code(), CliExitCode::AuthError);

@@ -232,6 +232,16 @@ impl CliError {
                     .to_string(),
             );
         }
+        if self.message.starts_with("Request failed")
+            && self
+                .message
+                .contains("The server's certificate was not accepted")
+        {
+            return Some(
+                "If the server's certificate comes from your own certificate authority, put the authority's certificate in a PEM file and set NODE_EXTRA_CA_CERTS to its path."
+                    .to_string(),
+            );
+        }
         if self.message.starts_with("Request failed") {
             return Some(
                 "Check the address with `oneuptime whoami`: it is the one you open OneUptime at, such as https://oneuptime.com."

@@ -3,7 +3,7 @@
 //! `deploy`, `dbt`, `dsym`, `data-checks`, `cloud-cost`, and dynamic schema-IR CRUD/action
 //! subcommands (`#13728`).
 
-use crate::client::{AdminDoctorHealthResponse, ApiClient};
+use crate::client::{AdminDoctorHealthResponse, ApiClient, ConnectionSettings};
 use crate::color::color_enabled;
 use crate::commander::{
     read_command, read_group, split_operands, CommandSpec, Given, GroupReading, OptionSpec, Parsed,
@@ -172,6 +172,13 @@ pub struct CliRuntime {
 }
 
 impl CliRuntime {
+    /// A client of the instance at `api_url` with `api_key`, trusting and waiting as this
+    /// runtime's environment says (`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`).
+    pub fn api_client(&self, api_url: &str, api_key: &str) -> Result<ApiClient, CliError> {
+        let (settings, _) = ConnectionSettings::from_env(&self.env);
+        ApiClient::with_settings(api_url, api_key, &settings)
+    }
+
     /// `isInteractiveTerminal`: whether a command may ask the person at the terminal.
     pub fn is_interactive(&self) -> bool {
         self.stdin_is_tty && self.stdout_is_tty
@@ -642,6 +649,14 @@ pub async fn run_cli(args: &[String], runtime: &CliRuntime) -> CliOutput {
             }
         }
     };
+
+    // Node printed these as it started: a file of extra certificates it could not read, and
+    // certificate checks turned off.
+    for warning in ConnectionSettings::from_env(&runtime.env).1 {
+        runtime
+            .live_stderr
+            .print(&crate::color::warning(&warning, use_color));
+    }
 
     let options = line.options;
     let display = DisplayOptions::resolve(
@@ -1301,7 +1316,7 @@ async fn cmd_login(
     let mut verified = false;
     let mut project: Option<(String, String)> = None;
     if !args.skip_verify {
-        let client = ApiClient::new(&api_url, &api_key)?;
+        let client = runtime.api_client(&api_url, &api_key)?;
         project = client
             .read_key_project()
             .await?
@@ -1566,7 +1581,7 @@ async fn cmd_whoami(
         return Ok((lines.join("\n"), CliExitCode::Success));
     }
 
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let project = client.read_key_project().await?;
     let server_version = client.get_server_version().await.ok().flatten();
     let versions_match = match (&server_version, runtime.cli_version.as_str()) {
@@ -1832,7 +1847,7 @@ async fn cmd_doctor(
         }
     };
 
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     match client.get_server_version().await {
         Ok(Some(sv)) => {
             if runtime.cli_version != "1.0.0" && sv != runtime.cli_version {
@@ -1978,7 +1993,7 @@ async fn cmd_logs(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
 
     let primary_entity_id = match args.service.as_deref() {
         None => None,
@@ -2304,13 +2319,14 @@ async fn cmd_deploy(
     let key = ConfigManager::resolve_ingestion_key(args.ingestion_key.as_deref(), &runtime.env)
         .map_err(CliError::new)?;
 
-    let resp = ApiClient::post_ingest(
-        &base_url,
-        &key,
-        "/telemetry/change-events/v1/ingest",
-        json!({ "events": [event] }),
-    )
-    .await?;
+    let resp = runtime
+        .api_client(&base_url, "")?
+        .post_ingest(
+            &key,
+            "/telemetry/change-events/v1/ingest",
+            json!({ "events": [event] }),
+        )
+        .await?;
     let ingested = resp
         .body
         .get("ingested")
@@ -2400,13 +2416,10 @@ async fn cmd_dbt(
         payload.insert("project".to_string(), Value::String(project.to_string()));
     }
 
-    let resp = ApiClient::post_ingest(
-        &base_url,
-        &key,
-        "/telemetry/dbt/v1/artifacts",
-        Value::Object(payload),
-    )
-    .await?;
+    let resp = runtime
+        .api_client(&base_url, "")?
+        .post_ingest(&key, "/telemetry/dbt/v1/artifacts", Value::Object(payload))
+        .await?;
 
     if display.is_json_requested() {
         return Ok((format_json(&resp.body), CliExitCode::Success));
@@ -2631,6 +2644,7 @@ async fn cmd_dsym(
             .print(&describe_left_out(&read.without_symbols));
     }
 
+    let client = runtime.api_client(&base_url, "")?;
     let mut stored = Vec::new();
     for symbol_files in build_dsym_uploads(&read.files, DSYM_UPLOAD_LIMITS) {
         let mut body = json!({ "symbolFiles": symbol_files });
@@ -2639,18 +2653,18 @@ async fn cmd_dsym(
         }
         let mut waited_seconds = 0;
         for attempt in 1.. {
-            let err =
-                match ApiClient::post_ingest(&base_url, &key, "/dsyms/v1/upload", body.clone())
-                    .await
-                {
-                    Ok(resp) => {
-                        if let Some(answered) = resp.body.get("dsyms").and_then(Value::as_array) {
-                            stored.extend(answered.iter().cloned());
-                        }
-                        break;
+            let err = match client
+                .post_ingest(&key, "/dsyms/v1/upload", body.clone())
+                .await
+            {
+                Ok(resp) => {
+                    if let Some(answered) = resp.body.get("dsyms").and_then(Value::as_array) {
+                        stored.extend(answered.iter().cloned());
                     }
-                    Err(err) => err,
-                };
+                    break;
+                }
+                Err(err) => err,
+            };
             // An error the server never answered has no status, and is not sent again.
             let status = err.resolved_status();
             let retry_after = err.retry_after.as_deref();
@@ -2711,7 +2725,7 @@ async fn cmd_data_checks(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client
         .post_api(
             "/api/data-observability/checks/apply",
@@ -2782,7 +2796,7 @@ async fn cmd_cloud_cost(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     match action {
         CloudCostSubcommand::Breakdown {
             by,
@@ -3021,7 +3035,7 @@ async fn cmd_resource_list(
             parse_count("--limit", parsed.text("--limit").unwrap_or("10"))?,
         )
     };
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
 
     if fetch_all {
         let mut all_rows: Vec<Value> = Vec::new();
@@ -3104,7 +3118,7 @@ async fn cmd_resource_get(
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
     let (select, explicit) = select_for(resource, parsed.text("--fields"))?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let api_path = resource.api_path.clone();
     let rid = record_id.clone();
     let (val, stripped) = read_with_auto_strip(select, explicit, move |sel| {
@@ -3156,7 +3170,7 @@ async fn cmd_resource_create(
             resource.singular_name, resource.name
         )));
     }
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let (data, misc) = resolve_people(&client, resource, data).await?;
 
     let resp = client
@@ -3203,7 +3217,7 @@ async fn cmd_resource_update(
             resource.name
         )));
     }
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     // An update sends no invitation: what it would invite by is left out.
     let (data, _) = resolve_people(&client, resource, data).await?;
 
@@ -3279,7 +3293,7 @@ async fn cmd_resource_delete(
         }
     }
 
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     client
         .delete(&resource.api_path, &record_id, misc.clone())
         .await
@@ -3335,7 +3349,7 @@ async fn cmd_resource_count(
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
     let query = json_option(parsed, "--query")?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client.count(&resource.api_path, query).await?;
     let val = resp.body.get("count").cloned().unwrap_or(resp.body);
     Ok((format_value(&val, display), CliExitCode::Success))
@@ -3363,7 +3377,7 @@ async fn cmd_resource_count_by_group(
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
     let query = json_option(parsed, "--query")?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
     let resp = client
         .count_by_group(&resource.api_path, query, group_by)
         .await?;
@@ -3428,7 +3442,7 @@ async fn cmd_resource_action(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
+    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
 
     let record_id =
         resolve_record_id(&client, resource, spec.friendly_id_columns(), &raw_id).await?;
@@ -6870,7 +6884,8 @@ mod tests {
         assert_eq!(out.exit_code, CliExitCode::Success);
         let last = out.stdout.lines().last().ok_or("doctor printed nothing")?;
         assert!(
-            last.starts_with("[WARN] server-health: Request failed: error following redirect"),
+            last.starts_with("[WARN] server-health: Request failed to http://127.0.0.1:")
+                && last.contains("Refused redirect to different server: elsewhere.invalid"),
             "{last}"
         );
         assert_eq!(

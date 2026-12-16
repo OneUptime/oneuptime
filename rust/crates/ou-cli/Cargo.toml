@@ -32,7 +32,9 @@ rustix = { workspace = true, features = ["termios"] }
 axum.workspace = true
 ou-base-api.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true
+tokio-rustls.workspace = true
 tower.workspace = true
