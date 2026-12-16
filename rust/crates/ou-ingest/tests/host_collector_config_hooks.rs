@@ -113,7 +113,9 @@ async fn versions(pool: &PgPool, id: Uuid) -> TestResult<Vec<(i32, String, Strin
     .await?;
     rows.iter()
         .map(|found| {
-            assert!(found.try_get::<Option<Uuid>, _>("createdByUserId")?.is_none());
+            assert!(found
+                .try_get::<Option<Uuid>, _>("createdByUserId")?
+                .is_none());
             Ok((
                 found.try_get("versionNumber")?,
                 found.try_get("configYaml")?,
@@ -174,7 +176,10 @@ async fn a_config_saved_empty_starts_as_the_default_for_its_system_as_version_1(
     )
     .await?;
     let (_, yaml, hash, number) = stored(&pool, id_of(&mine)?).await?;
-    assert_eq!((yaml.as_str(), hash, number), (own.as_str(), sha256_hex(&own), 1));
+    assert_eq!(
+        (yaml.as_str(), hash, number),
+        (own.as_str(), sha256_hex(&own), 1)
+    );
     Ok(())
 }
 
@@ -259,12 +264,20 @@ async fn every_change_is_a_version_and_putting_one_back_says_so() -> TestResult 
     update(&service, by_id.clone(), json!({ "configYaml": first })).await?;
     update(&service, by_id.clone(), json!({ "name": "  Fleet A  " })).await?;
     let (name, _, hash, number) = stored(&pool, id).await?;
-    assert_eq!((name.as_str(), hash, number), ("Fleet A", sha256_hex(&first), 3));
+    assert_eq!(
+        (name.as_str(), hash, number),
+        ("Fleet A", sha256_hex(&first), 3)
+    );
     assert_eq!(
         versions(&pool, id).await?,
         vec![
             (1, first.clone(), sha256_hex(&first), "Created".to_string()),
-            (2, second.clone(), sha256_hex(&second), "Changed".to_string()),
+            (
+                2,
+                second.clone(),
+                sha256_hex(&second),
+                "Changed".to_string()
+            ),
             (
                 3,
                 first.clone(),
@@ -283,7 +296,8 @@ async fn every_change_is_a_version_and_putting_one_back_says_so() -> TestResult 
         "x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}",
         "x-oneuptime-token: ${env:AWS_SECRET_ACCESS_KEY}",
     );
-    let refused = refusal(update(&service, by_id.clone(), json!({ "configYaml": elsewhere })).await)?;
+    let refused =
+        refusal(update(&service, by_id.clone(), json!({ "configYaml": elsewhere })).await)?;
     assert!(refused.starts_with(NOT_SENT), "{refused}");
     assert_eq!(
         refusal(update(&service, by_id.clone(), json!({ "osType": "plan9" })).await)?,
