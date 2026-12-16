@@ -63,7 +63,11 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     ),
     (
         "Converting a query with AI is not served by this OneUptime server yet.",
-        "production converts with LiveAiQueryConverter",
+        "production converts with LiveImportQueryConverter",
+    ),
+    (
+        "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
+        "production converts with LiveImportQueryConverter",
     ),
     (
         "Finding the Zoom connections to reconnect is not served by this OneUptime server yet.",
@@ -84,6 +88,10 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     (
         "Ordering an SSL certificate is not served by this OneUptime server yet.",
         "production orders with PgAcmeSslOrderer",
+    ),
+    (
+        "Posting a report in a Microsoft Teams channel is not served by this OneUptime server yet.",
+        "the cost report job's reason for a Microsoft Teams channel it skips, kept in the report's last result (#14598)",
     ),
     (
         "Querying a data source is not served by this OneUptime server yet.",

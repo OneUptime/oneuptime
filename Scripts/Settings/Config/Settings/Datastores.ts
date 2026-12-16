@@ -748,7 +748,7 @@ const DatastoresSettings: SettingGroupDefinition = {
     {
       name: "DATABASE_MAX_OPEN_CONNECTIONS",
       type: SettingType.Integer,
-      defaultValue: "50",
+      defaultValue: "20",
       min: 1,
     },
     {

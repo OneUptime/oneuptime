@@ -1,7 +1,9 @@
 //! Wave 6 & 5.9: `DashboardAPI`, `DashboardHeaderCountsAPI`, `DashboardHomeOverviewAPI`,
 //! `PublicDashboard` (`/llms.txt` + 404/`noindex` for missing/archived/private),
 //! `MattermostAPI`, `VideoCallConnectionAPI`, `VideoCallOAuthAPI` (Zoom, Google Meet,
-//! Microsoft Teams), and `TopologyAPI` & telemetry dependency/status/receiving-gaps/rule-run routes.
+//! Microsoft Teams), and `TopologyAPI` & the rule-run route. The Service Map's details
+//! ([`crate::service_map_details`]) and receiving gaps ([`crate::receiving_gaps`]) are mounted
+//! here beside them.
 
 use crate::file_response::cached_image_response;
 use crate::live_data_source::resolve_and_validate_url;
@@ -22,9 +24,7 @@ use crate::state::{
 use crate::status_pages_forms::{
     llms_txt_ok_response, status_page_llms_not_found_response, status_page_llms_txt_response,
 };
-use crate::unserved::{
-    refusing, Check, Envelope, Holding, Model, Permissions, TableRead, Unserved,
-};
+use crate::unserved::{refusing, Check, Envelope, Permissions, TableRead, Unserved};
 use crate::video_call_oauth;
 use crate::{
     assert_authenticated_project_principal, extract_principal, ip_allowlist_allows,
@@ -174,7 +174,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         // -- DashboardAPI --
         .route(
             "/dashboard/import/convert-query-with-ai",
-            refusing(MethodFilter::POST, &CONVERT_QUERY_WITH_AI),
+            post(convert_query_with_ai),
         )
         .route("/dashboard/seo/{dashboardIdOrDomain}", get(dashboard_seo))
         .route(
@@ -358,15 +358,15 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/telemetry/service-dependency-timeseries",
-            refusing(MethodFilter::POST, &SERVICE_DEPENDENCY_TIMESERIES),
+            post(crate::service_map_details::post_service_dependency_timeseries),
         )
         .route(
             "/telemetry/service-operational-status",
-            refusing(MethodFilter::POST, &SERVICE_OPERATIONAL_STATUS),
+            post(crate::service_map_details::post_service_operational_status),
         )
         .route(
             "/receiving-gaps",
-            refusing(MethodFilter::POST, &RECEIVING_GAPS),
+            post(crate::receiving_gaps::post_receiving_gaps),
         )
         .route(
             "/rule-run/{ruleType}/{ruleId}/run",
@@ -2065,7 +2065,8 @@ const DATA_ATTENTION_KIND_ORDER: &[&str] = &[
     "Reconciliation Could Not Run",
 ];
 
-fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainState) -> PgService {
+/// A `PgService` over `pool` reading with the platform's secrets and RBAC.
+pub(crate) fn dashboard_pg_service(pool: &sqlx::PgPool, state: &PlatformDomainState) -> PgService {
     let config = PgServiceConfig {
         encryption_secret: state.config.encryption_secret.clone(),
         previous_encryption_secret: state.config.previous_encryption_secret.clone(),
@@ -2079,7 +2080,7 @@ fn db_table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, DbEr
     find_table(name).ok_or_else(|| DbError::Database(format!("Unknown table: {name}")))
 }
 
-fn map_db_error(err: DbError) -> PlatformError {
+pub(crate) fn map_db_error(err: DbError) -> PlatformError {
     match err {
         DbError::BadData(msg)
         | DbError::NameTaken { message: msg, .. }
@@ -4386,7 +4387,8 @@ async fn video_call_zoom_events(
 const CONVERT_QUERY_REFUSED: &str =
     "Converting a query with OneUptime AI takes a role that can create dashboards.";
 
-/// `DashboardAPI`'s `/import/convert-query-with-ai`.
+/// `DashboardAPI`'s `/import/convert-query-with-ai`: what Node asks of the
+/// caller first, and what a server without OneUptime AI answers.
 static CONVERT_QUERY_WITH_AI: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
@@ -4396,6 +4398,48 @@ static CONVERT_QUERY_WITH_AI: Unserved = Unserved::thrown(
     ],
     "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
 );
+
+/// `DashboardAPI`'s `/import/convert-query-with-ai`: one query of a dashboard
+/// being imported from Grafana or Datadog that no rule converted, converted by
+/// OneUptime AI when the person asks (`ImportQueryConversion`), for them to
+/// read and use. Nothing is created here. Node's checks of the caller come
+/// first: signed in, Dashboards on, a member of the project, and a role that
+/// can create dashboards.
+async fn convert_query_with_ai(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
+    body: Bytes,
+) -> Response {
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let params = HashMap::new();
+    if let Some(refused) = CONVERT_QUERY_WITH_AI
+        .refuse_caller_with_state(&state, &headers, &params, &body)
+        .await
+    {
+        return refused;
+    }
+    let Some(converter) = state.import_query_converter.clone() else {
+        return CONVERT_QUERY_WITH_AI
+            .answer_with_state(&state, &headers, &params, &body)
+            .await;
+    };
+    let props = match headers.props() {
+        Ok(props) => props,
+        Err(refused) => return refused.into_response(),
+    };
+    let project_id = props.tenant_id.clone().unwrap_or_default();
+    match converter
+        .convert_query(&project_id, props.user_id.as_deref(), &body)
+        .await
+    {
+        Ok(answer) => Json(answer).into_response(),
+        Err(error) => PlatformError::Thrown {
+            code: error.exception_code(),
+            message: error.to_string(),
+        }
+        .into_response(),
+    }
+}
 
 /// What the Mattermost routes are refused with here.
 pub const MATTERMOST_NOT_SERVED: &str = "Mattermost is not served by this OneUptime server yet.";
@@ -4542,71 +4586,6 @@ pub static INVENTORY_ITEM_RELATIONSHIP_READ: TableRead = TableRead {
     records: "inventory item relationships",
     permissions: INVENTORY_READERS,
 };
-
-/// What the trace routes refuse a caller who may not read traces with.
-const TRACES_REFUSED: &str = "You do not have permission to read traces for this project.";
-
-/// `/telemetry/service-dependency-timeseries`.
-static SERVICE_DEPENDENCY_TIMESERIES: Unserved = Unserved::thrown(
-    &[
-        Check::Credentials,
-        Check::ProjectInRequest,
-        Check::Holds(
-            Holding::ModelRead(Model::Analytics("SpanItemV3")),
-            TRACES_REFUSED,
-        ),
-    ],
-    "Service dependency charts are not served by this OneUptime server yet.",
-);
-
-/// The read of the project's services' names that
-/// `/telemetry/service-operational-status` makes. `Service` declares some
-/// of its readers twice, and Node's refusal names them as declared.
-pub static SERVICE_NAMES_READ: TableRead = TableRead {
-    table: "Service",
-    columns: &["_id", "name"],
-    singular_name: "Service",
-    records: "services",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        ("ReadService", "Read Service"),
-        ("ServiceAdmin", "Service Admin"),
-        ("ServiceMember", "Service Member"),
-        ("ServiceViewer", "Service Viewer"),
-    ],
-};
-
-/// `/telemetry/service-operational-status`: it asks for the project alone,
-/// and reads the project's services with the caller's props, which is
-/// what refuses a caller who may not read them.
-static SERVICE_OPERATIONAL_STATUS: Unserved = Unserved::thrown(
-    &[Check::ProjectInRequest, Check::Reads(&SERVICE_NAMES_READ)],
-    "Service operational status is not served by this OneUptime server yet.",
-);
-
-/// `/receiving-gaps`.
-static RECEIVING_GAPS: Unserved = Unserved::thrown(
-    &[
-        Check::Credentials,
-        Check::ProjectInRequest,
-        Check::Holds(
-            Holding::ModelRead(Model::Analytics("MetricItemV3")),
-            "You do not have permission to read metrics for this project.",
-        ),
-    ],
-    "Receiving gaps are not served by this OneUptime server yet.",
-);
 
 /// `/rule-run/:ruleType/:ruleId/run`: enforces product switch, tenant scope,
 /// `RuleRunType` validation, and `RuleRunPermission.assertCanRun` per rule type.

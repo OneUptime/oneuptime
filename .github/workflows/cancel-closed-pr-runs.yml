@@ -59,6 +59,9 @@ jobs:
           - Crossplane Provider
           - Dependency Audit
           - Enterprise Edition Test
+          - Host Collector Install Test
+          - Infrastructure Agent Release Status
+          - Infrastructure Agent Service Test
           - Iron Bank Preflight
           - Kubernetes Agent eBPF E2E
           - Mobile Recorder Native Consumer Build

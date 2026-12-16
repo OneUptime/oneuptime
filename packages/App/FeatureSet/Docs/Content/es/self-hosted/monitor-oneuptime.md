@@ -494,6 +494,8 @@ Los registros, las métricas, las trazas y el resto que OneUptime recibe para su
 
 Las sondas registran estas métricas, salvo `probe.scheduling.*`, `probe.dispatch.lag` y `probe.monitor_test.wait`, que registran los servidores `app` que reparten el trabajo a las sondas.
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Contador | `1` | `monitor.type`, `outcome` | Comprobaciones de monitores ejecutadas, por `monitor.type` y `outcome` |
@@ -504,6 +506,9 @@ Las sondas registran estas métricas, salvo `probe.scheduling.*`, `probe.dispatc
 | `probe.network_device.poll.slots.in_use` | Indicador | `1` | — | Sondeos de dispositivos de red en ejecución ahora |
 | `probe.network_device.poll.slots.capacity` | Indicador | `1` | — | El máximo que puede ejecutarse a la vez (`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`) |
 | `probe.network_device.poll.slots.waiting` | Indicador | `1` | — | Sondeos que esperan ahora un hueco |
+| `probe.certificate_revocation.cache.lookup.count` | Contador | `1` | `cache`, `result` | Búsquedas en las cachés de revocación de certificados, por `cache` (`ocsp` o `crl`) y `result` |
+| `probe.certificate_revocation.crl_cache.size` | Indicador | `1` | — | Listas de revocación de certificados guardadas ahora |
+| `probe.certificate_revocation.crl_cache.bytes` | Indicador | `By` | — | La memoria que ocupan, limitada a `PROBE_CRL_CACHE_MAX_MB` |
 | `probe.ingest.batch.count` | Contador | `1` | `outcome` | Lotes de resultados de comprobaciones enviados a OneUptime, por `outcome` |
 | `probe.ingest.batch.duration` | Histograma | `ms` | `outcome` | Cuánto se tardó en enviar cada lote |
 | `probe.ingest.batch.size` | Histograma | `1` | `outcome` | Resultados de comprobaciones en cada lote |

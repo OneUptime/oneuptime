@@ -415,13 +415,13 @@ fn server_test_answer(
 ) -> Response {
     (
         StatusCode::OK,
-        Json(json!({
-            "channel": channel,
-            "result": result,
-            "to": to,
-            "sentThrough": sent_through,
-            "message": message,
-        })),
+        Json(crate::email_service::server_test_send_answer(
+            channel,
+            result,
+            to,
+            sent_through,
+            message,
+        )),
     )
         .into_response()
 }
@@ -456,50 +456,11 @@ pub(crate) async fn handle_server_test_email(
 
 async fn send_server_test_email(state: &NotificationRouterState, to: &str) -> Response {
     if let Some(mail_service) = &state.mail_service {
-        let configured = mail_service
-            .is_server_email_configured()
-            .await
-            .unwrap_or(false);
-        if !configured {
-            return server_test_answer(
-                "Email",
-                "not-set-up",
-                to,
-                None,
-                Some("No mail server is configured on this OneUptime server."),
-            );
-        }
-        let outgoing = OutgoingEmail {
-            to_email: to.to_owned(),
-            envelope: EmailEnvelope {
-                subject: "Test Email from OneUptime".to_owned(),
-                is_subject_literal: true,
-                template_type: Some(SMTP_TEST_TEMPLATE.to_owned()),
-                vars: Map::new(),
-                body: Some(String::new()),
-                language: None,
-            },
-            ..OutgoingEmail::default()
-        };
-        return match mail_service
-            .send(
-                &outgoing,
-                &EmailSendOptions {
-                    timeout: Some(std::time::Duration::from_secs(10)),
-                    ..EmailSendOptions::default()
-                },
-            )
-            .await
-        {
-            Ok(()) => server_test_answer("Email", "accepted", to, Some("Server Mail"), None),
-            Err(err) => server_test_answer(
-                "Email",
-                "refused",
-                to,
-                Some("Server Mail"),
-                Some(&err.to_string()),
-            ),
-        };
+        return (
+            StatusCode::OK,
+            Json(crate::email_service::send_server_test_email(mail_service, to).await),
+        )
+            .into_response();
     }
 
     if let Some(transport) = &state.mail_transport {
@@ -540,7 +501,7 @@ async fn send_server_test_email(state: &NotificationRouterState, to: &str) -> Re
         "not-set-up",
         to,
         None,
-        Some("No mail server is configured on this OneUptime server."),
+        Some(crate::email_service::SERVER_TEST_EMAIL_NOT_SET_UP),
     )
 }
 

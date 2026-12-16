@@ -44,6 +44,33 @@ impl CodeRepositoryType {
     pub fn read(value: Option<&str>) -> Self {
         value.and_then(Self::from_known).unwrap_or(Self::GitHub)
     }
+
+    /// The host's name for a pull request (`CodeHostFacts.pullRequestTerm`): GitLab's is
+    /// a merge request.
+    pub fn pull_request_term(self) -> &'static str {
+        match self {
+            Self::GitLab => "merge request",
+            Self::GitHub | Self::Forgejo | Self::Git => "pull request",
+        }
+    }
+
+    /// Whether the host is connected with an access token (`CodeHost.usesAccessToken`):
+    /// GitLab, Forgejo and Gitea.
+    pub fn uses_access_token(self) -> bool {
+        matches!(self, Self::GitLab | Self::Forgejo)
+    }
+
+    /// Whether AI opens a pull (or merge) request with its change there
+    /// (`CodeHostCapability.PullRequests`): every host but a plain Git server.
+    pub fn has_pull_requests(self) -> bool {
+        !matches!(self, Self::Git)
+    }
+
+    /// Whether OneUptime reviews the host's pull requests against production
+    /// (`CodeHostCapability.ProductionReview`): GitHub, GitLab, Forgejo and Gitea.
+    pub fn has_production_review(self) -> bool {
+        !matches!(self, Self::Git)
+    }
 }
 
 #[cfg(test)]
@@ -63,5 +90,20 @@ mod tests {
             CodeRepositoryType::GitHub
         );
         assert_eq!(CodeRepositoryType::read(None), CodeRepositoryType::GitHub);
+    }
+
+    #[test]
+    fn each_host_has_the_facts_node_gives_it() {
+        use CodeRepositoryType::*;
+        assert_eq!(GitLab.pull_request_term(), "merge request");
+        for kind in [GitHub, Forgejo, Git] {
+            assert_eq!(kind.pull_request_term(), "pull request");
+        }
+        assert!(GitLab.uses_access_token() && Forgejo.uses_access_token());
+        assert!(!GitHub.uses_access_token() && !Git.uses_access_token());
+        for kind in [GitHub, GitLab, Forgejo] {
+            assert!(kind.has_pull_requests() && kind.has_production_review());
+        }
+        assert!(!Git.has_pull_requests() && !Git.has_production_review());
     }
 }

@@ -1,24 +1,18 @@
 //! The instance's change log entry for the schema migrations a run applied
 //! (`InstanceChangeEvent`, kind `migrations-ran`), written as the Node
 //! release's `recordSchemaMigrationsRan` writes it
-//! (`Server/Infrastructure/Postgres/SchemaMigrationsRanChange.ts`,
-//! `Server/Utils/InstanceHealth/InstanceChangeEventWrites.ts`). OneUptime
+//! (`Server/Infrastructure/Postgres/SchemaMigrationsRanChange.ts`), with
+//! the change log's one writer ([`write_instance_change_event`]). OneUptime
 //! Health shows it beside what went wrong after an upgrade.
 
 use chrono::Utc;
 use ou_config::js;
+use ou_db_pg::instance_change_events::{write_instance_change_event, InstanceChangeEventToWrite};
 use serde_json::json;
 use sqlx::PgPool;
-use uuid::Uuid;
 
 /// The most names an entry keeps (`INSTANCE_CHANGE_MAX_NAMES`).
 pub const INSTANCE_CHANGE_MAX_NAMES: usize = 100;
-
-/// `ColumnLength.ShortText`.
-const SHORT_TEXT: usize = 100;
-
-/// `ColumnLength.LongText`.
-const LONG_TEXT: usize = 500;
 
 /// `names` trimmed, without blanks or repeats, and at most
 /// [`INSTANCE_CHANGE_MAX_NAMES`] (`getInstanceChangeNames`).
@@ -67,27 +61,21 @@ pub async fn record_schema_migrations_ran(
         "migrations": migrations,
         "migrationCount": applied.len(),
     });
-    let written = sqlx::query(
-        "INSERT INTO \"InstanceChangeEvent\" (\"_id\", \"kind\", \"occurredAt\", \
-            \"appVersion\", \"actorUserId\", \"summary\", \"metadata\", \"dedupeKey\", \
-            \"version\") \
-          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 1) \
-          ON CONFLICT (\"dedupeKey\") WHERE \"dedupeKey\" IS NOT NULL \
-            DO NOTHING \
-          RETURNING \"_id\"",
+    let written = write_instance_change_event(
+        pool,
+        &InstanceChangeEventToWrite {
+            kind: "migrations-ran".to_string(),
+            occurred_at: Utc::now(),
+            app_version: Some(app_version.to_string()),
+            actor_user_id: None,
+            summary,
+            metadata: Some(metadata),
+            dedupe_key: None,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind("migrations-ran")
-    .bind(Utc::now())
-    .bind(js::substring(app_version, SHORT_TEXT))
-    .bind(None::<Uuid>)
-    .bind(js::substring(&summary, LONG_TEXT))
-    .bind(metadata.to_string())
-    .bind(None::<String>)
-    .fetch_optional(pool)
     .await;
     match written {
-        Ok(row) => row.is_some(),
+        Ok(written) => written,
         Err(err) => {
             tracing::warn!(
                 "OneUptime Health could not record the schema migrations that ran: {err}"

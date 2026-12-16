@@ -8,8 +8,9 @@
 //!
 //! Registered at domain granularity so `ou-domain-core`'s per-job registrations
 //! (`PacketCapture:*`, `NetworkDeviceDiscovery:AgeOutDiscoveredDevices`,
-//! `*:ExpireConnectionTests`) cleanly override their specific jobs when composed
-//! in `ou-app`.
+//! `*:ExpireConnectionTests`, `Cloud:EvaluateCloudBudgets`,
+//! `Cloud:EvaluateCloudCommitments`, `Cloud:SendCloudCostReports`) cleanly
+//! override their specific jobs when composed in `ou-app`.
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -95,23 +96,31 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 mark_single_connection_read(&self.deps, "CloudConnection", ctx, "cloudConnectionId")
                     .await?
             }
-            "Cloud:EvaluateCloudBudgets" => {
-                domain_jobs::evaluate_cloud_budgets(&self.deps, &ctx.deadline).await?
+            // The budget and commitment jobs raise alerts from the costs read: they are
+            // `ou_domain_core::cloud_budgets`'s, which the server registers over this one.
+            "Cloud:EvaluateCloudBudgets" | "Cloud:EvaluateCloudCommitments" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud budget executors (ou_domain_core::cloud_budgets), which this process did not register.",
+                    spec.name
+                )));
             }
-            "Cloud:EvaluateCloudCommitments" => {
-                domain_jobs::evaluate_cloud_commitments(&self.deps, &ctx.deadline).await?
-            }
-            "Cloud:MakeCloudCostGroups" => {
-                domain_jobs::make_cloud_cost_groups(&self.deps, &ctx.deadline).await?
+            // Not ported: what they would write is not true yet, so they write nothing.
+            "Cloud:MakeCloudCostGroups" | "Cloud:WatchCloudTags" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is not ported to the Rust server yet, so it does nothing (#14468).",
+                    spec.name
+                )));
             }
             "Cloud:MoveOffRetiredCloudMetrics" => {
                 domain_jobs::move_off_retired_cloud_metrics(&self.deps, &ctx.deadline).await?
             }
+            // A cost report reads ClickHouse's costs as each reader may read them: it is
+            // `ou_domain_core::cloud_cost_reports`'s, which the server registers over this one.
             "Cloud:SendCloudCostReports" => {
-                domain_jobs::send_cloud_cost_reports(&self.deps, &ctx.deadline).await?
-            }
-            "Cloud:WatchCloudTags" => {
-                domain_jobs::watch_cloud_tags(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the cloud cost report executor (ou_domain_core::cloud_cost_reports), which this process did not register.",
+                    spec.name
+                )));
             }
             // The savings jobs stop and start machines in customers' clouds: they are
             // `ou_domain_core::cloud_savings`'s, which the server registers over this one.

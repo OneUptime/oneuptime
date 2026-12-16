@@ -105,7 +105,7 @@ La liste montre chaque type d'enregistrement avec lequel vous pouvez travailler,
 | `oneuptime whoami` | Affiche l'URL et la clé API que la prochaine commande utilisera, et avec `--check` si OneUptime accepte la clé | [Authentification](/docs/cli/authentication#vérifier-ce-que-la-cli-va-utiliser) |
 | `oneuptime doctor` | Vérifie les identifiants, l'accessibilité du serveur et la correspondance de version de la CLI, et, avec une clé API principale, liste ce qu'ont trouvé les propres vérifications du serveur | [Référence des commandes](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | Interroge ou suit les journaux applicatifs filtrés par service, gravité ou période | [Référence des commandes](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | Affiche un script de complétion shell pour `bash`, `zsh` ou `fish` | [Référence des commandes](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | Affiche un script de complétion shell pour `bash`, `zsh`, `fish` ou `powershell` | [Référence des commandes](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | Enregistre un déploiement, ou un autre changement, pour les graphiques et OneUptime AI | [Déploiements et changements](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | Fait correspondre les contrôles de données du projet à un fichier de votre dépôt | [Référence des commandes](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | Envoie les artefacts d'un projet dbt après un build à l'Observabilité des données | [Référence des commandes](/docs/cli/command-reference#oneuptime-dbt-upload) |

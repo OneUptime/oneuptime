@@ -206,6 +206,16 @@ impl EncryptionSecrets {
         }
     }
 
+    /// `ENCRYPTION_SECRET`: the key this server encrypts with.
+    pub fn current(&self) -> &str {
+        &self.current
+    }
+
+    /// `ENCRYPTION_SECRET_PREVIOUS`, while a rotation is under way.
+    pub fn previous(&self) -> Option<&str> {
+        self.previous.as_deref()
+    }
+
     /// A stored key, as a read hands it on: a ciphertext decrypted, in a
     /// HashedString's envelope or not, and anything else as it is.
     fn decrypt(&self, stored: Option<String>) -> Result<Option<String>, CertificateReadError> {

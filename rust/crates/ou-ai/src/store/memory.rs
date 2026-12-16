@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{
     provider_for_project, AiDayUsage, AiLogStore, LlmLogRecord, LlmProviderRecord,
     LlmProviderStore, ProjectAiRow, ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient,
-    TokensUsedQuery,
+    ProjectRunLimitSettings, RunCompletionUsage, TokensUsedQuery,
 };
 use crate::daily_limits::{day_start, ProjectAiDailyLimit};
 use crate::tokens::AiTokenUsageSum;
@@ -50,6 +50,8 @@ struct Tables {
     providers: Vec<LlmProviderRecord>,
     logs: Vec<(Uuid, DateTime<Utc>, LlmLogRecord)>,
     runs: HashMap<Uuid, InMemoryRun>,
+    /// What each project set for its AI runs.
+    run_limits: HashMap<Uuid, ProjectRunLimitSettings>,
 }
 
 /// Every AI store in memory.
@@ -79,6 +81,11 @@ impl InMemoryAiStore {
         self.tables.write().providers.push(provider);
     }
 
+    /// Sets what the project `id` set for each of its AI runs.
+    pub fn put_project_run_limits(&self, id: Uuid, settings: ProjectRunLimitSettings) {
+        self.tables.write().run_limits.insert(id, settings);
+    }
+
     /// Adds the run `id`.
     pub fn put_run(&self, id: Uuid, run: InMemoryRun) {
         self.tables.write().runs.insert(id, run);
@@ -106,6 +113,13 @@ impl InMemoryAiStore {
 impl ProjectAiStore for InMemoryAiStore {
     async fn project_ai_row(&self, project_id: Uuid) -> Result<Option<ProjectAiRow>, DbError> {
         Ok(self.project(project_id).map(|project| project.ai))
+    }
+
+    async fn project_run_limit_settings(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Option<ProjectRunLimitSettings>, DbError> {
+        Ok(self.tables.read().run_limits.get(&project_id).copied())
     }
 
     async fn project_billing_details(
@@ -317,6 +331,24 @@ fn is_one_of(feature: Option<&String>, features: &[String]) -> bool {
 impl AiLogStore for InMemoryAiStore {
     async fn create_log(&self, log: LlmLogRecord) -> Result<Uuid, DbError> {
         Ok(self.put_log_at(log, Utc::now()))
+    }
+
+    async fn run_completion_usage(&self, ai_run_id: Uuid) -> Result<RunCompletionUsage, DbError> {
+        let tables = self.tables.read();
+        let rows: Vec<&LlmLogRecord> = tables
+            .logs
+            .iter()
+            .filter(|(_, _, log)| log.ai_run_id == Some(ai_run_id))
+            .map(|(_, _, log)| log)
+            .collect();
+        Ok(RunCompletionUsage {
+            completion_calls: u64::try_from(rows.len()).unwrap_or(u64::MAX),
+            output_tokens: rows
+                .iter()
+                .map(|log| u64::try_from(log.completion_tokens).unwrap_or(0))
+                .fold(0, u64::saturating_add),
+            by_model: sum_by_model(rows.iter().copied()),
+        })
     }
 
     async fn project_usage_by_model_since(

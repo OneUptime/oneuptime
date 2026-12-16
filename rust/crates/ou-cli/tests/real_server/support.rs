@@ -6,21 +6,31 @@
 //! the server's place: a select the server refuses is refused, and what the CLI writes is in the
 //! database for the test to read back.
 //!
+//! [`RealServer::start_with_data_observability`] serves the platform's Data Observability routes
+//! (`ou-domain-platform`) beside the CRUD, as the app composes them: callers told apart by the
+//! same resolver, records saved through the tables' own hooks.
+//!
 //! Without `OU_TEST_PG_URL` [`RealServer::start`] returns `None` and the test skips, unless
 //! `OU_TEST_REQUIRE_SERVICES=1`.
 
 use async_trait::async_trait;
 use axum::extract::Request;
 use ou_base_api::router::{BaseApiConfig, BaseApiRouter};
-use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_cache::LocalCacheBackend;
 use ou_cli::prompt::{ScriptedPrompter, SharedPrompter};
 use ou_cli::{run_cli, CliOutput, CliRuntime};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalConfig, WalRecord};
-use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::pg_store::PgPlatformStore;
+use ou_domain_platform::security_data_hooks::{self, SecurityDataHookDeps};
+use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
+use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::secondary_stores::PgSecondaryFeedStore;
+use ou_model_hooks::ModelHookDeps;
+use ou_security::InMemoryRateLimitStore;
 use ou_telemetry::auth::{
     InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
     TelemetryIngestionSwitch,
@@ -207,9 +217,66 @@ pub struct RealServer {
     _server: JoinHandle<()>,
 }
 
+/// The platform's routes over `pool` (`ou_app::platform::router`), callers told apart by
+/// `resolver`, and records saved through the hooks of the tables the routes write: the models'
+/// own (`ou-model-hooks`) and Data Observability's (`ou-domain-platform`).
+fn platform_router(pool: &PgPool, resolver: Arc<dyn AuthResolver>) -> TestResult<axum::Router> {
+    let mut hooks = PgHookRegistry::new();
+    ou_model_hooks::register_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::new().with_postgres(pool.clone()),
+    )?;
+    security_data_hooks::register_model_hooks(
+        &mut hooks,
+        &SecurityDataHookDeps::new(Some(pool.clone()), None),
+    )?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let env = EnvSource::from_pairs(Vec::<(String, String)>::new());
+    let mut warnings = Vec::new();
+    let config = PlatformConfig::for_server(
+        ServerSettings {
+            host: "localhost".to_string(),
+            http_protocol: "http".to_string(),
+            encryption_secret: SECRET.to_string(),
+            token_signing_key: SIGNING_KEY.to_string(),
+            issues_free_custom_domain_certificates: false,
+        },
+        &env,
+        &mut warnings,
+    );
+    let store = PgPlatformStore::new(pool.clone(), &config);
+    let state = PlatformDomainState::for_server(
+        config,
+        Arc::new(store),
+        Arc::new(InMemoryRateLimitStore::new()),
+        &env,
+    )
+    .with_hooked_service(service);
+    Ok(build_api_router(
+        Arc::new(state),
+        PlatformAuth::new(resolver),
+    ))
+}
+
 impl RealServer {
     /// A fresh database with the seed rows, and the server over it; `None` to skip.
     pub async fn start() -> TestResult<Option<Self>> {
+        Self::serve(false).await
+    }
+
+    /// The same, with the Data Observability routes served beside the CRUD.
+    pub async fn start_with_data_observability() -> TestResult<Option<Self>> {
+        Self::serve(true).await
+    }
+
+    async fn serve(with_data_observability: bool) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
@@ -228,13 +295,19 @@ impl RealServer {
             encryption_secret: SECRET.to_string(),
             ..PgServiceConfig::default()
         };
+        let resolver: Arc<dyn AuthResolver> = Arc::new(PgAuthResolver::with_signing_key(
+            pool.clone(),
+            settings,
+            SIGNING_KEY.to_string(),
+        ));
+        let platform = if with_data_observability {
+            Some(platform_router(&pool, resolver.clone())?)
+        } else {
+            None
+        };
         let router = BaseApiRouter::build(BaseApiConfig {
             executor: Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            auth_resolver: Arc::new(PgAuthResolver::with_signing_key(
-                pool.clone(),
-                settings,
-                SIGNING_KEY.to_string(),
-            )),
+            auth_resolver: resolver,
             service_config,
             hooks: HashMap::new(),
             markdown_files_resolver: None,
@@ -243,9 +316,15 @@ impl RealServer {
         // The app trims a trailing slash before it routes (`ou_app::features::
         // normalize_trailing_slash`), so `DELETE /api/incident/<id>/` reaches the delete route.
         let app = axum::Router::new().fallback(move |request: Request| {
-            let router = router.clone();
+            let request = without_trailing_slash(request);
+            let router = match &platform {
+                Some(platform) if request.uri().path().starts_with("/api/data-observability/") => {
+                    platform.clone()
+                }
+                _ => router.clone(),
+            };
             async move {
-                match router.oneshot(without_trailing_slash(request)).await {
+                match router.oneshot(request).await {
                     Ok(response) => response,
                     Err(never) => match never {},
                 }

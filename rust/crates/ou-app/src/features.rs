@@ -32,7 +32,10 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
-use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
+use ou_admin::{
+    build_admin_router, fleet_processes, instance_changes, AdminServices, AdminSettings,
+    AdminState, HealthSettings,
+};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
@@ -48,7 +51,12 @@ use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, DatastoreConfig, EnvSource, FeatureSet};
 use ou_crypto::decrypt_with_rotation;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::SqlxPgExecutor;
+use ou_domain_core::cloud_cost_reports::routes::{
+    routes as cloud_cost_report_routes, ReportRoutesState,
+};
+use ou_domain_core::cloud_cost_reports::sender::ReportReader;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
@@ -141,6 +149,9 @@ pub struct Context<'a> {
     pub mcp_broadcaster: Option<&'a Arc<McpEventBroadcaster>>,
     /// Global email delivery event webhook verification secrets loaded from `GlobalConfig` (`#13848`).
     pub email_event_secrets: EmailEventSecrets,
+    /// The pending migrations, run as this server's start runs them, where
+    /// it applies them as it starts.
+    pub migrations: Option<&'a ou_admin::health_actions::MigrationsRunner>,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -165,6 +176,9 @@ pub struct Composition {
     pub gate: StartupGate,
     /// What the boot's tries started.
     pub started: Started,
+    /// The pending migrations, run as this server's start runs them, where
+    /// it applies them as it starts: OneUptime Health runs them again.
+    pub migrations: Option<ou_admin::health_actions::MigrationsRunner>,
 }
 
 /// Reserve kept from the overall shutdown budget for flushing OTLP WAL batches
@@ -413,6 +427,7 @@ impl Composition {
             otlp: otlp.as_ref(),
             mcp_broadcaster: mcp_broadcaster.as_ref(),
             email_event_secrets,
+            migrations: self.migrations.as_ref(),
         };
         let _mqtt_broker = self
             .started
@@ -459,6 +474,46 @@ impl Composition {
     pub async fn drain_background_tasks(&self, budget: Duration) -> BackgroundDrainReport {
         drain_handles(&self.started.background, budget).await
     }
+
+    /// Says that this process runs, once its routes are mounted, as Node's
+    /// `packages/App/Index.ts` does: in Valkey, with its role, its host and
+    /// its release, every minute until it begins to shut down
+    /// (`FleetProcessRegistry.start`), which OneUptime Health > Running
+    /// processes lists; and in the change log, with the version it changed
+    /// to (`InstanceChangeRecorder.recordProcessStarted`). Neither waits, and
+    /// neither can fail the boot.
+    fn say_it_runs(&self) {
+        let app_role = self.config.role.as_str();
+        let report = fleet_processes::FleetProcessReport {
+            role: fleet_processes::fleet_role_of_app_role(app_role).to_string(),
+            hostname: fleet_processes::machine_hostname(),
+            version: Some(app_version(&self.env)),
+            git_sha: self.env.get_non_empty("GIT_SHA"),
+            started_at: Some(chrono::Utc::now()),
+        };
+        if let Some(valkey) = self.datastores.cache.clone() {
+            let gate = self.gate.clone();
+            tokio::spawn(fleet_processes::report_fleet_process(
+                valkey,
+                fleet_processes::FLEET_PROCESSES_KEY.to_string(),
+                report.clone(),
+                async move { gate.wait_for_shutdown().await },
+            ));
+        }
+        let pool = self.datastores.postgres.clone();
+        let role = app_role.to_string();
+        let version = app_version(&self.env);
+        tokio::spawn(async move {
+            instance_changes::record_process_started(
+                &pool,
+                &role,
+                &report.hostname,
+                &version,
+                chrono::Utc::now(),
+            )
+            .await;
+        });
+    }
 }
 
 /// The feature sets' routes, once the boot has mounted them.
@@ -503,6 +558,7 @@ impl Routes {
                 routes
                     .mounted
                     .send_replace(Some((router, Arc::new(mounts))));
+                composition.say_it_runs();
                 Ok(report)
             }
         })
@@ -1108,12 +1164,40 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
     .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
     .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
-    .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
-    .with_health_settings(HealthSettings::from_env(
-        env,
-        context.edition.is_enterprise(),
+    .with_monitored_queues(ou_admin::health_findings::MONITORED_QUEUES)
+    // The role the server runs as, `--role` too: the one its process says
+    // in Valkey that it runs as (`Composition::say_it_runs`).
+    .with_health_settings(HealthSettings {
+        app_role: context.config.role.as_str().to_string(),
+        ..HealthSettings::from_env(env, context.edition.is_enterprise())
+    })
+    // OneUptime Health's fixes: run once the master admin's own session
+    // confirmed it's theirs, the test email through the server's mail
+    // settings, and the migrations as this server's start runs them.
+    .with_session_confirmation(Arc::new(
+        crate::health_actions::CoreSessionConfirmation::new(crate::core_domain::state(
+            context.config,
+            env,
+            context.datastores,
+            context.database,
+            context.edition,
+            context.auth.clone(),
+            context.datastores.app_cache(),
+        )),
     ))
+    .with_test_email(Arc::new(crate::health_actions::MailServerTestEmail::new(
+        Arc::new(crate::mail::mail_service(
+            context.config,
+            env,
+            context.database,
+            Some(context.datastores.cache_backend()),
+        )),
+    )))
     .with_pg_installation_health(HealthThresholds::default());
+    let state = match context.migrations {
+        Some(runner) => state.with_migrations_runner(runner.clone()),
+        None => state,
+    };
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
 }
 
@@ -1429,6 +1513,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         ),
         "its token signing key, set once as the server starts",
     );
+    let project_llm_for_platform: Arc<dyn ou_ai::ProjectLlm> = ai_core.ai_service.clone();
     ai(context, builder, Arc::clone(&resolver), ai_core);
     let app_cache = context.datastores.app_cache();
     builder.mount(
@@ -1438,6 +1523,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             context,
             Arc::clone(&resolver),
             Arc::clone(&app_cache),
+            Some(project_llm_for_platform),
         )),
     );
     builder.mount(
@@ -1451,6 +1537,7 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
             Some(ai_service_for_core),
         ),
     );
+    cloud_cost_reports(context, builder, Arc::clone(&resolver));
     analytics(context, builder, resolver);
 }
 
@@ -1462,7 +1549,10 @@ fn not_served_yet(router: Router) -> Router {
 }
 
 /// The Code product's routes' name in the report.
-const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product: /api/code-task repositories, tasks, conversations and progress, and asking AI in a repository, replying to, retrying and stopping its tasks; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+
+/// Code's connection routes' name in the report.
+const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection_router (Code's GitLab, Forgejo, Gitea and Git connections: /api/code-repository-connection repositories, connect, connect-git, list and token) on PostgreSQL, reaching Git servers through the egress guard, telling callers apart with the shared PgAuthResolver";
 
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
@@ -1472,6 +1562,16 @@ const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI cha
 
 /// What charging for AI credits lacks when no payment provider is configured.
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
+
+/// Whether global Runners stay out of repositories reached with their connection's own token:
+/// on OneUptime Cloud, and wherever `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` says so.
+fn keeps_connection_tokens_off_global_runners(context: &Context<'_>) -> bool {
+    crate::billing_enabled(context.env)
+        || context
+            .env
+            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+}
 
 /// The AI routes on PostgreSQL (`PgAiStore` + `PgAiPipelinesStore`), as Node's
 /// `AIService`, `AIBillingService`, and AI pipeline routers serve them.
@@ -1494,6 +1594,18 @@ fn ai(
         AI_ROUTER,
         not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
     );
+    // The writes are refused while the server has Code switched off (`SERVER_PRODUCTS` and
+    // what an admin saved), count Try again presses where every replica counts them, and
+    // make a task's turns one at a time under a lock every replica takes.
+    let mut warnings = Vec::new();
+    let server_products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let code_state = ou_ai::code_task::CodeTaskApiState::new(
         Arc::clone(&resolver),
         context.database.service(),
@@ -1502,6 +1614,14 @@ fn ai(
         ai_core.store.clone(),
         ai_core.usage.clone(),
         ai_core.billing.clone(),
+    )
+    .with_server_products(server_products)
+    .with_try_again_counters(context.datastores.atomic_cache())
+    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        context.datastores.cache.as_deref(),
+    ))
+    .with_connection_tokens_kept_off_global_runners(
+        keeps_connection_tokens_off_global_runners(context),
     );
     builder.mount(
         feature_set,
@@ -1509,6 +1629,41 @@ fn ai(
         not_served_yet(Router::new().nest(
             "/api",
             ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+        )),
+    );
+    // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
+    // guard: private addresses are kept out on OneUptime Cloud, and wherever
+    // DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES says so (`DataSourceEgressGuard`).
+    let mut warnings = Vec::new();
+    let billing_enabled = crate::billing_enabled(context.env);
+    let block_private = billing_enabled
+        || context.env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            &mut warnings,
+        );
+    let products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let connection_state = ou_ai::code_connect::CodeConnectionApiState::guarded(
+        Arc::clone(&resolver),
+        context.database.service(),
+        block_private,
+        products,
+        billing_enabled,
+    );
+    builder.mount(
+        feature_set,
+        CODE_CONNECTION_ROUTER,
+        not_served_yet(Router::new().nest(
+            "/api",
+            ou_ai::code_connect::build_code_connection_router(Arc::new(connection_state)),
         )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
@@ -1554,7 +1709,13 @@ fn ai(
     )
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
-    )));
+    )))
+    // Code fixes' merge and pull requests on GitLab, Forgejo and Gitea are opened through
+    // each repository's connection, its server reached through the egress guard.
+    .with_code_hosts(ou_ai::code_fix::pull_request_opener::CodeHosts::guarded(
+        context.database.service(),
+        block_private,
+    ));
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {
@@ -1581,11 +1742,7 @@ fn ai(
     // Global Runners stay out of repositories reached with their connection's own token on
     // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
     state_builder = state_builder.with_connection_tokens_kept_off_global_runners(
-        crate::billing_enabled(context.env)
-            || context
-                .env
-                .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")),
+        keeps_connection_tokens_off_global_runners(context),
     );
     let pipeline_state = Arc::new(state_builder);
     builder.mount(
@@ -1685,6 +1842,41 @@ fn analytics(context: &Context<'_>, builder: &mut Builder, resolver: Arc<dyn Aut
         feature_set,
         ANALYTICS_ROUTER,
         not_served_yet(Router::new().nest("/api", router)),
+    );
+}
+
+/// The cost report routes' name in the report.
+const CLOUD_COST_REPORT_ROUTER: &str = "ou_domain_core::cloud_cost_reports::routes (a cost report's preview and the copy a person sends themselves; under /api) on ClickHouse, the mail service and ServerProducts, telling callers apart with the shared PgAuthResolver";
+
+/// `CloudCostReportAPI`'s preview and copy: a report's figures read from ClickHouse as the
+/// person asking may read them, and emailed to them.
+fn cloud_cost_reports(
+    context: &Context<'_>,
+    builder: &mut Builder,
+    resolver: Arc<dyn AuthResolver>,
+) {
+    // The products' warnings are said where the incidents' routes read them.
+    let mut warnings = Vec::new();
+    let products = ServerProducts::from_env(context.database.service(), context.env, &mut warnings);
+    let state = Arc::new(ReportRoutesState {
+        auth: resolver,
+        reader: ReportReader::new(
+            context.datastores.postgres.clone(),
+            context.datastores.clickhouse.clone(),
+            format!("{}/dashboard", context.config.base_url()),
+        ),
+        mail: Arc::new(crate::mail::mail_service(
+            context.config,
+            context.env,
+            context.database,
+            Some(context.datastores.cache_backend()),
+        )),
+        products: Arc::new(products),
+    });
+    builder.mount(
+        Some(FeatureSet::BaseApi),
+        CLOUD_COST_REPORT_ROUTER,
+        Router::new().nest("/api", cloud_cost_report_routes(state)),
     );
 }
 

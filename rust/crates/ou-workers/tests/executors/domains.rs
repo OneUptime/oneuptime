@@ -805,11 +805,13 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         .records_processed,
         6
     );
+    // A server that makes no checks of OneUptime Health records none
+    // (`health_record.rs` records the checks a server makes).
     assert_eq!(
         run_job(&deps, "InstanceHealth:RecordFindings", JobDeadline::none())
             .await?
             .records_processed,
-        1
+        0
     );
     assert_eq!(
         run_job(
@@ -933,6 +935,9 @@ async fn owner_notifications_dispatch_and_executor_settle_postgres_rows() -> Tes
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, cache) = deps(&pool, Vec::new());
+    // The startup jobs this test drains include the update check, which asks
+    // GitHub; no test does (`update_check.rs` runs it against a stand-in).
+    let deps = deps.with_env(EnvSource::from_pairs([("DISABLE_UPDATE_CHECK", "true")]));
 
     let project_id = create_project(&pool, "OwnerNotifTest").await?;
     let user_id = create_user(&pool).await?;

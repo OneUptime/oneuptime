@@ -5,8 +5,9 @@
 //! - an installation token for one repository, with only the permissions a call needs
 //!   (`getRepositoryAccessToken`), minted for the repository's id when GitHub no longer
 //!   knows it by the name OneUptime keeps (`findInstallationRepositoryId`);
-//! - with it, a code fix's pull request opened (`openFixPullRequest`), and a review posted
-//!   on a pull request (`createPullRequestReview`).
+//! - with it, a code fix's pull request opened (`openFixPullRequest`), a review posted on a
+//!   pull request (`createPullRequestReview`), and an issue or pull request read with its
+//!   changed files and comments ([`conversation`]).
 //!
 //! Nothing here answers for GitHub: what GitHub refuses, or does not answer, fails the call
 //! with what it said.
@@ -18,8 +19,9 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
+
+pub mod conversation;
 
 /// GitHub's REST API.
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
@@ -52,18 +54,6 @@ pub const INSTALLATION_NOT_FOUND_MESSAGE: &str = "GitHub App installation not fo
 /// (Node's words).
 pub const NOT_A_PULL_REQUEST_MESSAGE: &str =
     "GitHub answered with something that is not a pull request.";
-
-/// What `encodeURIComponent` leaves as it is: letters, digits and `-_.!~*'()`.
-const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
 
 /// Why a call to GitHub did not do what it was for, worded for the person who asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -669,7 +659,7 @@ fn read_private_key(raw: &str) -> Result<RsaKeyPair, GitHubAppError> {
 
 /// `encodeURIComponent(value)`: a name as one segment of a path.
 fn encode(value: &str) -> String {
-    utf8_percent_encode(value, URI_COMPONENT).to_string()
+    crate::js::encode_uri_component(value)
 }
 
 /// Redirects followed only to the server asked, and only so many.
