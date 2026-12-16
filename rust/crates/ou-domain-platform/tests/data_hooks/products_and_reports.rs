@@ -132,11 +132,11 @@ async fn table(h: &Harness, store: &str, name: &str) -> TestResult<String> {
     Ok(id)
 }
 
-/// A person's report that `asset`'s data looks wrong, claiming OneUptime caught it first; its id.
+/// A person's report that `asset`'s data looks wrong; its id.
 async fn report(h: &Harness, asset: &str) -> TestResult<String> {
     Ok(h.create(
         "DataIssueReport",
-        json!({"dataAssetId": asset, "note": "The numbers look off", "wasCaughtFirst": true}),
+        json!({"dataAssetId": asset, "note": "The numbers look off"}),
         &admin(),
     )
     .await?)
