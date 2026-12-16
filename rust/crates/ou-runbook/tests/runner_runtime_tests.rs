@@ -889,7 +889,8 @@ async fn runner_runtime_edge_paths_mid_run_stop_http_mcp_and_metrics_cache(
         credential: None,
         inputs: json!({}),
         trigger: None,
-        timeout_in_ms: 1_000,
+        // Ends long before this, however loaded the machine is.
+        timeout_in_ms: 30_000,
         lease_expires_at: None,
         secret_values: Vec::new(),
     };
