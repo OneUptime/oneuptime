@@ -146,13 +146,8 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/code-repository-connection/list", "#14464"),
     ("POST", "/api/code-repository-connection/repositories", "#14464"),
     ("POST", "/api/code-repository-connection/{}/token", "#14464"),
-    ("POST", "/api/code-task/create", "#14464"),
-    ("POST", "/api/code-task/reply/{}", "#14464"),
-    ("POST", "/api/code-task/retry-many", "#14464"),
-    ("POST", "/api/code-task/retry/{}", "#14464"),
     ("POST", "/api/code-task/review-again/{}", "#14464"),
     ("POST", "/api/code-task/review-pull-request/{}", "#14464"),
-    ("POST", "/api/code-task/stop/{}", "#14464"),
     // #14468: cloud cost.
     ("POST", "/api/cloud-budget/forecast", "#14468"),
     ("POST", "/api/cloud-budget/{}/spend", "#14468"),
