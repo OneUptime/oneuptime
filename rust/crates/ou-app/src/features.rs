@@ -461,24 +461,9 @@ impl Composition {
         Ok(mount(&context))
     }
 
-    /// The raised log levels of this process: it is the kinds of service its role
-    /// is (`raisedLogLevelServicesOf`), applied to its own logs, at `LOG_LEVEL`
-    /// when none holds.
+    /// The raised log levels of this process ([`log_level_controller`]).
     fn log_level_controller(&self) -> DynamicLogLevelController {
-        let mut warnings = Vec::new();
-        let runs_queue_workers = self.config.enabled_features.contains(&FeatureSet::Workers)
-            && !self
-                .env
-                .parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
-        let base_log_level = self
-            .env
-            .get_non_empty("LOG_LEVEL")
-            .unwrap_or_else(|| "INFO".to_string());
-        DynamicLogLevelController::new(
-            base_log_level,
-            services_of(self.config.role.as_str(), runs_queue_workers),
-            RaisedLogsOf::ThisProcess,
-        )
+        log_level_controller(&self.config, &self.env)
     }
 
     /// The shared production [`OtlpIngestService`], once Telemetry has mounted
@@ -1056,6 +1041,23 @@ pub const FEATURE_SETS: &[(FeatureSet, MountFn)] = &[
     (FeatureSet::Workflow, workflow),
     (FeatureSet::Runbook, runbook),
 ];
+
+/// The raised log levels of a process with `config` on `env`: it is the kinds of service
+/// its role is (`raisedLogLevelServicesOf`), applied to its own logs, at `LOG_LEVEL` when
+/// none holds.
+pub fn log_level_controller(config: &AppConfig, env: &EnvSource) -> DynamicLogLevelController {
+    let mut warnings = Vec::new();
+    let runs_queue_workers = config.enabled_features.contains(&FeatureSet::Workers)
+        && !env.parse_bool("DISABLE_QUEUE_WORKERS", false, true, &mut warnings);
+    let base_log_level = env
+        .get_non_empty("LOG_LEVEL")
+        .unwrap_or_else(|| "INFO".to_string());
+    DynamicLogLevelController::new(
+        base_log_level,
+        services_of(config.role.as_str(), runs_queue_workers),
+        RaisedLogsOf::ThisProcess,
+    )
+}
 
 /// Mounts what Node mounts for every role, then each feature set the role
 /// enables, in Node's order, then the Enterprise module's routers.
