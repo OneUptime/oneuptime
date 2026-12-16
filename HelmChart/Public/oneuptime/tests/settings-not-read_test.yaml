@@ -81,3 +81,63 @@ tests:
           content:
             name: INCOMING_REQUEST_MAX_REQUESTS_PER_JOB
           any: true
+
+  # A value at what a release shipped was copied from that release's values.yaml, so it is not the install's own (#14400).
+  - it: names a value it no longer has when the install chose it, and not one at the value a release shipped
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      app:
+        telemetryFanInMaxPendingRows: 500000
+      worker:
+        telemetryFanInMaxPendingRows: 200000
+      testServer:
+        disableTelemetryCollection: false
+        enableProfiling: true
+      inboundEmail:
+        provider: SendGrid
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  app\.telemetryFanInMaxPendingRows: OneUptime bounds the telemetry it holds by bytes, which TELEMETRY_FANIN_MAX_PENDING_BYTES sets, not by rows\.\n'
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: '\n  testServer\.enableProfiling: The test server has no profiler, so there is nothing to turn on\.\n'
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'worker\.telemetryFanInMaxPendingRows|testServer\.disableTelemetryCollection|inboundEmail\.provider'
+      - template: templates/chart-findings.yaml
+        matchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read\|The values set what OneUptime no longer reads, so each does nothing: app\.telemetryFanInMaxPendingRows: '
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'worker\.telemetryFanInMaxPendingRows|testServer\.disableTelemetryCollection|inboundEmail\.provider'
+
+  - it: says nothing of values a release shipped, as a values file copied from 18.7.0 holds them
+    templates:
+      - templates/NOTES.txt
+      - templates/chart-findings.yaml
+    set:
+      sessionReplay:
+        inlineStagingMaxBytes: 65536
+        workerConcurrency: 20
+      app:
+        telemetryFanInMaxBatchRowsSessionReplay: 2000
+        telemetryFanInMaxPendingRows: 200000
+        telemetryFanInRetryMaxAttempts: 6
+      testServer:
+        disableTelemetryCollection: false
+        enableProfiling: false
+      inboundEmail:
+        provider: SendGrid
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: 'OneUptime no longer reads'
+      - template: templates/chart-findings.yaml
+        notMatchRegex:
+          path: data["findings.txt"]
+          pattern: 'setting-no-longer-read'
