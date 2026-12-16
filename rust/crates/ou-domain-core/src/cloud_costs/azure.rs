@@ -408,10 +408,14 @@ async fn query_costs(
     Ok((records, complete))
 }
 
+/// `/subscriptions/${encodeURIComponent(subscriptionId)}`.
 fn subscription_scope(subscription_id: &str) -> String {
     format!(
         "/subscriptions/{}",
-        percent_encoding::utf8_percent_encode(subscription_id, percent_encoding::NON_ALPHANUMERIC)
+        percent_encoding::utf8_percent_encode(
+            subscription_id,
+            crate::cloud_savings::cloud::URI_COMPONENT,
+        )
     )
 }
 
@@ -1330,6 +1334,15 @@ mod tests {
             amount_in_usd: in_usd,
             ..CostRecord::default()
         }
+    }
+
+    #[test]
+    fn a_subscriptions_scope_is_encoded_as_node_encodes_it() {
+        assert_eq!(
+            subscription_scope("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"),
+            "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+        );
+        assert_eq!(subscription_scope("a b/c"), "/subscriptions/a%20b%2Fc");
     }
 
     #[test]

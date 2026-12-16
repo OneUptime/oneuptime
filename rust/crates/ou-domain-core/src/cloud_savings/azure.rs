@@ -138,7 +138,7 @@ pub(crate) async fn sign_in(
     let url = format!(
         "{}/{}/oauth2/v2.0/token",
         clouds.endpoints.azure_login(us_government),
-        utf8_percent_encode(&tenant, NON_ALPHANUMERIC)
+        utf8_percent_encode(&tenant, super::cloud::URI_COMPONENT)
     );
     let form = format!(
         "grant_type=client_credentials&client_id={}&client_secret={}&scope={}",

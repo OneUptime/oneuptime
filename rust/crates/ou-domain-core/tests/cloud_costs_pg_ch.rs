@@ -910,7 +910,7 @@ async fn azure_subscriptions_are_read_from_cost_management_at_the_pace_it_allows
         r#"INSERT INTO "CloudResource" ("_id", "projectId", "name", "slug", "resourceIdentifier",
                "cloudProvider", "cloudResourceType", "cloudAccountId", "cloudRegion",
                "providerResourceId", "cloudConnectionId", "cloudResourceKind", "version")
-           VALUES ($1, $2, 'web-01', $3, $4, 'azure', 'Microsoft.Compute/virtualMachines', $5,
+           VALUES ($1, $2, 'web-01', $3, 'web-01', 'azure', 'Microsoft.Compute/virtualMachines', $5,
                    'westeurope', $4, $6, 'resource', 1)"#,
     )
     .bind(resource_id)
