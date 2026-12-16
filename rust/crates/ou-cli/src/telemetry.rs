@@ -422,51 +422,6 @@ pub fn trim_dbt_run_results(run_results: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Evaluates the server health verdict from `GET /api/admin/health/doctor?live=true`.
-pub fn evaluate_server_health_verdict(payload: &Value) -> (&'static str, String) {
-    let Some(obj) = payload.as_object() else {
-        return (
-            "warn",
-            "Server health response could not be parsed.".to_string(),
-        );
-    };
-    let findings = obj
-        .get("findings")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let unchecked = obj
-        .get("unchecked")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let fix_count = findings
-        .iter()
-        .filter(|f| f.get("severity").and_then(Value::as_str) == Some("fix"))
-        .count();
-    let warn_count = findings
-        .iter()
-        .filter(|f| f.get("severity").and_then(Value::as_str) == Some("warn"))
-        .count();
-
-    if fix_count > 0 {
-        return (
-            "fail",
-            format!("{fix_count} critical finding(s) require action."),
-        );
-    }
-    if warn_count > 0 || !unchecked.is_empty() {
-        return (
-            "warn",
-            format!(
-                "{warn_count} warning(s), {} unchecked check(s).",
-                unchecked.len()
-            ),
-        );
-    }
-    ("pass", "Server health checks passed.".to_string())
-}
-
 /// Generates dynamic shell completion script for `bash`, `zsh`, `fish`, or `powershell`.
 pub fn generate_completion_script(
     shell: &str,
@@ -1158,21 +1113,6 @@ mod tests {
         assert_eq!(
             trimmed_r["results"][0]["message"].as_str().map(str::len),
             Some(2000)
-        );
-
-        // Health verdict
-        assert_eq!(evaluate_server_health_verdict(&Value::Null).0, "warn");
-        assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [], "unchecked": [] })).0,
-            "pass"
-        );
-        assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [{ "severity": "warn" }] })).0,
-            "warn"
-        );
-        assert_eq!(
-            evaluate_server_health_verdict(&json!({ "findings": [{ "severity": "fix" }] })).0,
-            "fail"
         );
 
         // Completions

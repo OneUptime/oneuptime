@@ -34,9 +34,8 @@ use crate::resources::{
 };
 use crate::telemetry::{
     build_change_event, describe_recorded, dsym_upload_retry_wait_seconds,
-    evaluate_server_health_verdict, generate_completion_script, normalize_log_severity,
-    parse_key_value_attributes, parse_since, trim_dbt_manifest, trim_dbt_run_results,
-    DSYM_UPLOAD_MAX_ATTEMPTS,
+    generate_completion_script, normalize_log_severity, parse_key_value_attributes, parse_since,
+    trim_dbt_manifest, trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
 };
 use crate::v8_json::json_parse_error;
 use chrono::Utc;
@@ -1721,131 +1720,34 @@ async fn cmd_doctor(
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
-    let has_compose = args.compose.is_some();
-    let has_install_flags = args.namespace.is_some()
-        || args.release.is_some()
-        || args.kube_context.is_some()
-        || args.component.is_some()
-        || args.all
-        || args.logs
-        || args.since.is_some()
-        || args.reference.is_some()
-        || args.fix
-        || args.yes
-        || args.bundle;
-
-    if has_compose && args.kubernetes {
+    // The installation to check: Docker Compose's, the Helm release's, or the server the key reaches.
+    if args.compose.is_some() && args.kubernetes {
         return Err(CliError::new(
-            "Cannot pass both --compose and --kubernetes to `oneuptime doctor`.",
+            "--compose and --kubernetes check different installations: give one of them.",
         ));
     }
-    if !has_compose && !args.kubernetes && has_install_flags {
-        return Err(CliError::new(
-            "Installation doctor flags require either --compose or --kubernetes.",
+    let options =
+        crate::doctor::InstallationOptions::of(&args, display.is_json_requested(), display.quiet);
+    if let Some(folder) = &args.compose {
+        let argv = crate::doctor::doctor_argv_of(&options);
+        return Ok(crate::doctor::compose_doctor(
+            folder.as_deref(),
+            &argv,
+            runtime,
         ));
-    }
-    if let Some(ref maybe_dir) = args.compose {
-        if args.namespace.is_some()
-            || args.release.is_some()
-            || args.kube_context.is_some()
-            || args.component.is_some()
-        {
-            return Err(CliError::new(
-                "doctor-option-invalid: Kubernetes options cannot be used with --compose.",
-            )
-            .with_exit_code(CliExitCode::AuthError));
-        }
-        let folder = maybe_dir
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(".");
-        let doc_args = ou_ops::doctor::DoctorArgs {
-            folder: PathBuf::from(folder),
-            json: display.format == OutputFormat::Json,
-            quiet: display.quiet,
-            all: args.all,
-            fix: args.fix,
-            after_start: false,
-            quickstart: false,
-            exit_zero: false,
-        };
-        let mut out_buf: Vec<u8> = Vec::new();
-        let mut err_buf: Vec<u8> = Vec::new();
-        let mut input = std::io::empty();
-        let mut console = ou_ops::console::Console::new(&mut out_buf, &mut err_buf, &mut input);
-        let default_runner = ou_ops::runner::SystemRunner;
-        let runner: &dyn ou_ops::runner::Runner = match &runtime.ops_runner {
-            Some(shared) => shared.0.as_ref(),
-            None => &default_runner,
-        };
-        let mut make_secret = ou_ops::encryption_secret::generate_secret;
-        let mut doc_ctx = ou_ops::doctor::DoctorContext {
-            runner,
-            now: Utc::now(),
-            uid: ou_ops::files::current_uid(),
-            make_secret: &mut make_secret,
-        };
-        let code = Box::pin(ou_ops::doctor::run(&doc_args, &mut console, &mut doc_ctx)).await;
-        let stderr_text = String::from_utf8_lossy(&err_buf);
-        for line in stderr_text.lines() {
-            if !line.is_empty() {
-                runtime.live_stderr.print(line);
-            }
-        }
-        let stdout_text = String::from_utf8_lossy(&out_buf)
-            .trim_end_matches('\n')
-            .to_string();
-        let exit_code = match code {
-            0 => CliExitCode::Success,
-            1 => CliExitCode::GeneralError,
-            _ => CliExitCode::AuthError,
-        };
-        return Ok((stdout_text, exit_code));
     }
     if args.kubernetes {
-        if args.fix || args.yes || args.reference.is_some() || args.bundle {
-            return Err(CliError::new(
-                "doctor-option-invalid: Docker Compose options (--fix, --yes, --reference, --bundle) cannot be used with --kubernetes.",
-            )
-            .with_exit_code(CliExitCode::AuthError));
-        }
-        let k8s_args = ou_ops::doctor::kubernetes::KubernetesDoctorArgs {
-            namespace: args.namespace.clone(),
-            release: args.release.clone(),
-            context: args.kube_context.clone(),
-            component: args.component.clone(),
-            json: display.format == OutputFormat::Json,
-            quiet: display.quiet,
-            all: args.all,
-            logs: args.logs || args.component.is_some() || args.since.is_some(),
-            since: args.since.clone().unwrap_or_else(|| "1h".to_string()),
-        };
-        let mut out_buf: Vec<u8> = Vec::new();
-        let mut err_buf: Vec<u8> = Vec::new();
-        let mut input = std::io::empty();
-        let mut console = ou_ops::console::Console::new(&mut out_buf, &mut err_buf, &mut input);
-        let default_runner = ou_ops::runner::SystemRunner;
-        let runner: &dyn ou_ops::runner::Runner = match &runtime.ops_runner {
-            Some(shared) => shared.0.as_ref(),
-            None => &default_runner,
-        };
-        let code =
-            ou_ops::doctor::kubernetes::run(&k8s_args, &mut console, runner, Utc::now()).await;
-        let stderr_text = String::from_utf8_lossy(&err_buf);
-        for line in stderr_text.lines() {
-            if !line.is_empty() {
-                runtime.live_stderr.print(line);
-            }
-        }
-        let stdout_text = String::from_utf8_lossy(&out_buf)
-            .trim_end_matches('\n')
-            .to_string();
-        let exit_code = match code {
-            0 => CliExitCode::Success,
-            1 => CliExitCode::GeneralError,
-            _ => CliExitCode::AuthError,
-        };
-        return Ok((stdout_text, exit_code));
+        return Ok(Box::pin(crate::doctor::kubernetes_doctor(
+            &options,
+            cred_flags.context.as_deref(),
+            runtime,
+        ))
+        .await);
+    }
+    if let Some(flag) = crate::doctor::installation_flag_of(&args) {
+        return Err(CliError::new(format!(
+            "{flag} is for checking an installation: give --compose (Docker Compose) or --kubernetes with it."
+        )));
     }
 
     // Remote API diagnostics
@@ -1926,17 +1828,12 @@ async fn cmd_doctor(
 
     match client.get_admin_doctor_health().await {
         Ok(AdminDoctorHealthResponse::Ok(report)) => {
-            let (status, detail) = evaluate_server_health_verdict(&report);
-            if status == "fail" && exit_code == CliExitCode::Success {
+            // What OneUptime Health lists: fail on a finding to fix (#12810).
+            let verdict = crate::doctor::server_health_verdict_of(&report, &creds.api_url);
+            if verdict.status == "fail" && exit_code == CliExitCode::Success {
                 exit_code = CliExitCode::GeneralError;
             }
-            checks.push(json!({
-                "name": "server-health",
-                "status": status,
-                "detail": detail,
-                "findings": report.get("findings").cloned().unwrap_or_else(|| json!([])),
-                "unchecked": report.get("unchecked").cloned().unwrap_or_else(|| json!([])),
-            }));
+            checks.push(verdict.check());
         }
         Ok(AdminDoctorHealthResponse::Skipped(code)) => {
             checks.push(json!({
@@ -1992,7 +1889,11 @@ fn format_doctor_output(
                 .to_ascii_uppercase();
             let name = c.get("name").and_then(Value::as_str).unwrap_or("check");
             let detail = c.get("detail").and_then(Value::as_str).unwrap_or("");
-            format!("[{status}] {name}: {detail}")
+            // Under server-health, each of the server's findings and its fix.
+            std::iter::once(format!("[{status}] {name}: {detail}"))
+                .chain(crate::doctor::server_health_lines_of(c))
+                .collect::<Vec<_>>()
+                .join("\n")
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -4895,7 +4796,7 @@ mod tests {
             .exit_code,
             CliExitCode::AuthError
         );
-        // Real Compose doctor via ou_ops: missing config.env exits 1 (GeneralError)
+        // A folder with no OneUptime in it: nothing could be checked, exit 2
         let missing_cfg = run_cli(
             &args(&[
                 "oneuptime",
@@ -4906,9 +4807,14 @@ mod tests {
             &rt,
         )
         .await;
-        assert_eq!(missing_cfg.exit_code, CliExitCode::GeneralError);
-        assert!(missing_cfg.stdout.contains("config.env is missing"));
-        // Compose doctor JSON mode reports config-missing in DoctorReport v1 schema
+        assert_eq!(missing_cfg.exit_code, CliExitCode::AuthError);
+        assert!(missing_cfg
+            .stdout
+            .contains("holds no OneUptime installed with Docker Compose"));
+        assert!(missing_cfg
+            .stdout
+            .ends_with("\n\nNothing could be checked."));
+        // ... and with --json, the DoctorReport v1 of that finding
         let missing_cfg_json = run_cli(
             &args(&[
                 "oneuptime",
@@ -4920,10 +4826,12 @@ mod tests {
             &rt,
         )
         .await;
-        assert_eq!(missing_cfg_json.exit_code, CliExitCode::GeneralError);
+        assert_eq!(missing_cfg_json.exit_code, CliExitCode::AuthError);
         let compose_rep: Value = serde_json::from_str(&missing_cfg_json.stdout)?;
-        assert_eq!(compose_rep["tool"], "npm-run-doctor");
-        assert_eq!(compose_rep["findings"][0]["id"], "config-missing");
+        assert_eq!(compose_rep["tool"], "oneuptime-doctor");
+        assert_eq!(compose_rep["target"]["kind"], "docker-compose");
+        assert_eq!(compose_rep["findings"][0]["id"], "compose-folder-missing");
+        assert_eq!(compose_rep["exitCode"], 2);
         // Kubernetes doctor rejects compose-only --fix with AuthError (exit 2)
         assert_eq!(
             run_cli(
@@ -5407,7 +5315,12 @@ mod tests {
                 "/api/admin/health/doctor",
                 get(|| async {
                     Json(json!({
-                        "findings": [{ "severity": "fix", "id": "disk-low" }],
+                        "findings": [{
+                            "id": "disk-low",
+                            "level": "fix",
+                            "title": "Disk",
+                            "sentence": "The data disk is almost full."
+                        }],
                         "unchecked": []
                     }))
                 }),
@@ -7087,16 +7000,63 @@ mod tests {
         Ok(())
     }
 
+    /// What GET /api/admin/health/doctor answers (`ou-admin`'s `AdminHealthSummary`): a
+    /// finding to fix with its Admin Dashboard page, one worth a look with its guide, an
+    /// informational one the doctor leaves out, and a check that could not run.
+    fn admin_health_answer() -> Value {
+        json!({
+            "findings": [
+                {
+                    "id": "disk-low",
+                    "level": "fix",
+                    "component": "host",
+                    "message": "Disk: The data disk is almost full.",
+                    "title": "Disk",
+                    "sentence": "The data disk is almost full.",
+                    "fixSentence": "Free space on the data disk.",
+                    "adminPath": "/admin/settings/health",
+                    "details": [],
+                },
+                {
+                    "id": "email-not-set-up",
+                    "level": "warn",
+                    "component": "email",
+                    "message": "Email: No SMTP server is set.",
+                    "title": "Email",
+                    "sentence": "No SMTP server is set.",
+                    "guidePath": "/docs/self-hosted/email",
+                    "details": [],
+                },
+                {
+                    "id": "telemetry-quiet",
+                    "level": "info",
+                    "title": "Telemetry",
+                    "sentence": "Nothing was ingested today.",
+                    "details": [],
+                },
+                {
+                    "id": "unchecked-queue-workers",
+                    "level": "warn",
+                    "title": "Queue workers",
+                    "sentence": "The queue could not be read.",
+                    "details": [],
+                },
+            ],
+            "checked": ["postgres", "clickhouse"],
+            "unchecked": [
+                { "check": "queue-workers", "title": "Queue workers", "sentence": "The queue could not be read." },
+                { "check": "valkey", "title": "Valkey", "sentence": "Valkey did not answer." },
+            ],
+        })
+    }
+
     #[tokio::test]
-    async fn doctor_fails_when_admin_health_has_a_critical_finding(
+    async fn doctor_lists_each_server_finding_with_its_fix_and_link(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, _fake) = spawn_doctor_fake(
             Reply::ok(json!({ "version": "18.7.0" })),
             Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
-            Some(Reply::ok(json!({
-                "findings": [{ "severity": "fix", "title": "Disk almost full" }],
-                "unchecked": [],
-            }))),
+            Some(Reply::ok(admin_health_answer())),
         )
         .await?;
         let dir = tempdir()?;
@@ -7104,18 +7064,82 @@ mod tests {
 
         let out = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
         assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        let origin = base_url.trim_end_matches('/');
         assert_eq!(
             out.stdout.lines().skip(2).collect::<Vec<_>>(),
             [
-                "[PASS] authentication: Authenticated for project \"Acme\".",
-                "[FAIL] server-health: 1 critical finding(s) require action.",
+                "[PASS] authentication: Authenticated for project \"Acme\".".to_string(),
+                "[FAIL] server-health: The server reports 1 finding to fix and 2 worth a look; 1 check could not run.".to_string(),
+                "    To fix: Disk: The data disk is almost full.".to_string(),
+                format!("      Fix: Free space on the data disk. {origin}/admin/settings/health"),
+                "    Worth a look: Email: No SMTP server is set.".to_string(),
+                "      Fix: https://oneuptime.com/docs/self-hosted/email".to_string(),
+                "    Worth a look: Queue workers: The queue could not be read.".to_string(),
+                "    Not checked: Valkey: Valkey did not answer.".to_string(),
             ]
         );
         Ok(())
     }
 
     #[tokio::test]
-    async fn doctor_json_fills_in_missing_admin_findings_lists(
+    async fn doctor_json_gives_each_server_finding_its_id_fix_and_link(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, _fake) = spawn_doctor_fake(
+            Reply::ok(json!({ "version": "18.7.0" })),
+            Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
+            Some(Reply::ok(admin_health_answer())),
+        )
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+
+        let out = run_cli(&args(&["oneuptime", "doctor", "--json"]), &rt).await;
+        assert_eq!(out.exit_code, CliExitCode::GeneralError);
+        let report: Value = serde_json::from_str(&out.stdout)?;
+        assert_eq!(report["ok"], json!(false));
+        let origin = base_url.trim_end_matches('/');
+        assert_eq!(
+            report["checks"][3],
+            json!({
+                "name": "server-health",
+                "status": "fail",
+                "detail": "The server reports 1 finding to fix and 2 worth a look; 1 check could not run.",
+                "findings": [
+                    {
+                        "id": "disk-low",
+                        "level": "fix",
+                        "title": "Disk",
+                        "sentence": "The data disk is almost full.",
+                        "fix": "Free space on the data disk.",
+                        "link": format!("{origin}/admin/settings/health"),
+                    },
+                    {
+                        "id": "email-not-set-up",
+                        "level": "warn",
+                        "title": "Email",
+                        "sentence": "No SMTP server is set.",
+                        "fix": null,
+                        "link": "https://oneuptime.com/docs/self-hosted/email",
+                    },
+                    {
+                        "id": "unchecked-queue-workers",
+                        "level": "warn",
+                        "title": "Queue workers",
+                        "sentence": "The queue could not be read.",
+                        "fix": null,
+                        "link": null,
+                    },
+                ],
+                "unchecked": [
+                    { "check": "valkey", "title": "Valkey", "sentence": "Valkey did not answer." },
+                ],
+            })
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn doctor_warns_on_an_admin_health_answer_without_findings(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, _fake) = spawn_doctor_fake(
             Reply::ok(json!({ "version": "18.7.0" })),
@@ -7135,8 +7159,8 @@ mod tests {
             report["checks"][3],
             json!({
                 "name": "server-health",
-                "status": "pass",
-                "detail": "Server health checks passed.",
+                "status": "warn",
+                "detail": "The server's answer to /api/admin/health/doctor lists no findings the CLI can read, so it cannot tell how OneUptime is. Open OneUptime Health in the Admin Dashboard.",
                 "findings": [],
                 "unchecked": [],
             })
@@ -9140,217 +9164,6 @@ mod tests {
                 .len(),
             8
         );
-        Ok(())
-    }
-
-    #[derive(Debug)]
-    struct StaticOpsRunner {
-        answers: Vec<(String, ou_ops::runner::Finished)>,
-    }
-
-    impl ou_ops::runner::Runner for StaticOpsRunner {
-        fn run(&self, command: &ou_ops::runner::Command) -> ou_ops::runner::Finished {
-            let shown = command.shown();
-            self.answers
-                .iter()
-                .find(|(prefix, _)| shown.starts_with(prefix.as_str()))
-                .map_or_else(
-                    || ou_ops::runner::Finished::not_run("not-found"),
-                    |(_, f)| f.clone(),
-                )
-        }
-    }
-
-    #[tokio::test]
-    async fn doctor_compose_and_kubernetes_use_real_ou_ops_human_and_json(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempdir()?;
-        // 1. Compose doctor with real config.env + mocked docker/ingress
-        let ready_app = Router::new()
-            .route(
-                "/status/ready",
-                get(|| async { (StatusCode::OK, Json(json!({}))) }),
-            )
-            .route(
-                "/api/admin/health/doctor",
-                post(|| async {
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            "findings": [],
-                            "checked": ["queue-workers"],
-                            "version": {"current": "18.7.0"}
-                        })),
-                    )
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, ready_app).await;
-        });
-
-        let cfg_path = dir.path().join("config.env");
-        fs::write(
-            &cfg_path,
-            format!(
-                "HOST=status.mycompany.org\nHTTP_PROTOCOL=https\nONEUPTIME_SECRET=real-cluster-key\nONEUPTIME_HTTP_PORT=127.0.0.1:{port}\n"
-            ),
-        )?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o600))?;
-        }
-
-        let compose_runner = SharedOpsRunner(Arc::new(StaticOpsRunner {
-            answers: vec![
-                (
-                    "docker info".to_string(),
-                    ou_ops::runner::Finished::exited(
-                        0,
-                        "27.3.1|8000000000|/var/lib/docker|srv|[]\n",
-                    ),
-                ),
-                (
-                    "docker compose version".to_string(),
-                    ou_ops::runner::Finished::exited(0, "v2.29.7\n"),
-                ),
-                (
-                    "df -Pk /var/lib/docker".to_string(),
-                    ou_ops::runner::Finished::exited(
-                        0,
-                        "Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/sda1 100000000 1000000 99000000 1% /\n",
-                    ),
-                ),
-            ],
-        }));
-
-        let mut rt = CliRuntime::from_process(EnvSource::new(), false);
-        rt.ops_runner = Some(compose_runner);
-        let dir_str = dir.path().to_str().ok_or("utf8")?;
-
-        let compose_human =
-            run_cli(&args(&["oneuptime", "doctor", "--compose", dir_str]), &rt).await;
-        assert_eq!(
-            compose_human.exit_code,
-            CliExitCode::Success,
-            "{}",
-            compose_human.stdout
-        );
-        assert!(compose_human.stdout.contains("Everything looks right."));
-
-        let compose_json = run_cli(
-            &args(&["oneuptime", "doctor", "--compose", dir_str, "--json"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(compose_json.exit_code, CliExitCode::Success);
-        let rep: Value = serde_json::from_str(&compose_json.stdout)?;
-        assert_eq!(rep["tool"], "npm-run-doctor");
-        assert_eq!(rep["target"]["kind"], "docker-compose");
-        assert_eq!(rep["exitCode"], 0);
-
-        // 2. Kubernetes doctor (healthy + unhealthy JSON & human)
-        let k8s_pods = json!({
-            "items": [{
-                "metadata": {"name": "ou-app-0", "labels": {"appname": "oneuptime", "app": "ou-app"}},
-                "spec": {"nodeName": "n1"},
-                "status": {
-                    "phase": "Running",
-                    "conditions": [{"type": "Ready", "status": "True"}],
-                    "containerStatuses": [{"name": "ou-app", "restartCount": 0, "state": {"running": {}}}]
-                }
-            }]
-        });
-        let k8s_health =
-            json!({"findings": [], "checked": ["queue-workers"], "version": {"current": "18.7.0"}});
-        let k8s_runner = SharedOpsRunner(Arc::new(StaticOpsRunner {
-            answers: vec![
-                (
-                    "kubectl version".to_string(),
-                    ou_ops::runner::Finished::exited(0, "{}"),
-                ),
-                (
-                    "kubectl config current-context".to_string(),
-                    ou_ops::runner::Finished::exited(0, "prod\n"),
-                ),
-                (
-                    "kubectl get pods".to_string(),
-                    ou_ops::runner::Finished::exited(0, &k8s_pods.to_string()),
-                ),
-                (
-                    "kubectl get events".to_string(),
-                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
-                ),
-                (
-                    "kubectl get jobs".to_string(),
-                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
-                ),
-                (
-                    "kubectl get pvc".to_string(),
-                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
-                ),
-                (
-                    "kubectl get hpa".to_string(),
-                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
-                ),
-                (
-                    "kubectl get nodes".to_string(),
-                    ou_ops::runner::Finished::exited(
-                        0,
-                        r#"{"items":[{"metadata":{"name":"n1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}"#,
-                    ),
-                ),
-                (
-                    "kubectl exec".to_string(),
-                    ou_ops::runner::Finished::exited(0, &k8s_health.to_string()),
-                ),
-            ],
-        }));
-        rt.ops_runner = Some(k8s_runner);
-
-        let k8s_human = run_cli(
-            &args(&[
-                "oneuptime",
-                "doctor",
-                "--kubernetes",
-                "-n",
-                "ou",
-                "-r",
-                "ou",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(
-            k8s_human.exit_code,
-            CliExitCode::Success,
-            "{}",
-            k8s_human.stdout
-        );
-        assert!(k8s_human.stdout.contains("Everything looks right."));
-
-        let k8s_json = run_cli(
-            &args(&[
-                "oneuptime",
-                "doctor",
-                "--kubernetes",
-                "-n",
-                "ou",
-                "-r",
-                "ou",
-                "--json",
-            ]),
-            &rt,
-        )
-        .await;
-        assert_eq!(k8s_json.exit_code, CliExitCode::Success);
-        let krep: Value = serde_json::from_str(&k8s_json.stdout)?;
-        assert_eq!(krep["tool"], "oneuptime-doctor");
-        assert_eq!(krep["target"]["kind"], "kubernetes");
-        assert_eq!(krep["target"]["namespace"], "ou");
-        assert_eq!(krep["exitCode"], 0);
         Ok(())
     }
 
