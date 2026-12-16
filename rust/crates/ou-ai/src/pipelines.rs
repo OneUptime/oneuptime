@@ -59,6 +59,7 @@ use crate::remediation::{
     evaluate_rules_for_alert, evaluate_rules_for_incident, is_valid_plan_fingerprint,
     post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
+use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
@@ -5157,6 +5158,29 @@ async fn code_fix_create_log(
     let run =
         load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Report).await?;
     let safe_message = sanitize_untrusted_code_fix_text(message);
+    // The tool a step ran, when the worker says (`TaskLogger.toolCall`): the arguments as
+    // executed and the whole output the model saw, kept on the run's transcript for its Logs
+    // page. The event stays a ProgressLog, which the run's feed prints. The arguments are kept
+    // off `toolArguments`, which every member of the project reads - a write_file call's
+    // arguments are the file's new content - and go with the output, which only the run's
+    // logs show.
+    let tool_name = body
+        .get("toolName")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty());
+    let content_payload = tool_name.map(|name| {
+        let mut payload = Map::new();
+        if let Some(result) = body.get("toolResult").filter(|result| !result.is_null()) {
+            payload.insert("toolResult".to_string(), result.clone());
+        }
+        if let Some(arguments) = body.get("toolArguments").filter(|a| is_truthy(a)) {
+            payload.insert(
+                "responseToolCalls".to_string(),
+                json!([{ "name": name, "arguments": arguments }]),
+            );
+        }
+        Value::Object(clamp_payload(payload))
+    });
     let event = state
         .pipeline_store
         .append_run_event(AppendRunEventInput {
@@ -5165,13 +5189,13 @@ async fn code_fix_create_log(
             ai_run_id: run.id.clone(),
             event_type: "ProgressLog".to_string(),
             sequence: None,
-            tool_name: None,
+            tool_name: tool_name.map(ToString::to_string),
             tool_arguments: None,
             result_summary: Some(json!({
                 "severity": severity,
                 "message": safe_message,
             })),
-            content_payload: None,
+            content_payload,
             citation_id: None,
             user_id: None,
         })

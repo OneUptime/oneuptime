@@ -49,6 +49,7 @@ pub mod provider_test;
 pub mod redaction;
 pub mod rejected_parameter;
 pub mod remediation;
+pub mod run_transcript;
 pub mod service;
 pub mod store;
 pub mod telemetry;

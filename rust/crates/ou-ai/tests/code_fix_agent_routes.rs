@@ -1142,6 +1142,84 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
     let events = store.list_run_events(&task_id.to_string()).await?;
     assert!(events.iter().any(|e| e.event_type == "ProgressLog"));
 
+    // 6. A step that ran a tool keeps it: its name, and on the transcript the arguments as
+    //    executed and the output the model saw, cut to their caps. The arguments stay off
+    //    `toolArguments`, which every member of the project reads.
+    let (st, _) = post_json(
+        &app,
+        "/api/ai-agent-task-log/create-log",
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key_plain,
+            "taskId": task_id,
+            "severity": "Information",
+            "message": "Ran write_file",
+            "toolName": "write_file",
+            "toolArguments": { "path": "src/billing.rs", "content": "fn total() -> u64 { 0 }" },
+            "toolResult": format!("Wrote src/billing.rs\n{}", "x".repeat(20_000)),
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (tool_name, tool_arguments, content_payload, summary): (
+        Option<String>,
+        Option<Value>,
+        Option<Value>,
+        Option<Value>,
+    ) = sqlx::query_as(
+        r#"SELECT "toolName", "toolArguments", "contentPayload", "resultSummary" FROM "AIRunEvent"
+           WHERE "aiRunId" = $1 ORDER BY "sequence" DESC LIMIT 1"#,
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(tool_name.as_deref(), Some("write_file"));
+    assert_eq!(tool_arguments, None);
+    assert_eq!(
+        summary,
+        Some(json!({ "severity": "Information", "message": "Ran write_file" }))
+    );
+    let payload = content_payload.ok_or("the step's transcript")?;
+    assert_eq!(
+        payload["responseToolCalls"],
+        json!([{
+            "name": "write_file",
+            "arguments": { "path": "src/billing.rs", "content": "fn total() -> u64 { 0 }" },
+        }])
+    );
+    let output = payload["toolResult"].as_str().ok_or("the tool's output")?;
+    assert!(output.starts_with("Wrote src/billing.rs\n"));
+    assert!(output.ends_with("\n… [truncated]"));
+    assert_eq!(
+        output.chars().count(),
+        20_000 + "\n… [truncated]".chars().count()
+    );
+    assert_eq!(payload["isTruncated"], json!(true));
+
+    // A step without a tool keeps no transcript.
+    let (st, _) = post_json(
+        &app,
+        "/api/ai-agent-task-log/create-log",
+        json!({
+            "aiAgentId": runner_id,
+            "aiAgentKey": runner_key_plain,
+            "taskId": task_id,
+            "severity": "Information",
+            "message": "Thinking",
+            "toolResult": "ignored without a tool name",
+        }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    let (tool_name, content_payload): (Option<String>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "toolName", "contentPayload" FROM "AIRunEvent"
+           WHERE "aiRunId" = $1 ORDER BY "sequence" DESC LIMIT 1"#,
+    )
+    .bind(task_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(tool_name, None);
+    assert_eq!(content_payload, None);
     Ok(())
 }
 
