@@ -2566,6 +2566,7 @@ dependencies = [
  "ou-notifications",
  "ou-schema-ir",
  "ou-security",
+ "ou-telemetry",
  "ou-testkit",
  "ou-wire",
  "ou-workers",
