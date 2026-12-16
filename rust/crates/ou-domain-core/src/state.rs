@@ -22,9 +22,7 @@ use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeSt
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
-use ou_cache::{
-    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend,
-};
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{InteractionProps, PlanType};
@@ -6976,10 +6974,10 @@ pub struct CoreDomainState {
     /// Shared cache (Valkey or in-process) for auto-recharge cooldowns, certificate
     /// order failures/throttling, two-factor wrong-code resets, and webhook deduplication.
     pub cache: Option<Arc<dyn CacheBackend>>,
-    /// Atomic cache handle paired with [`Self::cache`].
+    /// Atomic cache handle paired with [`Self::cache`]. When [`Self::cache`]
+    /// is Valkey ([`CacheBackend::as_valkey`]) the probes' status (`#14074`) is
+    /// read from the hashes the probe ingest and Node write there.
     pub atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
-    /// Optional raw Valkey backend for Redis HASH telemetry reads (`#14074`).
-    pub valkey: Option<Arc<ValkeyCacheBackend>>,
     /// Optional ClickHouse client for log sessions & Meraki appliance traffic (`#14156`, `#14157`).
     pub clickhouse: Option<Arc<ClickHouseClient>>,
     /// GitHub App OAuth & API credentials (`GITHUB_APP_*`).
@@ -7142,7 +7140,6 @@ impl CoreDomainState {
             subscription_plans: default_plans,
             cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>),
-            valkey: None,
             clickhouse: None,
             github_app: GitHubAppConfig {
                 app_id: Some("10001".to_string()),
@@ -7262,7 +7259,6 @@ impl CoreDomainState {
             subscription_plans,
             cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
             atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
-            valkey: None,
             clickhouse,
             github_app,
             server_products_env,
@@ -7280,13 +7276,28 @@ impl CoreDomainState {
         }
     }
 
-    /// Attaches a raw `ValkeyCacheBackend` for Redis HASH telemetry reads (`#14074`).
+    /// This state, keeping what it caches in `cache` - for a server, the
+    /// cache every replica shares - and, when that is Valkey, reading the
+    /// probes' status from the hashes the probe ingest writes there (`#14074`).
     #[must_use]
-    pub fn with_valkey(mut self, valkey: Arc<ValkeyCacheBackend>) -> Self {
-        self.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
-        self.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
-        self.valkey = Some(valkey);
+    pub fn with_atomic_cache<C>(mut self, cache: Arc<C>) -> Self
+    where
+        C: CacheBackend + AtomicCacheBackend + 'static,
+    {
+        self.cache = Some(Arc::clone(&cache) as Arc<dyn CacheBackend>);
+        self.atomic_cache = Some(cache as Arc<dyn AtomicCacheBackend>);
         self
+    }
+
+    /// What this state was built with, for the server's start-up report:
+    /// whether the probes' status is read from Valkey, where the probe ingest
+    /// writes it.
+    pub fn wiring(&self) -> Vec<(&'static str, bool)> {
+        let in_valkey = self
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.as_valkey().is_some());
+        vec![("probe_status_in_valkey", in_valkey)]
     }
 
     /// Attaches a `ClickHouseClient` for host log session & Meraki traffic queries (`#14156`, `#14157`).

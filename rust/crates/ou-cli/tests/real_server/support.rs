@@ -22,7 +22,7 @@ use ou_cli::prompt::{ScriptedPrompter, SharedPrompter};
 use ou_cli::{run_cli, CliOutput, CliRuntime};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalConfig, WalRecord};
-use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{ModelEventEmitters, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_data_hooks::{self, SecurityDataHookDeps};
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
@@ -256,6 +256,8 @@ fn platform_router(pool: &PgPool, resolver: Arc<dyn AuthResolver>) -> TestResult
         config,
         Arc::new(store),
         Arc::new(InMemoryRateLimitStore::new()),
+        Arc::new(LocalCacheBackend::new(1024)),
+        ModelEventEmitters::recording(),
         &env,
     )
     .with_hooked_service(service);
