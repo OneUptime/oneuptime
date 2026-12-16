@@ -9,9 +9,11 @@
 //! deleted; when it cannot be, the change says why on the resource's timeline and on
 //! Cloud > Savings, and the resource's owners are emailed ([`notify`]).
 //!
-//! The clouds' calls ([`aws`], [`azure`], [`gcp`]) stop and start instances (and, on AWS,
-//! RDS databases), the two kinds a schedule makes. A change of another kind (a resize, a
-//! clean-up) that is met half made fails, saying that this server does not make it yet.
+//! The clouds' calls ([`aws`], [`azure`], [`gcp`]) make every change a saving's plan
+//! offers, as Node made it, and take it back: an instance's (or an RDS database's) stop,
+//! the kind a schedule makes; a resize; an EBS volume's type; and the clean-ups - a disk
+//! deleted after a final snapshot it is made again from, a snapshot or an image deleted,
+//! an address released.
 //!
 //! The Dashboard's savings routes ([`api`]) offer a saving's change, ask for it, approve,
 //! dismiss and undo it ([`actions`], decided by the resource's [`owners`] on the change

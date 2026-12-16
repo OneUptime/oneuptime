@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_app::identity::{
-    auth_config, first_account_setup_token, EnterpriseSeatLimitAdapter, SETUP_TOKEN_LABEL,
+    auth_config, first_account_setup_token, setup_token, setup_token_from_env,
+    EnterpriseSeatLimitAdapter, SETUP_TOKEN_LABEL,
 };
 use ou_app::licensing::{EnterpriseLicenseSnapshot, EnterpriseLicensing, SeatUsage};
 use ou_auth::crypto_tokens::TokenSigningKey;
@@ -98,6 +99,40 @@ fn the_first_account_s_setup_token_is_node_s() -> TestResult {
         Some(derived)
     );
     Ok(())
+}
+
+#[test]
+fn a_process_knows_the_setup_token_from_its_environment_by_a_usable_token_or_its_own_key() {
+    let known = |pairs: &[(&str, &str)]| {
+        setup_token_from_env(&EnvSource::from_pairs(pairs.iter().copied()))
+    };
+    assert_eq!(
+        known(&[("ONEUPTIME_SETUP_TOKEN", " a-token ")]).as_deref(),
+        Some("a-token")
+    );
+    assert_eq!(
+        known(&[("ONEUPTIME_SETUP_TOKEN", "please-change-this")]),
+        None
+    );
+    assert_eq!(
+        known(&[("ONEUPTIME_SETUP_TOKEN", "t".repeat(513).as_str())]),
+        None
+    );
+    // The token derived from ENCRYPTION_SECRET, when that is the operator's own.
+    for shipped in ["please-change-this-to-random-value", " ", "secret"] {
+        assert_eq!(
+            known(&[("ENCRYPTION_SECRET", shipped)]),
+            None,
+            "{shipped:?}"
+        );
+    }
+    assert_eq!(known(&[]), None);
+    let own = concat!("an-operator-", "chosen-secret");
+    let env = EnvSource::from_pairs([("ENCRYPTION_SECRET", own)]);
+    assert_eq!(
+        known(&[("ENCRYPTION_SECRET", own)]),
+        Some(setup_token(&env, &operator_key()))
+    );
 }
 
 #[test]
