@@ -104,6 +104,14 @@ impl DomainJobExecutor for TelemetryExecutor {
             "TelemetryUsage:DeleteOldTelemetryUsage" => {
                 delete_old_telemetry_usage(&self.deps, &ctx.deadline).await?
             }
+            // The usage meter stages each project's usage from what ClickHouse holds: it is
+            // `ou_telemetry_jobs::telemetry_usage`'s, which the server registers over this one.
+            "TelemetryUsage:MeterTelemetryUsage" => {
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the telemetry usage meter (ou_telemetry_jobs::telemetry_usage), which this process did not register.",
+                    spec.name
+                )));
+            }
             "TelemetryUsage:PublishTelemetryUsageMetrics" => {
                 publish_telemetry_usage_metrics(&self.deps, &ctx.deadline).await?
             }
