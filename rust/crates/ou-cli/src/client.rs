@@ -127,9 +127,7 @@ impl ConnectionSettings {
 
     /// The settings of this process's own environment.
     pub fn from_process() -> Self {
-        ou_config::EnvSource::from_process_env()
-            .map(|env| Self::from_env(&env).0)
-            .unwrap_or_default()
+        Self::from_env(&crate::config::process_env()).0
     }
 }
 

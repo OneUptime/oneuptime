@@ -73,7 +73,12 @@ impl LiveStderr {
                 .lock()
                 .map(|mut lines| lines.push(line.to_string()))
                 .unwrap_or_default(),
-            None => eprintln!("{line}"),
+            None => {
+                // A closed standard error loses the line, as Node's did, without a panic.
+                use std::io::Write as _;
+                let mut err = std::io::stderr().lock();
+                let _ = writeln!(err, "{line}").and_then(|()| err.flush());
+            }
         }
     }
 }
@@ -85,6 +90,8 @@ pub struct LiveStdout {
     stream_to_process: bool,
     /// Optional buffer collecting emitted lines for tests.
     kept: Option<Arc<Mutex<Vec<String>>>>,
+    /// Whether whatever read standard output has gone (`logs --follow | head`).
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LiveStdout {
@@ -93,6 +100,7 @@ impl LiveStdout {
         Self {
             stream_to_process: true,
             kept: None,
+            closed: Arc::default(),
         }
     }
 
@@ -103,6 +111,7 @@ impl LiveStdout {
             Self {
                 stream_to_process: false,
                 kept: Some(Arc::clone(&lines)),
+                closed: Arc::default(),
             },
             lines,
         )
@@ -123,9 +132,17 @@ impl LiveStdout {
         if self.stream_to_process {
             use std::io::Write as _;
             let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{line}");
-            let _ = out.flush();
+            if let Err(error) = writeln!(out, "{line}").and_then(|()| out.flush()) {
+                if error.kind() == std::io::ErrorKind::BrokenPipe {
+                    self.closed.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
         }
+    }
+
+    /// Whether whatever read standard output has gone, so nothing more is worth printing.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -2187,9 +2204,10 @@ async fn cmd_logs(
             Err(err) => return Err(err),
         }
 
-        if runtime
-            .follow_max_polls
-            .is_some_and(|max_polls| polls_done >= max_polls)
+        if runtime.live_stdout.is_closed()
+            || runtime
+                .follow_max_polls
+                .is_some_and(|max_polls| polls_done >= max_polls)
         {
             break;
         }

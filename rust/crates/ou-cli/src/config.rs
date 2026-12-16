@@ -201,6 +201,13 @@ impl std::fmt::Debug for ResolvedCredentials {
     }
 }
 
+/// The process's environment, as `process.env` holds it. `packages/CLI` reads no `*_FILE`
+/// secret, so a `DATABASE_PASSWORD_FILE` naming a file this user cannot read changes nothing
+/// here either (#14472, finding 12: every command exited 1).
+pub fn process_env() -> EnvSource {
+    EnvSource::from_os_pairs(std::env::vars_os())
+}
+
 /// Manages reading and writing `~/.oneuptime/config.json`.
 #[derive(Debug, Clone)]
 pub struct ConfigManager {
