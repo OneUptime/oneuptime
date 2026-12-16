@@ -2757,3 +2757,6 @@ pub fn cluster_health(severities: impl IntoIterator<Item = Severity>) -> Cluster
         ClusterHealth::Healthy
     }
 }
+
+#[cfg(test)]
+mod tests;
