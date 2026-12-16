@@ -64,6 +64,11 @@ pub struct ServerChannelState {
     pub state: ServerSendingState,
     /// What is missing, while it is not set up.
     pub set_up_problem: Option<String>,
+    /// Since when it fails (`ServerChannelFailure.failingSince`): its sends
+    /// refused, its credentials refused, or what it sent not delivered.
+    pub failing_since: Option<String>,
+    /// What its last failure said (`ServerChannelFailure.lastFailure`).
+    pub last_failure: Option<String>,
 }
 
 impl ServerChannelState {
@@ -72,6 +77,8 @@ impl ServerChannelState {
         Self {
             state: ServerSendingState::Untested,
             set_up_problem: None,
+            failing_since: None,
+            last_failure: None,
         }
     }
 
@@ -142,10 +149,30 @@ pub fn state_of(set_up_problem: Option<&str>, entry: Option<&Value>) -> ServerCh
         return ServerChannelState {
             state: ServerSendingState::NotSetUp,
             set_up_problem: Some(problem.to_string()),
+            failing_since: None,
+            last_failure: None,
         };
     }
     let entry = entry.and_then(Value::as_object);
     let field = |name: &str| said(entry.and_then(|entry| entry.get(name)));
+    // `ServerSendingStatusUtil.getFailure`: its sends refused first, then
+    // its credentials, then what it sent not delivered.
+    let (failing_since, last_failure) = if field("failingSince").is_some()
+        || (field("deliveryFailingSince").is_none() && field("credentialsProblem").is_none())
+    {
+        (field("failingSince"), field("lastFailure"))
+    } else if field("credentialsProblem").is_some() {
+        (
+            field("credentialsFailingSince").or_else(|| field("credentialsCheckedAt")),
+            field("credentialsProblem"),
+        )
+    } else {
+        (field("deliveryFailingSince"), field("lastDeliveryFailure"))
+    };
+    let (failing_since, last_failure) = (
+        failing_since.map(str::to_string),
+        last_failure.map(str::to_string),
+    );
     let state = if field("failingSince").is_some()
         || field("deliveryFailingSince").is_some()
         || field("credentialsProblem").is_some()
@@ -159,6 +186,8 @@ pub fn state_of(set_up_problem: Option<&str>, entry: Option<&Value>) -> ServerCh
     ServerChannelState {
         state,
         set_up_problem: None,
+        failing_since,
+        last_failure,
     }
 }
 
