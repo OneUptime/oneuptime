@@ -5015,7 +5015,7 @@ mod tests {
                 "/api/admin/health/doctor",
                 get(|| async {
                     Json(json!({
-                        "findings": [{ "severity": "fix", "id": "disk-low" }],
+                        "findings": [{ "level": "fix", "id": "disk-low" }],
                         "unchecked": []
                     }))
                 }),
@@ -6700,7 +6700,7 @@ mod tests {
             Reply::ok(json!({ "version": "18.7.0" })),
             Reply::ok(json!({ "data": [{ "_id": "p1", "name": "Acme" }] })),
             Some(Reply::ok(json!({
-                "findings": [{ "severity": "fix", "title": "Disk almost full" }],
+                "findings": [{ "level": "fix", "title": "Disk almost full" }],
                 "unchecked": [],
             }))),
         )

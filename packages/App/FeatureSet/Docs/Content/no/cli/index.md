@@ -27,6 +27,7 @@ Hver ressurs i OneUptime-API-et er en kommando, 450 og flere, fra `incident` og 
 ## Før du begynner
 
 - **Node.js og npm**, i en aktuell LTS-versjon, for å installere CLI-en.
+- **En datamaskin CLI-en er bygget for**: Linux på x64 eller arm64 med glibc 2.38 eller nyere (som Ubuntu 24.04, Debian 13, Fedora 39 eller RHEL 10 og senere), macOS på Intel eller Apple silicon, eller Windows på x64. Alpine Linux og andre Linux-systemer uten glibc støttes ikke ennå.
 - **En API-nøkkel til prosjektet ditt.** Opprett en under **Prosjektinnstillinger → Avansert → API-nøkler** med **Opprett API-nøkkel**: se [Opprett en API-nøkkel](/docs/api-reference/api-reference#opprett-en-api-nøkkel).
 - **På OneUptime Cloud abonnementet Growth eller høyere.** Et prosjekts API-nøkler virker bare på det: se [API-nøkler og SCIM under abonnementet sitt](/docs/api-reference/api-reference#api-nøkler-og-scim-under-abonnementet-sitt).
 
@@ -45,6 +46,8 @@ Eller installer pakken `@oneuptime/cli` fra npm selv. Den legger til kommandoen 
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+Under installasjonen laster pakken ned CLI-en som er bygget for datamaskinen din fra OneUptime-utgivelsen på GitHub, og kontrollerer den mot sjekksummen pakken inneholder. Bak en proxy går den gjennom proxyen som `HTTPS_PROXY` eller npm-innstillingen `https-proxy` angir, og når vertene som `NO_PROXY` lister opp direkte. Uten tilgang til GitHub setter du `ONEUPTIME_CLI_DOWNLOAD_BASE_URL` til et speil som har utgivelsens `oneuptime-cli-*`-filer, eller `ONEUPTIME_CLI_BINARY_PATH` til en CLI du har bygget selv.
 
 CLI-en utgis sammen med OneUptime og har samme versjonsnummer. På en selvhostet OneUptime installerer du CLI-en i versjonen til OneUptime-en din, slik at kommandoene passer til postene serveren din har:
 

@@ -157,16 +157,7 @@ ALTER ROLE db_datareader ADD MEMBER oneuptime_ro;
 
 ### Windows 통합 인증
 
-Microsoft SQL Server의 경우 **인증**에서 **Windows Integrated Authentication**을 선택하면 프로브 프로세스의 ID로 신뢰할 수 있는 연결을 엽니다. 그러면 양식에서 **사용자 이름**과 **비밀번호**가 숨겨지며, 둘 다 드라이버로 전달되지 않습니다. 프로브에 도메인이 신뢰하는 ID가 필요하므로, 이 인증 모드에는 자체 호스팅 프로브를 사용하세요.
-
-| 프로브 실행 환경 | 설정할 내용 |
-|---|---|
-| **Windows** | 읽기 전용 SQL Server 로그인이 있는 도메인 계정으로 프로브 서비스를 실행합니다. |
-| **Linux 또는 macOS** | SQL Server 도메인에 맞게 Kerberos를 구성하고 프로브 프로세스에 유효한 티켓을 줍니다(예: keytab 사용). 공식 Linux 프로브 이미지에는 Microsoft ODBC Driver 18, unixODBC, Kerberos 클라이언트가 들어 있습니다. Kerberos 구성과 티켓 캐시를 컨테이너에 마운트하고, 프로브 프로세스가 읽을 수 있게 한 뒤, 위치가 기본값이 아니면 `KRB5_CONFIG` 또는 `KRB5CCNAME` 을 설정하세요. |
-
-프로브를 실행하는 호스트에는 Microsoft ODBC Driver for SQL Server가 설치되어 있어야 합니다. 공식 프로브 이미지에는 **ODBC Driver 18** 이 포함되어 있습니다. 자체 호스팅 프로브나 사용자 지정 프로브를 실행하면, 프로브가 호스트에 등록된 가장 최신의 `ODBC Driver N for SQL Server` 를 자동으로 찾아 사용합니다(예를 들어 설치된 것이 Driver 17이면 그것을 사용). 꼭 Driver 18일 필요는 없습니다. 특정 드라이버로 고정하려면 프로브의 `SQL_SERVER_ODBC_DRIVER` 환경 변수를 정확한 드라이버 이름(예: `ODBC Driver 17 for SQL Server`)으로 설정하세요.
-
-SQL Server에는 알맞은 `MSSQLSvc` 서비스 주체 이름이 있어야 하고, 프로브와 도메인 컨트롤러의 시계가 동기화되어 있어야 하며, 프로브는 그 서비스 주체 이름이 다루는 호스트 이름으로 SQL Server를 조회하고 접근할 수 있어야 합니다. 신뢰된 ID에는 모니터링 쿼리에 필요한 데이터베이스 권한만 부여하세요.
+Microsoft SQL Server의 경우 **인증**에 **Windows Integrated Authentication**이 있으며, 사용자 이름과 비밀번호 대신 프로브 프로세스의 ID로 신뢰할 수 있는 연결을 엽니다. 이 릴리스의 프로브는 아직 이 방식으로 로그인할 수 없습니다. 검사는 `Windows Integrated Authentication is not available in this probe build`로 실패하고, 프로브에 Kerberos 티켓이 없으면 `Windows Integrated Authentication requires a valid Kerberos ticket on the probe`로 실패합니다. 그때까지는 **사용자 이름과 비밀번호**에서 모니터에 읽기 전용 SQL Server 로그인을 지정하세요.
 
 ## 쿼리 작성
 
@@ -274,7 +265,7 @@ OneUptime은 구성을 프로브에 넘기기 전에 서버에서 시크릿을 �
 :::
 
 :::details Windows 통합 인증이 실패합니다
-프로브에는 Microsoft ODBC Driver for SQL Server와 도메인이 신뢰하는 ID가 필요합니다. 공식 프로브 이미지를 실행하거나 드라이버를 설치한 뒤, [Windows 통합 인증](#windows-통합-인증)의 설정을 확인하세요.
+이 릴리스의 프로브는 아직 Windows 계정으로 SQL Server에 로그인할 수 없습니다. [Windows 통합 인증](#windows-통합-인증)을 참고하세요. **사용자 이름과 비밀번호**에서 모니터에 읽기 전용 SQL Server 로그인을 지정하세요.
 :::
 
 ## 다음 단계
