@@ -818,5 +818,160 @@ pub fn read_acceptances(
     entries
 }
 
+// ---------------------------------------------------------------------------
+// What `readCompliance` reads: its statements, verbatim, and the rows they return
+// ---------------------------------------------------------------------------
+
+/// The pods, each one's spec read once (#12345): its security block, service account
+/// and images, and the node and block kube-bench's pods carry (#9873), all from one copy
+/// made in the subquery (each `->` on the stored column would fetch the whole spec from
+/// its TOAST table again); `OFFSET 0` keeps the planner from folding the subquery back
+/// in. `$1` the project, `$2` the cluster, `$3` [`MAX_COMPLIANCE_PODS`] + 1. Its rows are
+/// [`KubernetesCompliancePodScanRow`]s.
+pub const POD_ROWS_SQL: &str = r#"SELECT "namespaceKey", "name", "labels", "ownerReferences",
+              "spec"->'security' AS "security",
+              "spec"->>'serviceAccountName' AS "serviceAccountName",
+              jsonb_path_query_array("spec", '$.containers[*].image') AS "images",
+              "spec"->>'nodeName' AS "nodeName",
+              "spec"->'nodeBenchmark' AS "nodeBenchmark"
+         FROM (SELECT "namespaceKey", "name", "labels", "ownerReferences",
+                      COALESCE("spec", '{}'::jsonb) || '{}'::jsonb AS "spec"
+                 FROM "KubernetesResource"
+                WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+                  AND "kind" = 'Pod' AND "deletedAt" IS NULL
+               OFFSET 0) AS "pod"
+        ORDER BY "namespaceKey", "name"
+        LIMIT $3"#;
+
+/// The workloads, with their pod templates' blocks (#9880), and the Jobs. `$1` the
+/// project, `$2` the cluster, `$3` [`KUBERNETES_TEMPLATE_KINDS`] (a text array), `$4`
+/// [`MAX_COMPLIANCE_WORKLOADS`]. Its rows are [`KubernetesComplianceObjectRow`]s.
+pub const WORKLOAD_ROWS_SQL: &str = r#"SELECT "kind", "namespaceKey", "name", "labels", "ownerReferences",
+                "spec"->'security' AS "security"
+           FROM "KubernetesResource"
+          WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+            AND "kind" = ANY($3) AND "deletedAt" IS NULL
+          ORDER BY "kind", "namespaceKey", "name"
+          LIMIT $4"#;
+
+/// The namespaces. `$1` the project, `$2` the cluster, `$3` [`MAX_POLICY_OBJECTS`]. Its
+/// rows are [`KubernetesComplianceObjectRow`]s.
+pub const NAMESPACE_ROWS_SQL: &str = r#"SELECT "kind", "namespaceKey", "name", "labels"
+           FROM "KubernetesResource"
+          WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+            AND "kind" = 'Namespace' AND "deletedAt" IS NULL
+          LIMIT $3"#;
+
+/// The nodes and their kubelets' versions. `$1` the project, `$2` the cluster, `$3`
+/// [`MAX_POLICY_OBJECTS`]. Its rows are [`KubernetesComplianceNodeVersionRow`]s.
+pub const NODE_VERSION_ROWS_SQL: &str = r#"SELECT "name", "status"->'nodeInfo'->>'kubeletVersion' AS "kubeletVersion"
+           FROM "KubernetesResource"
+          WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+            AND "kind" = 'Node' AND "deletedAt" IS NULL
+          LIMIT $3"#;
+
+/// kube-bench's runs read on their own (#9873), only when [`POD_ROWS_SQL`] returned more
+/// than [`MAX_COMPLIANCE_PODS`] rows, so none past the cap is missed. `$1` the project,
+/// `$2` the cluster, `$3` [`MAX_POLICY_OBJECTS`]. Its rows are
+/// [`KubernetesNodeBenchmarkPodRow`]s.
+pub const NODE_BENCHMARK_ROWS_SQL: &str = r#"SELECT "namespaceKey", "name",
+                    "spec"->>'nodeName' AS "nodeName",
+                    "spec"->'nodeBenchmark' AS "nodeBenchmark"
+               FROM "KubernetesResource"
+              WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+                AND "kind" = 'Pod' AND "deletedAt" IS NULL
+                AND "spec"->'nodeBenchmark' IS NOT NULL
+              LIMIT $3"#;
+
+/// The policy objects. `$1` the project, `$2` the cluster, `$3` [`POLICY_KINDS`] (a text
+/// array), `$4` [`MAX_POLICY_OBJECTS`] times the six kinds. Its rows are
+/// [`KubernetesComplianceObjectRow`]s.
+pub const POLICY_ROWS_SQL: &str = r#"SELECT "kind", "namespaceKey", "name", "labels", "spec"
+         FROM "KubernetesResource"
+        WHERE "projectId" = $1 AND "kubernetesClusterId" = $2
+          AND "kind" = ANY($3) AND "deletedAt" IS NULL
+        LIMIT $4"#;
+
+/// Whether [`NODE_BENCHMARK_ROWS_SQL`] is read: the pods read past the cap.
+pub fn needs_node_benchmark_rows(pod_rows: usize) -> bool {
+    pod_rows > MAX_COMPLIANCE_PODS
+}
+
+/// A row of [`POD_ROWS_SQL`] (Node's `KubernetesCompliancePodScanRow`): a pod as the
+/// scoring reads it, with kube-bench's node and block.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KubernetesCompliancePodScanRow {
+    /// The pod's columns.
+    #[serde(flatten)]
+    pub pod: KubernetesCompliancePodRow,
+    /// `nodeName`.
+    pub node_name: Option<String>,
+    /// `nodeBenchmark`.
+    pub node_benchmark: Option<Value>,
+}
+
+impl KubernetesCompliancePodScanRow {
+    /// The row as kube-bench's runs are read from it.
+    pub fn node_benchmark_row(&self) -> KubernetesNodeBenchmarkPodRow {
+        KubernetesNodeBenchmarkPodRow {
+            namespace_key: self.pod.namespace_key.clone(),
+            name: self.pod.name.clone(),
+            node_name: self.node_name.clone(),
+            node_benchmark: self.node_benchmark.clone(),
+        }
+    }
+}
+
+/// A row of [`NODE_VERSION_ROWS_SQL`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KubernetesComplianceNodeVersionRow {
+    /// `name`.
+    pub name: Option<String>,
+    /// `kubeletVersion`.
+    pub kubelet_version: Option<String>,
+}
+
+/// The cluster an answer is of (`readCompliance`'s `cluster`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KubernetesComplianceCluster {
+    /// `id`.
+    pub id: String,
+    /// `name`.
+    pub name: String,
+    /// `provider`: as the cluster's record holds it.
+    pub provider: Option<String>,
+}
+
+/// Everything `readCompliance` read, from which [`compliance_response`] works out the
+/// answer: the rows of its statements above, and the cluster's
+/// `DataSecurityComplianceSetting` rows as [`read_settings`] and [`read_turned_off`] /
+/// [`read_acceptances`] read them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct KubernetesComplianceInputs {
+    /// The cluster.
+    pub cluster: KubernetesComplianceCluster,
+    /// The time an accepted finding's expiry is read against.
+    pub now: DateTime<Utc>,
+    /// [`POD_ROWS_SQL`]'s rows, at most [`MAX_COMPLIANCE_PODS`] + 1.
+    pub pod_rows: Vec<KubernetesCompliancePodScanRow>,
+    /// [`WORKLOAD_ROWS_SQL`]'s rows.
+    pub workload_rows: Vec<KubernetesComplianceObjectRow>,
+    /// [`NAMESPACE_ROWS_SQL`]'s rows.
+    pub namespace_rows: Vec<KubernetesComplianceObjectRow>,
+    /// [`NODE_VERSION_ROWS_SQL`]'s rows.
+    pub node_version_rows: Vec<KubernetesComplianceNodeVersionRow>,
+    /// [`NODE_BENCHMARK_ROWS_SQL`]'s rows, read only when
+    /// [`needs_node_benchmark_rows`]; otherwise `None`, and they come from the pod rows.
+    pub node_benchmark_rows: Option<Vec<KubernetesNodeBenchmarkPodRow>>,
+    /// [`POLICY_ROWS_SQL`]'s rows.
+    pub policy_rows: Vec<KubernetesComplianceObjectRow>,
+    /// The rows [`read_settings`] reads.
+    pub setting_rows: Vec<KubernetesComplianceSettingRow>,
+    /// The rows [`read_turned_off`] and [`read_acceptances`] read (one read serves both).
+    pub turned_off_rows: Vec<KubernetesComplianceSettingRow>,
+}
+
 #[cfg(test)]
 mod tests;
