@@ -2,6 +2,7 @@ import InstallationHealthUtil, {
   CLICKHOUSE_DISK_FIX_FREE_PERCENT,
   CLICKHOUSE_DISK_WARN_FREE_PERCENT,
   INSTALLATION_HEALTH_ADMIN_PATHS,
+  INSTALLATION_HEALTH_BEHIND_BY,
   INSTALLATION_HEALTH_CHECK_TITLES,
   INSTALLATION_HEALTH_CLICKHOUSE_DISK_FIX,
   INSTALLATION_HEALTH_GLOBAL_PROBE_DISCONNECTED_WORDS,
@@ -40,6 +41,10 @@ import {
   INSTALLATION_HEALTH_SCHEDULED_JOBS,
 } from "../../../Types/InstallationHealth/QueueWorkersHealth";
 import { INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
+import {
+  INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
+  INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
+} from "../../../Types/InstallationHealth/TrustedCaCertificatesHealth";
 import { GLOBAL_PROBE_LEFT_BEHIND_AFTER_MS } from "../../../Types/Probe/GlobalProbesDisconnected";
 import { PRESET_TITLES } from "../../../Types/Product/ServerProducts";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerInstallKind";
@@ -190,6 +195,9 @@ const catalogue: () => Record<string, unknown> = (): Record<
         selfHeartbeatRefused: INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
         databaseMigratedBy: INSTALLATION_HEALTH_DATABASE_MIGRATED_BY_WORDS,
         unusedGlobalProbeFix: INSTALLATION_HEALTH_UNUSED_GLOBAL_PROBE_FIX,
+        trustedCaNoCertificates:
+          INSTALLATION_HEALTH_TRUSTED_CA_NO_CERTIFICATES_WORDS,
+        trustedCaExpiring: INSTALLATION_HEALTH_TRUSTED_CA_EXPIRING_WORDS,
       }),
     ),
     plurals: sortedObject(
@@ -201,6 +209,7 @@ const catalogue: () => Record<string, unknown> = (): Record<
           INSTALLATION_HEALTH_MONITORS_CHECKED_BY_NO_OTHER_PROBE,
         monitorsCheckedFromFewerProbes:
           INSTALLATION_HEALTH_MONITORS_CHECKED_FROM_FEWER_PROBES,
+        days: INSTALLATION_HEALTH_BEHIND_BY.day,
       }).map(
         ([name, words]: [string, { one: string; other: string }]): [
           string,

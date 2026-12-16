@@ -25,9 +25,15 @@
 //! the rest of the server keeps there, finding by finding, and forgotten a
 //! week after one cleared.
 //!
+//! A message goes out through the channels master admins chose that can
+//! send now (`ServerAlertsUtil.getChannels`): never through one of the
+//! server's own channels that is not set up or is failing; to the alert
+//! destinations they added (`server_alert_destinations`), each of which is
+//! told every finding as an event it can open an incident from and resolve.
+//!
 //! Node's subjects (the server's own channels, its probes, its background
-//! work, its datastores and backups) and its alert destinations are not
-//! ported: their part of `serverAlertState` is kept as it is.
+//! work, its datastores and backups) are not ported: their part of
+//! `serverAlertState` is kept as it is.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -45,8 +51,15 @@ use uuid::Uuid;
 use crate::cron::{HandlerError, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY};
 use crate::execution::JobDeadline;
 use crate::executors::health_record::{run_with_instance_health_lease, SERVER_ALERTS_LEASE};
+use crate::executors::server_alert_destinations::{
+    reach_of, read_stored_destinations, DestinationLinks, DestinationReach,
+    ServerAlertDestinationSender, TellDestinations, SERVER_ALERT_DESTINATIONS_STATE_KEY,
+};
+use crate::executors::server_sending_states::{
+    read_server_sending_states, ServerSendingChannel, ServerSendingStates,
+};
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
+use crate::user_notifications::{ChannelDeliveryOutcome, ChannelDispatcher, NotificationAbout};
 
 /// The row of the server's settings.
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
@@ -138,6 +151,115 @@ impl ServerAlertCondition {
     }
 }
 
+/// What an outage notification is about (`ServerAlertSubject`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerAlertSubject {
+    /// The server's email.
+    Email,
+    /// The server's SMS.
+    Sms,
+    /// The server's phone calls.
+    Call,
+    /// The server's push notifications.
+    Push,
+    /// The server's WhatsApp.
+    WhatsApp,
+    /// The server's Telegram.
+    Telegram,
+    /// A custom notification channel that stops delivering pages.
+    CustomChannels,
+    /// The server's Slack app.
+    SlackApp,
+    /// The server's Microsoft Teams app.
+    MicrosoftTeamsApp,
+    /// The global probes.
+    GlobalProbes,
+    /// A global probe behind on its work.
+    GlobalProbesBehind,
+    /// A global probe that stopped reporting while another still reports.
+    GlobalProbesDisconnected,
+    /// A global Runner that stopped heartbeating.
+    GlobalRunners,
+    /// App replicas refusing the probes their work.
+    ProbeWorkRefused,
+    /// No server takes the background work, or its scheduled jobs are late.
+    BackgroundWork,
+    /// Valkey under pressure.
+    ValkeyPressure,
+    /// PostgreSQL near its connections' limit.
+    PostgresConnections,
+    /// ClickHouse refusing telemetry under backpressure.
+    ClickhouseBackpressure,
+    /// ClickHouse's disk almost full.
+    ClickhouseDisk,
+    /// The backups.
+    Backups,
+    /// What OneUptime Health finds to fix that nothing above tells.
+    HealthFindings,
+}
+
+impl ServerAlertSubject {
+    /// Its name, as Node keeps it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::Sms => "sms",
+            Self::Call => "call",
+            Self::Push => "push",
+            Self::WhatsApp => "whatsapp",
+            Self::Telegram => "telegram",
+            Self::CustomChannels => "customChannels",
+            Self::SlackApp => "slackApp",
+            Self::MicrosoftTeamsApp => "microsoftTeamsApp",
+            Self::GlobalProbes => "globalProbes",
+            Self::GlobalProbesBehind => "globalProbesBehind",
+            Self::GlobalProbesDisconnected => "globalProbesDisconnected",
+            Self::GlobalRunners => "globalRunners",
+            Self::ProbeWorkRefused => "probeWorkRefused",
+            Self::BackgroundWork => "backgroundWork",
+            Self::ValkeyPressure => "valkeyPressure",
+            Self::PostgresConnections => "postgresConnections",
+            Self::ClickhouseBackpressure => "clickhouseBackpressure",
+            Self::ClickhouseDisk => "clickhouseDisk",
+            Self::Backups => "backups",
+            Self::HealthFindings => "healthFindings",
+        }
+    }
+
+    /// Whether it stops a project on this server from paging its on-call
+    /// (`isServerAlertPagedThroughThisServer`): its pages go out through the
+    /// server's own channels, by its background work, from PostgreSQL and
+    /// Valkey - a project on this server is never told of it.
+    pub fn is_paged_through_this_server(self) -> bool {
+        matches!(
+            self,
+            Self::Email
+                | Self::Sms
+                | Self::Call
+                | Self::Push
+                | Self::WhatsApp
+                | Self::Telegram
+                | Self::CustomChannels
+                | Self::MicrosoftTeamsApp
+                | Self::BackgroundWork
+                | Self::ValkeyPressure
+                | Self::PostgresConnections
+        )
+    }
+
+    /// The server's own channel it is about, when an outage notification
+    /// goes by it (`ServerChannelAlerts.getSendingChannel`): never sent
+    /// through it.
+    fn sending_channel(self) -> Option<ServerSendingChannel> {
+        match self {
+            Self::Sms => Some(ServerSendingChannel::Sms),
+            Self::Call => Some(ServerSendingChannel::Call),
+            Self::Push => Some(ServerSendingChannel::Push),
+            _ => None,
+        }
+    }
+}
+
 /// The channels a message to master admins goes out through (`ServerAlertChannel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServerAlertChannel {
@@ -147,18 +269,32 @@ pub enum ServerAlertChannel {
     Sms,
     /// An email to the Admin Notification Email.
     Email,
+    /// The alert destinations master admins added, over the network.
+    Destinations,
     /// Each master admin's own email: only when nothing else took it.
     MasterAdmins,
 }
 
 impl ServerAlertChannel {
-    /// Its name, as Node logs it.
+    /// Its name, as Node logs it and the Admin Dashboard reads it.
     pub fn name(self) -> &'static str {
         match self {
             Self::Push => "push",
             Self::Sms => "sms",
             Self::Email => "email",
+            Self::Destinations => "destinations",
             Self::MasterAdmins => "masterAdmins",
+        }
+    }
+
+    /// The server's own channel it sends through (`SENDING_CHANNEL_OF`):
+    /// none for the alert destinations.
+    fn sending_channel(self) -> Option<ServerSendingChannel> {
+        match self {
+            Self::Push => Some(ServerSendingChannel::Push),
+            Self::Sms => Some(ServerSendingChannel::Sms),
+            Self::Email | Self::MasterAdmins => Some(ServerSendingChannel::Email),
+            Self::Destinations => None,
         }
     }
 }
@@ -174,48 +310,85 @@ pub struct ServerAlertSettings {
     pub admin_notification_email: Option<String>,
     /// Each master admin's own email, when nothing else took a message.
     pub is_master_admins_fallback_on: bool,
+    /// The alert destinations added; none when there is none.
+    pub destinations: Option<DestinationReach>,
 }
 
 impl ServerAlertSettings {
     /// What master admins chose (`getServerAlertSettings`): push on a
     /// self-hosted server until they say otherwise; on a server that bills
     /// its projects, nothing until its operator turns push on or gives a
-    /// number - the Admin Notification Email alone does not opt in.
+    /// number - the Admin Notification Email alone does not opt in. The
+    /// alert destinations are a choice of their own: they carry the alerts
+    /// on a server that bills too.
     pub fn of(
         sms_number: Option<String>,
         is_push_on: Option<bool>,
         admin_notification_email: Option<String>,
         is_billing_enabled: bool,
+        destinations: Option<DestinationReach>,
     ) -> Self {
         let sms_number = sms_number.filter(|number| !number.is_empty());
         if is_billing_enabled && is_push_on != Some(true) && sms_number.is_none() {
-            return Self::default();
+            return Self {
+                destinations,
+                ..Self::default()
+            };
         }
         Self {
             sms_number,
             is_push_on: is_push_on.unwrap_or(!is_billing_enabled),
             admin_notification_email: admin_notification_email.filter(|email| !email.is_empty()),
             is_master_admins_fallback_on: true,
+            destinations,
         }
     }
 
-    /// The channels a finding's message goes out through, in the order
-    /// they are tried (`ServerAlertsUtil.getChannels`).
-    pub fn channels(&self) -> Vec<ServerAlertChannel> {
-        let mut channels = Vec::new();
+    /// The channels a message about `subject` goes out through, in the
+    /// order they are tried (`ServerAlertsUtil.getChannels`): those chosen,
+    /// but the channel it is about, and those of the server's own channels
+    /// that cannot send now - not set up, or failing. The alert
+    /// destinations go out over the network: one elsewhere carries every
+    /// subject, a project on this server none that stops it paging.
+    pub fn channels_for(
+        &self,
+        subject: ServerAlertSubject,
+        sending: &ServerSendingStates,
+    ) -> Vec<ServerAlertChannel> {
+        let mut chosen = Vec::new();
         if self.is_push_on {
-            channels.push(ServerAlertChannel::Push);
+            chosen.push(ServerAlertChannel::Push);
         }
         if self.sms_number.is_some() {
-            channels.push(ServerAlertChannel::Sms);
+            chosen.push(ServerAlertChannel::Sms);
         }
         if self.admin_notification_email.is_some() {
-            channels.push(ServerAlertChannel::Email);
+            chosen.push(ServerAlertChannel::Email);
         }
-        if self.is_master_admins_fallback_on {
-            channels.push(ServerAlertChannel::MasterAdmins);
+        let reach = self.destinations.unwrap_or_default();
+        if reach.elsewhere > 0
+            || (reach.on_this_server > 0 && !subject.is_paged_through_this_server())
+        {
+            chosen.push(ServerAlertChannel::Destinations);
         }
-        channels
+        if self.is_master_admins_fallback_on && subject != ServerAlertSubject::Email {
+            chosen.push(ServerAlertChannel::MasterAdmins);
+        }
+        chosen
+            .into_iter()
+            .filter(|channel| {
+                if subject == ServerAlertSubject::Email && *channel == ServerAlertChannel::Email {
+                    return false;
+                }
+                let Some(sending_channel) = channel.sending_channel() else {
+                    return true;
+                };
+                if subject.sending_channel() == Some(sending_channel) {
+                    return false;
+                }
+                sending.can_send_now(sending_channel)
+            })
+            .collect()
     }
 }
 
@@ -464,7 +637,7 @@ fn to_item(period: &HistoryPeriod, since: String, cleared_at: Option<String>) ->
 pub fn plan(
     periods: &[HistoryPeriod],
     state: &FindingAlertState,
-    settings: &ServerAlertSettings,
+    channels: &[ServerAlertChannel],
     now: DateTime<Utc>,
 ) -> FindingAlertPlan {
     let mut state = state.clone();
@@ -586,7 +759,6 @@ pub fn plan(
         }
     }
 
-    let channels = settings.channels();
     let mut messages = Vec::new();
     // No channel can carry them: nothing is sent, and they wait for one.
     if !channels.is_empty() {
@@ -599,7 +771,7 @@ pub fn plan(
                 messages.push(FindingAlertMessage {
                     change,
                     items,
-                    channels: channels.clone(),
+                    channels: channels.to_vec(),
                 });
             }
         }
@@ -875,8 +1047,53 @@ pub fn email_message(body: &str) -> String {
         .replace('\n', "<br>\n")
 }
 
-/// The server's own channels, as the Outage Notifications card's Send Test
-/// sends (`ServerAlertSending`).
+/// What a way says when it gave no reason (`SERVER_ALERT_NOT_SENT_REASONS.noReason`).
+pub const NO_REASON: &str = "No reason was given.";
+
+/// What a push says when no master admin has a device
+/// (`SERVER_ALERT_NOT_SENT_REASONS.noMasterAdminDevice`).
+pub const NO_MASTER_ADMIN_DEVICE: &str =
+    "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.";
+
+/// What one way did with a message (`ServerAlertSendOutcome`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendOutcome {
+    /// It took it.
+    pub took: bool,
+    /// Why not, in the provider's or the server's words; none when it took it.
+    pub said: Option<String>,
+}
+
+impl SendOutcome {
+    /// Taken.
+    pub fn took() -> Self {
+        Self {
+            took: true,
+            said: None,
+        }
+    }
+
+    /// Not taken, for `said` - or for no reason given.
+    pub fn refused(said: &str) -> Self {
+        let said = said.trim();
+        Self {
+            took: false,
+            said: Some(if said.is_empty() { NO_REASON } else { said }.to_string()),
+        }
+    }
+
+    fn of(outcome: ChannelDeliveryOutcome) -> Self {
+        if outcome.sent {
+            Self::took()
+        } else {
+            Self::refused(&outcome.status_message)
+        }
+    }
+}
+
+/// The server's own channels, as the job and the Outage Notifications
+/// card's Send Test send (`ServerAlertSending`): never a project's
+/// settings, so no project sends or pays for it.
 #[derive(Clone)]
 pub struct ServerSenders {
     pool: PgPool,
@@ -946,17 +1163,23 @@ async fn read_master_admin_devices(pool: &PgPool) -> Result<Vec<PushDevice>, sql
     Ok(devices)
 }
 
-#[async_trait]
-impl ServerAlertSenders for ServerSenders {
-    async fn push(&self, title: &str, body: &str, click_action: &str) -> bool {
+impl ServerSenders {
+    /// A push to every device a master admin signed in to the OneUptime app
+    /// on, opening `click_action`: taken when any device took it; else what
+    /// the first that did not said.
+    pub async fn send_push(&self, title: &str, body: &str, click_action: &str) -> SendOutcome {
         let devices = match read_master_admin_devices(&self.pool).await {
             Ok(devices) => devices,
             Err(err) => {
                 tracing::warn!(error = %err, "Could not read the master admins' devices.");
-                return false;
+                return SendOutcome::refused(&err.to_string());
             }
         };
+        if devices.is_empty() {
+            return SendOutcome::refused(NO_MASTER_ADMIN_DEVICE);
+        }
         let mut took = false;
+        let mut refused: Option<String> = None;
         for device in devices {
             let platform = if device.device_type.eq_ignore_ascii_case("ios") {
                 ExpoPlatform::Ios
@@ -979,7 +1202,7 @@ impl ServerAlertSenders for ServerSenders {
                 user_id: device.user_id,
                 ..NotificationAbout::default()
             };
-            if self
+            let outcome = self
                 .dispatcher
                 .send_push(
                     target,
@@ -987,23 +1210,32 @@ impl ServerAlertSenders for ServerSenders {
                     Some(&device.name),
                     &about,
                 )
-                .await
-                .sent
-            {
+                .await;
+            if outcome.sent {
                 took = true;
+            } else if refused.is_none() {
+                refused = Some(outcome.status_message);
             }
         }
-        took
+        if took {
+            SendOutcome::took()
+        } else {
+            SendOutcome::refused(refused.as_deref().unwrap_or_default())
+        }
     }
 
-    async fn sms(&self, to: &str, text: &str) -> bool {
-        self.dispatcher
-            .send_sms(to, text, &NotificationAbout::default())
-            .await
-            .sent
+    /// An SMS through the server's own SMS settings.
+    pub async fn send_sms(&self, to: &str, text: &str) -> SendOutcome {
+        SendOutcome::of(
+            self.dispatcher
+                .send_sms(to, text, &NotificationAbout::default())
+                .await,
+        )
     }
 
-    async fn email(&self, to: &str, title: &str, body: &str) -> bool {
+    /// An email through the server's own email settings: the simple
+    /// message, its body escaped, each of its lines a line.
+    pub async fn send_email(&self, to: &str, title: &str, body: &str) -> SendOutcome {
         let mut vars = Map::new();
         vars.insert("subject".to_string(), json!(title));
         vars.insert("message".to_string(), json!(email_message(body)));
@@ -1015,10 +1247,26 @@ impl ServerAlertSenders for ServerSenders {
             body: None,
             language: None,
         };
-        self.dispatcher
-            .send_email(to, envelope, &NotificationAbout::default(), None)
-            .await
-            .sent
+        SendOutcome::of(
+            self.dispatcher
+                .send_email(to, envelope, &NotificationAbout::default(), None)
+                .await,
+        )
+    }
+}
+
+#[async_trait]
+impl ServerAlertSenders for ServerSenders {
+    async fn push(&self, title: &str, body: &str, click_action: &str) -> bool {
+        self.send_push(title, body, click_action).await.took
+    }
+
+    async fn sms(&self, to: &str, text: &str) -> bool {
+        self.send_sms(to, text).await.took
+    }
+
+    async fn email(&self, to: &str, title: &str, body: &str) -> bool {
+        self.send_email(to, title, body).await.took
     }
 }
 
@@ -1174,16 +1422,19 @@ impl fmt::Debug for FindingAlertsOut<'_> {
 }
 
 /// Tells master admins what OneUptime Health finds (`tellFindings`): reads
-/// the record, tells what [`plan`] says through each channel in turn -
-/// each master admin's own email only when nothing else took the message,
-/// and not at all while an email of the Workers' own already said every
-/// finding in it - and answers the state to keep. A record that cannot be
-/// read tells nothing this time, and what was told is kept as it was.
+/// the record, tells what [`plan`] says through each channel that can send
+/// now in turn - each master admin's own email only when nothing else took
+/// the message, and not at all while an email of the Workers' own already
+/// said every finding in it - and answers the state to keep. A record that
+/// cannot be read tells nothing this time, and what was told is kept as it
+/// was.
 pub async fn tell_findings(
     pool: &PgPool,
     stored_state: Option<&Value>,
     settings: &ServerAlertSettings,
+    sending: &ServerSendingStates,
     out: FindingAlertsOut<'_>,
+    destinations: &mut TellDestinations<'_>,
     now: DateTime<Utc>,
 ) -> FindingsTold {
     let stored = read_state(stored_state);
@@ -1204,7 +1455,8 @@ pub async fn tell_findings(
             };
         }
     };
-    let plan = plan(&periods, &stored, settings, now);
+    let channels = settings.channels_for(ServerAlertSubject::HealthFindings, sending);
+    let plan = plan(&periods, &stored, &channels, now);
     let mut state = plan.state;
     let mut has_state_changed = plan.has_state_changed;
     let mut messages_told = 0;
@@ -1232,6 +1484,10 @@ pub async fn tell_findings(
                     Some(email) => out.senders.email(email, &title, &body).await,
                     None => false,
                 },
+                // Each finding an event of its own, to every destination.
+                ServerAlertChannel::Destinations => {
+                    destinations.tell_findings(message, &title).await
+                }
                 ServerAlertChannel::MasterAdmins => {
                     // Each master admin's own email only when nothing else took it.
                     if !sent_through.is_empty() {
@@ -1329,17 +1585,25 @@ pub fn health_url_for_text(deps: &ExecutorDeps) -> Option<String> {
 
 /// What master admins chose, and what was told (`GlobalConfig`).
 #[derive(Debug, Clone, Default, PartialEq)]
-struct AlertConfig {
-    sms_number: Option<String>,
-    is_push_on: Option<bool>,
-    admin_notification_email: Option<String>,
-    state: Option<Value>,
+pub struct AlertConfig {
+    /// `serverAlertPhoneNumber`.
+    pub sms_number: Option<String>,
+    /// `isServerAlertPushOn`.
+    pub is_push_on: Option<bool>,
+    /// `adminNotificationEmail`.
+    pub admin_notification_email: Option<String>,
+    /// `serverAlertState`.
+    pub state: Option<Value>,
+    /// `serverAlertDestinations`, as it is kept: encrypted.
+    pub destinations: Option<String>,
 }
 
-async fn read_alert_config(pool: &PgPool) -> Result<AlertConfig, sqlx::Error> {
+/// What master admins chose for the outage notifications, and what was told.
+pub async fn read_alert_config(pool: &PgPool) -> Result<AlertConfig, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT "serverAlertPhoneNumber", "isServerAlertPushOn",
-                  "adminNotificationEmail", "serverAlertState"
+                  "adminNotificationEmail", "serverAlertState",
+                  "serverAlertDestinations"
            FROM "GlobalConfig"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -1354,18 +1618,35 @@ async fn read_alert_config(pool: &PgPool) -> Result<AlertConfig, sqlx::Error> {
         is_push_on: row.try_get("isServerAlertPushOn")?,
         admin_notification_email: row.try_get("adminNotificationEmail")?,
         state: row.try_get("serverAlertState")?,
+        destinations: row.try_get("serverAlertDestinations")?,
     })
 }
 
-/// `serverAlertState` with what was told of each finding: every other key
-/// as it was (the subjects', the alert destinations'), and an old list in
-/// its place made an object, as Node keeps it.
-pub fn state_with_findings(stored: Option<&Value>, findings: &FindingAlertState) -> Value {
+/// `serverAlertState` with what was told of each finding, and what the
+/// alert destinations have open when any has anything - none kept when none
+/// has: every other key as it was (the subjects'), and an old list in its
+/// place made an object, as Node keeps it.
+pub fn state_with(
+    stored: Option<&Value>,
+    findings: &FindingAlertState,
+    destinations: Option<Value>,
+) -> Value {
     let mut state = stored
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
     state.insert(FINDING_ALERTS_STATE_KEY.to_string(), state_json(findings));
+    match destinations {
+        Some(destinations) => {
+            state.insert(
+                SERVER_ALERT_DESTINATIONS_STATE_KEY.to_string(),
+                destinations,
+            );
+        }
+        None => {
+            state.remove(SERVER_ALERT_DESTINATIONS_STATE_KEY);
+        }
+    }
     Value::Object(state)
 }
 
@@ -1376,14 +1657,48 @@ pub async fn tell_master_admins(
     senders: &dyn ServerAlertSenders,
     now: DateTime<Utc>,
 ) -> Result<u64, HandlerError> {
+    tell_master_admins_with(deps, senders, &ServerAlertDestinationSender::new(deps), now).await
+}
+
+/// [`tell_master_admins`], sending to the alert destinations through
+/// `destination_sender`: first what a destination did not take when it
+/// cleared, resolved again; then the findings, through every channel
+/// master admins chose; what was told, and what each destination has open,
+/// kept when it changed.
+pub async fn tell_master_admins_with(
+    deps: &ExecutorDeps,
+    senders: &dyn ServerAlertSenders,
+    destination_sender: &ServerAlertDestinationSender,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
     let config = read_alert_config(&deps.pool).await.map_err(failed)?;
+    // Where the alerts go beside the master admins.
+    let destination_list = read_stored_destinations(config.destinations.as_deref(), &deps.env);
     let settings = ServerAlertSettings::of(
         config.sms_number.clone(),
         config.is_push_on,
         config.admin_notification_email.clone(),
         deps.billing_enabled,
+        reach_of(&destination_list),
     );
     let server = server_name(deps);
+    let mut destinations = TellDestinations::new(
+        destination_list,
+        config
+            .state
+            .as_ref()
+            .and_then(|state| state.get(SERVER_ALERT_DESTINATIONS_STATE_KEY)),
+        destination_sender,
+        &server,
+        DestinationLinks::of(deps),
+        now,
+    );
+    // What cleared while a destination did not answer, resolved there now.
+    destinations.resolve_pending().await;
+
+    let sending = read_server_sending_states(&deps.pool, &deps.env)
+        .await
+        .map_err(failed)?;
     let health_url = health_url_for_text(deps);
     let stored = config
         .state
@@ -1393,24 +1708,27 @@ pub async fn tell_master_admins(
         &deps.pool,
         stored,
         &settings,
+        &sending,
         FindingAlertsOut {
             server_name: &server,
             health_url: health_url.as_deref(),
             is_enterprise_edition: deps.is_enterprise_edition,
             senders,
         },
+        &mut destinations,
         now,
     )
     .await;
 
-    if told.has_state_changed {
+    if told.has_state_changed || destinations.has_state_changed() {
+        let open = destinations.has_open().then(|| destinations.to_json());
         sqlx::query(
             r#"UPDATE "GlobalConfig"
                SET "serverAlertState" = $2, "updatedAt" = now()
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(GLOBAL_CONFIG_ID)
-        .bind(state_with_findings(config.state.as_ref(), &told.state))
+        .bind(state_with(config.state.as_ref(), &told.state, open))
         .execute(&deps.pool)
         .await
         .map_err(failed)?;
@@ -1489,33 +1807,109 @@ mod tests {
         }
     }
 
-    fn self_hosted() -> ServerAlertSettings {
-        ServerAlertSettings::of(None, None, None, false)
+    fn self_hosted() -> Vec<ServerAlertChannel> {
+        ServerAlertSettings::of(None, None, None, false, None).channels_for(
+            ServerAlertSubject::HealthFindings,
+            &ServerSendingStates::default(),
+        )
+    }
+
+    fn channels(settings: &ServerAlertSettings) -> Vec<ServerAlertChannel> {
+        settings.channels_for(
+            ServerAlertSubject::HealthFindings,
+            &ServerSendingStates::default(),
+        )
     }
 
     #[test]
     fn settings_are_push_and_master_admins_on_a_self_hosted_server() {
-        let settings = self_hosted();
         assert_eq!(
-            settings.channels(),
+            self_hosted(),
             vec![ServerAlertChannel::Push, ServerAlertChannel::MasterAdmins]
         );
         // On a server that bills, nothing until its operator chooses.
-        let cloud = ServerAlertSettings::of(None, None, Some("ops@example.com".into()), true);
-        assert!(cloud.channels().is_empty());
+        let cloud = ServerAlertSettings::of(None, None, Some("ops@example.com".into()), true, None);
+        assert!(channels(&cloud).is_empty());
         let cloud = ServerAlertSettings::of(
             Some("+15550000000".into()),
             None,
             Some("ops@example.com".into()),
             true,
+            None,
         );
         assert_eq!(
-            cloud.channels(),
+            channels(&cloud),
             vec![
                 ServerAlertChannel::Sms,
                 ServerAlertChannel::Email,
                 ServerAlertChannel::MasterAdmins
             ]
+        );
+        // The alert destinations carry the alerts there too.
+        let reach = DestinationReach {
+            elsewhere: 1,
+            on_this_server: 0,
+        };
+        let cloud = ServerAlertSettings::of(None, None, None, true, Some(reach));
+        assert_eq!(channels(&cloud), vec![ServerAlertChannel::Destinations]);
+    }
+
+    #[test]
+    fn a_message_never_goes_through_a_channel_that_cannot_send_now() {
+        use crate::executors::server_sending_states::{state_of, PUSH_TURNED_OFF};
+        let settings = ServerAlertSettings::of(
+            Some("+15550000000".into()),
+            Some(true),
+            Some("ops@example.com".into()),
+            false,
+            Some(DestinationReach {
+                elsewhere: 0,
+                on_this_server: 1,
+            }),
+        );
+        let all = channels(&settings);
+        assert_eq!(
+            all,
+            vec![
+                ServerAlertChannel::Push,
+                ServerAlertChannel::Sms,
+                ServerAlertChannel::Email,
+                ServerAlertChannel::Destinations,
+                ServerAlertChannel::MasterAdmins,
+            ]
+        );
+        // Push turned off, SMS failing, email not set up: the destinations alone.
+        let sending = ServerSendingStates {
+            push: state_of(Some(PUSH_TURNED_OFF), None),
+            sms: state_of(
+                None,
+                Some(&json!({"failingSince": "2026-12-16T09:00:00.000Z"})),
+            ),
+            email: state_of(Some("Nothing is set up for email."), None),
+            ..ServerSendingStates::default()
+        };
+        assert_eq!(
+            settings.channels_for(ServerAlertSubject::HealthFindings, &sending),
+            vec![ServerAlertChannel::Destinations]
+        );
+        // A message about the email goes neither by it nor to the master
+        // admins' own email; one about push not by push; neither reaches a
+        // project on this server, whose pages they stop.
+        assert_eq!(
+            settings.channels_for(ServerAlertSubject::Email, &ServerSendingStates::default()),
+            vec![ServerAlertChannel::Push, ServerAlertChannel::Sms]
+        );
+        assert_eq!(
+            settings.channels_for(ServerAlertSubject::Push, &ServerSendingStates::default()),
+            vec![
+                ServerAlertChannel::Sms,
+                ServerAlertChannel::Email,
+                ServerAlertChannel::MasterAdmins,
+            ]
+        );
+        assert_eq!(
+            settings.channels_for(ServerAlertSubject::Backups, &ServerSendingStates::default()),
+            all
         );
     }
 
@@ -1712,14 +2106,22 @@ mod tests {
                 tried_at: None,
             })
         );
-        let kept = state_with_findings(Some(&stored), &state);
+        let kept = state_with(Some(&stored), &state, None);
         assert_eq!(kept["email"], stored["email"]);
         assert_eq!(kept["findings"]["clickhouse"]["triedAt"], Value::Null);
         assert!(kept["findings"].get("broken").is_none());
+        assert!(kept.get(SERVER_ALERT_DESTINATIONS_STATE_KEY).is_none());
         // The list an earlier release wrote becomes Node's object.
-        let from_list = state_with_findings(Some(&json!(["clickhouse"])), &state);
+        let from_list = state_with(Some(&json!(["clickhouse"])), &state, None);
         assert!(from_list.is_object());
         assert_eq!(from_list["findings"]["clickhouse"]["told"], "failing");
+        // What the destinations have open is kept while any has anything.
+        let open = json!({"a": {"self-heartbeat": {"openedAt": "2026-12-16T09:00:00.000Z"}}});
+        let with_open = state_with(Some(&stored), &state, Some(open.clone()));
+        assert_eq!(with_open[SERVER_ALERT_DESTINATIONS_STATE_KEY], open);
+        let closed = state_with(Some(&with_open), &state, None);
+        assert!(closed.get(SERVER_ALERT_DESTINATIONS_STATE_KEY).is_none());
+        assert_eq!(closed["email"], stored["email"]);
     }
 
     #[test]

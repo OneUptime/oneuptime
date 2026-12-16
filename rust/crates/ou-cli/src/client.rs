@@ -734,10 +734,8 @@ mod tests {
     use super::*;
     use crate::error::CliExitCode;
     use axum::{
-        body::Bytes,
-        extract::Path,
-        http::{HeaderMap as AxumHeaders, Method, StatusCode, Uri},
-        routing::{delete, get, post, put},
+        http::{HeaderMap as AxumHeaders, StatusCode},
+        routing::{delete, get, post},
         Json, Router,
     };
     use std::future::IntoFuture;
@@ -757,35 +755,33 @@ mod tests {
         Ok((base, tokio::spawn(axum::serve(listener, app).into_future())))
     }
 
-    /// Echoes the method, path, `APIKey` header and raw body of every request back as JSON.
-    async fn spawn_echo_server() -> Result<(String, Server), Box<dyn std::error::Error>> {
-        let echo = |method: Method, uri: Uri, headers: AxumHeaders, body: Bytes| async move {
-            Json(json!({
-                "method": method.as_str(),
-                "path": uri.path(),
-                "apiKey": headers.get("APIKey").and_then(|v| v.to_str().ok()),
-                "body": String::from_utf8_lossy(&body),
-            }))
-        };
-        serve(Router::new().fallback(echo)).await
-    }
-
-    /// Answers one GET with headers promising 100 body bytes, then hangs up after 11 of them.
-    async fn spawn_truncated_body_server() -> Result<(String, Server), Box<dyn std::error::Error>> {
+    /// Stand-in, as a real server never cuts its answer short: answers one `GET path` with
+    /// headers promising 100 body bytes, then hangs up after 11 of them. Any other request is
+    /// answered 404.
+    async fn spawn_truncated_body_server(
+        path: &'static str,
+    ) -> Result<(String, Server), Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("http://{}", listener.local_addr()?);
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await?;
             let mut reader = BufReader::new(socket);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await?;
             let mut line = String::new();
             // A GET has no body: the request ends at the blank line after its headers.
             while reader.read_line(&mut line).await? > 2 {
                 line.clear();
             }
-            reader
-                .get_mut()
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"partial\":")
-                .await
+            // The route asked for, without its query.
+            let target = request_line.split(' ').nth(1).unwrap_or_default();
+            let route = target.split('?').next().unwrap_or_default();
+            let answer: &[u8] = if request_line.starts_with("GET ") && route == path {
+                b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"partial\":"
+            } else {
+                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"
+            };
+            reader.get_mut().write_all(answer).await
         });
         Ok((base, server))
     }
@@ -868,6 +864,7 @@ mod tests {
         assert!(!is_semver_triplet(""));
     }
 
+    /// Stand-in: OneUptime does not redirect its API; a proxy in front of it might.
     #[tokio::test]
     async fn redirect_loops_are_cut_off_after_ten_requests() -> TestResult {
         let hits = Arc::new(AtomicUsize::new(0));
@@ -896,6 +893,7 @@ mod tests {
         Ok(())
     }
 
+    /// Stand-in: OneUptime does not redirect its API; a proxy in front of it might.
     #[tokio::test]
     async fn redirect_to_another_server_names_the_refused_host() -> TestResult {
         let app = Router::new().route(
@@ -921,7 +919,8 @@ mod tests {
     }
 
     /// An API call waits [`ANSWER_TIMEOUT`] for an answer that does not come, and says so;
-    /// an upload's client waits however long the answer takes (#14472, finding 9).
+    /// an upload's client waits however long the answer takes (#14472, finding 9). Stand-in:
+    /// a real server answers in time.
     #[tokio::test]
     async fn an_answer_that_does_not_come_is_waited_for_only_by_uploads() -> TestResult {
         let slow = Router::new().route(
@@ -1008,7 +1007,7 @@ mod tests {
 
     #[tokio::test]
     async fn response_body_cut_short_is_reported() -> TestResult {
-        let (base, server) = spawn_truncated_body_server().await?;
+        let (base, server) = spawn_truncated_body_server("/api/version").await?;
         let err = ApiClient::new(&base, "")?
             .get_server_version()
             .await
@@ -1025,7 +1024,7 @@ mod tests {
 
     #[tokio::test]
     async fn admin_doctor_health_body_cut_short_is_reported() -> TestResult {
-        let (base, server) = spawn_truncated_body_server().await?;
+        let (base, server) = spawn_truncated_body_server("/api/admin/health/doctor").await?;
         let err = ApiClient::new(&base, "valid-key")?
             .get_admin_doctor_health()
             .await
@@ -1075,73 +1074,11 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn read_without_id_posts_to_the_collection_path() -> TestResult {
-        let (base, server) = spawn_echo_server().await?;
-        let resp = ApiClient::new(&base, "k")?
-            .read("/incident", "", json!({ "title": true }))
-            .await?;
-        assert_eq!(resp.body["method"], "POST");
-        assert_eq!(resp.body["path"], "/api/incident");
-        assert_eq!(resp.body["apiKey"], "k");
-        assert_eq!(resp.body["body"], r#"{"select":{"title":true}}"#);
-        server.abort();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn update_without_id_puts_to_the_collection_path() -> TestResult {
-        let (base, server) = spawn_echo_server().await?;
-        let resp = ApiClient::new(&base, "k")?
-            .update("/incident", "", json!({ "title": "New" }))
-            .await?;
-        assert_eq!(resp.body["method"], "PUT");
-        assert_eq!(resp.body["path"], "/api/incident");
-        assert_eq!(resp.body["body"], r#"{"data":{"title":"New"}}"#);
-        server.abort();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn delete_without_id_and_with_empty_misc_props_sends_no_body() -> TestResult {
-        let (base, server) = spawn_echo_server().await?;
-        let resp = ApiClient::new(&base, "k")?
-            .delete("/incident", "", Some(json!({})))
-            .await?;
-        assert_eq!(resp.body["method"], "DELETE");
-        assert_eq!(resp.body["path"], "/api/incident");
-        assert_eq!(resp.body["body"], "");
-        server.abort();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn create_leaves_out_empty_misc_data_props() -> TestResult {
-        let (base, server) = spawn_echo_server().await?;
-        let resp = ApiClient::new(&base, "k")?
-            .create("/incident", json!({ "title": "T" }), Some(json!({})))
-            .await?;
-        assert_eq!(resp.body["path"], "/api/incident");
-        assert_eq!(resp.body["body"], r#"{"data":{"title":"T"}}"#);
-        server.abort();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn empty_api_key_sends_no_api_key_header() -> TestResult {
-        let (base, server) = spawn_echo_server().await?;
-        let resp = ApiClient::new(&base, "")?
-            .count("/incident", json!({}))
-            .await?;
-        assert_eq!(resp.body["path"], "/api/incident/count");
-        assert_eq!(resp.body["apiKey"], Value::Null);
-        server.abort();
-        Ok(())
-    }
-
+    /// Stand-in: OneUptime answers each delete with a JSON body; an empty 200 is a proxy's.
     #[tokio::test]
     async fn successful_response_without_body_is_null() -> TestResult {
-        let (base, server) = serve(Router::new().fallback(|| async { StatusCode::OK })).await?;
+        let app = Router::new().route("/api/incident/{id}/", delete(|| async { StatusCode::OK }));
+        let (base, server) = serve(app).await?;
         let resp = ApiClient::new(&base, "k")?
             .delete("/incident", "inc-1", None)
             .await?;
@@ -1152,7 +1089,8 @@ mod tests {
     }
 
     /// A refusal keeps the Retry-After it was sent, for a caller that sends the request again
-    /// (`dsym upload`); what the error prints is the same with or without one.
+    /// (`dsym upload`); what the error prints is the same with or without one. Stand-in:
+    /// OneUptime rate limits only under a load a test cannot make.
     #[tokio::test]
     async fn a_refusal_keeps_the_retry_after_it_was_sent() -> TestResult {
         let app = Router::new()
@@ -1234,94 +1172,26 @@ mod tests {
         Ok(())
     }
 
+    /// Stand-in: OneUptime lets each key read its project and answers its admin health with
+    /// its findings or a 422, so a refused project, a 403 and a 500 come only from another
+    /// server. Each route against a real server is in `tests/real_server/client.rs`.
     #[tokio::test]
-    async fn api_client_exercises_all_routes_headers_and_errors(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn answers_a_real_server_does_not_give_are_read_as_node_reads_them() -> TestResult {
         let app = Router::new()
             .route(
-                "/api/version",
-                get(|| async { Json(json!({ "version": "18.8.0" })) }),
-            )
-            .route(
                 "/api/project/get-list",
-                post(|headers: AxumHeaders| async move {
-                    let key = headers
-                        .get("APIKey")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    match key {
-                        "valid-key" => (
-                            StatusCode::OK,
-                            Json(json!({ "data": [{ "_id": "p1", "name": "Prod" }] })),
-                        ),
-                        "limited-key" => (
-                            StatusCode::UNPROCESSABLE_ENTITY,
-                            Json(json!({ "error": "No read permission" })),
-                        ),
-                        _ => (
-                            StatusCode::UNAUTHORIZED,
-                            Json(json!({ "error": "Invalid API Key" })),
-                        ),
-                    }
-                }),
-            )
-            .route(
-                "/api/incident",
-                post(|Json(body): Json<Value>| async move {
-                    let mut h = AxumHeaders::new();
-                    h.insert(
-                        "x-oneuptime-fields-left-out",
-                        HeaderValue::from_static("slug"),
-                    );
+                post(|| async {
                     (
-                        StatusCode::OK,
-                        h,
-                        Json(json!({ "_id": "inc-1", "echo": body })),
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({ "error": "No read permission" })),
                     )
-                }),
-            )
-            .route(
-                "/api/incident/{id}/get-item",
-                post(|Path(id): Path<String>| async move {
-                    Json(json!({ "_id": id, "title": "Outage" }))
-                }),
-            )
-            .route(
-                "/api/incident/get-list",
-                post(|| async { Json(json!({ "data": [{ "_id": "inc-1" }], "count": 1 })) }),
-            )
-            .route(
-                "/api/incident/count",
-                post(|| async { Json(json!({ "count": 7 })) }),
-            )
-            .route(
-                "/api/incident/count-by-group",
-                post(|| async { Json(json!({ "groups": [], "hasMore": false })) }),
-            )
-            .route(
-                "/api/incident/{id}/",
-                put(
-                    |Path(id): Path<String>, Json(body): Json<Value>| async move {
-                        Json(json!({ "_id": id, "updated": body }))
-                    },
-                ),
-            )
-            .route(
-                "/api/custom-role/{id}/",
-                delete(|Path(id): Path<String>, body: Bytes| async move {
-                    Json(json!({ "_id": id, "bodyLen": body.len() }))
                 }),
             )
             .route(
                 "/api/admin/health/doctor",
                 get(|headers: AxumHeaders| async move {
-                    let key = headers
-                        .get("APIKey")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    match key {
-                        "valid-key" => (StatusCode::OK, Json(json!({ "findings": [] }))),
-                        "limited-key" => {
+                    match headers.get("APIKey").and_then(|v| v.to_str().ok()) {
+                        Some("limited-key") => {
                             (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" })))
                         }
                         _ => (
@@ -1330,163 +1200,20 @@ mod tests {
                         ),
                     }
                 }),
-            )
-            .route(
-                "/telemetry/change-events/v1/ingest",
-                post(|headers: AxumHeaders| async move {
-                    let tok = headers
-                        .get("x-oneuptime-token")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if tok == "ing-123" {
-                        (StatusCode::OK, Json(json!({ "ingested": 1 })))
-                    } else {
-                        (
-                            StatusCode::UNAUTHORIZED,
-                            Json(json!({ "error": "bad token" })),
-                        )
-                    }
-                }),
-            )
-            .route(
-                "/api/cloud-cost/export",
-                post(|| async { "Cost,Service\n10.0,EC2\n" }),
-            )
-            .route(
-                "/api/redir-same",
-                get(|| async {
-                    let mut h = AxumHeaders::new();
-                    h.insert("location", HeaderValue::from_static("/api/version"));
-                    (StatusCode::FOUND, h)
-                }),
-            )
-            .route(
-                "/api/redir-evil",
-                get(|| async {
-                    let mut h = AxumHeaders::new();
-                    h.insert(
-                        "location",
-                        HeaderValue::from_static("https://evil.example/steal"),
-                    );
-                    (StatusCode::FOUND, h)
-                }),
             );
-
         let (base, server) = serve(app).await?;
-        let client = ApiClient::new(&base, "valid-key")?;
-        assert_eq!(client.base_url(), base);
-        assert_eq!(
-            client.get_server_version().await?.as_deref(),
-            Some("18.8.0")
-        );
-        assert!(client.read_key_project().await?.is_some());
-
         let limited = ApiClient::new(&base, "limited-key")?;
         assert!(limited.read_key_project().await?.is_none());
-
-        let bad = ApiClient::new(&base, "bad-key")?;
-        assert!(bad.read_key_project().await.is_err());
-
-        let created = client
-            .create(
-                "/incident",
-                json!({ "title": "Test" }),
-                Some(json!({ "email": "a@b.com" })),
-            )
-            .await?;
-        assert_eq!(created.fields_left_out.as_deref(), Some("slug"));
-        assert_eq!(created.body["echo"]["miscDataProps"]["email"], "a@b.com");
-
-        let got = client.read("/incident", "inc-1", json!({})).await?;
-        assert_eq!(got.body["title"], "Outage");
-
-        let listed = client
-            .list("/incident", json!({}), json!({}), 0, 10, json!({}))
-            .await?;
-        assert_eq!(listed.body["count"], 1);
-
-        let cnt = client.count("/incident", json!({})).await?;
-        assert_eq!(cnt.body["count"], 7);
-
-        let grouped = client
-            .count_by_group("/incident", json!({}), json!(["severity"]))
-            .await?;
-        assert_eq!(grouped.body["hasMore"], false);
-
-        let upd = client
-            .update("/incident", "inc-1", json!({ "title": "New" }))
-            .await?;
-        assert_eq!(upd.body["updated"]["data"]["title"], "New");
-
-        // Delete with empty miscDataProps sends empty body; with miscDataProps sends body
-        let del_empty = client.delete("/custom-role", "r1", None).await?;
-        assert_eq!(del_empty.body["bodyLen"], 0);
-        let del_with_misc = client
-            .delete(
-                "/custom-role",
-                "r1",
-                Some(json!({ "workflowsRunAs": "Default" })),
-            )
-            .await?;
-        assert!(del_with_misc.body["bodyLen"].as_u64().unwrap_or(0) > 0);
-
-        // Admin health doctor variants
-        assert!(matches!(
-            client.get_admin_doctor_health().await?,
-            AdminDoctorHealthResponse::Ok(_)
-        ));
         assert!(matches!(
             limited.get_admin_doctor_health().await?,
             AdminDoctorHealthResponse::Skipped(403)
         ));
         assert!(matches!(
-            bad.get_admin_doctor_health().await?,
+            ApiClient::new(&base, "other-key")?
+                .get_admin_doctor_health()
+                .await?,
             AdminDoctorHealthResponse::Error { status: 500, .. }
         ));
-
-        // Telemetry ingest + CSV post
-        let ing = ApiClient::new(&base, "")?
-            .post_ingest(
-                "ing-123",
-                "/telemetry/change-events/v1/ingest",
-                json!({ "events": [] }),
-            )
-            .await?;
-        assert_eq!(ing.body["ingested"], 1);
-
-        // A wrong ingestion key is an authentication failure (exit code 2)
-        let wrong_key = ApiClient::new(&base, "")?
-            .post_ingest(
-                "ing-wrong",
-                "/telemetry/change-events/v1/ingest",
-                json!({ "events": [] }),
-            )
-            .await
-            .err()
-            .ok_or("a wrong ingestion key must be refused")?;
-        assert_eq!(wrong_key.status_code, Some(401));
-        assert_eq!(wrong_key.message, "API error (401): bad token");
-        assert_eq!(wrong_key.exit_code(), CliExitCode::AuthError);
-
-        let csv = client
-            .post_api("/api/cloud-cost/export", json!({}), true)
-            .await?;
-        assert!(csv.body.as_str().unwrap_or("").contains("Cost,Service"));
-
-        // Live redirect policy tests (same-server followed, cross-host refused)
-        let same_resp = client
-            .http
-            .get(format!("{base}/api/redir-same"))
-            .send()
-            .await?;
-        assert_eq!(same_resp.status(), StatusCode::OK);
-        let evil_resp = client
-            .http
-            .get(format!("{base}/api/redir-evil"))
-            .send()
-            .await;
-        assert!(evil_resp.is_err());
-
         server.abort();
         Ok(())
     }
