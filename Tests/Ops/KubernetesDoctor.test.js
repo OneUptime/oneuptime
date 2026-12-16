@@ -22,6 +22,7 @@ const {
   chartFindingsOf,
   chartVersionOf,
   claimFindings,
+  isMissingBinary,
   logErrorsOf,
   logReadsOf,
   logsSinceOf,
@@ -30,6 +31,7 @@ const {
   nodeFindings,
   optionsOf,
   otlpGrpcAnswerOf,
+  otlpGrpcFindingOf,
   otlpGrpcProbeScript,
   podSignalFindings,
   run,
@@ -135,6 +137,13 @@ const failed = (stderr) => {
   return { status: 1, stdout: "", stderr: stderr };
 };
 
+// What kubectl says when the app's image has no such command.
+const missingCommand = (command) => {
+  return failed(
+    `error: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec "4f2a": OCI runtime exec failed: exec failed: unable to start container process: exec: "${command}": executable file not found in $PATH: unknown`,
+  );
+};
+
 /*
  * A cluster kubectl answers for: each call's arguments are kept, and
  * anything not described here fails the test.
@@ -184,6 +193,8 @@ const clusterOf = (changes) => {
         return answered({ status: 200, body: JSON.stringify(HEALTHY_ANSWER) });
       },
       otlpExec: null,
+      // The app's image: "rust" has the oneuptime binary and no Node.js, "node" (before Rust) the reverse.
+      runtime: "rust",
       logs: {},
     },
     changes || {},
@@ -291,12 +302,20 @@ const clusterOf = (changes) => {
     }
 
     if (rest[0] === "exec") {
-      if (
-        state.otlpExec &&
-        rest.some((part) => {
-          return String(part).indexOf(OTLP_GRPC_ANSWER_MARK) !== -1;
-        })
-      ) {
+      const command = rest.slice(rest.indexOf("--") + 1);
+
+      if (command[0] !== (state.runtime === "node" ? "node" : "oneuptime")) {
+        return missingCommand(command[0]);
+      }
+
+      const otlp =
+        command[0] === "oneuptime"
+          ? command[2] === "otlp-grpc"
+          : command.some((part) => {
+              return String(part).indexOf(OTLP_GRPC_ANSWER_MARK) !== -1;
+            });
+
+      if (state.otlpExec && otlp) {
         return state.otlpExec(rest);
       }
 
@@ -402,29 +421,51 @@ describe("a healthy release", () => {
     expect(output).toBe("");
   });
 
-  test("asks the app with DoctorInAppContainer.js's script, which holds no key", async () => {
+  test("asks the app with its own binary, oneuptime in-container doctor, which holds no key", async () => {
     const { calls } = await runAgainst(clusterOf());
-    const exec = calls.find((call) => {
+    const execs = calls.filter((call) => {
       return call.args.indexOf("exec") !== -1;
     });
 
-    expect(exec.args).toEqual([
-      "--context",
-      "kind-oneuptime",
-      "-n",
-      "oneuptime",
-      "exec",
-      "oneuptime-app-5d9f-abcde",
-      "--",
-      "node",
-      "-e",
-      appDoctorScript(),
+    // The Rust image has no Node.js: the binary reads the key in the pod.
+    expect(execs.map((call) => call.args)).toEqual([
+      [
+        "--context",
+        "kind-oneuptime",
+        "-n",
+        "oneuptime",
+        "exec",
+        "oneuptime-app-5d9f-abcde",
+        "--",
+        "oneuptime",
+        "in-container",
+        "doctor",
+      ],
+    ]);
+  });
+
+  test("asks a Node.js app image from before Rust with DoctorInAppContainer.js's script, which holds no key", async () => {
+    const { code, calls } = await runAgainst(clusterOf({ runtime: "node" }));
+    const execs = calls.filter((call) => {
+      return call.args.indexOf("exec") !== -1;
+    });
+
+    expect(code).toBe(0);
+    expect(
+      execs.map((call) => {
+        return call.args.slice(call.args.indexOf("--") + 1);
+      }),
+    ).toEqual([
+      ["oneuptime", "in-container", "doctor"],
+      ["node", "-e", appDoctorScript()],
     ]);
     expect(appDoctorScript()).toContain("process.env.ONEUPTIME_SECRET");
     // The script reads the key in the pod: no argument holds one.
     expect(
-      exec.args.some((argument) => {
-        return /ONEUPTIME_SECRET=/.test(argument);
+      execs.some((call) => {
+        return call.args.some((argument) => {
+          return /ONEUPTIME_SECRET=/.test(argument);
+        });
       }),
     ).toBe(false);
   });
@@ -760,7 +801,7 @@ describe("what Kubernetes does not let it do", () => {
         id: "server-unchecked",
         source: "host",
         component: "app",
-        title: `Could not run node in the app pod ${APP}, whose app container is not running (error: unable to upgrade connection: container not found ("oneuptime-app")), so OneUptime could not say how its databases, migrations, queues and setup are`,
+        title: `Could not run oneuptime in the app pod ${APP}, whose app container is not running (error: unable to upgrade connection: container not found ("oneuptime-app")), so OneUptime could not say how its databases, migrations, queues and setup are`,
         fix: `Read why the app container is not running or not ready: kubectl -n oneuptime describe pod ${APP}, and its log, kubectl -n oneuptime logs ${APP} -c oneuptime-app --previous (the run before its last restart). A crash-looping pod's own finding quotes the error it ended with. Then run ${DOCTOR_COMMAND} again.`,
       });
     });
@@ -771,18 +812,18 @@ describe("what Kubernetes does not let it do", () => {
       );
 
       expect(entry.title).toBe(
-        `Could not run node in the app pod ${APP}: the API server could not reach the Kubernetes node it runs on, node-1 (Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused), so OneUptime could not say how its databases, migrations, queues and setup are`,
+        `Could not run oneuptime in the app pod ${APP}: the API server could not reach the Kubernetes node it runs on, node-1 (Error from server: error dialing backend: dial tcp 10.0.0.12:10250: connect: connection refused), so OneUptime could not say how its databases, migrations, queues and setup are`,
       );
       expect(entry.fix).toBe(
         `Check that node: kubectl get node node-1, then kubectl describe node node-1. The API server reaches a pod's containers through its node's kubelet (port 10250), for kubectl exec and logs alike: a node that is down or NotReady, or a firewall in between, stops both. Then run ${DOCTOR_COMMAND} again.`,
       );
     });
 
-    test("node ends printing nothing, killed for its memory: how it ended, and to run it again", async () => {
+    test("the command ends printing nothing, killed for its memory: how it ended, and to run it again", async () => {
       const entry = await uncheckedOf("command terminated with exit code 137");
 
       expect(entry.title).toBe(
-        `Could not run node in the app pod ${APP} (node printed nothing: command terminated with exit code 137), so OneUptime could not say how its databases, migrations, queues and setup are`,
+        `Could not run oneuptime in the app pod ${APP} (oneuptime printed nothing: command terminated with exit code 137), so OneUptime could not say how its databases, migrations, queues and setup are`,
       );
       expect(entry.fix).toBe(
         `Run ${DOCTOR_COMMAND} again. If it fails the same way, kubectl's error says what stopped it.`,
@@ -1788,6 +1829,8 @@ describe("the gateway Service's OTLP over gRPC port (#13104)", () => {
         type: "LoadBalancer",
         externalIp: "203.0.113.7",
       }),
+      // A Node.js app image from before Rust: the node -e probe answers.
+      runtime: "node",
       otlpExec: (rest) => {
         expect(rest.slice(-3)).toEqual(["oneuptime-nginx", "4317", "false"]);
         return otlpAnswered({ httpStatus: 200, grpcStatus: "16" });
@@ -1834,6 +1877,8 @@ describe("the gateway Service's OTLP over gRPC port (#13104)", () => {
         port: 14317,
         externalHostname: "a1b2c3.elb.us-east-1.amazonaws.com",
       }),
+      // A Node.js app image from before Rust: the node -e probe answers.
+      runtime: "node",
       otlpExec: (rest) => {
         expect(rest.slice(-3)).toEqual(["oneuptime-nginx", "14317", "false"]);
         return otlpAnswered({ httpStatus: 502, grpcStatus: null });
@@ -1874,6 +1919,8 @@ describe("the gateway Service's OTLP over gRPC port (#13104)", () => {
         type: "LoadBalancer",
         externalIp: "198.51.100.4",
       }),
+      // A Node.js app image from before Rust: the node -e probe answers.
+      runtime: "node",
       otlpExec: (rest) => {
         expect(rest.slice(-3)).toEqual(["oneuptime-nginx", "4317", "true"]);
         return otlpAnswered({ httpStatus: 200, grpcStatus: "16" });
@@ -1920,6 +1967,8 @@ describe("the gateway Service's OTLP over gRPC port (#13104)", () => {
           },
         },
       },
+      // A Node.js app image from before Rust: the node -e probe answers.
+      runtime: "node",
       otlpExec: () => {
         return otlpAnswered({ error: "ERR_HTTP2_ERROR" });
       },
@@ -1952,6 +2001,8 @@ describe("the gateway Service's OTLP over gRPC port (#13104)", () => {
         type: "LoadBalancer",
         externalIp: "203.0.113.7",
       }),
+      // A Node.js app image from before Rust: the node -e probe answers.
+      runtime: "node",
       otlpExec: () => {
         otlpExecCalls.push("called");
         return otlpAnswered({ error: "ECONNREFUSED" });
@@ -2024,6 +2075,8 @@ describe("the gateway Service's OTLP over gRPC port (#13104)", () => {
   test("when the in-pod OTLP exec fails after the server check passed, reports otlp-grpc-unchecked", async () => {
     const cluster = clusterOf({
       nginxService: nginxServiceOf(),
+      // A Node.js app image from before Rust: the node -e probe answers.
+      runtime: "node",
       otlpExec: () => {
         return failed("command terminated with exit code 137");
       },
@@ -2037,5 +2090,236 @@ describe("the gateway Service's OTLP over gRPC port (#13104)", () => {
         component: "nginx",
       }),
     ]);
+  });
+
+  describe("on the Rust image, which has no Node.js (#14400)", () => {
+    const ANSWERS =
+      "ok|otlp-grpc-answers|nginx|OneUptime takes OTLP over gRPC without TLS at oneuptime-nginx:4317 (nginx.ports.otlpGrpc): its telemetry ingest answered a call there with grpc-status 16 UNAUTHENTICATED.|";
+    const commandOf = (rest) => {
+      return rest.slice(rest.indexOf("--") + 1);
+    };
+
+    test("the binary checks the port from the app pod and says the finding in the Node.js probe's words", async () => {
+      const asked = [];
+      const cluster = clusterOf({
+        nginxService: nginxServiceOf({
+          type: "LoadBalancer",
+          externalIp: "203.0.113.7",
+        }),
+        otlpExec: (rest) => {
+          asked.push(commandOf(rest));
+          return ok(`${ANSWERS}\n`);
+        },
+      });
+      const { code, report } = await reportOf(cluster, [], {
+        askOtlpGrpc: () => {
+          return Promise.resolve({ httpStatus: 200, grpcStatus: "16" });
+        },
+      });
+
+      expect(code).toBe(0);
+      expect(asked).toEqual([
+        [
+          "oneuptime",
+          "in-container",
+          "otlp-grpc",
+          "cluster",
+          "oneuptime-nginx",
+          "4317",
+          "oneuptime",
+          "oneuptime",
+          "kubectl",
+          "false",
+          "false",
+        ],
+      ]);
+      expect(
+        report.findings.find((entry) => {
+          return entry.id === "otlp-grpc-answers";
+        }),
+      ).toEqual(
+        expect.objectContaining({
+          id: "otlp-grpc-answers",
+          level: "ok",
+          component: "nginx",
+          title:
+            "OneUptime takes OTLP over gRPC without TLS at oneuptime-nginx:4317 (nginx.ports.otlpGrpc): its telemetry ingest answered a call there with grpc-status 16 UNAUTHENTICATED.",
+        }),
+      );
+      expect(idsOf(report)).toContain("otlp-grpc-answers-from-here");
+    });
+
+    test("HTTP/2 turned off, said by the binary, skips the check from this computer", async () => {
+      const externalCalls = [];
+      const asked = [];
+      const cluster = clusterOf({
+        nginxService: nginxServiceOf({
+          type: "LoadBalancer",
+          externalIp: "203.0.113.7",
+        }),
+        nginxDeployment: {
+          spec: {
+            template: {
+              spec: {
+                containers: [
+                  {
+                    name: "oneuptime-nginx",
+                    env: [{ name: "NGINX_HTTP2", value: "off" }],
+                  },
+                ],
+              },
+            },
+          },
+        },
+        otlpExec: (rest) => {
+          asked.push(commandOf(rest).slice(-2));
+          return ok(
+            "warn|otlp-grpc-http2-off|nginx|The Service oneuptime-nginx publishes OTLP over gRPC at oneuptime-nginx:4317 (nginx.ports.otlpGrpc), but nginx.http2: false (NGINX_HTTP2=off) turns HTTP/2 off there.|Remove nginx.http2: false from your Helm values.\n",
+          );
+        },
+      });
+      const { report } = await reportOf(cluster, [], {
+        askOtlpGrpc: () => {
+          externalCalls.push("called");
+          return Promise.resolve({ error: "ERR_HTTP2_ERROR" });
+        },
+      });
+
+      // The PROXY protocol is off, and so is HTTP/2.
+      expect(asked).toEqual([["false", "true"]]);
+      expect(externalCalls).toEqual([]);
+      expect(
+        report.findings.filter((entry) => {
+          return entry.id.indexOf("otlp-grpc-") === 0;
+        }),
+      ).toEqual([
+        expect.objectContaining({
+          id: "otlp-grpc-http2-off",
+          level: "warn",
+          fix: "Remove nginx.http2: false from your Helm values.",
+        }),
+      ]);
+    });
+
+    test("a binary that says no finding leaves the port unchecked, in its own name", async () => {
+      const cluster = clusterOf({
+        nginxService: nginxServiceOf(),
+        otlpExec: () => {
+          return failed("command terminated with exit code 137");
+        },
+      });
+      const { code, report } = await reportOf(cluster);
+
+      expect(code).toBe(2);
+      expect(report.skipped).toEqual([
+        expect.objectContaining({
+          id: "otlp-grpc-unchecked",
+          component: "nginx",
+          title: `Could not run oneuptime in the app pod ${APP_POD.metadata.name} (oneuptime printed nothing: command terminated with exit code 137), so the gateway's OTLP over gRPC port (oneuptime-nginx:4317) was not checked`,
+        }),
+      ]);
+    });
+
+    test("a Node.js image is asked with node -e from the first time the binary is missing on", async () => {
+      const cluster = clusterOf({
+        runtime: "node",
+        nginxService: nginxServiceOf(),
+        otlpExec: () => {
+          return otlpAnswered({ httpStatus: 200, grpcStatus: "16" });
+        },
+      });
+      const { code, calls, report } = await reportOf(cluster);
+      const commands = calls
+        .filter((call) => {
+          return call.args.indexOf("exec") !== -1;
+        })
+        .map((call) => {
+          return commandOf(call.args).slice(0, 3);
+        });
+
+      expect(code).toBe(0);
+      expect(commands).toEqual([
+        ["oneuptime", "in-container", "doctor"],
+        ["node", "-e", appDoctorScript()],
+        ["node", "-e", otlpGrpcProbeScript()],
+      ]);
+      expect(idsOf(report)).toContain("otlp-grpc-answers");
+    });
+
+    test("otlpGrpcFindingOf reads the binary's line, and nothing else", () => {
+      expect(otlpGrpcFindingOf(ok(`${ANSWERS}\n`))).toEqual({
+        id: "otlp-grpc-answers",
+        component: "nginx",
+        level: "ok",
+        message:
+          "OneUptime takes OTLP over gRPC without TLS at oneuptime-nginx:4317 (nginx.ports.otlpGrpc): its telemetry ingest answered a call there with grpc-status 16 UNAUTHENTICATED.",
+        fix: null,
+        details: [],
+      });
+      expect(
+        otlpGrpcFindingOf(
+          ok("warn|otlp-grpc-unreachable|nginx|Nothing.|Check.\n"),
+        ),
+      ).toEqual(
+        expect.objectContaining({
+          level: "warn",
+          message: "Nothing.",
+          fix: "Check.",
+        }),
+      );
+      expect(otlpGrpcFindingOf(null)).toBeNull();
+      expect(otlpGrpcFindingOf({ error: new Error("boom") })).toBeNull();
+      expect(otlpGrpcFindingOf(ok("oneuptime-doctor-answer:{}\n"))).toBeNull();
+      expect(
+        otlpGrpcFindingOf(ok("ok|server-reachable|app|Fine.|\n")),
+      ).toBeNull();
+    });
+  });
+});
+
+describe("isMissingBinary, as diagnose.sh's app_exec_missing_binary (#14400)", () => {
+  test("a command the image does not have, in each runtime's words", () => {
+    expect(isMissingBinary(missingCommand("oneuptime"), "oneuptime")).toBe(
+      true,
+    );
+    expect(
+      isMissingBinary(
+        failed('exec: "oneuptime": executable file not found in $PATH'),
+        "oneuptime",
+      ),
+    ).toBe(true);
+    expect(
+      isMissingBinary(failed("sh: 1: oneuptime: not found"), "oneuptime"),
+    ).toBe(true);
+    expect(
+      isMissingBinary(
+        failed("oneuptime: No such file or directory"),
+        "oneuptime",
+      ),
+    ).toBe(true);
+  });
+
+  test("never a refusal, a container that is not running, or a command that ran", () => {
+    expect(
+      isMissingBinary(
+        failed(
+          'Error from server (Forbidden): pods "oneuptime-app" is forbidden: User "me" cannot create resource "pods/exec"',
+        ),
+        "oneuptime",
+      ),
+    ).toBe(false);
+    expect(
+      isMissingBinary(
+        failed(
+          'error: unable to upgrade connection: container not found ("oneuptime-app")',
+        ),
+        "oneuptime",
+      ),
+    ).toBe(false);
+    expect(isMissingBinary(ok("fine"), "oneuptime")).toBe(false);
+    expect(isMissingBinary({ error: { code: "ETIMEDOUT" } }, "oneuptime")).toBe(
+      false,
+    );
+    expect(isMissingBinary(null, "oneuptime")).toBe(false);
   });
 });

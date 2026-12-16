@@ -375,36 +375,44 @@ describe("test jobs pull Docker Hub images through mirror.gcr.io", () => {
   });
 
   /*
-   * The e2e jobs of test-release.yaml cannot run the mirror action: they pull
-   * OneUptime's images under tags every main push writes again. They pull
-   * their stack with Scripts/GHA/pull_compose_images.sh instead, which asks
-   * mirror.gcr.io by name for the third parties' images only (postgres,
-   * clickhouse) and pulls OneUptime's from where they are published (#14398).
-   * A plain `docker compose ... pull` there would pull the third parties'
-   * images from Docker Hub, on its anonymous quota, again.
+   * The e2e jobs of test-release.yaml and release.yml cannot run the mirror
+   * action: they pull OneUptime's images under tags every main push or
+   * release writes again. They pull their stack with
+   * Scripts/GHA/pull_compose_images.sh instead, which asks mirror.gcr.io by
+   * name for the third parties' images only (postgres, clickhouse) and pulls
+   * OneUptime's from where they are published (#14398). A plain
+   * `docker compose ... pull` there would pull the third parties' images from
+   * Docker Hub, on its anonymous quota, again.
    */
-  test("test-release.yaml's e2e jobs pull their stack's third-party images through mirror.gcr.io", () => {
+  test("the e2e jobs pull their stack's third-party images through mirror.gcr.io", () => {
     const pulls = [];
-    for (const [jobId, job] of jobsOf("test-release.yaml")) {
-      for (const step of job.steps || []) {
-        const command = stepCommand(step).replace(/\\\n\s*/g, "");
-        for (const line of command.split("\n")) {
-          if (line.trim().startsWith("#")) {
-            continue;
-          }
-          if (/pull_compose_images\.sh/.test(line)) {
-            pulls.push(`${jobId}: script`);
-          } else if (/docker compose\b.*\bpull\b/.test(line)) {
-            pulls.push(`${jobId}: ${line.trim()}`);
+    for (const file of ["test-release.yaml", "release.yml"]) {
+      for (const [jobId, job] of jobsOf(file)) {
+        for (const step of job.steps || []) {
+          const command = stepCommand(step).replace(/\\\n\s*/g, "");
+          for (const line of command.split("\n")) {
+            if (line.trim().startsWith("#")) {
+              continue;
+            }
+            if (/pull_compose_images\.sh/.test(line)) {
+              pulls.push(`${file}: ${jobId}: script`);
+            } else if (/docker compose\b.*\bpull\b/.test(line)) {
+              pulls.push(`${file}: ${jobId}: ${line.trim()}`);
+            }
           }
         }
       }
     }
 
     expect(pulls).toEqual([
-      "test-e2e-test-saas: script",
-      "test-e2e-test-self-hosted: script",
-      "test-e2e-test-enterprise: script",
+      "test-release.yaml: test-e2e-test-saas: script",
+      "test-release.yaml: test-e2e-test-self-hosted: script",
+      "test-release.yaml: test-e2e-test-enterprise: script",
+      "release.yml: test-e2e-release-saas: script",
+      "release.yml: test-e2e-release-self-hosted: script",
+      "release.yml: test-previous-release-on-new-schema: script",
+      "release.yml: test-previous-release-on-new-schema: script",
+      "release.yml: test-e2e-release-enterprise: script",
     ]);
     expect(
       fs.existsSync(path.join(REPO_ROOT, "Scripts/GHA/pull_compose_images.sh")),

@@ -20,11 +20,11 @@ use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEn
 use ou_db_pg::{UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::dashboards_integrations::{
     INVENTORY_ITEM_READ, INVENTORY_ITEM_RELATIONSHIP_READ, MATTERMOST_NOT_SERVED,
-    SERVICE_NAMES_READ,
 };
 use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
 };
+use ou_domain_platform::service_map_details::SERVICE_NAMES_READ;
 use ou_domain_platform::workspace_routes::{
     ASK_TO_CONNECT_NOT_SERVED, ASK_TO_CONNECT_PERMISSION_MESSAGE, UNKNOWN_WORKSPACE,
     USER_GROUPS_NOT_SERVED, USER_GROUP_PERMISSION_MESSAGE,
@@ -46,9 +46,6 @@ const READ_ONLY_CREDENTIAL: &str = "This MCP client was connected with read-only
 /// `PermissionRefusalUtil.getMissingPermissionRefusal` of a read of
 /// inventory items, as Node words it.
 const INVENTORY_READ_REFUSED: &str = "You do not have permission to read inventory items. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Telemetry Admin, Telemetry Member, Telemetry Viewer, Read Inventory Item, Inventory Admin, Inventory Viewer.";
-
-/// The same, of a read of the project's services.
-const SERVICE_READ_REFUSED: &str = "You do not have permission to read services. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Service, Service Admin, Service Member, Service Viewer.";
 
 /// What the security event reads refuse a caller who may not read them with.
 const READ_EVENTS_REFUSED: &str =
@@ -264,7 +261,9 @@ fn master_admin_session(project_id: &'static str) -> TestResult<Vec<(&'static st
 }
 
 /// `DashboardAPI`, `MattermostAPI`, `VideoCallConnectionAPI`, `TopologyAPI`
-/// and the telemetry routes beside it.
+/// and the rule-run route beside it. The Service Map's details and the
+/// receiving gaps are served; `tests/service_map_and_receiving_gaps.rs`
+/// holds them to Node's answers.
 #[tokio::test]
 async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_not_served(
 ) -> TestResult {
@@ -275,8 +274,6 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
     let mattermost = || sent(StatusCode::BAD_REQUEST, MATTERMOST_NOT_SERVED);
     let mattermost_refused = |message: &str| sent(StatusCode::UNPROCESSABLE_ENTITY, message);
     let not_a_member = || not_authorized(NOT_AUTHORIZED_FOR_PROJECT);
-    let traces_refused =
-        || not_authorized("You do not have permission to read traces for this project.");
     let connect_refused = "You do not have permission to connect this project to Mattermost. Ask a Project Admin to connect it.";
 
     let mut routes = vec![
@@ -335,24 +332,6 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             sign_in_required(),
             not_authorized("Only people who can read the project's settings can see which video call connections to reconnect."),
             not_a_member(),
-        ),
-        Route::post("/api/telemetry/service-dependency-timeseries").answers(
-            not_served("Service dependency charts are not served by this OneUptime server yet."),
-            credentials_required(),
-            traces_refused(),
-            not_served("Service dependency charts are not served by this OneUptime server yet."),
-        ),
-        Route::post("/api/telemetry/service-operational-status").answers(
-            not_served("Service operational status is not served by this OneUptime server yet."),
-            thrown(StatusCode::BAD_REQUEST, "Project not found in request"),
-            not_authorized(SERVICE_READ_REFUSED),
-            not_served("Service operational status is not served by this OneUptime server yet."),
-        ),
-        Route::post("/api/receiving-gaps").answers(
-            not_served("Receiving gaps are not served by this OneUptime server yet."),
-            credentials_required(),
-            not_authorized("You do not have permission to read metrics for this project."),
-            not_served("Receiving gaps are not served by this OneUptime server yet."),
         ),
         Route::post(format!("/api/rule-run/MonitorLabelRule/{}/run", Uuid::new_v4())).answers(
             not_served("Running a rule is not served by this OneUptime server yet."),
@@ -446,11 +425,6 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             "/api/mattermost/connected-teams",
             sent(StatusCode::BAD_REQUEST, "Project ID is required"),
         ),
-        (
-            Method::POST,
-            "/api/receiving-gaps",
-            thrown(StatusCode::BAD_REQUEST, "Project not found in request"),
-        ),
     ] {
         assert_eq!(
             ask(&router, method, uri, &signed_in_nowhere, None).await?,
@@ -512,13 +486,11 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             "Converting a query with OneUptime AI is not served by this OneUptime server yet."
         )
     );
-    // Services are an operational resource, which the wildcard reads;
-    // inventory items are not.
+    // Services are an operational resource, which the wildcard reads (the
+    // Service Map's details test reads them with it); inventory items are
+    // not.
     let operational = "/api/telemetry/service-operational-status";
-    assert_eq!(
-        ask(&router, Method::POST, operational, &wildcard_reader, None).await?,
-        not_served("Service operational status is not served by this OneUptime server yet.")
-    );
+    let asking_about_api = json!({ "serviceNames": ["api"] });
     assert_eq!(
         ask(
             &router,
@@ -537,7 +509,7 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             Method::POST,
             operational,
             &[("tenantid", project)],
-            None
+            Some(&asking_about_api)
         )
         .await?,
         thrown(
@@ -555,7 +527,14 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             UserPermission::block("ProjectOwner"),
         ],
     );
-    let refused = ask(&router, Method::POST, operational, &blocked_owner, None).await?;
+    let refused = ask(
+        &router,
+        Method::POST,
+        operational,
+        &blocked_owner,
+        Some(&asking_about_api),
+    )
+    .await?;
     assert!(
         matches!(
             &refused,

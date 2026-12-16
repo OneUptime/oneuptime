@@ -341,6 +341,15 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Making a change of this kind from OneUptime is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-savings/action/:actionId/approve",
+            "POST /api/cloud-savings/action/:actionId/undo",
+            "POST /api/cloud-savings/apply",
+        ],
+        issue: 14468,
+    },
+    NotPortedRoute {
         answer: "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.",
         routes: &[
             "GET /api/workspace-user-group/available",
@@ -350,6 +359,13 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/workspace-user-group/sync/:workspaceUserGroupId",
         ],
         issue: 14510,
+    },
+    NotPortedRoute {
+        answer: "Opening a pull request for a saving is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-savings/fix-in-code",
+        ],
+        issue: 14468,
     },
     NotPortedRoute {
         answer: "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.",
@@ -473,13 +489,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14510,
     },
     NotPortedRoute {
-        answer: "Receiving gaps are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/receiving-gaps",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/start",
@@ -527,20 +536,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         answer: "Sending a status page's report is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/status-page/test-email-report",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
-        answer: "Service dependency charts are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/telemetry/service-dependency-timeseries",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
-        answer: "Service operational status is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/telemetry/service-operational-status",
         ],
         issue: 14518,
     },

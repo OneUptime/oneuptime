@@ -1152,7 +1152,7 @@ fn read_connection_config(deps: &ExecutorDeps, row: &sqlx::postgres::PgRow) -> V
         }
     }
     if let Ok(Some(sec_raw)) = row.try_get::<Option<String>, _>("secrets") {
-        let prev_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let prev_secret = deps.env.previous_encryption_secret();
         let decoded = decrypt_with_rotation(
             &sec_raw,
             deps.service.encryption_secret(),

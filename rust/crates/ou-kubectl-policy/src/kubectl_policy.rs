@@ -774,7 +774,7 @@ const KIND_ALIASES: &[(&str, &str)] = &[
 
 /// JavaScript's `trim()`: its white space is Unicode's, without U+0085 and
 /// with U+FEFF.
-pub(crate) fn js_trim(text: &str) -> &str {
+pub fn js_trim(text: &str) -> &str {
     text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}')
 }
 

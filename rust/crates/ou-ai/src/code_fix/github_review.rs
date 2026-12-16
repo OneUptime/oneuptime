@@ -1,8 +1,9 @@
-//! An AI review posted on the run's own pull request (Node's `AIAgentGitHubAPI`,
-//! `/ai-agent-data/post-github-review`). The server picks the repository and the pull
-//! request from the run - the worker sends only words - and posts the review on GitHub as
-//! the OneUptime GitHub App, as a comment. That is the trust boundary: a worker can post a
-//! bad review on the pull request it was given, and nothing else.
+//! A GitHub run's conversation (Node's `AIAgentGitHubAPI`): what the worker is told of it
+//! (`/ai-agent-data/get-github-task-details`), and an AI review posted on the run's own pull
+//! request (`/ai-agent-data/post-github-review`). The server picks the repository and the
+//! issue or pull request from the run - the worker names only the run, and sends only words.
+//! That is the trust boundary: a worker can read, and post a bad review on, the conversation
+//! it was given, and nothing else.
 
 use ou_code_host::github::app::ReviewComment;
 use serde_json::Value;
@@ -29,6 +30,117 @@ pub const NOT_A_REVIEW_MESSAGE: &str =
 
 /// A review with nothing to say.
 pub const BODY_REQUIRED_MESSAGE: &str = "body is required";
+
+/// No GitHub App to read the run's issue or pull request with.
+pub const GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE: &str = "This OneUptime server has no GitHub App configured (GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are not set), so it cannot read this task's issue or pull request from GitHub.";
+
+/// A CI repair of a pull request on GitLab or Forgejo, which is read from that host.
+pub const CODE_HOST_CI_REPAIR_NOT_SERVED_MESSAGE: &str = "This OneUptime server cannot read a pull request on GitLab or Forgejo yet, so it cannot give the details of this CI repair.";
+
+/// The most changed files a GitHub run is told of (`MAX_PULL_REQUEST_FILES`): enough of the
+/// diff to review, without trying to review a vendored lockfile.
+pub const MAX_PULL_REQUEST_FILES: usize = 60;
+
+/// The most comments of the thread it is told (`MAX_CONVERSATION_COMMENTS`).
+pub const MAX_CONVERSATION_COMMENTS: usize = 30;
+
+/// The most failing checks a CI repair names (`MAX_CI_REPAIR_CHECK_NAMES`).
+const MAX_CI_REPAIR_CHECK_NAMES: usize = 20;
+/// The longest name of one (`MAX_CI_REPAIR_CHECK_NAME_LENGTH`).
+const MAX_CI_REPAIR_CHECK_NAME_LENGTH: usize = 200;
+/// The longest failure summary (`MAX_CI_REPAIR_SUMMARY_LENGTH`).
+const MAX_CI_REPAIR_SUMMARY_LENGTH: usize = 16_000;
+
+/// The first `max` UTF-16 code units of `text`, as JavaScript's `slice` keeps them.
+fn js_slice(text: &str, max: usize) -> String {
+    let units: Vec<u16> = text.encode_utf16().take(max).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// A whole number JavaScript reads as a safe integer.
+fn safe_integer(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|n| n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0)
+            .map(|n| n as i64)
+    })
+}
+
+/// A repair of a pull request's failing CI a run carries (`CiFailureAutoRepairTaskContext`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiRepairTaskContext {
+    /// The repair attempt, from 1.
+    pub attempt_number: i64,
+    /// The most attempts the pull request gets.
+    pub max_attempts: i64,
+    /// How the failing CI was found: `github_check_run`, `github_workflow_run` or `polling`.
+    pub trigger_source: String,
+    /// The head commit seen when CI failed, when known.
+    pub head_sha: Option<String>,
+    /// The failing checks, jobs or stages.
+    pub failing_check_names: Vec<String>,
+    /// What they said, cut short (untrusted: redacted before it leaves the server).
+    pub failure_summary: String,
+}
+
+impl CiRepairTaskContext {
+    /// The CI repair a run's `taskContext` carries (`getCiFailureAutoRepairTaskContext`): none
+    /// when it is partial, empty or malformed, so nothing acts on a half-built record.
+    pub fn read(task_context: Option<&Value>) -> Option<Self> {
+        let repair = task_context?
+            .get("ciFailureAutoRepair")
+            .filter(|repair| repair.is_object())?;
+        let trimmed = |key: &str| {
+            repair
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let at_least_one = |key: &str| safe_integer(repair.get(key)).filter(|n| *n >= 1);
+        trimmed("pullRequestRecordId")?;
+        trimmed("codeRepositoryId")?;
+        trimmed("headRefName")?;
+        at_least_one("pullRequestNumber")?;
+        let trigger_source = repair
+            .get("triggerSource")
+            .and_then(Value::as_str)
+            .filter(|source| {
+                matches!(
+                    *source,
+                    "github_check_run" | "github_workflow_run" | "polling"
+                )
+            })?
+            .to_string();
+        Some(Self {
+            attempt_number: at_least_one("attemptNumber")?,
+            max_attempts: at_least_one("maxAttempts")?,
+            trigger_source,
+            head_sha: trimmed("headSha"),
+            failing_check_names: repair
+                .get("failingCheckNames")
+                .and_then(Value::as_array)
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .take(MAX_CI_REPAIR_CHECK_NAMES)
+                        .map(|name| js_slice(name.trim(), MAX_CI_REPAIR_CHECK_NAME_LENGTH))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            failure_summary: repair
+                .get("failureSummary")
+                .and_then(Value::as_str)
+                .map(|summary| js_slice(summary, MAX_CI_REPAIR_SUMMARY_LENGTH))
+                .unwrap_or_default(),
+        })
+    }
+}
 
 /// The GitHub conversation a run was started from (`GitHubTaskContext`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +271,42 @@ mod tests {
         assert_eq!(GitHubTaskContext::read(Some(&nameless)), None);
         assert_eq!(GitHubTaskContext::read(Some(&json!({}))), None);
         assert_eq!(GitHubTaskContext::read(None), None);
+    }
+
+    #[test]
+    fn a_ci_repair_is_read_whole_or_not_at_all() {
+        let repair = json!({
+            "ciFailureAutoRepair": {
+                "pullRequestRecordId": "pr-row",
+                "codeRepositoryId": "repo",
+                "pullRequestNumber": 12,
+                "headRefName": " oneuptime/fix-1 ",
+                "headSha": "",
+                "attemptNumber": 1,
+                "maxAttempts": 2,
+                "triggerSource": "github_check_run",
+                "failingCheckNames": ["build", " ", 3, "test"],
+                "failureSummary": "error[E0308]: mismatched types",
+            }
+        });
+        assert_eq!(
+            CiRepairTaskContext::read(Some(&repair)),
+            Some(CiRepairTaskContext {
+                attempt_number: 1,
+                max_attempts: 2,
+                trigger_source: "github_check_run".to_string(),
+                head_sha: None,
+                failing_check_names: vec!["build".to_string(), "test".to_string()],
+                failure_summary: "error[E0308]: mismatched types".to_string(),
+            })
+        );
+        let mut unknown_source = repair.clone();
+        unknown_source["ciFailureAutoRepair"]["triggerSource"] = json!("webhook");
+        assert_eq!(CiRepairTaskContext::read(Some(&unknown_source)), None);
+        let mut no_attempt = repair.clone();
+        no_attempt["ciFailureAutoRepair"]["attemptNumber"] = json!(0);
+        assert_eq!(CiRepairTaskContext::read(Some(&no_attempt)), None);
+        assert_eq!(CiRepairTaskContext::read(Some(&json!({}))), None);
     }
 
     #[test]
