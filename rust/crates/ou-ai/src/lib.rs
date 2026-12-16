@@ -31,6 +31,7 @@
 pub mod agentic;
 pub mod api;
 pub mod billing;
+pub mod code_connect;
 pub mod code_fix;
 pub mod code_task;
 pub mod daily_limits;
