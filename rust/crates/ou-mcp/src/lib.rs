@@ -24,6 +24,7 @@ pub mod pg_store;
 mod qs;
 mod sdk_schema;
 pub mod server;
+pub mod workflow_tools;
 
 use axum::Router;
 use std::sync::Arc;
@@ -41,7 +42,7 @@ pub use catalog::{
     unknown_toolsets_message, BackendReadError, InMemoryMcpBackend, McpCatalog, McpOperation,
     McpToolAccess, McpToolBackend, McpToolDescriptor, ToolAnnotations, ToolCallRefusal,
     ToolExecutionContext, WritePolicy, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX,
-    ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS, CORE_TOOLSET_MAX_BYTES,
+    ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, CORE_TOOLSET_MAX_BYTES,
     CORE_TOOLSET_MAX_TOOLS, CORE_TOOL_NAMES, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
     MAX_SELECT_COLUMN_RETRIES, NOT_OFFERED_YET_SUGGESTION, OWNER_TEAMS_ON_CREATE_KEY,
     OWNER_USERS_ON_CREATE_KEY, TABLES_TAKING_OWNERS_ON_CREATE, TOOLS_NOT_OFFERED_YET,
