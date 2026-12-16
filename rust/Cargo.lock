@@ -2072,7 +2072,7 @@ dependencies = [
  "http-body-util",
  "ou-config",
  "ou-db-ch",
- "ou-runbook",
+ "ou-kubectl-policy",
  "parking_lot",
  "percent-encoding",
  "rand 0.8.8",
@@ -2932,6 +2932,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-kubectl-policy"
+version = "18.8.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ou-log-redaction"
 version = "18.8.0"
 dependencies = [
@@ -3258,6 +3265,7 @@ dependencies = [
  "ou-db-pg",
  "ou-http-kit",
  "ou-jobs",
+ "ou-kubectl-policy",
  "ou-sandbox",
  "ou-security",
  "ou-testkit",
