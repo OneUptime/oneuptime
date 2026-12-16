@@ -1,0 +1,1118 @@
+//! The Code product's writes over live PostgreSQL - asking AI in a repository
+//! (`/api/code-task/create`), replying (`reply/:taskId`), trying again (`retry/:taskId`,
+//! `retry-many`) and stopping (`stop/:taskId`) - checked by what they wrote: the turns, the
+//! task numbers and the records a turn carries, the Runner that takes a turn
+//! (`claim_next_code_fix_run`), and what that Runner is told of it
+//! (`/api/ai-agent-data/get-code-task-details`). And the refusals: the gate, a busy task, a
+//! turn that cannot be tried again, Code switched off, and too many Try again presses.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use chrono::{Duration, Utc};
+use http_body_util::BodyExt;
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::code_task::{
+    build_code_task_router, context_not_served_message, CodeTaskApiState,
+    CODE_TASK_ASK_REFUSED_MESSAGE, CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE,
+    CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE, CODE_TASK_BUSY_MESSAGE,
+    CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE, CODE_TASK_NOT_LINKED_MESSAGE,
+    CODE_TASK_STOP_REFUSED_MESSAGE, CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE,
+    CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE, CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
+};
+use ou_ai::daily_usage::AiDailyUsageCounter;
+use ou_ai::store::pg::PgAiStore;
+use ou_ai::store::{AiPipelineStore, CodeFixClaimer, CodeWorkerKind, PgAiPipelinesStore};
+use ou_ai::usage::AiUsage;
+use ou_ai::{
+    build_app_pipelines_router, AIBillingService, AiState, AlwaysSucceedCharger,
+    LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LlmCompletionBackend, LlmError,
+    LlmType,
+};
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_cache::LocalCacheBackend;
+use ou_db_pg::server_products::ServerProducts;
+use ou_db_pg::{
+    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
+};
+use ou_testkit::TestPgDatabase;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use tower::ServiceExt;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PROJ: &str = "c0de1000-0000-4000-8000-000000000001";
+const OWNER: &str = "c0de1000-0000-4000-8000-0000000000a1";
+const VIEWER: &str = "c0de1000-0000-4000-8000-0000000000a3";
+const REPO_WEB: &str = "c0de1000-0000-4000-8000-0000000000b1";
+const REPO_API: &str = "c0de1000-0000-4000-8000-0000000000b2";
+const RUNNER: &str = "c0de1000-0000-4000-8000-0000000000e1";
+const INCIDENT_ONE: &str = "c0de1000-0000-4000-8000-0000000000f1";
+const INCIDENT_TWO: &str = "c0de1000-0000-4000-8000-0000000000f2";
+const FIX_TASK: &str = "c0de1000-0000-4000-8000-0000000000c1";
+const LOOSE_TASK: &str = "c0de1000-0000-4000-8000-0000000000c2";
+const SECRET: &str = "code-task-writes-live-secret";
+const ENCRYPTION_SECRET: &str = "code-task-writes-live-encryption";
+const RUNNER_KEY: &str = "code-task-writes-runner-key-0123456789";
+const DASHBOARD: &str = "https://oneuptime.test/dashboard";
+
+/// A model that is never asked: nothing here calls one.
+#[derive(Debug)]
+struct NoModel;
+
+#[async_trait]
+impl LlmCompletionBackend for NoModel {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        Err(LlmError::Unanswered("no model in this test".to_string()))
+    }
+}
+
+struct Harness {
+    _db: TestPgDatabase,
+    pool: PgPool,
+    code: Router,
+    agents: Router,
+    pipelines: Arc<PgAiPipelinesStore>,
+    owner: String,
+    viewer: String,
+}
+
+async fn seed(pool: &PgPool) -> TestResult {
+    let runner_key = ou_crypto::encrypt(RUNNER_KEY, ENCRYPTION_SECRET);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{OWNER}', 'Ada Owner', 'ada-w@example.com', 'ada-writes', 1, now(), now()),
+                  ('{VIEWER}', NULL, 'viewer-w@example.com', 'viewer-writes', 1, now(), now());
+           INSERT INTO "Project" ("_id", "name", "slug", "gitHubAppInstallationId", "enableAi", "version", "createdAt", "updatedAt")
+           VALUES ('{PROJ}', 'Code Writes Co', 'code-writes-co', '4242', true, 1, now(), now());
+           INSERT INTO "LlmProvider" ("_id", "version", "projectId", "name", "slug", "llmType", "modelName", "isDefault")
+           VALUES (gen_random_uuid(), 1, '{PROJ}', 'Own model', 'own-model-writes', 'OpenAI', 'gpt-4o-mini', true);
+           INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key", "isGlobalRunner", "isProjectDefault", "canRunCodeFixes", "takesCodeFixes", "lastAlive")
+           VALUES ('{RUNNER}', 1, '{PROJ}', 'CI Runner', 'ci-runner-writes', '{runner_key}', false, false, true, true, now());
+           INSERT INTO "CodeRepository" ("_id", "projectId", "name", "slug", "organizationName", "repositoryName", "repositoryHostedAt", "gitHubAppInstallationId", "mainBranchName", "setupCommand", "runnerId", "version", "createdAt", "updatedAt")
+           VALUES ('{REPO_WEB}', '{PROJ}', 'web', 'web-writes', 'acme', 'web', 'GitHub', '4242', 'main', 'npm ci', '{RUNNER}', 1, now(), now()),
+                  ('{REPO_API}', '{PROJ}', 'api', 'api-writes', 'acme', 'api', 'GitHub', '999', 'main', NULL, '{RUNNER}', 1, now(), now());
+           INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isResolvedState")
+           VALUES ('c0de1000-0000-4000-8000-0000000000d1', 1, '{PROJ}', 'Created', 'created-writes', '#ef4444', 1, true, false);
+           INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ('c0de1000-0000-4000-8000-0000000000d2', 1, '{PROJ}', 'Sev1', 'sev1-writes', '#ef4444', 1);
+           INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "incidentNumber")
+           VALUES ('{INCIDENT_ONE}', 1, '{PROJ}', 'Checkout is down', 'checkout-down-writes', 'c0de1000-0000-4000-8000-0000000000d1', 'c0de1000-0000-4000-8000-0000000000d2', 12),
+                  ('{INCIDENT_TWO}', 1, '{PROJ}', 'Login is slow', 'login-slow-writes', 'c0de1000-0000-4000-8000-0000000000d1', 'c0de1000-0000-4000-8000-0000000000d2', 13);
+           INSERT INTO "AIRun" ("_id", "projectId", "runType", "codeFixTaskType", "status", "codeRepositoryId", "title", "errorMessage", "createdAt", "updatedAt", "version")
+           VALUES ('{FIX_TASK}', '{PROJ}', 'CodeFix', 'FixException', 'Error', '{REPO_WEB}', 'Null pointer', 'Runner crashed', now() - interval '3 hours', now(), 1);
+           INSERT INTO "AIRun" ("_id", "projectId", "runType", "codeFixTaskType", "status", "userId", "title", "taskContext", "createdAt", "updatedAt", "version")
+           VALUES ('{LOOSE_TASK}', '{PROJ}', 'CodeFix', 'CodeRequest', 'Error', '{OWNER}', 'Loose task',
+                   '{{"request": {{"message": "Anything", "context": []}}}}', now() - interval '4 hours', now(), 1);"#
+    )))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The harness, its Code routes' state as `adjust` leaves it.
+async fn harness_with(
+    adjust: impl FnOnce(CodeTaskApiState, Arc<PgService>) -> CodeTaskApiState,
+) -> Result<Option<Harness>, Box<dyn std::error::Error>> {
+    let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(None);
+    };
+    seed(&pool).await?;
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let store = Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service)));
+    let usage = AiUsage::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        AiDailyUsageCounter::without_valkey(),
+        false,
+    );
+    let billing = AiBilling::new(store.clone(), RechargeGuard::without_valkey(), false, None);
+    let auth = Arc::new(InMemoryAuthResolver::new(SECRET));
+    auth.add_project(ProjectAuthState {
+        project_id: PROJ.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    for (user, permission) in [(OWNER, "ProjectOwner"), (VIEWER, "Viewer")] {
+        auth.set_user_global_permissions(
+            user,
+            UserGlobalAccessPermission {
+                project_ids: vec![PROJ.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        auth.set_user_tenant_permissions(
+            user,
+            PROJ,
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow(permission)],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    }
+    let token = |user: &str| {
+        auth.sign_user_jwt(&UserSessionClaims {
+            user_id: user.to_string(),
+            session_id: None,
+            is_master_admin: false,
+            exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+        })
+    };
+    let (owner, viewer) = (token(OWNER)?, token(VIEWER)?);
+    let state = adjust(
+        CodeTaskApiState::new(
+            auth.clone(),
+            Arc::clone(&service),
+            pool.clone(),
+            store.clone(),
+            store,
+            usage,
+            billing,
+        ),
+        service,
+    );
+    let pipelines = Arc::new(
+        PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(ENCRYPTION_SECRET, None),
+    );
+    let provider = LLMProviderConfig {
+        llm_type: LlmType::OpenAI,
+        api_key: Some("test-key".to_string()),
+        base_url: None,
+        model_name: Some("gpt-4o-mini".to_string()),
+        is_global_provider: true,
+        request_timeout_in_seconds: None,
+        azure_api_version: None,
+    };
+    let agents = build_app_pipelines_router(Arc::new(
+        AiState::with_pipeline_store(
+            provider,
+            Arc::new(AIBillingService::new(
+                Arc::new(LocalCacheBackend::new(64)),
+                Arc::new(AlwaysSucceedCharger),
+            )),
+            Arc::new(NoModel),
+            pipelines.clone(),
+        )
+        .with_dashboard_url(DASHBOARD),
+    ));
+    Ok(Some(Harness {
+        _db: db,
+        pool,
+        code: build_code_task_router(Arc::new(state)),
+        agents,
+        pipelines,
+        owner,
+        viewer,
+    }))
+}
+
+async fn harness() -> Result<Option<Harness>, Box<dyn std::error::Error>> {
+    harness_with(|state, _| state).await
+}
+
+/// What a request was answered: its status, headers and JSON.
+type Answer = (StatusCode, HeaderMap, Value);
+
+async fn send(
+    router: &Router,
+    request: Request<Body>,
+) -> Result<Answer, Box<dyn std::error::Error>> {
+    let response = router.clone().oneshot(request).await?;
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    let json = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes)?
+    };
+    Ok((status, headers, json))
+}
+
+impl Harness {
+    /// A Code route, as `token`'s person calls it.
+    async fn post(
+        &self,
+        path: &str,
+        token: &str,
+        body: Value,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let (status, _, json) = self.post_with_headers(path, token, body).await?;
+        Ok((status, json))
+    }
+
+    async fn post_with_headers(
+        &self,
+        path: &str,
+        token: &str,
+        body: Value,
+    ) -> Result<Answer, Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header(HEADER_PROJECT_ID, PROJ)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))?;
+        send(&self.code, request).await
+    }
+
+    /// What the Runner is told of the run `run_id`.
+    async fn brief(&self, run_id: &str) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/ai-agent-data/get-code-task-details")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "aiAgentId": RUNNER, "aiAgentKey": RUNNER_KEY, "taskId": run_id })
+                    .to_string(),
+            ))?;
+        let (status, _, json) = send(&self.agents, request).await?;
+        Ok((status, json))
+    }
+
+    /// Asks AI in `repository`: the new task's id.
+    async fn create(
+        &self,
+        repository: &str,
+        message: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let (status, body) = self
+            .post(
+                "/code-task/create",
+                &self.owner,
+                json!({ "repositoryId": repository, "message": message }),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        Ok(body["taskId"].as_str().ok_or("taskId")?.to_string())
+    }
+
+    /// The next run the repository's Runner takes, if any.
+    async fn claim(&self) -> Result<Option<String>, Box<dyn std::error::Error>> {
+        let claimer = CodeFixClaimer {
+            kind: CodeWorkerKind::ProjectRunner,
+            worker_id: Some(RUNNER.to_string()),
+            project_id: Some(PROJ.to_string()),
+            claimable_task_types: vec!["CodeRequest".to_string(), "FixException".to_string()],
+            keeps_connection_repositories_off: false,
+            pushes_with_run_tokens: false,
+        };
+        Ok(self
+            .pipelines
+            .claim_next_code_fix_run(&claimer)
+            .await?
+            .map(|task| task.id))
+    }
+
+    async fn set_status(&self, run_id: &str, status: &str) -> TestResult {
+        sqlx::query(r#"UPDATE "AIRun" SET "status" = $2 WHERE "_id" = $1::uuid"#)
+            .bind(run_id)
+            .bind(status)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn run(&self, run_id: &str) -> Result<sqlx::postgres::PgRow, Box<dyn std::error::Error>> {
+        Ok(sqlx::query(
+            r#"SELECT "status", "runType", "codeFixTaskType", "userId"::text AS "userId",
+                      "codeRepositoryId"::text AS "codeRepositoryId", "codeTaskId"::text AS "codeTaskId",
+                      "title", "taskNumber", "taskContext", "carriedIncidentIds", "carriedAlertIds",
+                      "errorMessage", "completedAt", "nextAttemptAt"
+               FROM "AIRun" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(run_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    async fn count_runs(&self) -> Result<i64, Box<dyn std::error::Error>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT COUNT(*)::bigint FROM "AIRun" WHERE "projectId" = $1::uuid"#,
+        )
+        .bind(PROJ)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+}
+
+fn text(row: &sqlx::postgres::PgRow, column: &str) -> Option<String> {
+    row.try_get::<Option<String>, _>(column).ok().flatten()
+}
+
+fn json_at(row: &sqlx::postgres::PgRow, column: &str) -> Value {
+    row.try_get::<Option<Value>, _>(column)
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn asking_ai_queues_a_numbered_task_the_repositorys_runner_takes() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({
+                "repositoryId": REPO_WEB,
+                "message": "  ## Fix   the login\nIt fails for admins.  ",
+                "branch": "main",
+                "context": [
+                    { "type": "Note", "text": "Use the admin form" },
+                    { "type": "Link", "url": "https://example.com/spec", "title": " Spec " },
+                    { "type": "File", "path": "src/login.ts" },
+                    { "type": "Incident", "id": INCIDENT_ONE.to_uppercase() },
+                ],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task_id = body["taskId"].as_str().ok_or("taskId")?.to_string();
+
+    let row = h.run(&task_id).await?;
+    assert_eq!(text(&row, "status").as_deref(), Some("Queued"));
+    assert_eq!(text(&row, "runType").as_deref(), Some("CodeFix"));
+    assert_eq!(
+        text(&row, "codeFixTaskType").as_deref(),
+        Some("CodeRequest")
+    );
+    assert_eq!(text(&row, "userId").as_deref(), Some(OWNER));
+    assert_eq!(text(&row, "codeRepositoryId").as_deref(), Some(REPO_WEB));
+    assert_eq!(text(&row, "codeTaskId"), None);
+    assert_eq!(text(&row, "title").as_deref(), Some("Fix the login"));
+    assert_eq!(row.try_get::<Option<i32>, _>("taskNumber")?, Some(1));
+    let request = &json_at(&row, "taskContext")["request"];
+    assert_eq!(
+        request["message"],
+        json!("## Fix   the login\nIt fails for admins.")
+    );
+    // The main branch is no branch to start from: it is where every task starts.
+    assert!(request.get("baseBranch").is_none(), "{request}");
+    let context = request["context"].as_array().ok_or("context")?;
+    assert_eq!(context.len(), 4);
+    assert_eq!(
+        context[0],
+        json!({ "type": "Note", "label": "Use the admin form", "text": "Use the admin form" })
+    );
+    assert_eq!(
+        context[1],
+        json!({ "type": "Link", "label": "Spec", "url": "https://example.com/spec" })
+    );
+    assert_eq!(
+        context[2],
+        json!({ "type": "File", "label": "src/login.ts", "path": "src/login.ts" })
+    );
+    assert_eq!(context[3]["type"], json!("Incident"));
+    assert_eq!(context[3]["recordId"], json!(INCIDENT_ONE));
+    assert_eq!(context[3]["label"], json!("Incident #12: Checkout is down"));
+    let snapshot = context[3]["snapshot"].as_str().ok_or("snapshot")?;
+    assert!(snapshot.contains("Checkout is down"), "{snapshot}");
+    assert!(snapshot.contains("State: Created"), "{snapshot}");
+    assert_eq!(json_at(&row, "carriedIncidentIds"), json!([INCIDENT_ONE]));
+    assert_eq!(json_at(&row, "carriedAlertIds"), Value::Null);
+    let counter: i32 =
+        sqlx::query_scalar(r#"SELECT "aiRunCounter" FROM "Project" WHERE "_id" = $1::uuid"#)
+            .bind(PROJ)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(counter, 1);
+
+    // The repository's Runner takes it: the oldest queued turn it may take.
+    assert_eq!(h.claim().await?.as_deref(), Some(task_id.as_str()));
+    assert_eq!(
+        text(&h.run(&task_id).await?, "status").as_deref(),
+        Some("Running")
+    );
+    assert_eq!(h.claim().await?, None);
+
+    // The next task is the project's next number.
+    let second = h.create(REPO_WEB, "Add a health check").await?;
+    let row = h.run(&second).await?;
+    assert_eq!(row.try_get::<Option<i32>, _>("taskNumber")?, Some(2));
+    assert_eq!(json_at(&row, "carriedIncidentIds"), Value::Null);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_is_refused_while_ai_cannot_do_it() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let before = h.count_runs().await?;
+    let refusal = |status: StatusCode, body: &Value| format!("{status} {}", body["error"]);
+
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "   " }),
+        )
+        .await?;
+    assert_eq!(
+        refusal(status, &body),
+        format!("400 Bad Request {}", json!("Write what you want AI to do."))
+    );
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": "nope", "message": "Hi" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!("A valid repository ID is required."));
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi", "branch": "a..b" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!(CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE));
+    // A branch other than the main one is checked on the Git server first, which this
+    // server does not read yet: refused, saying so.
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi", "branch": "release/2" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!(CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE));
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi", "context": [{ "type": "Exception", "id": INCIDENT_ONE }] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!(context_not_served_message("Exception"))
+    );
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi", "context": [{ "type": "Incident", "id": "c0de1000-0000-4000-8000-0000000000ff" }] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!("That incident was not found in this project, or you cannot see it.")
+    );
+
+    // A viewer may not ask; a repository OneUptime does not reach is no place to ask.
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.viewer,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"], json!(CODE_TASK_ASK_REFUSED_MESSAGE));
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_API, "message": "Hi" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // The Runner the repository picks went quiet: nothing would take the task.
+    sqlx::query(
+        r#"UPDATE "Runner" SET "lastAlive" = now() - interval '1 hour' WHERE "_id" = $1::uuid"#,
+    )
+    .bind(RUNNER)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!("The Runner \"CI Runner\" this repository picks is not online. Check that its container is running, or pick another Runner in the repository's settings in Code.")
+    );
+    let (_, repository) = h
+        .post(
+            &format!("/code-task/repository/{REPO_WEB}"),
+            &h.owner,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(repository["blocker"]["type"], json!("RunnerNotOnline"));
+    assert_eq!(repository["blocker"]["runnerName"], json!("CI Runner"));
+
+    // A repository that picks no Runner goes to a global Runner, and none is online.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "runnerId" = NULL WHERE "_id" = $1::uuid"#)
+        .bind(REPO_WEB)
+        .execute(&h.pool)
+        .await?;
+    let (_, repository) = h
+        .post(
+            &format!("/code-task/repository/{REPO_WEB}"),
+            &h.owner,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        repository["blocker"]["type"],
+        json!("NoAgent"),
+        "{repository}"
+    );
+    assert!(repository["blocker"].get("runnerName").is_none());
+    // In a project that uses no global Runners, nothing would take it.
+    sqlx::query(r#"UPDATE "Project" SET "useGlobalRunners" = false WHERE "_id" = $1::uuid"#)
+        .bind(PROJ)
+        .execute(&h.pool)
+        .await?;
+    let (_, repository) = h
+        .post(
+            &format!("/code-task/repository/{REPO_WEB}"),
+            &h.owner,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        repository["blocker"]["type"],
+        json!("GlobalRunnersOff"),
+        "{repository}"
+    );
+    let (status, _) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({ "repositoryId": REPO_WEB, "message": "Hi" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // One of the project's own AI agents online takes it instead.
+    sqlx::query(
+        r#"INSERT INTO "AIAgent" ("_id", "version", "key", "name", "slug", "aiAgentVersion", "projectId", "connectionStatus", "lastAlive")
+           VALUES (gen_random_uuid(), 1, 'agent-key', 'Agent', 'agent-writes', '1.0.0', $1::uuid, 'connected', now())"#,
+    )
+    .bind(PROJ)
+    .execute(&h.pool)
+    .await?;
+    let (_, repository) = h
+        .post(
+            &format!("/code-task/repository/{REPO_WEB}"),
+            &h.owner,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(repository["blocker"], Value::Null, "{repository}");
+
+    assert_eq!(
+        h.count_runs().await?,
+        before,
+        "a refused request writes nothing"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_task_takes_one_turn_at_a_time_and_its_runner_is_told_the_conversation() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({
+                "repositoryId": REPO_WEB,
+                "message": "Fix the login",
+                "context": [
+                    { "type": "Note", "text": "Use the admin form" },
+                    { "type": "Incident", "id": INCIDENT_ONE },
+                ],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = body["taskId"].as_str().ok_or("taskId")?.to_string();
+    assert_eq!(h.claim().await?.as_deref(), Some(task.as_str()));
+
+    // What the Runner is told of the first turn.
+    let (status, brief) = h.brief(&task).await?;
+    assert_eq!(status, StatusCode::OK, "{brief}");
+    assert_eq!(brief["taskType"], json!("CodeRequest"));
+    assert_eq!(brief["taskId"], json!(task));
+    assert_eq!(brief["taskNumber"], json!(1));
+    assert_eq!(brief["taskTitle"], json!("Fix the login"));
+    assert_eq!(
+        brief["taskUrl"],
+        json!(format!("{DASHBOARD}/{PROJ}/code/tasks/{task}"))
+    );
+    assert_eq!(brief["requestedBy"], json!("Ada Owner"));
+    assert_eq!(brief["repository"]["id"], json!(REPO_WEB));
+    assert_eq!(brief["repository"]["mainBranchName"], json!("main"));
+    assert_eq!(brief["repository"]["setupCommand"], json!("npm ci"));
+    assert_eq!(brief["workingBranch"], Value::Null);
+    assert_eq!(brief["pullRequest"], Value::Null);
+    assert_eq!(
+        brief["newBranchName"],
+        json!(format!("oneuptime-task-1-{}", &task[..8]))
+    );
+    assert_eq!(brief["baseBranch"], Value::Null);
+    assert_eq!(brief["request"]["message"], json!("Fix the login"));
+    assert_eq!(
+        brief["request"]["context"][0],
+        json!({ "type": "Note", "label": "Use the admin form", "content": "Use the admin form" })
+    );
+    assert_eq!(brief["request"]["context"][1]["type"], json!("Incident"));
+    assert!(brief["request"]["context"][1]["content"]
+        .as_str()
+        .is_some_and(|content| content.contains("Checkout is down")));
+    assert_eq!(brief["conversation"], json!([]));
+    assert_eq!(brief["omittedTurns"], json!(0));
+    assert!(brief.get("taskContext").is_none());
+
+    // While the turn works, a reply waits.
+    let reply_path = format!("/code-task/reply/{task}");
+    let (status, body) = h
+        .post(
+            &reply_path,
+            &h.owner,
+            json!({ "message": "Also the admin one" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!(CODE_TASK_BUSY_MESSAGE));
+
+    // The turn finished, with a pull request open on its branch.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "status" = 'Completed', "completedAt" = now(),
+                  "taskOutcome" = '{"summary": "Fixed the login form.", "filesChanged": [{"path": "src/login.ts"}]}'
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&task)
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "projectId", "aiRunId", "codeRepositoryId", "title", "pullRequestNumber", "pullRequestUrl", "pullRequestState", "headRefName", "baseRefName", "createdAt", "updatedAt", "version")
+           VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, 'Fix the login', 7, 'https://github.com/acme/web/pull/7', 'open', 'oneuptime-task-1-abc', 'main', now(), now(), 1)"#,
+    )
+    .bind(PROJ)
+    .bind(&task)
+    .bind(REPO_WEB)
+    .execute(&h.pool)
+    .await?;
+
+    let (status, body) = h
+        .post(
+            &reply_path,
+            &h.owner,
+            json!({
+                "message": "Now the admin one",
+                "context": [
+                    { "type": "Incident", "id": INCIDENT_ONE },
+                    { "type": "Incident", "id": INCIDENT_TWO },
+                ],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["taskId"], json!(task));
+    let reply = body["runId"].as_str().ok_or("runId")?.to_string();
+    let row = h.run(&reply).await?;
+    assert_eq!(text(&row, "status").as_deref(), Some("Queued"));
+    assert_eq!(text(&row, "codeTaskId").as_deref(), Some(task.as_str()));
+    assert_eq!(text(&row, "codeRepositoryId").as_deref(), Some(REPO_WEB));
+    assert_eq!(text(&row, "userId").as_deref(), Some(OWNER));
+    assert_eq!(text(&row, "title"), None);
+    assert_eq!(row.try_get::<Option<i32>, _>("taskNumber")?, None);
+    assert_eq!(
+        json_at(&row, "carriedIncidentIds"),
+        json!([INCIDENT_ONE, INCIDENT_TWO])
+    );
+    // The task carries what its turns name, each once.
+    assert_eq!(
+        json_at(&h.run(&task).await?, "carriedIncidentIds"),
+        json!([INCIDENT_ONE, INCIDENT_TWO])
+    );
+    // Another reply waits for this one.
+    let (status, body) = h
+        .post(&reply_path, &h.owner, json!({ "message": "And the docs" }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!(CODE_TASK_BUSY_MESSAGE));
+
+    // The person picked a branch to start from when they asked: the reply starts there too.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "taskContext" = jsonb_set("taskContext", '{request,baseBranch}', '"release"') WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&task)
+    .execute(&h.pool)
+    .await?;
+    assert_eq!(h.claim().await?.as_deref(), Some(reply.as_str()));
+    let (status, brief) = h.brief(&reply).await?;
+    assert_eq!(status, StatusCode::OK, "{brief}");
+    assert_eq!(brief["taskId"], json!(task));
+    assert_eq!(brief["taskNumber"], json!(1));
+    assert_eq!(brief["workingBranch"], json!("oneuptime-task-1-abc"));
+    assert_eq!(
+        brief["pullRequest"],
+        json!({
+            "number": 7,
+            "url": "https://github.com/acme/web/pull/7",
+            "title": "Fix the login",
+            "baseRefName": "main",
+        })
+    );
+    assert_eq!(
+        brief["newBranchName"],
+        json!(format!("oneuptime-task-1-{}", &reply[..8]))
+    );
+    assert_eq!(brief["baseBranch"], json!("release"));
+    assert_eq!(brief["repository"]["mainBranchName"], json!("release"));
+    assert_eq!(brief["request"]["message"], json!("Now the admin one"));
+    assert_eq!(
+        brief["request"]["context"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(
+        brief["conversation"],
+        json!([
+            {
+                "role": "person",
+                "author": "Ada Owner",
+                "text": "Fix the login",
+                "context": [
+                    { "type": "Note", "label": "Use the admin form" },
+                    { "type": "Incident", "label": "Incident #12: Checkout is down" },
+                ],
+            },
+            {
+                "role": "ai",
+                "text": "Fixed the login form.\n\nOpened pull request #7: Fix the login\n\nChanged: src/login.ts",
+            },
+        ])
+    );
+    assert_eq!(brief["omittedTurns"], json!(0));
+
+    // A run that is no request from Code is told none, even by the Runner at work on it.
+    sqlx::query(
+        r#"UPDATE "AIRun" SET "status" = 'Running', "aiAgentId" = $2::uuid WHERE "_id" = $1::uuid"#,
+    )
+    .bind(FIX_TASK)
+    .bind(RUNNER)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h.brief(FIX_TASK).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!("This task is not a request from Code.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn try_again_asks_a_failed_request_again_in_its_own_words() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let (status, body) = h
+        .post(
+            "/code-task/create",
+            &h.owner,
+            json!({
+                "repositoryId": REPO_WEB,
+                "message": "Fix the login",
+                "context": [{ "type": "Note", "text": "Admins only" }],
+            }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = body["taskId"].as_str().ok_or("taskId")?.to_string();
+    let retry_path = format!("/code-task/retry/{task}");
+
+    // A queued turn is no failed one.
+    let (status, body) = h.post(&retry_path, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!(CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE)
+    );
+
+    h.set_status(&task, "Error").await?;
+    let (status, body) = h.post(&retry_path, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["taskId"], json!(task));
+    let again = body["runId"].as_str().ok_or("runId")?.to_string();
+    assert_ne!(again, task);
+    let row = h.run(&again).await?;
+    assert_eq!(text(&row, "status").as_deref(), Some("Queued"));
+    assert_eq!(text(&row, "codeTaskId").as_deref(), Some(task.as_str()));
+    assert_eq!(
+        json_at(&row, "taskContext"),
+        json!({ "request": {
+            "message": "Fix the login",
+            "context": [{ "type": "Note", "label": "Admins only", "text": "Admins only" }],
+        } })
+    );
+    // The failed turn stays as it was, in the conversation.
+    assert_eq!(
+        text(&h.run(&task).await?, "status").as_deref(),
+        Some("Error")
+    );
+
+    // A turn that waits to be tried again by itself is started now instead.
+    sqlx::query(r#"UPDATE "AIRun" SET "nextAttemptAt" = now() + interval '10 minutes' WHERE "_id" = $1::uuid"#)
+        .bind(&again)
+        .execute(&h.pool)
+        .await?;
+    let (status, body) = h.post(&retry_path, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["runId"], json!(again));
+    let next_attempt: Option<chrono::DateTime<Utc>> =
+        h.run(&again).await?.try_get("nextAttemptAt")?;
+    assert!(
+        next_attempt.is_some_and(|at| at <= Utc::now()),
+        "{next_attempt:?}"
+    );
+
+    // A fix OneUptime started is not asked again by this server yet - saying so.
+    let (status, body) = h
+        .post(&format!("/code-task/retry/{FIX_TASK}"), &h.owner, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!(CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE)
+    );
+    // A task asked in no repository is not continued.
+    let (status, body) = h
+        .post(
+            &format!("/code-task/retry/{LOOSE_TASK}"),
+            &h.owner,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!(CODE_TASK_NOT_LINKED_MESSAGE));
+
+    // Several at once: each as its own Try again is.
+    h.set_status(&again, "Cancelled").await?;
+    let (status, body) = h
+        .post(
+            "/code-task/retry-many",
+            &h.owner,
+            json!({ "taskIds": [task, FIX_TASK, "c0de1000-0000-4000-8000-0000000000ff"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["retried"], json!(1));
+    assert_eq!(
+        body["failed"][0],
+        json!({ "taskId": FIX_TASK, "message": CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE })
+    );
+    assert_eq!(
+        body["failed"][1]["taskId"],
+        json!("c0de1000-0000-4000-8000-0000000000ff")
+    );
+    let turns: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*)::bigint FROM "AIRun" WHERE "codeTaskId" = $1::uuid"#)
+            .bind(&task)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(turns, 2);
+    let (status, body) = h
+        .post("/code-task/retry-many", &h.owner, json!({ "taskIds": [] }))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], json!("Pick the tasks to try again."));
+
+    // A turn that was not asked in Code cannot be asked again in Code's words.
+    sqlx::query(
+        r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "codeFixTaskType", "status", "codeRepositoryId", "codeTaskId", "createdAt", "updatedAt", "version")
+           VALUES (gen_random_uuid(), $1::uuid, 'CodeFix', 'GitHubPullRequestReview', 'Error', $2::uuid, $3::uuid, now() + interval '1 minute', now(), 1)"#,
+    )
+    .bind(PROJ)
+    .bind(REPO_WEB)
+    .bind(FIX_TASK)
+    .execute(&h.pool)
+    .await?;
+    let (status, body) = h
+        .post(&format!("/code-task/retry/{FIX_TASK}"), &h.owner, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        json!(CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_a_task_stops_its_turns_at_work() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let task = h.create(REPO_WEB, "Fix the login").await?;
+    assert_eq!(h.claim().await?.as_deref(), Some(task.as_str()));
+    let stop_path = format!("/code-task/stop/{task}");
+
+    let (status, body) = h.post(&stop_path, &h.viewer, json!({})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"], json!(CODE_TASK_STOP_REFUSED_MESSAGE));
+    assert_eq!(
+        text(&h.run(&task).await?, "status").as_deref(),
+        Some("Running")
+    );
+
+    let (status, body) = h.post(&stop_path, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "stopped": 1 }));
+    let row = h.run(&task).await?;
+    assert_eq!(text(&row, "status").as_deref(), Some("Cancelled"));
+    assert_eq!(
+        text(&row, "errorMessage").as_deref(),
+        Some("Stopped by Ada Owner.")
+    );
+    assert!(row
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("completedAt")?
+        .is_some());
+    // The Runner finds out it was stopped: it takes nothing more of the task.
+    assert_eq!(h.claim().await?, None);
+
+    // Nothing left to stop.
+    let (status, body) = h.post(&stop_path, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "stopped": 0 }));
+
+    // A stopped turn can be tried again, and its queued turn stopped before it starts.
+    let (status, body) = h
+        .post(&format!("/code-task/retry/{task}"), &h.owner, json!({}))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let again = body["runId"].as_str().ok_or("runId")?.to_string();
+    let (status, body) = h.post(&stop_path, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "stopped": 1 }));
+    assert_eq!(
+        text(&h.run(&again).await?, "status").as_deref(),
+        Some("Cancelled")
+    );
+    assert_eq!(h.claim().await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_is_written_while_the_server_has_code_switched_off() -> TestResult {
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, service| {
+            // Only Incidents kept on: Code is off.
+            state.with_server_products(ServerProducts::new(service, "incidents", false))
+        })
+        .await?
+    );
+    let before = h.count_runs().await?;
+    for (path, body) in [
+        (
+            "/code-task/create".to_string(),
+            json!({ "repositoryId": REPO_WEB, "message": "Hi" }),
+        ),
+        (
+            format!("/code-task/reply/{LOOSE_TASK}"),
+            json!({ "message": "Hi" }),
+        ),
+        (format!("/code-task/retry/{LOOSE_TASK}"), json!({})),
+        (
+            "/code-task/retry-many".to_string(),
+            json!({ "taskIds": [LOOSE_TASK] }),
+        ),
+        (format!("/code-task/stop/{LOOSE_TASK}"), json!({})),
+    ] {
+        let (status, answer) = h.post(&path, &h.owner, body).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");
+    }
+    assert_eq!(h.count_runs().await?, before);
+    // Reading what is there is still served.
+    let (status, _) = h
+        .post(
+            &format!("/code-task/repository/{REPO_WEB}"),
+            &h.owner,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+#[tokio::test]
+async fn try_again_is_held_to_thirty_presses_in_fifteen_minutes() -> TestResult {
+    let h = ou_testkit::or_skip!(
+        harness_with(|state, _| {
+            state.with_try_again_counters(Arc::new(LocalCacheBackend::new(1_000)))
+        })
+        .await?
+    );
+    // The presses are counted in fixed windows of 15 minutes: start well inside one.
+    let window_ms: i64 = 15 * 60 * 1000;
+    let left_ms = window_ms - Utc::now().timestamp_millis().rem_euclid(window_ms);
+    if left_ms < 20_000 {
+        tokio::time::sleep(std::time::Duration::from_millis(
+            u64::try_from(left_ms + 200).unwrap_or(20_200),
+        ))
+        .await;
+    }
+    let task = h.create(REPO_WEB, "Fix the login").await?;
+    let path = format!("/code-task/retry/{task}");
+    for _ in 0..30 {
+        let (status, body) = h.post(&path, &h.owner, json!({})).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (status, headers, body) = h.post_with_headers(&path, &h.owner, json!({})).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    // Refused by the limit in front of the route, as Node's middleware answers: in `message`.
+    assert_eq!(body["message"], json!(CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE));
+    let wait: i64 = headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .ok_or("retry-after")?;
+    assert!((1..=900).contains(&wait), "{wait}");
+    // Several tasks at once are one more press - refused as well.
+    let (status, _) = h
+        .post(
+            "/code-task/retry-many",
+            &h.owner,
+            json!({ "taskIds": [task] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // A reply is no Try again.
+    h.set_status(&task, "Error").await?;
+    let (status, body) = h
+        .post(
+            &format!("/code-task/reply/{task}"),
+            &h.owner,
+            json!({ "message": "Again, please" }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}

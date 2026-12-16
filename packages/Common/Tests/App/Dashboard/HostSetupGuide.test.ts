@@ -1383,9 +1383,24 @@ describe("the guide's claims match ingest", () => {
       "- an `os.type` resource attribute, on metrics, logs or traces",
     );
     expect(correlation).toContain('"host.name"');
-    expect(
-      readRepoFile("rust/crates/ou-ingest/src/secondary_stores.rs"),
-    ).toContain('"host.name"');
+    /*
+     * The metrics ingest registers hosts in ou-telemetry's host_readings.rs:
+     * a resource without host.name is skipped, and one with it needs an
+     * os.type or a system.* or process.* metric. The resource stamping that
+     * every signal runs still accepts host.id or host.arch instead (#14650).
+     */
+    const hostReadings: string = squash(
+      readRepoFile("rust/crates/ou-telemetry/src/host_readings.rs"),
+    );
+    expect(hostReadings).toContain(
+      'let Some(host_name) = non_empty_trimmed(attrs, "host.name") else { continue; };',
+    );
+    expect(hostReadings).toContain(
+      "if entry.os_type.is_none() && !entry.has_infra_signal { continue; }",
+    );
+    expect(hostReadings).toContain(
+      'if lower.starts_with("system.") || lower.starts_with("process.") { out.has_infra_signal = true; }',
+    );
   });
 
   /*
