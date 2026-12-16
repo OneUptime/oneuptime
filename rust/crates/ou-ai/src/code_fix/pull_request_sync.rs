@@ -30,6 +30,7 @@
 //! (`CodeRepositoryLessonStore`), and the production check a merged fix is watched with
 //! (`fieldsWhenMerged`), which nothing here watches yet (`AIAgent:VerifyFixesInProduction`).
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -513,22 +514,23 @@ impl PullRequestSync {
             }
             return Outcome::PassedBy;
         };
-        if !sweep.connections.contains_key(&repository.id) {
-            match code_hosts.connection_api(&repository.id.to_string()).await {
-                Ok(api) => {
-                    sweep.connections.insert(repository.id, api);
-                }
-                Err(error) => {
-                    tracing::error!(
-                        pull_request_id = %pull_request.id,
-                        "Failed to sync state for AI agent pull request {}: {error}",
-                        pull_request.id
-                    );
-                    return Outcome::Failed;
+        let api = match sweep.connections.entry(repository.id) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(unknown) => {
+                match code_hosts.connection_api(&repository.id.to_string()).await {
+                    Ok(api) => unknown.insert(api),
+                    Err(error) => {
+                        tracing::error!(
+                            pull_request_id = %pull_request.id,
+                            "Failed to sync state for AI agent pull request {}: {error}",
+                            pull_request.id
+                        );
+                        return Outcome::Failed;
+                    }
                 }
             }
-        }
-        let Some(Some(api)) = sweep.connections.get_mut(&repository.id) else {
+        };
+        let Some(api) = api.as_mut() else {
             return Outcome::PassedBy;
         };
         let label = pull_request.label();
