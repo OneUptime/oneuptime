@@ -645,7 +645,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 模式只決定 Pod 日誌從哪裡來：無論哪種模式都會收集節點指標，因此 `api` 和 `disabled` 都會保留你的 kubelet、cAdvisor 和主機指標。例外取決於平台：EKS Fargate 完全無法排程 DaemonSet，因此沒有節點 Collector，也沒有節點、Pod 或容器指標。GKE Autopilot 會執行節點 Collector，但會封鎖 `hostPath`，因此它會收集 kubelet 指標，但不會收集讀取主機 `/proc` 和 `/sys` 的 `hostmetrics` 指標（磁碟 I/O、inode、網路卡錯誤）。
 
-在帶有 Windows 節點集區的叢集上，`daemonset` 模式只涵蓋 Linux 節點，因為所有代理程式映像檔都只支援 Linux。加入 `--set logs.windowsPods.enabled=true`，即可在其旁邊執行 API 日誌追蹤器，只處理 Windows 節點上的 Pod：Linux Pod 會繼續在節點本機追蹤檔案，兩者永遠不會重複傳送同一行。這需要一個至少與 chart 一樣新的 `kubernetes-log-tailer` 映像檔：較舊的映像檔會忽略這項限制，並將 Linux 日誌傳送兩次。
+在帶有 Windows 節點集區的叢集上，`daemonset` 模式只涵蓋 Linux 節點，因為所有代理程式映像檔都只支援 Linux。加入 `--set logs.windowsPods.enabled=true`，即可在其旁邊執行 API 日誌追蹤器，只處理 Windows 節點上的 Pod：Linux Pod 會繼續在節點本機追蹤檔案，兩者永遠不會重複傳送同一行。追蹤器從 `oneuptime/agent` 映像檔執行，該映像檔遵守這項限制；chart 會拒絕仍然指定已被取代的 `kubernetes-log-tailer` 映像檔的值。
 
 ### 啟用控制平面監控
 

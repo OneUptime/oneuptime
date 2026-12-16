@@ -490,7 +490,7 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 پراب‌ها این‌ها را ثبت می‌کنند، به‌جز متریک‌های `probe.scheduling.*`، `probe.dispatch.lag` و `probe.monitor_test.wait`، که سرورهای `app`، همان‌هایی که کار پراب‌ها را به آن‌ها می‌سپارند، ثبتشان می‌کنند.
 
-This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |

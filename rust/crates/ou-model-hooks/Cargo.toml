@@ -32,9 +32,14 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+ou-base-api.workspace = true
 # The PostgreSQL tests use the fixtures, which only the feature builds.
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 parking_lot.workspace = true
 tokio.workspace = true
+tower.workspace = true
 uuid.workspace = true
