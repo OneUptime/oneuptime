@@ -48,6 +48,28 @@ const HOLIDAY_CALENDAR_LEASE_MINUTES: i64 = 5;
 const HOLIDAY_CALENDAR_SUCCESS_HOURS: i64 = 24;
 const HOLIDAY_CALENDAR_RETRY_MINUTES: i64 = 60;
 
+/// A calendar holiday's name, as Node's `HolidayCalendarUtil.fromCalendarEvents` names it:
+/// its title, trimmed, at most 100 characters, or "Holiday".
+fn holiday_name(title: Option<&str>) -> String {
+    let name: String = title.unwrap_or_default().trim().chars().take(100).collect();
+    let name = name.trim();
+    if name.is_empty() {
+        "Holiday".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// What a read kept, as Node's `HolidayCalendarRefresher.getContentDigest` hashes it: each
+/// holiday's `startsOn|endsOn|name` on a line of its own, in order, SHA-256 in hex.
+fn holidays_digest(holidays: &[(String, String, String)]) -> String {
+    let mut hash = Sha256::new();
+    for (starts_on, ends_on, name) in holidays {
+        hash.update(format!("{starts_on}|{ends_on}|{name}\n").as_bytes());
+    }
+    hex::encode(hash.finalize())
+}
+
 /// Job name for refreshing on-call holiday calendars from linked ICS URLs (`#14089`).
 pub const REFRESH_HOLIDAY_CALENDARS: &str = "OnCallDutySchedule:RefreshHolidayCalendars";
 
@@ -401,8 +423,9 @@ impl DomainJobExecutor for ReviewAiFirstResponderHolds {
 /// Runs `OnCallDutySchedule:RefreshHolidayCalendars` (`#14089`): claims due
 /// `HolidayCalendar` rows with external ICS URLs, fetches and parses them via
 /// [`LiveNotificationDispatcher::refresh_holiday_calendar`] (SSRF pinned DNS +
-/// 2 MiB cap), short-circuits unchanged SHA-256 `contentDigest`s, and
-/// transactionally replaces `Holiday` rows (`isFromCalendarLink = TRUE`).
+/// 2 MiB cap), short-circuits unchanged SHA-256 `contentDigest`s, transactionally replaces
+/// `Holiday` rows (`isFromCalendarLink = TRUE`), and tells the schedules whose layers are off
+/// on the calendar, as Node's `HolidayCalendarRefresher.readCalendar` does.
 #[derive(Debug)]
 struct RefreshHolidayCalendars {
     deps: ExecutorDeps,
@@ -490,31 +513,56 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
             };
 
             match dispatcher.refresh_holiday_calendar(&record).await {
-                Ok((holidays, status)) => {
-                    let digest_src = serde_json::to_vec(&holidays).unwrap_or_default();
-                    let digest = hex::encode(Sha256::digest(&digest_src));
+                Ok((holidays, _status)) => {
+                    // As Node's `HolidayCalendarRefresher.readCalendar` keeps a read.
+                    let holidays: Vec<(String, String, String)> = holidays
+                        .iter()
+                        .map(|holiday| {
+                            (
+                                holiday.starts_on.clone(),
+                                holiday.ends_on.clone(),
+                                holiday_name(holiday.name.as_deref()),
+                            )
+                        })
+                        .collect();
+                    let digest = holidays_digest(&holidays);
                     let next_read = now + ChronoDuration::hours(HOLIDAY_CALENDAR_SUCCESS_HOURS);
 
                     if prev_digest.as_deref() == Some(digest.as_str()) {
+                        // The same holidays as the last read: it worked, and nothing changes.
                         sqlx::query(
                             r#"UPDATE "HolidayCalendar"
                                SET "lastReadAt" = $2,
                                    "lastReadError" = NULL,
-                                   "lastReadHttpStatus" = $3,
-                                   "nextReadAt" = $4,
+                                   "lastReadHttpStatus" = NULL,
+                                   "nextReadAt" = $3,
                                    "updatedAt" = NOW(),
                                    "version" = "version" + 1
                                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                         )
                         .bind(cal_id)
                         .bind(now)
-                        .bind(i32::from(status))
                         .bind(next_read)
                         .execute(&self.deps.pool)
                         .await
                         .map_err(failed)?;
                     } else {
                         let mut tx = self.deps.pool.begin().await.map_err(failed)?;
+                        // The link may have been replaced or removed while it was read: what
+                        // it gave is then not the calendar's any more.
+                        let current: Option<Option<String>> = sqlx::query_scalar(
+                            r#"SELECT "calendarUrl" FROM "HolidayCalendar"
+                               WHERE "_id" = $1 AND "deletedAt" IS NULL
+                               FOR UPDATE"#,
+                        )
+                        .bind(cal_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(failed)?;
+                        if current.flatten().as_deref() != Some(raw_url.as_str()) {
+                            tx.rollback().await.map_err(failed)?;
+                            continue;
+                        }
                         sqlx::query(
                             r#"DELETE FROM "Holiday"
                                WHERE "holidayCalendarId" = $1
@@ -525,16 +573,7 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
                         .await
                         .map_err(failed)?;
 
-                        for holiday in &holidays {
-                            let h_name: String = holiday
-                                .name
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("Holiday")
-                                .chars()
-                                .take(100)
-                                .collect();
+                        for (starts_on, ends_on, h_name) in &holidays {
                             sqlx::query(
                                 r#"INSERT INTO "Holiday"
                                    ("_id", "version", "projectId", "holidayCalendarId",
@@ -545,9 +584,9 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
                             .bind(Uuid::new_v4())
                             .bind(project_id)
                             .bind(cal_id)
-                            .bind(&h_name)
-                            .bind(&holiday.starts_on)
-                            .bind(&holiday.ends_on)
+                            .bind(h_name)
+                            .bind(starts_on)
+                            .bind(ends_on)
                             .bind(now)
                             .execute(&mut *tx)
                             .await
@@ -558,33 +597,27 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
                             r#"UPDATE "HolidayCalendar"
                                SET "lastReadAt" = $2,
                                    "lastReadError" = NULL,
-                                   "lastReadHttpStatus" = $3,
-                                   "contentDigest" = $4,
-                                   "nextReadAt" = $5,
+                                   "lastReadHttpStatus" = NULL,
+                                   "contentDigest" = $3,
+                                   "nextReadAt" = $4,
                                    "updatedAt" = NOW(),
                                    "version" = "version" + 1
                                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                         )
                         .bind(cal_id)
                         .bind(now)
-                        .bind(i32::from(status))
                         .bind(&digest)
                         .bind(next_read)
                         .execute(&mut *tx)
                         .await
                         .map_err(failed)?;
                         tx.commit().await.map_err(failed)?;
-                        // Mark every schedule attached to this holiday calendar for roster refresh (#14417).
-                        if let Err(err) = sqlx::query(
-                            r#"UPDATE "OnCallDutyPolicySchedule"
-                               SET "rosterRefreshDueAt" = LEAST(COALESCE("rosterRefreshDueAt", $2), $2),
-                                   "updatedAt" = NOW()
-                               WHERE "holidayCalendarId" = $1
-                                 AND "deletedAt" IS NULL"#,
+                        // The schedules off on the calendar's holidays are told, as Node's
+                        // `HolidayService.tellCalendarsChanged` tells them.
+                        if let Err(err) = crate::pg::mark_schedules_off_on_holiday_calendars(
+                            &self.deps.pool,
+                            &[cal_id],
                         )
-                        .bind(cal_id)
-                        .bind(now)
-                        .execute(&self.deps.pool)
                         .await
                         {
                             tracing::error!(

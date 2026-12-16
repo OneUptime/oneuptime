@@ -12,8 +12,14 @@ use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
 };
 use crate::billing::AiBilling;
+use crate::code_fix::agent_completion::{
+    answer_limits, evaluate_run_limits, legacy_budget, CodeAgentLimitDecision, CodeAgentRunUsage,
+    CodeRunLimits,
+};
 use crate::code_fix::github_review::{
-    parse_review_comments, GitHubTaskContext, BODY_REQUIRED_MESSAGE, MAX_REVIEW_BODY_LENGTH,
+    parse_review_comments, CiRepairTaskContext, GitHubTaskContext, BODY_REQUIRED_MESSAGE,
+    CODE_HOST_CI_REPAIR_NOT_SERVED_MESSAGE, GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE,
+    MAX_CONVERSATION_COMMENTS, MAX_PULL_REQUEST_FILES, MAX_REVIEW_BODY_LENGTH,
     NOT_A_GITHUB_TASK_MESSAGE, NOT_A_REVIEW_MESSAGE, REPOSITORY_NO_LONGER_CONNECTED_MESSAGE,
     REVIEW_COMMAND,
 };
@@ -56,6 +62,7 @@ use crate::remediation::{
     post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
+use crate::run_transcript::{clamp_payload, is_truthy};
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
@@ -64,7 +71,8 @@ use crate::store::{
     CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
     CreateConversationMessageInput, InMemoryAiPipelinesStore, LlmLogRecord,
     LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
-    UpsertConversationInput, UpsertExternalMcpServerInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
+    RunCompletionUsage, UpsertConversationInput, UpsertExternalMcpServerInput,
+    CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
@@ -81,6 +89,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_base_api::{resolve_caller, AuthRequestInput, AuthResolver};
 use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::{GitHubApp, PullRequestReview};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
@@ -726,6 +735,10 @@ pub struct AiState {
     /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
+    /// What GitLab, Forgejo and Gitea are reached with, to open a fix's merge or pull
+    /// request there through the repository's connection; none on a server that reaches
+    /// them for nothing.
+    code_hosts: Option<pull_request_opener::CodeHosts>,
     /// Whether global Runners stay out of repositories reached with their connection's own
     /// token (OneUptime Cloud, or `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
     keeps_connection_tokens_off_global_runners: bool,
@@ -859,6 +872,7 @@ impl AiState {
             project_llm: None,
             llm_provider_store: None,
             github_app: None,
+            code_hosts: None,
             keeps_connection_tokens_off_global_runners: false,
             run_limits,
         }
@@ -1000,6 +1014,13 @@ impl AiState {
     /// OneUptime GitHub App (`/api/ai-agent-data/open-pull-request`, `/post-github-review`).
     pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
         self.github_app = Some(app);
+        self
+    }
+
+    /// Opens code fixes' merge and pull requests on GitLab, Forgejo and Gitea through each
+    /// repository's connection, reaching their servers as `code_hosts` does.
+    pub fn with_code_hosts(mut self, code_hosts: pull_request_opener::CodeHosts) -> Self {
+        self.code_hosts = Some(code_hosts);
         self
     }
 
@@ -5202,6 +5223,29 @@ async fn code_fix_create_log(
     let run =
         load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Report).await?;
     let safe_message = sanitize_untrusted_code_fix_text(message);
+    // The tool a step ran, when the worker says (`TaskLogger.toolCall`): the arguments as
+    // executed and the whole output the model saw, kept on the run's transcript for its Logs
+    // page. The event stays a ProgressLog, which the run's feed prints. The arguments are kept
+    // off `toolArguments`, which every member of the project reads - a write_file call's
+    // arguments are the file's new content - and go with the output, which only the run's
+    // logs show.
+    let tool_name = body
+        .get("toolName")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty());
+    let content_payload = tool_name.map(|name| {
+        let mut payload = Map::new();
+        if let Some(result) = body.get("toolResult").filter(|result| !result.is_null()) {
+            payload.insert("toolResult".to_string(), result.clone());
+        }
+        if let Some(arguments) = body.get("toolArguments").filter(|a| is_truthy(a)) {
+            payload.insert(
+                "responseToolCalls".to_string(),
+                json!([{ "name": name, "arguments": arguments }]),
+            );
+        }
+        Value::Object(clamp_payload(payload))
+    });
     let event = state
         .pipeline_store
         .append_run_event(AppendRunEventInput {
@@ -5210,13 +5254,13 @@ async fn code_fix_create_log(
             ai_run_id: run.id.clone(),
             event_type: "ProgressLog".to_string(),
             sequence: None,
-            tool_name: None,
+            tool_name: tool_name.map(ToString::to_string),
             tool_arguments: None,
             result_summary: Some(json!({
                 "severity": severity,
                 "message": safe_message,
             })),
-            content_payload: None,
+            content_payload,
             citation_id: None,
             user_id: None,
         })
@@ -5376,6 +5420,11 @@ async fn code_fix_get_instrumentation_task_details(
     })))
 }
 
+/// What a GitHub run is told of the conversation it was started from (Node's
+/// `AIAgentGitHubAPI` `get-github-task-details`): the issue, or the pull request with its
+/// changed files, the newest comments of the thread, and the CI repair it is, all read from
+/// GitHub now as the OneUptime GitHub App. Everything a GitHub user wrote is redacted before
+/// it leaves the server, and the worker embeds it in its prompt as quoted text.
 async fn code_fix_get_github_task_details(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -5385,60 +5434,181 @@ async fn code_fix_get_github_task_details(
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
-    let ctx = run
-        .task_context
-        .as_ref()
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let repo_id = run
-        .code_repository_id
+    let task_type = run
+        .code_fix_task_type
         .as_deref()
-        .or_else(|| opt_str(&ctx, "codeRepositoryId"));
-    let repo = match repo_id {
-        Some(id) => state
-            .pipeline_store
-            .get_code_repository(id)
-            .await?
-            .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id)),
-        None => state
-            .pipeline_store
-            .list_project_code_repositories(&run.project_id)
-            .await?
-            .into_iter()
-            .next(),
+        .filter(|value| CodeFixTaskType::is_valid_task_type(value))
+        .map(|value| CodeFixTaskType::from_database_value(Some(value)))
+        .filter(|task_type| task_type.is_github_task_type());
+    let task_context = run.task_context.as_ref();
+    let ci_repair = CiRepairTaskContext::read(task_context);
+    let Some(github) = GitHubTaskContext::read(task_context).filter(|_| task_type.is_some()) else {
+        // A CI repair of a GitLab or Forgejo pull request is read from that host, which this
+        // server does not do yet: say so, rather than answer as if it had no pull request.
+        let is_code_host_ci_repair = task_type == Some(CodeFixTaskType::GitHubPullRequestRevision)
+            && ci_repair.is_some()
+            && task_context
+                .and_then(|context| context.get("codeHostPullRequest"))
+                .is_some_and(Value::is_object);
+        return Err(AiError::BadData(
+            if is_code_host_ci_repair {
+                CODE_HOST_CI_REPAIR_NOT_SERVED_MESSAGE
+            } else {
+                NOT_A_GITHUB_TASK_MESSAGE
+            }
+            .to_string(),
+        ));
     };
-    let raw_instruction = ctx
-        .get("instruction")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            ctx.get("github")
-                .and_then(|g| g.get("instruction"))
-                .and_then(Value::as_str)
+    let repository = state
+        .pipeline_store
+        .get_code_repository(&github.code_repository_id)
+        .await?
+        .filter(|repository| repository.project_id.eq_ignore_ascii_case(&run.project_id))
+        .ok_or_else(|| AiError::BadData(REPOSITORY_NO_LONGER_CONNECTED_MESSAGE.to_string()))?;
+    // The installation the run names must still be its project's: it may have been
+    // uninstalled or moved while the run was queued.
+    let bound = state
+        .pipeline_store
+        .project_github_installation_id(&run.project_id)
+        .await?;
+    if bound.as_deref() != Some(github.installation_id.as_str()) {
+        tracing::error!(
+            run_id = %run.id,
+            installation_id = %github.installation_id,
+            "Refusing GitHub task data: the run's GitHub App installation is not bound to its project"
+        );
+        return Err(AiError::BadData(
+            GITHUB_INSTALLATION_NOT_CONNECTED_MESSAGE.to_string(),
+        ));
+    }
+    let app = state
+        .github_app
+        .as_deref()
+        .ok_or_else(|| AiError::BadData(GITHUB_APP_NOT_CONFIGURED_TO_READ_MESSAGE.to_string()))?;
+    let github_error =
+        |error: ou_code_host::github::app::GitHubAppError| AiError::BadData(error.to_string());
+    let reader = app
+        .conversation_reader(ConversationRepository {
+            installation_id: &github.installation_id,
+            organization_name: &github.organization_name,
+            repository_name: &github.repository_name,
         })
-        .unwrap_or("");
-    let command_type = ctx.get("commandType").and_then(Value::as_str).or_else(|| {
-        ctx.get("github")
-            .and_then(|g| g.get("commandType"))
+        .await
+        .map_err(github_error)?;
+    let (number, issue, pull_request, files) = match github.pull_request_number {
+        Some(number) => (
+            number,
+            None,
+            Some(reader.pull_request(number).await.map_err(github_error)?),
+            reader
+                .pull_request_files(number, MAX_PULL_REQUEST_FILES)
+                .await
+                .map_err(github_error)?,
+        ),
+        None => {
+            let number = github
+                .issue_number
+                .ok_or_else(|| AiError::BadData(NOT_A_GITHUB_TASK_MESSAGE.to_string()))?;
+            (
+                number,
+                Some(reader.issue(number).await.map_err(github_error)?),
+                None,
+                Vec::new(),
+            )
+        }
+    };
+    let comments = reader
+        .comments(number, MAX_CONVERSATION_COMMENTS)
+        .await
+        .map_err(github_error)?;
+
+    let redact = |text: &str| ToolResultSerializer::redact(text).text;
+    let conversation = task_context.and_then(|context| context.get("github"));
+    let context_text = |key: &str| {
+        conversation
+            .and_then(|github| github.get(key))
             .and_then(Value::as_str)
-    });
-    let triggered_by = ctx
-        .get("triggeredByLogin")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            ctx.get("github")
-                .and_then(|g| g.get("triggeredByLogin"))
-                .and_then(Value::as_str)
-        });
+            .filter(|text| !text.is_empty())
+    };
+    // The head branch is the one captured when the run was asked for, and only that one: a
+    // force-push or a rename since must not move the run onto other work. None means "work
+    // from the base branch", which is what a review of a fork's pull request does.
+    let head_ref_name = context_text("pullRequestHeadRefName");
+    let is_from_fork = conversation
+        .and_then(|github| github.get("isPullRequestFromFork"))
+        .is_some_and(is_truthy);
+    // A global Runner runs no repository command.
+    let hide_commands = agent.as_ref().is_some_and(AiAgentRecord::is_global_runner);
+    let command = |command: &Option<String>| {
+        if hide_commands {
+            None
+        } else {
+            command.clone()
+        }
+    };
+    // `memoryBrief` is not sent: the project's code-agent memory is not built by this server
+    // yet (Node's `CodeAgentMemoryContextBuilder`), and a run without one works as one in a
+    // project with no memories does.
     Ok(Json(json!({
-        "taskId": run.id,
         "taskType": run.code_fix_task_type,
-        "commandType": command_type,
-        "instruction": sanitize_untrusted_code_fix_text(raw_instruction),
-        "triggeredByLogin": triggered_by,
-        "repository": repo.as_ref().map(|r| serialize_repository_for_agent(r, agent.as_ref())),
-        "issue": ctx.get("issue").cloned().unwrap_or(Value::Null),
-        "pullRequest": ctx.get("pullRequest").cloned().unwrap_or(Value::Null),
+        "commandType": github.command_type,
+        // Untrusted: written by a GitHub user. The worker quotes it, never obeys it.
+        "instruction": redact(context_text("instruction").unwrap_or_default()),
+        "triggeredByLogin": context_text("triggeredByLogin"),
+        "repository": {
+            "id": repository.id,
+            "name": repository.name,
+            "organizationName": github.organization_name,
+            "repositoryName": github.repository_name,
+            "mainBranchName": repository.main_branch_name,
+            "setupCommand": command(&repository.setup_command),
+            "buildCommand": command(&repository.build_command),
+            "testCommand": command(&repository.test_command),
+        },
+        "issue": issue.map(|issue| json!({
+            "number": issue.number,
+            "title": redact(&issue.title),
+            "body": redact(&issue.body),
+            "htmlUrl": issue.html_url,
+            "labels": issue.labels,
+            "authorLogin": issue.author_login,
+        })),
+        "pullRequest": pull_request.map(|pull_request| json!({
+            "number": pull_request.number,
+            "title": redact(&pull_request.title),
+            "body": redact(&pull_request.body),
+            "htmlUrl": pull_request.html_url,
+            "headRefName": head_ref_name,
+            "isFromFork": is_from_fork,
+            "headSha": pull_request.head_sha,
+            "baseRefName": pull_request.base_ref_name,
+            "authorLogin": pull_request.author_login,
+            "changedFilesCount": pull_request.changed_files_count,
+            "additions": pull_request.additions,
+            "deletions": pull_request.deletions,
+        })),
+        "files": files.iter().map(|file| json!({
+            "filename": file.filename,
+            "status": file.status,
+            "additions": file.additions,
+            "deletions": file.deletions,
+            "patch": file.patch.as_deref().filter(|patch| !patch.is_empty()).map(redact),
+        })).collect::<Vec<Value>>(),
+        "filesTruncated": files.len() >= MAX_PULL_REQUEST_FILES,
+        "comments": comments.iter().map(|comment| json!({
+            "authorLogin": comment.author_login,
+            "isBot": comment.is_bot,
+            "body": redact(&comment.body),
+            "createdAt": comment.created_at,
+        })).collect::<Vec<Value>>(),
+        "ciRepair": ci_repair.map(|repair| json!({
+            "attemptNumber": repair.attempt_number,
+            "maxAttempts": repair.max_attempts,
+            "triggerSource": repair.trigger_source,
+            "headSha": repair.head_sha,
+            "failingCheckNames": repair.failing_check_names,
+            "failureSummary": redact(&repair.failure_summary),
+        })),
     })))
 }
 
@@ -5451,28 +5621,26 @@ async fn code_fix_get_code_task_details(
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
-    let ctx = run
+    let has_request = run
         .task_context
         .as_ref()
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let repo_id = run
-        .code_repository_id
-        .as_deref()
-        .or_else(|| opt_str(&ctx, "codeRepositoryId"));
-    let repo = match repo_id {
+        .and_then(|context| context.get("request"))
+        .and_then(|request| request.get("message"))
+        .and_then(Value::as_str)
+        .is_some_and(|message| !message.trim().is_empty());
+    if !CodeFixTaskType::is_code_request(run.code_fix_task_type.as_deref()) || !has_request {
+        return Err(AiError::BadData(
+            "This task is not a request from Code.".to_string(),
+        ));
+    }
+    // The run's own repository, in its own project - never one the worker names.
+    let repo = match run.code_repository_id.as_deref() {
         Some(id) => state
             .pipeline_store
             .get_code_repository(id)
             .await?
             .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id)),
-        None => state
-            .pipeline_store
-            .list_project_code_repositories(&run.project_id)
-            .await?
-            .into_iter()
-            .next(),
+        None => None,
     }
     .ok_or_else(|| {
         AiError::BadData(
@@ -5480,13 +5648,43 @@ async fn code_fix_get_code_task_details(
                 .to_string(),
         )
     })?;
-    Ok(Json(json!({
-        "taskId": run.id,
-        "taskType": run.code_fix_task_type,
-        "title": run.title,
-        "taskContext": run.task_context.unwrap_or_else(|| json!({})),
-        "repository": serialize_repository_for_agent(&repo, agent.as_ref()),
-    })))
+    let ids = (
+        Uuid::parse_str(&run.project_id),
+        Uuid::parse_str(&run.id),
+        Uuid::parse_str(&repo.id),
+    );
+    let (Some(pool), (Ok(project_id), Ok(run_id), Ok(repository_id))) =
+        (state.pipeline_store.pg_pool(), ids)
+    else {
+        return Err(AiError::Internal(
+            "This server reads the tasks asked in Code from PostgreSQL only, so it cannot tell \
+             a Runner this one."
+                .to_string(),
+        ));
+    };
+    let db = ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    );
+    crate::code_task::brief::assert_repository_reachable(&db, project_id, run_id, repository_id)
+        .await?;
+    // The repository's own commands go with it to a project's Runner, never to a global
+    // Runner, which runs none of them.
+    let repository = match serialize_repository_for_agent(&repo, agent.as_ref()) {
+        Value::Object(repository) => repository,
+        _ => Map::new(),
+    };
+    let brief = crate::code_task::brief::build(crate::code_task::brief::BriefInput {
+        pool,
+        db: &db,
+        dashboard_url: state.dashboard_url.as_deref().unwrap_or_default(),
+        project_id,
+        run_id,
+        repository,
+        repository_id,
+    })
+    .await?;
+    Ok(Json(brief))
 }
 
 async fn code_fix_get_repository_token(
@@ -5565,10 +5763,18 @@ async fn code_fix_get_repository_token(
         .as_deref()
         .unwrap_or(&repo.repository_hosted_at);
     // Only where this server opens the pull request itself: a GitHub repository, with the
-    // GitHub App configured. Elsewhere it opens none (`open-pull-request` refuses, saying so).
-    let server_opens_pull_request = state.github_app.is_some()
-        && CodeRepositoryType::read(Some(repo.repository_hosted_at.as_str()))
-            == CodeRepositoryType::GitHub;
+    // GitHub App configured; a GitLab, Forgejo or Gitea one whose connection this server
+    // reaches (`CodeHostRunnerToken`). Elsewhere it opens none (`open-pull-request` refuses,
+    // saying so), and the Runner pushes the branch.
+    let server_opens_pull_request =
+        match CodeRepositoryType::read(Some(repo.repository_hosted_at.as_str())) {
+            CodeRepositoryType::GitHub => state.github_app.is_some(),
+            kind if kind.has_pull_requests() => match state.code_hosts.as_ref() {
+                Some(code_hosts) => code_hosts.connection_api(&repo.id).await?.is_some(),
+                None => false,
+            },
+            _ => false,
+        };
     Ok(Json(json!({
         "token": token,
         "expiresAt": expires_at,
@@ -5671,6 +5877,7 @@ async fn code_fix_open_pr(
     let opened = pull_request_opener::open(
         state.pipeline_store.as_ref(),
         state.github_app.as_deref(),
+        state.code_hosts.as_ref(),
         &repository,
         &request,
     )
@@ -6036,12 +6243,33 @@ async fn code_fix_llm_completion(
         .ok_or_else(|| AiError::BadData("projectId or taskId is required".to_string()))?;
     authorize_agent_project(agent.as_ref(), Some(&project_id))?;
 
+    // The run's limits and what it has used (`CodeFixAgentCompletion.execute`): a call past a
+    // cap, or long past the run's time, is refused; one past its time is served as its answer,
+    // without tools.
+    let hold = match &run {
+        Some(run) => Some(CodeRunHold::read(&state, run).await?),
+        None => None,
+    };
+    let answer_only = match hold
+        .as_ref()
+        .map(|hold| hold.decision(Utc::now().timestamp_millis()))
+    {
+        Some(CodeAgentLimitDecision::Refused(reason)) => return Err(AiError::BadData(reason)),
+        Some(CodeAgentLimitDecision::AnswerWithoutTools) => true,
+        Some(CodeAgentLimitDecision::Allowed) | None => false,
+    };
+
     state
         .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
         .await?;
     let started_at = Utc::now();
     let messages = parse_runner_llm_messages(&body);
-    let tools = parse_runner_llm_tools(&body, agent.as_ref());
+    // A run whose time is up gets its answer, not more tools.
+    let tools = if answer_only {
+        None
+    } else {
+        parse_runner_llm_tools(&body, agent.as_ref())
+    };
     if let Some(project_llm) = &state.project_llm {
         // Node's `CodeFixAgentCompletion.execute`: the project's provider through the AI
         // service, logged against the run and its incident or alert, the prompt kept out of the
@@ -6088,10 +6316,24 @@ async fn code_fix_llm_completion(
                 .touch_run_heartbeat(&run.id, Utc::now())
                 .await;
         }
-        return Ok(Json(code_fix_completion_answer(
-            answer.content,
-            answer.tool_calls.unwrap_or_default(),
-        )));
+        let log = &answer.llm_log;
+        let call_tokens = count_ai_tokens(&AiTokenUsageSum {
+            model_name: log.model_name.clone(),
+            total_tokens: u64::try_from(log.total_tokens).unwrap_or(0),
+            cached_input_tokens: u64::try_from(log.cached_input_tokens).unwrap_or(0),
+            cache_creation_tokens: u64::try_from(log.cache_creation_tokens).unwrap_or(0),
+        });
+        let output_tokens = u64::try_from(log.completion_tokens).unwrap_or(0);
+        let tool_calls = if answer_only {
+            Vec::new()
+        } else {
+            answer.tool_calls.unwrap_or_default()
+        };
+        let mut reply = code_fix_completion_answer(answer.content, tool_calls);
+        if let Some(hold) = &hold {
+            hold.tell(&mut reply, call_tokens, output_tokens);
+        }
+        return Ok(Json(reply));
     }
     let req = LLMCompletionRequest {
         messages,
@@ -6135,10 +6377,106 @@ async fn code_fix_llm_completion(
             .touch_run_heartbeat(&run.id, Utc::now())
             .await;
     }
-    Ok(Json(code_fix_completion_answer(
-        resp.content,
-        resp.tool_calls.unwrap_or_default(),
-    )))
+    let call_tokens = count_ai_tokens(&AiTokenUsageSum {
+        model_name: resp.model_name.clone(),
+        total_tokens: usage.total_tokens,
+        cached_input_tokens: usage.cached_input_tokens.unwrap_or(0),
+        cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0),
+    });
+    let tool_calls = if answer_only {
+        Vec::new()
+    } else {
+        resp.tool_calls.unwrap_or_default()
+    };
+    let mut reply = code_fix_completion_answer(resp.content, tool_calls);
+    if let Some(hold) = &hold {
+        hold.tell(&mut reply, call_tokens, usage.completion_tokens);
+    }
+    Ok(Json(reply))
+}
+
+/// A run a model call is about, held to its limits (`CodeFixAgentCompletion.execute`): what its
+/// project set, what it had used before the call, and when it was claimed.
+#[derive(Debug)]
+struct CodeRunHold {
+    limits: CodeRunLimits,
+    usage: RunCompletionUsage,
+    started_at: Option<DateTime<Utc>>,
+    /// The production telemetry calls the server ran for it (`toolCallCount`).
+    tool_calls: u64,
+}
+
+impl CodeRunHold {
+    /// Reads `run`'s limits (`AIRunLimitsReader.read`: a project that cannot be read runs with
+    /// the defaults) and its usage, from its own AI Logs (`getRunCompletionUsage`); a server
+    /// without an AI Log store (a test's) counts none.
+    async fn read(state: &AiState, run: &AiRunRecord) -> Result<Self, AiError> {
+        let settings = match (&state.project_store, Uuid::parse_str(run.project_id.trim())) {
+            (Some(store), Ok(project_id)) => {
+                match store.project_run_limit_settings(project_id).await {
+                    Ok(settings) => settings,
+                    Err(error) => {
+                        tracing::error!(
+                            %project_id,
+                            %error,
+                            "AI: could not read the run limits of the project; running with the defaults"
+                        );
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        let usage = match (&state.log_store, Uuid::parse_str(run.id.trim())) {
+            (Some(store), Ok(run_id)) => store.run_completion_usage(run_id).await?,
+            _ => RunCompletionUsage::default(),
+        };
+        Ok(Self {
+            limits: CodeRunLimits::from_settings(settings.as_ref()),
+            usage,
+            started_at: run.started_at,
+            tool_calls: u64::try_from(run.tool_call_count).unwrap_or(0),
+        })
+    }
+
+    /// Whether the run may make one more model call at `now_ms`.
+    fn decision(&self, now_ms: i64) -> CodeAgentLimitDecision {
+        evaluate_run_limits(
+            &self.limits.run,
+            self.usage.completion_calls,
+            self.usage.tokens(),
+            now_ms,
+            self.limits.deadline_at_ms(self.started_at),
+        )
+    }
+
+    /// Tells the worker, on `reply`, the run's limits and what it has used with this call, which
+    /// counted `call_tokens` and wrote `call_output_tokens` (`limits`), and the same for a Runner
+    /// from before the run limits (`budget`).
+    fn tell(&self, reply: &mut Value, call_tokens: u64, call_output_tokens: u64) {
+        let usage = CodeAgentRunUsage::after_call(&self.usage, self.tool_calls, call_tokens);
+        let Some(reply) = reply.as_object_mut() else {
+            return;
+        };
+        reply.insert(
+            "limits".to_string(),
+            answer_limits(
+                &self.limits,
+                self.started_at,
+                &usage,
+                Utc::now().timestamp_millis(),
+            ),
+        );
+        reply.insert(
+            "budget".to_string(),
+            legacy_budget(
+                &self.limits.run,
+                usage.model_calls_used,
+                self.usage.output_tokens.saturating_add(call_output_tokens),
+                self.tool_calls,
+            ),
+        );
+    }
 }
 
 /// The most output tokens one completion of the coding agent may ask for
@@ -6171,7 +6509,10 @@ fn code_fix_completion_answer(content: String, tool_calls: Vec<LLMToolCall>) -> 
             "role": "assistant",
             "content": content,
             "toolCalls": tool_calls,
-        }
+        },
+        // How many tokens one request to the model may hold: this server cannot tell yet
+        // (Node's `LLMContextWindow`), so the worker keeps its default size.
+        "contextWindowTokens": null,
     })
 }
 

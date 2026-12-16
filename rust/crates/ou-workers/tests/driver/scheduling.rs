@@ -365,16 +365,27 @@ async fn saturated_worker_does_not_pile_up_scheduled_runs() -> TestResult {
     })
     .await?;
 
+    let queued_runs = || async {
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*) FROM "ou_jobs"
+               WHERE "queue" = 'Worker'
+                 AND "status" = 'queued'
+                 AND "payload"->>'jobName' = 'Test:EverySecond'"#,
+        )
+        .fetch_one(&pool)
+        .await
+    };
+    // The first run is waited for, not a time: the queue refuses a run whose
+    // second passed before it was queued (see this file's head), as a loaded
+    // machine makes happen, and the scheduler queues another a while later.
+    eventually("a scheduled run waiting", WITHIN, || async {
+        Ok(queued_runs().await? >= 1)
+    })
+    .await?;
+
     // Wait > 3 seconds (3+ ticks of the 1-second schedule) while the worker stays saturated.
     tokio::time::sleep(Duration::from_millis(3_300)).await;
-    let queued_cron_runs: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "ou_jobs"
-           WHERE "queue" = 'Worker'
-             AND "status" = 'queued'
-             AND "payload"->>'jobName' = 'Test:EverySecond'"#,
-    )
-    .fetch_one(&pool)
-    .await?;
+    let queued_cron_runs = queued_runs().await?;
     assert_eq!(
         queued_cron_runs, 1,
         "saturated worker must keep at most 1 waiting scheduled run, not pile up {queued_cron_runs}"

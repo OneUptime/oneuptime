@@ -1009,6 +1009,73 @@ pub fn is_lightweight_delete_refusal(message: &str) -> bool {
         || message.contains("(UNKNOWN_SETTING)")
 }
 
+/// The rows of a `FORMAT JSONEachRow` answer, read as ClickHouse sends
+/// them ([`ClickHouseClient::stream_statement_json_rows`]).
+#[derive(Debug)]
+pub struct JsonRowStream {
+    response: reqwest::Response,
+    buffer: Vec<u8>,
+    is_done: bool,
+}
+
+impl JsonRowStream {
+    /// The next row, or `None` once the answer is read to its end. An
+    /// exception ClickHouse writes into the answer once its rows have
+    /// started, or a line that is no row, is an error: the rows before it
+    /// are not the whole answer.
+    pub async fn next_row(&mut self) -> Result<Option<Value>, ClickHouseError> {
+        loop {
+            if let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = self.buffer.drain(..=end).collect();
+                if let Some(row) = read_streamed_row(&line)? {
+                    return Ok(Some(row));
+                }
+                continue;
+            }
+            if self.is_done {
+                let rest = std::mem::take(&mut self.buffer);
+                return read_streamed_row(&rest);
+            }
+            match self.response.chunk().await? {
+                Some(chunk) => self.buffer.extend_from_slice(&chunk),
+                None => self.is_done = true,
+            }
+        }
+    }
+}
+
+/// One line of a streamed answer: a row, nothing for a blank line, or the
+/// exception ClickHouse wrote in its place.
+fn read_streamed_row(line: &[u8]) -> Result<Option<Value>, ClickHouseError> {
+    let text = String::from_utf8_lossy(line);
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let row: Value = serde_json::from_str(text).map_err(|_| {
+        if is_clickhouse_timeout_response(200, text) {
+            ClickHouseError::Timeout(text.to_string())
+        } else {
+            ClickHouseError::Http(format!("the answer broke off: {text}"))
+        }
+    })?;
+    if let Some(exception) = row
+        .as_object()
+        .filter(|object| object.len() == 1)
+        .and_then(|object| object.get("exception"))
+    {
+        let message = exception
+            .as_str()
+            .map_or_else(|| exception.to_string(), ToString::to_string);
+        return Err(if is_clickhouse_timeout_response(200, &message) {
+            ClickHouseError::Timeout(message)
+        } else {
+            ClickHouseError::Http(format!("the answer broke off: {message}"))
+        });
+    }
+    Ok(Some(row))
+}
+
 /// Async ClickHouse HTTP client supporting parameterized `Statement` execution,
 /// gzip-compressed batch inserts, `JSONEachRow` queries, lightweight row deletion
 /// with mutation fallback, schema verification, and idempotent data migrations.
@@ -1190,13 +1257,45 @@ impl ClickHouseClient {
         Ok(RowDeletionKind::Mutation)
     }
 
-    async fn execute_statement_with_format(
+    /// Runs a parameterized `Statement` with `FORMAT JSONEachRow` and hands
+    /// its rows back as ClickHouse sends them ([`JsonRowStream`]), so an
+    /// answer too large to hold is never held whole. A query ClickHouse
+    /// refuses outright is refused here; one that fails once its rows have
+    /// started is the stream's error.
+    pub async fn stream_statement_json_rows(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+    ) -> Result<JsonRowStream, ClickHouseError> {
+        let response = self
+            .statement_request(statement, settings, Some("JSONEachRow"), &[])
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let text = response.text().await?;
+            return Err(if is_clickhouse_timeout_response(status.as_u16(), &text) {
+                ClickHouseError::Timeout(format!("HTTP {status}: {text}"))
+            } else {
+                ClickHouseError::Http(format!("HTTP {status}: {text}"))
+            });
+        }
+        Ok(JsonRowStream {
+            response,
+            buffer: Vec::new(),
+            is_done: false,
+        })
+    }
+
+    /// The request that runs `statement`: its SQL with `settings` and
+    /// `format`, its values as `param_pN` bindings.
+    fn statement_request(
         &self,
         statement: &Statement,
         settings: &QuerySettings,
         format: Option<&str>,
         extra_http_params: &[(&str, &str)],
-    ) -> Result<String, ClickHouseError> {
+    ) -> reqwest::RequestBuilder {
         let mut sql = statement.sql.clone();
         if !sql.to_ascii_uppercase().contains(" SETTINGS ") {
             sql.push_str(&settings.to_sql_clause());
@@ -1218,10 +1317,20 @@ impl ClickHouseClient {
             query_pairs.push((format!("param_{k}"), wire));
         }
 
-        let resp = self
-            .apply_auth(self.http.post(format!("{}/", self.config.url)))
+        self.apply_auth(self.http.post(format!("{}/", self.config.url)))
             .query(&query_pairs)
             .body(sql)
+    }
+
+    async fn execute_statement_with_format(
+        &self,
+        statement: &Statement,
+        settings: &QuerySettings,
+        format: Option<&str>,
+        extra_http_params: &[(&str, &str)],
+    ) -> Result<String, ClickHouseError> {
+        let resp = self
+            .statement_request(statement, settings, format, extra_http_params)
             .send()
             .await?;
         let status = resp.status();
@@ -1285,6 +1394,37 @@ impl ClickHouseClient {
             rows.push(item);
         }
         Ok(rows)
+    }
+
+    /// Runs `sql` as it is written - its own `FORMAT`, if it reads one - in
+    /// the configured database, with `settings` as ClickHouse HTTP settings,
+    /// and answers the body ClickHouse sent: for a caller that reads a format
+    /// of its own, as the OneUptime Health query console reads `FORMAT JSON`'s
+    /// `meta` and `data`, or runs a statement under settings of its own
+    /// (`max_execution_time`, `max_result_rows`, `readonly`).
+    pub async fn query_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&str, &str)],
+    ) -> Result<String, ClickHouseError> {
+        let mut pairs: Vec<(&str, &str)> = Vec::with_capacity(settings.len() + 1);
+        pairs.push(("database", self.config.database.as_str()));
+        pairs.extend_from_slice(settings);
+        let resp = self
+            .apply_auth(self.http.post(format!("{}/", self.config.url)))
+            .query(&pairs)
+            .body(sql.to_string())
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status.is_success() {
+            Ok(text)
+        } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
+            Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+        } else {
+            Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+        }
     }
 
     /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table` using this

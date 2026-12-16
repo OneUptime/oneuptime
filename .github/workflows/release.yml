@@ -2294,11 +2294,13 @@ jobs:
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
           export APP_TAG=enterprise-${{needs.read-version.outputs.major_minor}}-amd64
-          # Retried only for what a later attempt can clear - a rate limit, a
+          # postgres and clickhouse through mirror.gcr.io, not on Docker Hub's
+          # anonymous quota; OneUptime's images from where they are published,
+          # never a mirror (Scripts/GHA/pull_compose_images.sh). Each pull is
+          # retried only for what a later attempt can clear - a rate limit, a
           # 5xx, a dropped connection; a tag that was never pushed fails at once.
-          source ./Scripts/GHA/retry.sh
-          retry_registry_read "Pulling the stack's images and the e2e image" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.billing.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          bash ./Scripts/GHA/pull_compose_images.sh "Pulling the stack's images and the e2e image" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.billing.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml
       # push-release-tags promotes this App image to enterprise-release once
       # this job passes (through the merged enterprise- tag, whose amd64 image
       # it first holds to this one), so check it is the Enterprise Edition
@@ -2479,11 +2481,13 @@ jobs:
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
           export APP_TAG=${{needs.read-version.outputs.major_minor}}-amd64
-          # Retried only for what a later attempt can clear - a rate limit, a
+          # postgres and clickhouse through mirror.gcr.io, not on Docker Hub's
+          # anonymous quota; OneUptime's images from where they are published,
+          # never a mirror (Scripts/GHA/pull_compose_images.sh). Each pull is
+          # retried only for what a later attempt can clear - a rate limit, a
           # 5xx, a dropped connection; a tag that was never pushed fails at once.
-          source ./Scripts/GHA/retry.sh
-          retry_registry_read "Pulling the stack's images and the e2e image" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          bash ./Scripts/GHA/pull_compose_images.sh "Pulling the stack's images and the e2e image" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml
       # push-release-tags promotes this App tag to release once this job
       # passes, so check it is the Community Edition before booting it: no ee/
       # anywhere in the image or its UI bundles, and the loader finding none.
@@ -2700,9 +2704,10 @@ jobs:
         run: |
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
-          source ../Scripts/GHA/retry.sh
-          retry_registry_read "Pulling the release before's images and its e2e image" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          # Its third parties' images through mirror.gcr.io, OneUptime's from
+          # where they are published (Scripts/GHA/pull_compose_images.sh).
+          bash ../Scripts/GHA/pull_compose_images.sh "Pulling the release before's images and its e2e image" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml
           docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml up --remove-orphans -d
           bash ./Tests/Scripts/status-check.sh http://localhost
       - name: "Step 1: the release before's smoke specs, on its own schema"
@@ -2738,9 +2743,8 @@ jobs:
               psql -v ON_ERROR_STOP=1 -U "$DATABASE_USERNAME" -d "$DATABASE_NAME" -qtAX -c "$1"
           }
           BEFORE="$(sql 'SELECT count(*) FROM "migrations"')"
-          source ./Scripts/GHA/retry.sh
-          retry_registry_read "Pulling this release's images" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml pull
+          bash ./Scripts/GHA/pull_compose_images.sh "Pulling this release's images" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml
           docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml up --remove-orphans -d
           bash ./Tests/Scripts/status-check.sh http://localhost
           AFTER="$(sql 'SELECT count(*) FROM "migrations"')"
@@ -2916,11 +2920,13 @@ jobs:
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
           export APP_TAG=enterprise-${{needs.read-version.outputs.major_minor}}-amd64
-          # Retried only for what a later attempt can clear - a rate limit, a
+          # postgres and clickhouse through mirror.gcr.io, not on Docker Hub's
+          # anonymous quota; OneUptime's images from where they are published,
+          # never a mirror (Scripts/GHA/pull_compose_images.sh). Each pull is
+          # retried only for what a later attempt can clear - a rate limit, a
           # 5xx, a dropped connection; a tag that was never pushed fails at once.
-          source ./Scripts/GHA/retry.sh
-          retry_registry_read "Pulling the stack's images and the e2e image" \
-            docker compose -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml pull
+          bash ./Scripts/GHA/pull_compose_images.sh "Pulling the stack's images and the e2e image" \
+            -f docker-compose.yml -f packages/E2E/docker-compose.e2e-clickhouse.yml -f packages/E2E/docker-compose.e2e.yml
       # push-release-tags promotes this App tag to enterprise-release once this
       # job passes, and the whole job is meaningless if the tag is not really the
       # Enterprise Edition: a Community image answers 404 to every SCIM route

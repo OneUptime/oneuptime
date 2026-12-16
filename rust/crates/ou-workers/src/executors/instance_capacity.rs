@@ -217,25 +217,33 @@ pub struct CapacitySampleReading {
     pub limit: Option<f64>,
 }
 
-/// Latest `InstanceHealthLog` snapshot read before evaluating checks.
+/// Latest `InstanceHealthLog` snapshot read before evaluating checks; the
+/// Enterprise PostgreSQL and Valkey health checks read theirs with it too.
 #[derive(Debug, Clone)]
-struct LatestHealthLog {
-    status: String,
-    created_at: DateTime<Utc>,
-    next_check_at: Option<DateTime<Utc>>,
-    metadata: Value,
+pub struct LatestHealthLog {
+    /// `NotificationActive`, `Running`, `Failed` or `Resolved`.
+    pub status: String,
+    /// When the entry was written.
+    pub created_at: DateTime<Utc>,
+    /// When a failed or pending delivery may be retried.
+    pub next_check_at: Option<DateTime<Utc>>,
+    /// The entry's metadata (`{}` when it has none).
+    pub metadata: Value,
 }
 
 impl LatestHealthLog {
-    fn is_active(&self) -> bool {
+    /// Whether the notification is open and its admins were told.
+    pub fn is_active(&self) -> bool {
         self.status == "NotificationActive"
     }
 
-    fn is_retryable_failure(&self) -> bool {
+    /// Whether its delivery failed and may be retried after a cooldown.
+    pub fn is_retryable_failure(&self) -> bool {
         self.status == "Failed"
     }
 
-    fn is_pending_delivery(&self) -> bool {
+    /// Whether its delivery has started and not yet been recorded.
+    pub fn is_pending_delivery(&self) -> bool {
         self.status == "Running"
     }
 
@@ -243,7 +251,8 @@ impl LatestHealthLog {
         self.is_active() || self.is_retryable_failure() || self.is_pending_delivery()
     }
 
-    fn told_elsewhere(&self) -> bool {
+    /// Whether it was opened without an email, another notification having told the admins.
+    pub fn told_elsewhere(&self) -> bool {
         self.metadata
             .get("toldElsewhere")
             .and_then(Value::as_bool)
@@ -499,7 +508,8 @@ async fn run_capacity_evaluation_under_lease(
     Ok(summary)
 }
 
-async fn read_latest_health_log(
+/// The latest `InstanceHealthLog` entry of `event_type`, `None` when it has none.
+pub async fn read_latest_health_log(
     pool: &PgPool,
     event_type: &str,
 ) -> Result<Option<LatestHealthLog>, sqlx::Error> {
@@ -1851,8 +1861,9 @@ async fn apply_health_notification_state_machine(
     Ok(false)
 }
 
+/// Writes one `InstanceHealthLog` entry and answers its id.
 #[allow(clippy::too_many_arguments)]
-async fn insert_health_log(
+pub async fn insert_health_log(
     pool: &PgPool,
     event_type: &str,
     status: &str,
@@ -1889,7 +1900,10 @@ async fn insert_health_log(
     Ok(id)
 }
 
-async fn load_master_admins(pool: &PgPool) -> Vec<(Uuid, String, String)> {
+/// The master admins an instance health notification is emailed to - not
+/// disabled, not blocked, with an email - as `(id, email, reader language)`;
+/// none when they cannot be read.
+pub async fn load_master_admins(pool: &PgPool) -> Vec<(Uuid, String, String)> {
     let rows: Vec<(Uuid, Option<String>, Option<String>)> = match sqlx::query_as(
         r#"SELECT "_id", "email", "language"
            FROM "User"

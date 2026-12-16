@@ -7,18 +7,22 @@
 //!   ClickHouse models plus `AuditLog` and `CloudCost` subclass extensions.
 //! - `telemetry_api`: Complete `/telemetry/*` and `/network-traffic/*` Axum
 //!   routers.
+//! - `promql_check`: Whether PromQL is a query this server runs as written, and why
+//!   not (Node's `findPromQLImportProblem` and its parser's type rules).
 //! - `promql_loki`: Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
 //!   (`/loki/loki/api/v1/*`) query engines and Axum routers.
 
 pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;
+pub mod cloud_cost;
 pub mod hashed_address;
 pub mod llm_conversations;
 pub mod network_traffic_api;
 pub mod pprof;
 pub mod product_analytics_api;
 pub mod profiles_api;
+pub mod promql_check;
 pub mod promql_loki;
 pub mod query_rewrites;
 pub mod read_scope;

@@ -299,6 +299,7 @@ pub async fn composition(services: &Services, extra: &[(&str, &str)]) -> TestRes
         database,
         gate,
         started: Started::default(),
+        migrations: None,
     })
 }
 
@@ -367,6 +368,7 @@ pub async fn compose(env: &EnvSource, files: &Path, steps: Vec<BootStep>) -> Tes
         datastore_wait: Duration::from_secs(5),
         health_interval: Duration::from_millis(50),
         enterprise: None,
+        migrations: None,
     })
     .await?;
     Ok(server)

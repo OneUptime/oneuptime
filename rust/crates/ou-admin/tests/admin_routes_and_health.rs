@@ -664,6 +664,87 @@ async fn admin_health_and_status_health_evaluate_live_datastores_and_queues() ->
         "{ahead}"
     );
 
+    // 5b. A data migration still pending, whose run failed: to fix, with
+    // its name and its error, scrubbed as it is read; offered to run again
+    // only where this server applies the migrations as it starts
+    // (`migrationFindings`, `InstallationHealthFindingActions`).
+    let (_, data_shipped) = ou_admin::migration_status::shipped_migrations();
+    let pending_name = data_shipped.first().ok_or("no data migration shipped")?;
+    sqlx::query(r#"DELETE FROM "DataMigrations" WHERE "name" = $1"#)
+        .bind(pending_name)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "MigrationFailure"
+             ("migrationName", "migrationType", "errorMessage", "attemptedAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, 'DataMigration', 'boom: password=hunter2', '2026-12-02T08:30:00Z', 1, NOW(), NOW()),
+                  ('ApplyTheProbeKey', 'StartupMigration', '', '2026-12-02T09:00:00Z', 1, NOW(), NOW())"#,
+    )
+    .bind(pending_name)
+    .execute(&pool)
+    .await?;
+    let failed_finding = |body: &Value, id: &str| -> Option<Value> {
+        body["findings"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|f| f["id"] == id))
+            .cloned()
+    };
+    let (_, _, failed_body) = send(
+        &make_router(Arc::clone(&clickhouse)),
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    let failed =
+        failed_finding(&failed_body, "migration-failed").ok_or("expected migration-failed")?;
+    assert_eq!(failed["level"], "fix");
+    assert_eq!(failed["values"]["name"], pending_name.as_str());
+    assert_eq!(failed["values"]["reason"], "boom: password=***REDACTED***");
+    assert_eq!(failed["values"]["time"], "2026-12-02 08:30 UTC");
+    assert_eq!(failed["adminPath"], "/admin/health/migrations");
+    assert!(failed.get("action").is_none(), "{failed}");
+    assert!(failed_finding(&failed_body, "migrations-pending").is_none());
+    let startup = failed_finding(&failed_body, "startup-migration-failed")
+        .ok_or("expected startup-migration-failed")?;
+    assert_eq!(startup["level"], "fix");
+    assert_eq!(startup["values"]["name"], "ApplyTheProbeKey");
+    assert_eq!(startup["values"]["reason"], "no error was recorded");
+    assert_eq!(startup["times"]["time"], "2026-12-02T09:00:00.000Z");
+    let applying = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_clickhouse(Arc::clone(&clickhouse))
+            .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+            .with_migrations_runner(ou_admin::health_actions::MigrationsRunner::new(|| {
+                Box::pin(async { Ok(String::new()) })
+            }))
+            .with_pg_installation_health(thresholds.clone()),
+    );
+    let (_, _, offered_body) = send(
+        &applying,
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    let offered =
+        failed_finding(&offered_body, "migration-failed").ok_or("expected migration-failed")?;
+    assert_eq!(offered["action"]["kind"], "rerun-pending-migrations");
+    // Applied again, nothing is pending, and its failure is history.
+    sqlx::query(
+        r#"INSERT INTO "DataMigrations" ("_id", "name", "executed", "executedAt", "createdAt", "updatedAt", "version")
+           VALUES (gen_random_uuid(), $1, true, NOW(), NOW(), NOW(), 1)"#,
+    )
+    .bind(pending_name)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"DELETE FROM "MigrationFailure" WHERE "migrationType" = 'StartupMigration'"#)
+        .execute(&pool)
+        .await?;
+
     // 6. The update check saw a newer release: the answer says so, worth a look.
     sqlx::query(r#"UPDATE "GlobalConfig" SET "latestReleaseVersion" = '99.0.0'"#)
         .execute(&pool)
@@ -1185,8 +1266,34 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
 
     sqlx::query(
         r#"
+        INSERT INTO "InstanceHealthFindingPeriod" ("_id", "createdAt", "updatedAt", "version", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt", "checkCount", "worstFinding", "lastFinding")
+        VALUES ($1, NOW(), NOW(), 1, 'clickhouse-disk', 'clickhouse-disk', 'warn', 'warn', NOW() - INTERVAL '10 minutes', NOW(), 3, $2, $2)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(serde_json::json!({
+        "id": "clickhouse-disk",
+        "level": "warn",
+        "title": "ClickHouse disk",
+        "words": "ClickHouse's disk is 85% full.",
+        "sentence": "ClickHouse's disk is 85% full.",
+    }))
+    .execute(&pool)
+    .await?;
+    // A row the record cannot read - no finding with an id - is left out.
+    sqlx::query(
+        r#"
         INSERT INTO "InstanceHealthFindingPeriod" ("_id", "createdAt", "updatedAt", "version", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt", "worstFinding", "lastFinding")
         VALUES ($1, NOW(), NOW(), 1, 'disk-warn', 'disk-warn', 'warn', 'warn', NOW(), NOW(), '{}'::jsonb, '{}'::jsonb)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO "InstanceHealthCheckRun" ("_id", "createdAt", "updatedAt", "version", "checkedAt", "fixCount", "warnCount", "isComplete")
+        VALUES ($1, NOW(), NOW(), 1, NOW(), 0, 1, FALSE)
         "#,
     )
     .bind(Uuid::new_v4())
@@ -1236,6 +1343,7 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
 
     let state = base_admin_state(pool.clone())
         .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_session_confirmation(Arc::new(Confirmations::confirming()))
         .with_pg_installation_health(HealthThresholds::default());
     let router = build_admin_router(state);
 
@@ -1360,9 +1468,40 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
         None,
     )
     .await?;
+    // Node's answer (`InstallationHealthHistoryAnswer`).
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(hist["openCount"], 1);
-    assert_eq!(hist["periods"][0]["findingKey"], "disk-warn");
+    assert_eq!(hist["timezone"], "UTC");
+    assert_eq!(hist["isRecording"], true);
+    assert!(hist["firstCheckAt"].is_string());
+    assert!(hist["lastCheckAt"].is_string());
+    assert_eq!(hist["periods"].as_array().map(Vec::len), Some(1));
+    assert_eq!(hist["periods"][0]["findingKey"], "clickhouse-disk");
+    assert_eq!(hist["periods"][0]["kind"], "clickhouse-disk");
+    assert_eq!(hist["periods"][0]["level"], "warn");
+    assert_eq!(hist["periods"][0]["checkCount"], 3);
+    assert_eq!(hist["periods"][0]["closedAt"], Value::Null);
+    assert_eq!(hist["periods"][0]["finding"]["title"], "ClickHouse disk");
+    let days = hist["days"].as_array().ok_or("days")?;
+    assert_eq!(days.len(), 7);
+    assert_eq!(days[6]["checkCount"], 1);
+    assert_eq!(days[6]["scorePercent"], 100);
+    assert_eq!(days[0]["scorePercent"], Value::Null);
+    assert!(hist["gaps"].is_array());
+    assert!(hist["changes"].is_array());
+    assert!(hist.get("openCount").is_none());
+
+    // Days counted in the reader's zone, named as asked.
+    let (st, _, zoned) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/findings-history?days=2&timezone=europe/berlin",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(zoned["timezone"], "europe/berlin");
+    assert_eq!(zoned["days"].as_array().map(Vec::len), Some(2));
 
     let (st, _, jf) = send(
         &router,
@@ -1587,25 +1726,21 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
     assert_eq!(not_blocking["values"]["pid"], "2147483000");
     assert!(not_blocking["words"].is_string());
 
-    // The fixes this release does not run say so, and what to do instead.
-    for kind in [
-        "send-test-email",
-        "rerun-pending-migrations",
-        "adopt-encryption-secret",
-    ] {
-        let (st, _, refused) = send(
-            &router,
-            Method::POST,
-            &format!("/api/admin/health/actions/{kind}"),
-            &auth_hdr,
-            None,
-        )
-        .await?;
-        assert_eq!(st, StatusCode::BAD_REQUEST, "{kind}: {refused}");
-        assert!(refused["error"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("This OneUptime release does not")));
-    }
+    // A server whose start does not apply the migrations sends the
+    // migrate Job's fix, and runs none itself.
+    let (st, _, job_refused) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/rerun-pending-migrations",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{job_refused}");
+    assert_eq!(
+        job_refused["error"],
+        ou_admin::admin_health_routes::MIGRATIONS_APPLIED_BY_A_JOB
+    );
 
     let (st_unknown, _, _) = send(
         &router,
@@ -2080,5 +2215,728 @@ async fn running_processes_read_the_hash_valkeys_release_and_the_global_runners(
     assert_eq!(runners[0].hostname, "runner-7c9d");
     assert_eq!(runners[0].version.as_deref(), Some("18.8.0"));
     assert_eq!(runners[0].started_at, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_process_says_in_valkey_that_it_runs_until_it_stops() -> TestResult {
+    use ou_admin::fleet_processes::{
+        fleet_process_field, forget_fleet_process, forget_invalid_fleet_processes,
+        prune_fleet_processes, record_fleet_process, report_fleet_process, FleetProcessReport,
+    };
+
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    // A key of this test's own, taken out at the end.
+    let key = format!("ou-admin-test:{}:fleet-processes", Uuid::new_v4());
+    let now = Utc::now();
+    let started_at = now - ChronoDuration::hours(1);
+    let worker = FleetProcessReport {
+        role: "worker".to_string(),
+        hostname: " oneuptime-worker-7c9d ".to_string(),
+        version: Some("19.0.0".to_string()),
+        git_sha: Some("unknown".to_string()),
+        started_at: Some(started_at),
+    };
+    let worker_field = fleet_process_field("worker", "oneuptime-worker-7c9d");
+    record_fleet_process(&valkey, &key, &worker, now).await?;
+    let entries = valkey.hash_entries(&key).await?;
+    let written: Value = serde_json::from_str(entries.get(&worker_field).ok_or("the worker")?)?;
+    let iso = |at: chrono::DateTime<Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    assert_eq!(
+        written,
+        json!({
+            "role": "worker",
+            "hostname": "oneuptime-worker-7c9d",
+            "version": "19.0.0",
+            "gitSha": null,
+            "startedAt": iso(started_at),
+            "lastSeenAt": iso(now),
+        })
+    );
+    // What a day unseen, or no process, leaves is taken out by a prune.
+    let gone = FleetProcessReport {
+        hostname: "oneuptime-worker-old".to_string(),
+        ..worker.clone()
+    };
+    record_fleet_process(&valkey, &key, &gone, now - ChronoDuration::days(2)).await?;
+    valkey
+        .hash_set_with_expiry(&key, "not-a-process", "{", Duration::from_secs(60))
+        .await?;
+    assert_eq!(valkey.hash_entries(&key).await?.len(), 3);
+    assert_eq!(prune_fleet_processes(&valkey, &key, now).await?, 2);
+    assert_eq!(
+        valkey
+            .hash_entries(&key)
+            .await?
+            .into_keys()
+            .collect::<Vec<_>>(),
+        vec![worker_field.clone()]
+    );
+
+    // A read takes them out too, but the reader's own field, which it says itself.
+    valkey
+        .hash_set_with_expiry(&key, "not-a-process", "{", Duration::from_secs(60))
+        .await?;
+    let own_field = fleet_process_field("app", "oneuptime-app-7c9d");
+    valkey
+        .hash_set_with_expiry(&key, &own_field, "{", Duration::from_secs(60))
+        .await?;
+    let entries = valkey.hash_entries(&key).await?;
+    assert_eq!(
+        forget_invalid_fleet_processes(&valkey, &key, &entries, Some(own_field.as_str()), now)
+            .await?,
+        1
+    );
+    let mut left: Vec<String> = valkey.hash_entries(&key).await?.into_keys().collect();
+    left.sort();
+    let mut expected = vec![worker_field.clone(), own_field.clone()];
+    expected.sort();
+    assert_eq!(left, expected);
+
+    // A process that stops takes itself out.
+    forget_fleet_process(&valkey, &key, &worker).await?;
+    assert!(!valkey.hash_entries(&key).await?.contains_key(&worker_field));
+
+    // The reporter says at once that it runs, and takes itself out as it stops.
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let reporter = tokio::spawn(report_fleet_process(
+        Arc::clone(&valkey),
+        key.clone(),
+        worker.clone(),
+        async move {
+            let _ = stopped.await;
+        },
+    ));
+    let mut said = false;
+    for _ in 0..50 {
+        if valkey.hash_entries(&key).await?.contains_key(&worker_field) {
+            said = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(said, "the reporter said that the worker runs");
+    let _ = stop.send(());
+    tokio::time::timeout(Duration::from_secs(10), reporter).await??;
+    assert!(!valkey.hash_entries(&key).await?.contains_key(&worker_field));
+
+    let fields: Vec<String> = valkey.hash_entries(&key).await?.into_keys().collect();
+    valkey.hash_delete(&key, &fields).await?;
+    assert!(valkey.hash_entries(&key).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_process_that_starts_writes_its_start_and_a_new_version_to_the_change_log() -> TestResult
+{
+    use ou_admin::instance_changes::{
+        process_started_changes, read_last_version, record_process_started,
+        write_instance_change_event, PROCESS_STARTED, VERSION_CHANGED,
+    };
+
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+    // The first process: nothing to compare its version with.
+    assert_eq!(
+        record_process_started(&pool, "all", "oneuptime-7c9d", "18.8.0", now).await,
+        vec![PROCESS_STARTED]
+    );
+    // Another of the same version.
+    assert_eq!(
+        record_process_started(
+            &pool,
+            "worker",
+            "oneuptime-worker-7c9d",
+            "18.8.0",
+            now + ChronoDuration::seconds(1)
+        )
+        .await,
+        vec![PROCESS_STARTED]
+    );
+    // One that runs no known version says nothing of a change.
+    assert_eq!(
+        record_process_started(
+            &pool,
+            "all",
+            "oneuptime-dev",
+            "unknown",
+            now + ChronoDuration::seconds(2)
+        )
+        .await,
+        vec![PROCESS_STARTED]
+    );
+    let last = read_last_version(&pool).await?.ok_or("a last version")?;
+    assert_eq!(last.app_version, "18.8.0");
+
+    // The upgrade.
+    assert_eq!(
+        record_process_started(
+            &pool,
+            "all",
+            "oneuptime-8d2e",
+            "19.0.0",
+            now + ChronoDuration::seconds(3)
+        )
+        .await,
+        vec![PROCESS_STARTED, VERSION_CHANGED]
+    );
+    let started: Value = sqlx::query_scalar(
+        "SELECT row_to_json(e) FROM \"InstanceChangeEvent\" e \
+          WHERE \"kind\" = 'process-started' AND \"appVersion\" = '19.0.0'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        started["summary"],
+        "A all process started on oneuptime-8d2e, running 19.0.0."
+    );
+    assert_eq!(
+        started["metadata"],
+        json!({ "role": "all", "hostname": "oneuptime-8d2e" })
+    );
+    assert_eq!(started["dedupeKey"], Value::Null);
+    let changed: Value = sqlx::query_scalar(
+        "SELECT row_to_json(e) FROM \"InstanceChangeEvent\" e WHERE \"kind\" = 'version-changed'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        changed["summary"],
+        "The version changed from 18.8.0 to 19.0.0."
+    );
+    assert_eq!(changed["appVersion"], "19.0.0");
+    assert_eq!(changed["actorUserId"], Value::Null);
+    assert_eq!(changed["version"], 1);
+    assert_eq!(
+        changed["metadata"],
+        json!({ "fromVersion": "18.8.0", "role": "all", "hostname": "oneuptime-8d2e" })
+    );
+    assert_eq!(
+        changed["dedupeKey"],
+        format!("version-changed:{}:19.0.0", last.event_id)
+    );
+    // The next process of 19.0.0 compares with what the upgrade recorded.
+    assert_eq!(
+        record_process_started(
+            &pool,
+            "worker",
+            "oneuptime-worker-8d2e",
+            "19.0.0",
+            now + ChronoDuration::seconds(4)
+        )
+        .await,
+        vec![PROCESS_STARTED]
+    );
+
+    // Two processes that read the same last version write the change once.
+    let last = read_last_version(&pool).await?.ok_or("a last version")?;
+    let first = process_started_changes("all", "a", "19.1.0", Some(&last), now);
+    let second = process_started_changes("all", "b", "19.1.0", Some(&last), now);
+    assert!(write_instance_change_event(&pool, first.last().ok_or("a change")?).await?);
+    assert!(!write_instance_change_event(&pool, second.last().ok_or("a change")?).await?);
+
+    // Without the change log, nothing is written and nothing fails.
+    sqlx::query("DROP TABLE \"InstanceChangeEvent\"")
+        .execute(&pool)
+        .await?;
+    assert!(
+        record_process_started(&pool, "all", "oneuptime-7c9d", "19.2.0", now)
+            .await
+            .is_empty()
+    );
+    pool.close().await;
+    Ok(())
+}
+
+/// A stand-in for the app's check that a master admin's session confirmed
+/// it's theirs: confirming, or refusing as `ou-domain-core` refuses, and
+/// keeping whom it was asked about.
+#[derive(Debug)]
+struct Confirmations {
+    confirms: bool,
+    asked: Mutex<Vec<(Option<String>, Option<String>)>>,
+}
+
+impl Confirmations {
+    fn confirming() -> Self {
+        Self {
+            confirms: true,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn refusing() -> Self {
+        Self {
+            confirms: false,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ou_admin::health_actions::SessionConfirmation for Confirmations {
+    async fn assert_confirmed(
+        &self,
+        user_id: Option<&str>,
+        session_id: Option<&str>,
+    ) -> Result<(), ou_admin::health_actions::SessionRefusal> {
+        self.asked
+            .lock()
+            .push((user_id.map(str::to_string), session_id.map(str::to_string)));
+        if self.confirms {
+            return Ok(());
+        }
+        let mut details = serde_json::Map::new();
+        details.insert(
+            "refusalCode".to_string(),
+            json!("reauthentication_required"),
+        );
+        details.insert("reauthenticationPurpose".to_string(), json!("AdminChange"));
+        Err(ou_admin::health_actions::SessionRefusal {
+            code: ou_wire::ExceptionCode::BadDataException,
+            message: "Confirm it's you before you make this change, then try again.".to_string(),
+            details,
+        })
+    }
+}
+
+/// A stand-in for the server's test email: no provider is ever reached. It
+/// answers `result`, and keeps whom it was sent to.
+#[derive(Debug)]
+struct StandInTestEmail {
+    result: &'static str,
+    sent_to: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl ou_admin::health_actions::ServerTestEmail for StandInTestEmail {
+    async fn send_test_email(&self, to: &str) -> Value {
+        self.sent_to.lock().push(to.to_string());
+        match self.result {
+            "accepted" => json!({
+                "channel": "Email", "result": "accepted", "to": to,
+                "sentThrough": "Server Mail", "message": null,
+            }),
+            _ => json!({
+                "channel": "Email", "result": "not-set-up", "to": to,
+                "sentThrough": null,
+                "message": "No mail server is configured on this OneUptime server.",
+            }),
+        }
+    }
+}
+
+/// The Instance Logs rows of `event_type`: status, message and values.
+async fn health_log_rows(
+    pool: &PgPool,
+    event_type: &str,
+) -> Result<Vec<(String, String, Value)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "status", "message", COALESCE("messageValues", '{}'::jsonb)
+           FROM "InstanceHealthLog" WHERE "eventType" = $1 ORDER BY "createdAt" ASC"#,
+    )
+    .bind(event_type)
+    .fetch_all(pool)
+    .await
+}
+
+/// OneUptime Health's fixes run as Node's do (`AdminHealthActions`): only
+/// once the master admin's own session confirmed it's theirs, after what
+/// this server cannot run is refused; the test email to the master admin
+/// who pressed it, the pending migrations started once, and ENCRYPTION_SECRET
+/// adopted as the database's key - each recorded in Instance Logs.
+#[tokio::test]
+async fn health_fixes_wait_for_the_session_and_then_really_run() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "clickhouseDataPruningEnabled" = false"#)
+        .execute(&pool)
+        .await?;
+    let master_id = Uuid::new_v4();
+    let mailless_id = Uuid::new_v4();
+    // `User.email` is required: an empty one is no address to send to.
+    for (id, email) in [(master_id, "mara@example.test"), (mailless_id, "")] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "createdAt", "updatedAt", "version", "email", "slug", "isMasterAdmin")
+               VALUES ($1, NOW(), NOW(), 1, $2, $3, true)"#,
+        )
+        .bind(id)
+        .bind(email)
+        .bind(format!("user-{id}"))
+        .execute(&pool)
+        .await?;
+    }
+    let auth = Arc::new(InMemoryAuthResolver::new("health-fixes-jwt-secret"));
+    let exp = Some((Utc::now() + ChronoDuration::hours(1)).timestamp());
+    let bearer_of = |user: Uuid, session: &str| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(format!(
+            "Bearer {}",
+            auth.sign_user_jwt(&UserSessionClaims {
+                user_id: user.to_string(),
+                session_id: Some(session.to_string()),
+                is_master_admin: true,
+                exp,
+            })?
+        ))
+    };
+    let master = bearer_of(master_id, "sess-mara")?;
+    let mailless = bearer_of(mailless_id, "sess-mailless")?;
+    let as_master = [("authorization", master.as_str())];
+    let as_mailless = [("authorization", mailless.as_str())];
+    let pruning = json!({ "triggerPercent": 85, "targetPercent": 70 });
+    let pruning_on = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT "clickhouseDataPruningEnabled" FROM "GlobalConfig" LIMIT 1"#,
+        )
+        .fetch_one(&pool)
+        .await
+    };
+
+    // No check of the session: nothing runs unasked.
+    let unasked = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>),
+    );
+    let (st, _, body) = send(
+        &unasked,
+        Method::POST,
+        "/api/admin/health/actions/enable-clickhouse-pruning",
+        &as_master,
+        Some(pruning.clone()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(
+        body["error"],
+        ou_admin::health_actions::SESSION_CONFIRMATION_UNAVAILABLE
+    );
+    assert!(!pruning_on(pool.clone()).await?);
+
+    // A session that did not confirm it's theirs is asked to, with the code
+    // the Admin Dashboard prompts on, and nothing is done.
+    let refusing = Arc::new(Confirmations::refusing());
+    let refused_router = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_session_confirmation(Arc::clone(&refusing) as _),
+    );
+    let (st, _, body) = send(
+        &refused_router,
+        Method::POST,
+        "/api/admin/health/actions/enable-clickhouse-pruning",
+        &as_master,
+        Some(pruning.clone()),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        "Confirm it's you before you make this change, then try again."
+    );
+    assert_eq!(body["refusalCode"], "reauthentication_required");
+    assert_eq!(body["reauthenticationPurpose"], "AdminChange");
+    assert!(!pruning_on(pool.clone()).await?);
+    assert_eq!(
+        refusing.asked.lock().clone(),
+        vec![(Some(master_id.to_string()), Some("sess-mara".to_string()))]
+    );
+    assert!(health_log_rows(&pool, "ClickHousePruningTurnedOn")
+        .await?
+        .is_empty());
+    // What this server cannot run is refused before anyone is asked.
+    let (st, _, body) = send(
+        &refused_router,
+        Method::POST,
+        "/api/admin/health/actions/rerun-pending-migrations",
+        &as_master,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        ou_admin::admin_health_routes::MIGRATIONS_APPLIED_BY_A_JOB
+    );
+    let rotating = build_admin_router(
+        AdminState::new(
+            pool.clone(),
+            AdminSettings {
+                host: "admin.example.test".to_string(),
+                encryption: EncryptionSecrets::new("new-key", Some("old-key".to_string())),
+            },
+            AdminServices {
+                cluster_key: Arc::new(ClusterKeyAuthorization::new(
+                    Some("test-cluster-key".to_string()),
+                    "test-signing-key",
+                    Arc::new(WrongClusterKeyLimit::new(Arc::new(
+                        InMemoryRateLimitStore::new(),
+                    ))),
+                    ClientIpResolver::new(1),
+                )),
+                rate_limit_store: None,
+                client_ip: ClientIpResolver::new(1),
+                installation_health: None,
+            },
+        )
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_session_confirmation(Arc::clone(&refusing) as _),
+    );
+    let (st, _, body) = send(
+        &rotating,
+        Method::POST,
+        "/api/admin/health/actions/adopt-encryption-secret",
+        &as_master,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        ou_ops::encryption_secret::ADOPTION_REFUSED_WHILE_ROTATING_MESSAGE
+    );
+    assert_eq!(refusing.asked.lock().len(), 1);
+
+    // Confirmed: the test email goes to the master admin who pressed it.
+    let accepted = Arc::new(StandInTestEmail {
+        result: "accepted",
+        sent_to: Mutex::new(Vec::new()),
+    });
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let runner = {
+        let runs = Arc::clone(&runs);
+        let release = Arc::clone(&release);
+        ou_admin::health_actions::MigrationsRunner::new(move || {
+            let runs = Arc::clone(&runs);
+            let release = Arc::clone(&release);
+            Box::pin(async move {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                release.notified().await;
+                Ok("{}".to_string())
+            })
+        })
+    };
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_session_confirmation(Arc::new(Confirmations::confirming()))
+        .with_test_email(Arc::clone(&accepted) as _)
+        .with_migrations_runner(runner);
+    let migration_run = state.migration_run().clone();
+    let router = build_admin_router(state);
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/send-test-email",
+        &as_master,
+        Some(json!({ "email": "someone-else@example.test" })),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["kind"], "send-test-email");
+    assert_eq!(body["isDone"], true);
+    assert_eq!(body["words"], Value::Null);
+    assert_eq!(body["values"], json!({ "email": "mara@example.test" }));
+    assert_eq!(body["testSend"]["result"], "accepted");
+    assert_eq!(accepted.sent_to.lock().clone(), vec!["mara@example.test"]);
+    let logged = health_log_rows(&pool, "TestEmailSent").await?;
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].0, "Succeeded");
+    assert_eq!(
+        logged[0].1,
+        format!("Master admin {master_id} sent a test email to mara@example.test from OneUptime Health, and Server Mail took it.")
+    );
+    // An account with no address is told to send one from Settings > Emails.
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/send-test-email",
+        &as_mailless,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        "Your account has no email address to send the test to. Send one to any address from Settings > Emails."
+    );
+    assert_eq!(accepted.sent_to.lock().len(), 1);
+    let logged = health_log_rows(&pool, "TestEmailSent").await?;
+    assert_eq!(logged.len(), 2);
+    assert_eq!(logged[1].0, "Failed");
+    assert_eq!(
+        logged[1].2["action"],
+        json!({ "translatableTerm": "Send Test Email", "inSentence": false })
+    );
+
+    // With no mail server set up, nothing is sent, and it says so.
+    let not_set_up = Arc::new(StandInTestEmail {
+        result: "not-set-up",
+        sent_to: Mutex::new(Vec::new()),
+    });
+    let no_mail = build_admin_router(
+        base_admin_state(pool.clone())
+            .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+            .with_session_confirmation(Arc::new(Confirmations::confirming()))
+            .with_test_email(Arc::clone(&not_set_up) as _),
+    );
+    let (st, _, body) = send(
+        &no_mail,
+        Method::POST,
+        "/api/admin/health/actions/send-test-email",
+        &as_master,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["isDone"], false);
+    assert!(body["words"]
+        .as_str()
+        .is_some_and(|words| !words.is_empty()));
+    assert_eq!(body["testSend"]["result"], "not-set-up");
+    let logged = health_log_rows(&pool, "TestEmailSent").await?;
+    assert_eq!(logged.len(), 3);
+    assert_eq!(logged[2].0, "Failed");
+    assert_eq!(
+        logged[2].1,
+        format!("Master admin {master_id} sent a test email to mara@example.test from OneUptime Health, and nothing was sent: No mail server is configured on this OneUptime server.")
+    );
+    assert_eq!(
+        logged[2].2["sentThrough"],
+        json!({ "translatableTerm": "the mail server", "inSentence": true })
+    );
+
+    // The pending migrations start once, and a second press while they run
+    // says so; once they end, a press runs them again.
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/rerun-pending-migrations",
+        &as_master,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["isDone"], true);
+    assert!(body["words"]
+        .as_str()
+        .is_some_and(|words| !words.is_empty()));
+    let started_words = body["words"].clone();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while runs.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/rerun-pending-migrations",
+        &as_master,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["isDone"], true);
+    assert_ne!(body["words"], started_words);
+    assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let logged = health_log_rows(&pool, "PendingMigrationsRun").await?;
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].0, "Succeeded");
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while migration_run.is_running() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/rerun-pending-migrations",
+        &as_master,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["words"], started_words);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while runs.load(std::sync::atomic::Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    release.notify_one();
+
+    // ENCRYPTION_SECRET made the database's key, when the one it was written
+    // with is lost: the key check is written with it, once.
+    sqlx::query(
+        r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "rotationKeyCheck", "version")
+           VALUES ($1::uuid, $2, NULL, 1)
+           ON CONFLICT ("_id") DO UPDATE SET "keyCheck" = EXCLUDED."keyCheck""#,
+    )
+    .bind(ou_ops::encryption_secret::KEY_CHECK_ROW_ID)
+    .bind(ou_crypto::encrypt(
+        ou_ops::encryption_secret::ENCRYPTION_KEY_CHECK_TEXT,
+        "the-lost-key",
+    ))
+    .execute(&pool)
+    .await?;
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/adopt-encryption-secret",
+        &as_master,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["isDone"], true);
+    assert_eq!(body["values"], json!({ "seconds": "20" }));
+    assert_eq!(body["adoption"]["isWritten"], true);
+    assert_eq!(body["adoption"]["isComplete"], true);
+    assert!(body["adoption"]["undecryptable"].is_array());
+    let adopted_words = body["words"].clone();
+    let check: String = sqlx::query_scalar(
+        r#"SELECT "keyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(ou_ops::encryption_secret::KEY_CHECK_ROW_ID)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ou_crypto::decrypt_strict(&check, "enc-secret").as_deref(),
+        Some(ou_ops::encryption_secret::ENCRYPTION_KEY_CHECK_TEXT)
+    );
+    let logged = health_log_rows(&pool, "EncryptionSecretAdopted").await?;
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].0, "Succeeded");
+    assert!(
+        logged[0].2["undecryptable"].is_number(),
+        "{:?}",
+        logged[0].2
+    );
+    // Pressed again, it already is the key: nothing changes, nothing is recorded.
+    let (st, _, body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/adopt-encryption-secret",
+        &as_master,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["isDone"], false);
+    assert_ne!(body["words"], adopted_words);
+    assert_eq!(body["adoption"]["isWritten"], false);
+    assert_eq!(
+        health_log_rows(&pool, "EncryptionSecretAdopted")
+            .await?
+            .len(),
+        1
+    );
     Ok(())
 }

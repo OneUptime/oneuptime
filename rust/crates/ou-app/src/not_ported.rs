@@ -98,11 +98,40 @@ pub struct NotPortedHook {
 /// answer; each entry's routes sorted.
 pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
     NotPortedRoute {
+        answer: "A breakdown by cost group is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-cost/breakdown",
+        ],
+        issue: 14597,
+    },
+    NotPortedRoute {
+        answer: "A report of a cost view or a cost group is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-cost-report/:id/preview",
+            "POST /api/cloud-cost-report/:id/send-copy",
+        ],
+        issue: 14597,
+    },
+    NotPortedRoute {
+        answer: "Adding people to a record's channels is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/workspace-channel-members/:recordType/:recordId/add",
+        ],
+        issue: 14510,
+    },
+    NotPortedRoute {
         answer: "Approving OneUptime AI case actions is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-case/:caseId/ai-response/actions/:actionId/approve",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Asking the project's members to connect their accounts is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/workspace-ask-to-connect/:workspaceType",
+        ],
+        issue: 14510,
     },
     NotPortedRoute {
         answer: "Attack campaigns are not served by this OneUptime server yet.",
@@ -142,30 +171,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/dashboard/import/convert-query-with-ai",
-        ],
-        issue: 14462,
-    },
-    NotPortedRoute {
-        answer: "Counting how often a custom field's options are used is not served by this OneUptime server yet.",
-        routes: &[
-            "GET, POST /api/alert-custom-field/:id/option-usage",
-            "GET, POST /api/incident-custom-field/:id/option-usage",
-            "GET, POST /api/inventory-item-custom-field/:id/option-usage",
-            "GET, POST /api/monitor-custom-field/:id/option-usage",
-            "GET, POST /api/on-call-duty-policy-custom-field/:id/option-usage",
-            "GET, POST /api/scheduled-maintenance-custom-field/:id/option-usage",
-            "GET, POST /api/security-case-custom-field/:id/option-usage",
-            "GET, POST /api/service-custom-field/:id/option-usage",
-            "GET, POST /api/status-page-custom-field/:id/option-usage",
-            "GET, POST /api/team-custom-field/:id/option-usage",
-            "GET, POST /api/team-member-custom-field/:id/option-usage",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Data Observability is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/data-observability/alerts/:id/explanation",
@@ -177,7 +182,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/data-observability/bi-connections/:id/sync",
             "POST /api/data-observability/checks/:id/alert",
             "POST /api/data-observability/checks/:id/run-now",
-            "POST /api/data-observability/checks/apply",
             "POST /api/data-observability/checks/health",
             "POST /api/data-observability/checks/suggest",
             "POST /api/data-observability/circuit-breaker",
@@ -327,6 +331,33 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
+        answer: "Making a change of this kind from OneUptime is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-savings/action/:actionId/approve",
+            "POST /api/cloud-savings/action/:actionId/undo",
+            "POST /api/cloud-savings/apply",
+        ],
+        issue: 14468,
+    },
+    NotPortedRoute {
+        answer: "On-call user groups in Slack and Microsoft Teams are not served by this OneUptime server yet.",
+        routes: &[
+            "GET /api/workspace-user-group/available",
+            "GET /api/workspace-user-group/schedule/:scheduleId",
+            "POST /api/workspace-user-group/connect",
+            "POST /api/workspace-user-group/disconnect",
+            "POST /api/workspace-user-group/sync/:workspaceUserGroupId",
+        ],
+        issue: 14510,
+    },
+    NotPortedRoute {
+        answer: "Opening a pull request for a saving is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-savings/fix-in-code",
+        ],
+        issue: 14468,
+    },
+    NotPortedRoute {
         answer: "Reading a Kubernetes object with its pods and findings is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/kubernetes-resource/part/:clusterId",
@@ -441,11 +472,11 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14511,
     },
     NotPortedRoute {
-        answer: "Receiving gaps are not served by this OneUptime server yet.",
+        answer: "Reading who is in a record's channels is not served by this OneUptime server yet.",
         routes: &[
-            "POST /api/receiving-gaps",
+            "GET /api/workspace-channel-members/:recordType/:recordId",
         ],
-        issue: 14518,
+        issue: 14510,
     },
     NotPortedRoute {
         answer: "Responding to a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -499,25 +530,25 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14518,
     },
     NotPortedRoute {
-        answer: "Service dependency charts are not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/telemetry/service-dependency-timeseries",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
-        answer: "Service operational status is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/telemetry/service-operational-status",
-        ],
-        issue: 14518,
-    },
-    NotPortedRoute {
         answer: "Testing a destination is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/security-event-destination/test",
         ],
         issue: 14511,
+    },
+    NotPortedRoute {
+        answer: "Testing a workspace notification rule is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/workspace-notification-rule/test/:workspaceNotifcationRuleId",
+        ],
+        issue: 14510,
+    },
+    NotPortedRoute {
+        answer: "Testing a workspace summary is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/workspace-notification-summary/test/:workspaceNotificationSummaryId",
+        ],
+        issue: 14510,
     },
     NotPortedRoute {
         answer: "Triaging a security case with OneUptime AI is not served by this OneUptime server yet.",
@@ -605,13 +636,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the rules, the shared-cost split (Proportional by default), that percentages name groups of the same view and a per-view group limit, and kept people from changing automatic groups.",
-    },
-    NotPortedHook {
-        table: "CloudCostReport",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked a report's name, scope, recipients, period and interval, let only Cloud admins add outside recipients, and worked out its send times, without which the worker never sends it.",
     },
     NotPortedHook {
         table: "CloudResourceOwnerTeam",

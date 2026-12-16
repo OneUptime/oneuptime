@@ -21,7 +21,7 @@
 
 use chrono::{DateTime, Utc};
 use ou_notifications::email_templates::EmailEnvelope;
-use ou_notifications::telephony_config::{build_notification_sms, format_time_in_user_preference};
+use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
 use ou_workers::executors::owner_notifications::{format_open_duration, resolve_resource_owners};
 use ou_workers::user_notifications::{
@@ -183,11 +183,15 @@ pub fn breach_request(
         facts
             .deadline
             .map(|deadline| {
-                format_time_in_user_preference(
+                // In the reader's time zone, or in Node's six when they chose none, on their
+                // clock (`getDateAsFormattedHTMLInMultipleTimezones`).
+                let zones: Vec<&str> = recipient.timezone.as_deref().into_iter().collect();
+                crate::node_dates::dates_in_timezones(
                     deadline,
-                    recipient.timezone.as_deref(),
-                    recipient.clock_format.as_deref(),
+                    &zones,
+                    crate::node_dates::prefers_twelve_hour(recipient.clock_format.as_deref()),
                 )
+                .join("<br/>")
             })
             .unwrap_or_default(),
     );
