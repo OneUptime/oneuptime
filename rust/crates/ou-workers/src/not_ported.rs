@@ -732,10 +732,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
-    not_run(
+    partial(
         "Llm:EvaluateLlmCostBudgets",
         14466,
-        "Worked out each LLM cost budget's daily spend from the LLM telemetry in its scope and posted budget metrics; the job here counted OneUptime's own AI calls instead.",
+        "Evaluates the budgets that count the AI calls and usage metrics; a budget that counts the connected provider accounts is not evaluated, as no provider account is read here.",
     ),
     partial(
         "LlmObservability:PullConnection",
