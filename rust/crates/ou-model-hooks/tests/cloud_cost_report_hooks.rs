@@ -5,7 +5,6 @@
 //! them.
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Timelike, Utc, Weekday};
-use chrono_tz::Tz;
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
     UpdateBy, UserPermission, UserTenantAccessPermission,
@@ -15,6 +14,7 @@ use ou_model_hooks::cloud_cost_report::{
 };
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
+use ou_tz::Tz;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -257,7 +257,7 @@ async fn a_report_with_no_schedule_goes_out_each_monday_at_nine_where_its_creato
     let first = time_of(&pool, "sendFirstReportAt", id)
         .await?
         .ok_or("no first send")?;
-    let local = first.with_timezone(&Tz::Asia__Kolkata);
+    let local = first.with_timezone(&"Asia/Kolkata".parse::<Tz>()?);
     assert_eq!(
         (local.weekday(), local.hour(), local.minute()),
         (Weekday::Mon, 9, 0)

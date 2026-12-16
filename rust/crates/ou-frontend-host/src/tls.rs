@@ -718,7 +718,8 @@ pub fn parse_pem_blocks(pem_text: &str) -> Vec<(String, Result<Vec<u8>, TlsError
     blocks
 }
 
-fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), TlsError> {
+/// The first DER element of `input`: its tag, its value, and the bytes after it.
+pub(crate) fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8]), TlsError> {
     let (&tag, after_tag) = input
         .split_first()
         .ok_or_else(|| TlsError::Certificate("unexpected EOF in DER".to_string()))?;

@@ -17,7 +17,7 @@ use chrono::{
     DateTime, Datelike, Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Offset,
     SecondsFormat, TimeZone, Timelike, Utc,
 };
-use chrono_tz::{Tz, TZ_VARIANTS};
+use ou_tz::{Tz, TZ_VARIANTS};
 use serde_json::{json, Map, Value};
 
 /// The hour of the day a first send defaults to (`DEFAULT_SEND_HOUR`).
@@ -351,7 +351,7 @@ pub fn get_timezone(value: Option<&Value>) -> String {
 /// The zone a schedule is read in (`Recurring.toKnownZone`): UTC for one
 /// the calendar does not know.
 pub fn known_zone(name: &str) -> Tz {
-    find_zone(name).unwrap_or(chrono_tz::UTC)
+    find_zone(name).unwrap_or(ou_tz::UTC)
 }
 
 /// A wall clock time of `zone`, as moment-timezone reads it: a time its

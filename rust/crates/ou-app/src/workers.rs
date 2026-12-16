@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_ai::code_fix::github_run_outcome_sweep::{self, GitHubRunOutcomeSweep};
 use ou_ai::{
     evaluate_adaptive_autonomy_policy, execute_queued_ai_run, ClickHouseQueryClient, ProjectLlm,
 };
@@ -50,7 +51,7 @@ use ou_domain_platform::data_observability::product_check::check_all_products;
 use ou_domain_platform::data_observability::reconciliation_compare::compare_all_reconciliations;
 use ou_domain_platform::video_call_oauth::{LiveVideoCallOAuthProvider, VideoCallOAuthTokenStore};
 use ou_frontend_host::acme::{
-    AcmeOrderOptions, EnsureCertificateOutcome, PgAcmeStorage, DEFAULT_RENEWAL_LEAD_DAYS,
+    AcmeOrderOptions, EnsureCertificateOutcome, DEFAULT_RENEWAL_LEAD_DAYS,
 };
 use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_jobs::EnqueueJob;
@@ -373,6 +374,22 @@ pub async fn start_with_auth(
         Arc::new(AdaptiveAutonomyExecutor {
             pool: pool.clone(),
             cache: Arc::clone(&cache),
+        }),
+    );
+    // A run started from GitHub is answered in its thread, as the OneUptime GitHub App.
+    executors.register_job(
+        github_run_outcome_sweep::JOB_NAME,
+        Arc::new(GitHubRunOutcomesExecutor {
+            sweep: GitHubRunOutcomeSweep::new(
+                pool.clone(),
+                composition.database.service(),
+                ou_ai::GitHubApp::from_settings(
+                    env.get_non_empty("GITHUB_APP_ID").as_deref(),
+                    env.get_non_empty("GITHUB_APP_PRIVATE_KEY").as_deref(),
+                )
+                .map(Arc::new),
+                format!("{}/dashboard", composition.config.base_url()),
+            ),
         }),
     );
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
@@ -880,6 +897,47 @@ pub async fn run_adaptive_autonomy_evaluation(
     }
 
     Ok(demoted)
+}
+
+/// `AIAgent:ReportGitHubRunOutcomes`: each finished run started from GitHub answered in its
+/// thread (`ou_ai::code_fix::github_run_outcome_sweep`). A run it could not answer is
+/// counted as a failure of the tick and left to the next one.
+#[derive(Debug)]
+struct GitHubRunOutcomesExecutor {
+    sweep: GitHubRunOutcomeSweep,
+}
+
+#[async_trait]
+impl DomainJobExecutor for GitHubRunOutcomesExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let deadline = ctx.deadline.clone();
+        let keep_going = move || !deadline.has_passed();
+        let report = self
+            .sweep
+            .sweep_once(Utc::now(), &keep_going)
+            .await
+            .map_err(|error| {
+                HandlerError::Failed(format!(
+                    "The GitHub runs owed an answer could not be read: {error}"
+                ))
+            })?;
+        if report.failed > 0 {
+            ctx.report.partial(
+                "GitHub runs",
+                report.failed,
+                report.handled() - report.failed,
+                report.first_error.clone(),
+            );
+        }
+        Ok(JobExecutionResult {
+            records_processed: report.handled(),
+            summary: format!("{}: {}", spec.name, report.summary()),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -2505,7 +2563,7 @@ impl AcmeSslJobExecutor {
         };
         let executor =
             core_domain::build_acme_executor(&self.env, true).map_err(HandlerError::Failed)?;
-        let storage = PgAcmeStorage::new(self.pool.clone());
+        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
         let options = AcmeOrderOptions {
             is_primary_host: true,
             ..AcmeOrderOptions::default()
@@ -2566,7 +2624,7 @@ impl AcmeSslJobExecutor {
 
         let executor =
             core_domain::build_acme_executor(&self.env, false).map_err(HandlerError::Failed)?;
-        let storage = PgAcmeStorage::new(self.pool.clone());
+        let storage = core_domain::acme_storage(self.pool.clone(), &self.env);
         let update_ok_sql = format!(
             r#"UPDATE "{table_name}"
                SET "isSslOrdered" = TRUE,
