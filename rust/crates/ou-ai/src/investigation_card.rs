@@ -267,13 +267,6 @@ impl SubjectKind {
         }
     }
 
-    const fn product(self) -> ProductKey {
-        match self {
-            Self::Incident => ProductKey::Incidents,
-            Self::Alert => ProductKey::Alerts,
-        }
-    }
-
     const fn has_no_investigation(self) -> AiRunRefusal {
         match self {
             Self::Incident => INCIDENT_HAS_NO_INVESTIGATION,
