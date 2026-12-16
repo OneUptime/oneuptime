@@ -711,7 +711,6 @@ Instalações auto-hospedadas podem ajustar a descoberta com estas variáveis de
 
 | Variável | Padrão | O que controla |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | As consultas de que um endpoint precisa dentro da janela de 15 minutos que cada execução de 10 minutos examina antes que os traces criem um banco de dados para ele (spans de conexão como `pg.connect` não contam) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Os bancos de dados descobertos ativos e não arquivados que um projeto pode ter antes que traces, Kubernetes, Docker, Podman e coletores parem de criar novos. Só os bancos de dados criados à mão ficam isentos; `0` desativa a criação automática |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dias sem ser visto antes que um banco de dados descoberto intacto seja arquivado (mínimo 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutos de silêncio do coletor antes que Engine metrics mostre Desconectado (mínimo 10): pelo menos esse tempo depois dos últimos dados, e até cerca de 12 minutos a mais (veja [Ciclo de vida](#ciclo-de-vida-arquivamento-e-retenção)) |

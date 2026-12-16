@@ -13,7 +13,6 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -28,7 +27,14 @@ use crate::sending_health::{
     record_project_sending_outcome, record_server_sending_outcome, ProjectSendingOutcome,
     ServerSendingChannel, ServerSendingOutcome,
 };
+use crate::telegram_updates::{
+    is_valid_verification_token_shape, is_verification_token_expired,
+    mint_unusable_verification_value, TelegramVerificationOutcome,
+};
 use crate::telephony_config::{load_server_telephony_config_via_service, ServerTelephonyConfig};
+use crate::user_notification_rule_defaults::{
+    add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
+};
 
 /// A project's saved `ProjectCallSMSConfig` row read as root for sending or webhook verification.
 #[derive(Debug, Clone)]
@@ -438,14 +444,36 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         Ok(EmailEventSecrets::default())
     }
 
-    /// Claims a Telegram `/start <code>` verification code for `chat_id`, checking active
-    /// project membership and adding default notification rules on success.
+    /// Claims a Telegram `/start <code>` verification code for `chat_id`
+    /// (`UserTelegramService.claimVerificationCode`): a code of OneUptime's shape that has
+    /// not expired, on a pending row of a member of its project, bound once and burnt in
+    /// the same statement.
     async fn claim_telegram_verification_code(
         &self,
         _code: &str,
         _chat_id: &str,
-    ) -> Result<Option<ClaimedTelegramRow>, DbError> {
-        Ok(None)
+        _code_expiry_minutes: i64,
+    ) -> Result<TelegramVerificationOutcome, DbError> {
+        Ok(TelegramVerificationOutcome::Invalid)
+    }
+
+    /// Whether `user_id` is a member of `project_id`: an accepted invitation to one of its
+    /// teams (`UserTelegramService.hasActiveProjectMembership`).
+    async fn has_active_project_membership(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    /// Adds the default notification rules of a Telegram method just verified
+    /// (`UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
+    async fn add_default_telegram_notification_rules(
+        &self,
+        _claimed: &ClaimedTelegramRow,
+    ) -> Result<u32, DbError> {
+        Ok(0)
     }
 
     /// Updates a `UserOnCallLogTimeline` row from a telephony/email delivery report
@@ -1751,131 +1779,124 @@ impl NotificationDataStore for PgNotificationDataStore {
         &self,
         code: &str,
         chat_id: &str,
-    ) -> Result<Option<ClaimedTelegramRow>, DbError> {
-        let trimmed_code = code.trim();
-        let trimmed_chat = chat_id.trim();
-        if trimmed_code.is_empty() || trimmed_chat.is_empty() {
-            return Ok(None);
+        code_expiry_minutes: i64,
+    ) -> Result<TelegramVerificationOutcome, DbError> {
+        if !is_valid_verification_token_shape(code) {
+            return Ok(TelegramVerificationOutcome::Invalid);
         }
-        let code_hash_hex = hex::encode(Sha256::digest(trimmed_code.as_bytes()));
-        let code_hash_prefixed = format!("sha256:{code_hash_hex}");
-        // Look up unverified UserTelegram matching either stored hash or plaintext token.
-        let matched = sqlx::query(
-            r#"
-            SELECT "_id", "projectId", "userId"
-            FROM "UserTelegram"
-            WHERE "deletedAt" IS NULL
-              AND COALESCE("isVerified", FALSE) = FALSE
-              AND "verificationCode" IN ($1, $2, $3)
-            ORDER BY "updatedAt" DESC
-            LIMIT 1
-            "#,
+        if is_verification_token_expired(code, Utc::now(), code_expiry_minutes) {
+            return Ok(TelegramVerificationOutcome::Expired);
+        }
+        let db = |e: sqlx::Error| DbError::Database(e.to_string());
+        let pending = sqlx::query(
+            r#"SELECT "_id", "projectId", "userId" FROM "UserTelegram"
+               WHERE "verificationCode" = $1 AND "isVerified" = FALSE AND "deletedAt" IS NULL
+               LIMIT 1"#,
         )
-        .bind(trimmed_code)
-        .bind(&code_hash_hex)
-        .bind(&code_hash_prefixed)
+        .bind(code)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        let Some(row) = matched else {
-            return Ok(None);
+        .map_err(db)?;
+        let Some(row) = pending else {
+            return Ok(TelegramVerificationOutcome::Invalid);
         };
         let id: Uuid = row.get("_id");
-        let Some(project_id): Option<Uuid> = row.get("projectId") else {
-            return Ok(None);
+        let (Some(project_id), Some(user_id)): (Option<Uuid>, Option<Uuid>) =
+            (row.get("projectId"), row.get("userId"))
+        else {
+            return Ok(TelegramVerificationOutcome::Invalid);
         };
-        let Some(user_id): Option<Uuid> = row.get("userId") else {
-            return Ok(None);
-        };
-
-        // Check active project membership (`TeamMember` with accepted invitation).
-        let member_exists: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM "TeamMember"
-                WHERE "projectId" = $1
-                  AND "userId" = $2
-                  AND "deletedAt" IS NULL
-                  AND COALESCE("hasAcceptedInvitation", FALSE) = TRUE
-            )
-            "#,
-        )
-        .bind(project_id)
-        .bind(user_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        if !member_exists {
-            return Ok(None);
+        if !self
+            .has_active_project_membership(&project_id.to_string(), &user_id.to_string())
+            .await?
+        {
+            return Ok(TelegramVerificationOutcome::Invalid);
         }
-
+        // Compare-and-set: of two chats that send one leaked link at once, only the
+        // statement that still finds the code, unverified, binds the row - and burns the
+        // code in the same statement, so it can never be used again.
         let updated = sqlx::query(
-            r#"
-            UPDATE "UserTelegram"
-            SET "isVerified" = TRUE,
-                "telegramChatId" = $2,
-                "updatedAt" = NOW()
-            WHERE "_id" = $1
-              AND "deletedAt" IS NULL
-              AND COALESCE("isVerified", FALSE) = FALSE
-            "#,
+            r#"UPDATE "UserTelegram"
+               SET "isVerified" = TRUE, "telegramChatId" = $2, "verificationCode" = $3,
+                   "updatedAt" = NOW(), "version" = "version" + 1
+               WHERE "_id" = $1
+                 AND "isVerified" = FALSE
+                 AND "verificationCode" = $4
+                 AND EXISTS (
+                   SELECT 1 FROM "TeamMember"
+                   WHERE "projectId" = $5 AND "userId" = $6
+                     AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL
+                   FOR KEY SHARE
+                 )"#,
         )
         .bind(id)
-        .bind(trimmed_chat)
+        .bind(chat_id)
+        .bind(mint_unusable_verification_value())
+        .bind(code)
+        .bind(project_id)
+        .bind(user_id)
         .execute(&self.pool)
         .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-        if updated.rows_affected() == 0 {
-            return Ok(None);
+        .map_err(db)?;
+        if updated.rows_affected() != 1 {
+            return Ok(TelegramVerificationOutcome::AlreadyClaimed);
         }
-
-        // Add default notification rules for the newly verified Telegram method if absent.
-        let has_rule: bool = sqlx::query_scalar(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM "UserNotificationRule"
-                WHERE "projectId" = $1
-                  AND "userId" = $2
-                  AND "userTelegramId" = $3
-                  AND "deletedAt" IS NULL
-            )
-            "#,
+        let claimed = sqlx::query(
+            r#"SELECT "isVerified", "telegramChatId" FROM "UserTelegram"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
-        .bind(project_id)
-        .bind(user_id)
         .bind(id)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await
-        .unwrap_or(true);
-
-        if !has_rule {
-            for rule_type in ["When Incident Created", "When Alert Created"] {
-                let _ = sqlx::query(
-                    r#"
-                    INSERT INTO "UserNotificationRule" (
-                        "_id", "projectId", "userId", "userTelegramId",
-                        "ruleType", "startAfterMinutes", "createdAt", "updatedAt", "version"
-                    ) VALUES ($1, $2, $3, $4, $5, 0, NOW(), NOW(), 1)
-                    "#,
-                )
-                .bind(Uuid::new_v4())
-                .bind(project_id)
-                .bind(user_id)
-                .bind(id)
-                .bind(rule_type)
-                .execute(&self.pool)
-                .await;
-            }
+        .map_err(db)?;
+        let is_bound = claimed.is_some_and(|row| {
+            row.get::<Option<bool>, _>("isVerified") == Some(true)
+                && row.get::<Option<String>, _>("telegramChatId").as_deref() == Some(chat_id)
+        });
+        if !is_bound {
+            return Ok(TelegramVerificationOutcome::AlreadyClaimed);
         }
-
-        Ok(Some(ClaimedTelegramRow {
+        Ok(TelegramVerificationOutcome::Verified(ClaimedTelegramRow {
             id: id.to_string(),
             project_id: project_id.to_string(),
             user_id: user_id.to_string(),
         }))
+    }
+
+    async fn has_active_project_membership(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<bool, DbError> {
+        let (Ok(project_id), Ok(user_id)) = (parse_uuid(project_id), parse_uuid(user_id)) else {
+            return Ok(false);
+        };
+        sqlx::query_scalar(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM "TeamMember"
+                 WHERE "projectId" = $1 AND "userId" = $2
+                   AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))
+    }
+
+    async fn add_default_telegram_notification_rules(
+        &self,
+        claimed: &ClaimedTelegramRow,
+    ) -> Result<u32, DbError> {
+        add_default_notification_rules_for_verified_method(
+            &self.pool,
+            &self.service,
+            parse_uuid(&claimed.project_id)?,
+            parse_uuid(&claimed.user_id)?,
+            VerifiedNotificationMethod::Telegram(parse_uuid(&claimed.id)?),
+        )
+        .await
     }
 
     /// Written as Node's `recordProviderReport` writes it, through the records' service, whose

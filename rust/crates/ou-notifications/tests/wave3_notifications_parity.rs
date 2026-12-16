@@ -260,16 +260,26 @@ async fn telegram_setup_routes_gate_master_admin_and_webhook_links_user_from_glo
     .execute(&pool)
     .await?;
 
-    // Unverified UserTelegram waiting for `/start <code>`
+    // Unverified UserTelegram waiting for `/start <code>`, with a code as OneUptime mints
+    // one: its issue time in base36, `_`, and 43 base64url characters.
     let ut_id = Uuid::new_v4();
+    let mut issued = Utc::now().timestamp() - 30;
+    let mut digits = Vec::new();
+    while issued > 0 {
+        digits.push(std::char::from_digit(u32::try_from(issued % 36)?, 36).ok_or("a digit")?);
+        issued /= 36;
+    }
+    let issued: String = digits.iter().rev().collect();
+    let code = format!("{issued:0>8}_{}", "Ab9_-".repeat(9).get(..43).ok_or("43")?);
     sqlx::query(
         r#"INSERT INTO "UserTelegram"
            ("_id", "projectId", "userId", "verificationCode", "isVerified", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, 'TG987654', FALSE, NOW(), NOW(), 1)"#,
+           VALUES ($1, $2, $3, $4, FALSE, NOW(), NOW(), 1)"#,
     )
     .bind(ut_id)
     .bind(project_id)
     .bind(user_id)
+    .bind(&code)
     .execute(&pool)
     .await?;
 
@@ -397,7 +407,7 @@ async fn telegram_setup_routes_gate_master_admin_and_webhook_links_user_from_glo
         test_send.text()
     );
 
-    // 4. `/telegram/webhook` rejects wrong secret and accepts GlobalConfig secret + links `/start TG987654`
+    // 4. `/telegram/webhook` rejects wrong secret and accepts GlobalConfig secret + links `/start <code>`
     let bad_wh = post_json_with_headers(
         &app,
         "/api/notification/telegram/webhook",
@@ -417,7 +427,7 @@ async fn telegram_setup_routes_gate_master_admin_and_webhook_links_user_from_glo
                 "message_id": 10,
                 "chat": { "id": 55512345, "type": "private" },
                 "from": { "id": 55512345, "username": "alice_ops" },
-                "text": "/start TG987654"
+                "text": format!("/start {code}")
             }
         }),
     )
