@@ -20,7 +20,9 @@ use crate::billing_admission::PgBillingProjectAdmission;
 use crate::budget_gate::PgValkeyBudgetGate;
 use crate::decompress::{MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES};
 use crate::ingestion_keys::{KeySecrets, PgIngestionKeys};
-use crate::otlp_grpc::{spawn_otlp_grpc_server, OtlpGrpcServerHandle};
+use crate::otlp_grpc::{
+    spawn_otlp_grpc_server_with_streams, OtlpGrpcServerHandle, DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
+};
 use crate::otlp_http::{
     build_otlp_http_router, set_log_exception_extraction_enabled, OtlpIngestService,
     PipelineConfigProvider,
@@ -189,7 +191,12 @@ impl ProductionOtlpRuntime {
         &self,
         addr: SocketAddr,
     ) -> std::io::Result<OtlpGrpcServerHandle> {
-        spawn_production_otlp_grpc_server(addr, Arc::clone(&self.service)).await
+        spawn_production_otlp_grpc_server(
+            addr,
+            Arc::clone(&self.service),
+            DEFAULT_GRPC_MAX_CONCURRENT_STREAMS,
+        )
+        .await
     }
 }
 
@@ -303,10 +310,12 @@ pub fn build_production_otlp_router(
 }
 
 /// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` for a production
-/// [`OtlpIngestService`].
+/// [`OtlpIngestService`], each connection taking at most
+/// `max_concurrent_streams` streams at once (`GRPC_MAX_CONCURRENT_STREAMS`).
 pub async fn spawn_production_otlp_grpc_server(
     addr: SocketAddr,
     service: Arc<OtlpIngestService>,
+    max_concurrent_streams: u32,
 ) -> std::io::Result<OtlpGrpcServerHandle> {
-    spawn_otlp_grpc_server(addr, service).await
+    spawn_otlp_grpc_server_with_streams(addr, service, max_concurrent_streams).await
 }
