@@ -281,10 +281,23 @@ mod tests {
 
     #[test]
     fn file_settings_are_refused_but_tls_files() {
-        for key in ["password_file", "bearer_token_file", "file_sd_configs", "http_sd_configs", "token_files"] {
+        for key in [
+            "password_file",
+            "bearer_token_file",
+            "file_sd_configs",
+            "http_sd_configs",
+            "token_files",
+        ] {
             assert!(is_forbidden_file_setting(key), "{key}");
         }
-        for key in ["ca_file", "cert_file", "key_file", "client_ca_file", "include", "file"] {
+        for key in [
+            "ca_file",
+            "cert_file",
+            "key_file",
+            "client_ca_file",
+            "include",
+            "file",
+        ] {
             assert!(!is_forbidden_file_setting(key), "{key}");
         }
         assert_eq!(

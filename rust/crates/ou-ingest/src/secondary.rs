@@ -14,6 +14,7 @@ use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dsym::{
     self, DsymStoreBackend, DsymUpload, UploadedDsymPart, MAX_DSYM_FILES_PER_REQUEST,
 };
+use crate::host_collector;
 use crate::otlp_bridge::{
     check_ingestion_budget, datetime_to_unix_nano, ingest_otlp_logs, ingest_otlp_logs_raw,
     ingest_otlp_metrics_raw, ingest_otlp_profiles, kv_str, materialize_otlp_logs_to_json,
@@ -25,7 +26,6 @@ use crate::secondary_decoders::{
     mqtt_payload_to_otlp_metrics, resolve_kubernetes_cluster_id,
     try_decode_firehose_otlp10_metrics, wrap_scope_logs, DEFAULT_SECONDARY_RETENTION_DAYS,
 };
-use crate::host_collector;
 use crate::secondary_stores::{AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace};
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
@@ -5007,21 +5007,27 @@ fn stateless_opamp_response(
 ) -> host_collector::opamp::ServerToAgent {
     use host_collector::opamp::{
         describe_agent, exchange_with_host_collector, opamp_error_response,
-        opamp_instance_uid_text, DesiredConfig, HostCollectorAgentState, INSTANCE_UID_MESSAGE,
-        NO_HOST_NAME_MESSAGE,
+        opamp_instance_uid_text, report_full_state_response, DesiredConfig,
+        HostCollectorAgentState, INSTANCE_UID_MESSAGE, NO_HOST_NAME_MESSAGE,
     };
     if opamp_instance_uid_text(&message.instance_uid).is_none() {
         return opamp_error_response(&message.instance_uid, INSTANCE_UID_MESSAGE);
     }
-    let description = describe_agent(message);
-    if description.as_ref().is_some_and(|d| d.host_name.is_none()) {
+    // Without hosts kept, a message that does not say which host it is on cannot be placed.
+    let Some(description) = describe_agent(message) else {
+        return report_full_state_response(&message.instance_uid);
+    };
+    if description.host_name.is_none() {
         return opamp_error_response(&message.instance_uid, NO_HOST_NAME_MESSAGE);
     }
     let yaml = host_collector::defaults::default_host_collector_config(
-        description.as_ref().and_then(|d| d.os_type),
+        Some(
+            description
+                .os_type
+                .unwrap_or(host_collector::HostCollectorOsType::Any),
+        ),
         description
-            .as_ref()
-            .and_then(|d| d.host_features)
+            .host_features
             .unwrap_or(host_collector::defaults::UNKNOWN_HOST_FEATURES),
     );
     exchange_with_host_collector(

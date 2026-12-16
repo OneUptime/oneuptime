@@ -1055,9 +1055,10 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
     any_os.write_bytes_field(1, b"linux");
     kv_os.write_bytes_field(2, &any_os.into_bytes());
 
+    // The supervisor reports where it runs as non-identifying attributes (field 2).
     let mut desc = ProtoWriter::new();
-    desc.write_bytes_field(1, &kv_host.into_bytes());
-    desc.write_bytes_field(1, &kv_os.into_bytes());
+    desc.write_bytes_field(2, &kv_host.into_bytes());
+    desc.write_bytes_field(2, &kv_os.into_bytes());
 
     let mut opamp_req = ProtoWriter::new();
     opamp_req.write_bytes_field(1, uid_uuid.as_bytes());
@@ -1141,8 +1142,8 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
     any_mac_os.write_bytes_field(1, b"darwin");
     kv_mac_os.write_bytes_field(2, &any_mac_os.into_bytes());
     let mut mac_desc = ProtoWriter::new();
-    mac_desc.write_bytes_field(1, &kv_mac_host.into_bytes());
-    mac_desc.write_bytes_field(1, &kv_mac_os.into_bytes());
+    mac_desc.write_bytes_field(2, &kv_mac_host.into_bytes());
+    mac_desc.write_bytes_field(2, &kv_mac_os.into_bytes());
     let mut mac_req = ProtoWriter::new();
     mac_req.write_bytes_field(1, fresh_uid.as_bytes());
     mac_req.write_varint_field(2, 0);
@@ -1184,7 +1185,7 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
     );
 
     let host_row = sqlx::query(
-        r#"SELECT "collectorInstanceUid", "otelCollectorStatus", "osType"
+        r#"SELECT "collectorInstanceUid", "otelCollectorStatus", "osType", "lastSeenAt"
            FROM "Host"
            WHERE "projectId" = $1 AND "hostIdentifier" = 'prod-web-01'"#,
     )
@@ -1197,12 +1198,17 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
             .as_deref(),
         Some(uid_uuid.to_string().as_str())
     );
-    assert_eq!(
+    // A poll is not telemetry: the host is "connected" and "seen" once its data arrives
+    // (Node's `isRegisteredByCollectorManagement`).
+    assert_ne!(
         host_row
             .try_get::<Option<String>, _>("otelCollectorStatus")?
             .as_deref(),
         Some("connected")
     );
+    assert!(host_row
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("lastSeenAt")?
+        .is_none());
     assert_eq!(
         host_row.try_get::<Option<String>, _>("osType")?.as_deref(),
         Some("linux")

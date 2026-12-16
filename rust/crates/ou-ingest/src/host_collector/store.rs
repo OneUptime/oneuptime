@@ -15,9 +15,9 @@
 use super::defaults::{default_host_collector_config, HostFeatures, UNKNOWN_HOST_FEATURES};
 use super::opamp::{
     describe_agent, exchange_with_host_collector, host_collector_sent_config_hash,
-    opamp_error_response, opamp_instance_uid_text, opamp_remote_config,
-    report_full_state_response, AgentDescriptionSummary, AgentToServer, DesiredConfig,
-    HostCollectorAgentState, ServerToAgent, INSTANCE_UID_MESSAGE, NO_HOST_NAME_MESSAGE,
+    opamp_error_response, opamp_instance_uid_text, opamp_remote_config, report_full_state_response,
+    AgentDescriptionSummary, AgentToServer, DesiredConfig, HostCollectorAgentState, ServerToAgent,
+    INSTANCE_UID_MESSAGE, NO_HOST_NAME_MESSAGE,
 };
 use super::resolution::{
     choose_host_collector_config, ConfigCandidate, ConfigChoiceReason, ConfigTarget,
@@ -64,7 +64,8 @@ const CONFIG_YAML_SQL: &str = r#"SELECT "configYaml", COALESCE(NULLIF("configHas
 const VERSIONS_SQL: &str = r#"SELECT _id, "configHash" FROM "HostCollectorConfigVersion" WHERE "projectId" = $1::uuid AND "hostCollectorConfigId" = $2 AND "deletedAt" IS NULL ORDER BY "versionNumber" DESC LIMIT $3"#;
 const FIND_LABEL_BY_NAME_SQL: &str = r#"SELECT _id::text FROM "Label" WHERE "projectId" = $1::uuid AND "deletedAt" IS NULL AND LOWER(name) = LOWER($2) ORDER BY "createdAt" ASC LIMIT 1"#;
 const CREATE_LABEL_SQL: &str = r#"INSERT INTO "Label" ("projectId", name, slug, color, version, "createdByActorType") VALUES ($1::uuid, $2, $3, $4, 1, 'System') RETURNING _id::text"#;
-const ATTACH_LABEL_SQL: &str = r#"INSERT INTO "HostLabel" ("hostId", "labelId") VALUES ($1, $2::uuid) ON CONFLICT DO NOTHING"#;
+const ATTACH_LABEL_SQL: &str =
+    r#"INSERT INTO "HostLabel" ("hostId", "labelId") VALUES ($1, $2::uuid) ON CONFLICT DO NOTHING"#;
 
 /// The host's side of OpAMP exchanges, over the app's PostgreSQL.
 #[derive(Debug, Clone)]
@@ -177,11 +178,17 @@ impl HostCollectorAgentStore {
         message: &AgentToServer,
     ) -> Result<ServerToAgent, sqlx::Error> {
         let Some(instance_uid) = opamp_instance_uid_text(&message.instance_uid) else {
-            return Ok(opamp_error_response(&message.instance_uid, INSTANCE_UID_MESSAGE));
+            return Ok(opamp_error_response(
+                &message.instance_uid,
+                INSTANCE_UID_MESSAGE,
+            ));
         };
         let description = describe_agent(message);
         if description.as_ref().is_some_and(|d| d.host_name.is_none()) {
-            return Ok(opamp_error_response(&message.instance_uid, NO_HOST_NAME_MESSAGE));
+            return Ok(opamp_error_response(
+                &message.instance_uid,
+                NO_HOST_NAME_MESSAGE,
+            ));
         }
 
         let Some(host_id) = self
@@ -238,18 +245,20 @@ impl HostCollectorAgentStore {
             .and_then(|id| Uuid::parse_str(id).ok());
         let features = HostFeatures::from_text(snapshot.host_features.as_deref())
             .unwrap_or(UNKNOWN_HOST_FEATURES);
-        let (source, desired_hash) = match chosen_id
-            .and_then(|id| configs.iter().find(|config| config.id == id))
-        {
-            Some(config) => (DesiredSource::Config(config.id), config.config_hash.clone()),
-            None => {
-                let yaml = default_host_collector_config(
-                    snapshot.os_type.or(Some(HostCollectorOsType::Any)),
-                    features,
-                );
-                (DesiredSource::Default(yaml), host_collector_config_hash(yaml))
-            }
-        };
+        let (source, desired_hash) =
+            match chosen_id.and_then(|id| configs.iter().find(|config| config.id == id)) {
+                Some(config) => (DesiredSource::Config(config.id), config.config_hash.clone()),
+                None => {
+                    let yaml = default_host_collector_config(
+                        snapshot.os_type.or(Some(HostCollectorOsType::Any)),
+                        features,
+                    );
+                    (
+                        DesiredSource::Default(yaml),
+                        host_collector_config_hash(yaml),
+                    )
+                }
+            };
 
         // The config picked for this host is gone: it goes back to the first config that
         // applies to it, and its page says so.
@@ -293,7 +302,10 @@ impl HostCollectorAgentStore {
             changes.last_contact_at = Some(now);
         }
 
-        if let Err(error) = self.write_changes(snapshot.host_id, &changes, has_changes).await {
+        if let Err(error) = self
+            .write_changes(snapshot.host_id, &changes, has_changes)
+            .await
+        {
             // The answer does not depend on the write: the host still gets its config.
             tracing::error!(
                 host_id = %snapshot.host_id,
@@ -327,7 +339,11 @@ impl HostCollectorAgentStore {
             .await
     }
 
-    async fn find_or_create_host(&self, project_id: &str, identifier: &str) -> Result<Uuid, sqlx::Error> {
+    async fn find_or_create_host(
+        &self,
+        project_id: &str,
+        identifier: &str,
+    ) -> Result<Uuid, sqlx::Error> {
         let find = || async {
             sqlx::query_scalar::<_, Uuid>(FIND_HOST_BY_IDENTIFIER_SQL)
                 .bind(project_id)
@@ -352,7 +368,11 @@ impl HostCollectorAgentStore {
         }
     }
 
-    async fn snapshot(&self, project_id: &str, host_id: Uuid) -> Result<Option<Snapshot>, sqlx::Error> {
+    async fn snapshot(
+        &self,
+        project_id: &str,
+        host_id: Uuid,
+    ) -> Result<Option<Snapshot>, sqlx::Error> {
         let Some(row) = sqlx::query(SNAPSHOT_SQL)
             .bind(host_id)
             .bind(project_id)

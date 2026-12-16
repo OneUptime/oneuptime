@@ -137,21 +137,29 @@ mod tests {
 
     #[test]
     fn linux_reads_the_journal_and_units_only_where_the_host_has_them() {
-        let none = default_host_collector_config(Some(HostCollectorOsType::Linux), UNKNOWN_HOST_FEATURES);
+        let none =
+            default_host_collector_config(Some(HostCollectorOsType::Linux), UNKNOWN_HOST_FEATURES);
         assert!(!none.contains("journald:"));
         assert!(!none.contains("\n  systemd:"));
         let journal = default_host_collector_config(
             Some(HostCollectorOsType::Linux),
-            HostFeatures { journald: true, systemd: false },
+            HostFeatures {
+                journald: true,
+                systemd: false,
+            },
         );
         assert!(journal.contains("journald:"));
         assert!(!journal.contains("\n  systemd:"));
-        let all = default_host_collector_config(Some(HostCollectorOsType::Linux), ALL_HOST_FEATURES);
+        let all =
+            default_host_collector_config(Some(HostCollectorOsType::Linux), ALL_HOST_FEATURES);
         assert!(all.contains("journald:"));
         assert!(all.contains("\n  systemd:"));
         // Other systems read the same whatever a host reports.
         assert_eq!(
-            default_host_collector_config(Some(HostCollectorOsType::Windows), UNKNOWN_HOST_FEATURES),
+            default_host_collector_config(
+                Some(HostCollectorOsType::Windows),
+                UNKNOWN_HOST_FEATURES
+            ),
             default_host_collector_config(Some(HostCollectorOsType::Windows), ALL_HOST_FEATURES)
         );
         assert_eq!(
@@ -165,12 +173,18 @@ mod tests {
         assert_eq!(HostFeatures::read(None, None), None);
         assert_eq!(
             HostFeatures::read(Some("true"), None),
-            Some(HostFeatures { journald: true, systemd: false })
+            Some(HostFeatures {
+                journald: true,
+                systemd: false
+            })
         );
         assert_eq!(ALL_HOST_FEATURES.to_text(), "journald,systemd");
         assert_eq!(UNKNOWN_HOST_FEATURES.to_text(), "");
         assert_eq!(HostFeatures::from_text(None), None);
-        assert_eq!(HostFeatures::from_text(Some("")), Some(UNKNOWN_HOST_FEATURES));
+        assert_eq!(
+            HostFeatures::from_text(Some("")),
+            Some(UNKNOWN_HOST_FEATURES)
+        );
         assert_eq!(
             HostFeatures::from_text(Some(" systemd ,journald")),
             Some(ALL_HOST_FEATURES)

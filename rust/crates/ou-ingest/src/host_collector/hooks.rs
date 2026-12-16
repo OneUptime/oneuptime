@@ -39,7 +39,10 @@ const ONE_AT_A_TIME_MESSAGE: &str = "Change the config of one Collector Config a
 
 /// Registers the Collector Config's hooks.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-    registry.register(HOST_COLLECTOR_CONFIG_TABLE, Arc::new(HostCollectorConfigHooks))
+    registry.register(
+        HOST_COLLECTOR_CONFIG_TABLE,
+        Arc::new(HostCollectorConfigHooks),
+    )
 }
 
 /// The hooks of `HostCollectorConfig`.
@@ -123,7 +126,8 @@ impl HostCollectorConfigHooks {
         let found = ctx
             .service
             .find_by(
-                ou_db_pg::find_table(HOST_COLLECTOR_CONFIG_VERSION_TABLE).ok_or_else(no_version_table)?,
+                ou_db_pg::find_table(HOST_COLLECTOR_CONFIG_VERSION_TABLE)
+                    .ok_or_else(no_version_table)?,
                 query,
                 Some(&select),
                 Some(&sort),
@@ -150,7 +154,10 @@ impl HostCollectorConfigHooks {
     async fn write_version(&self, ctx: &HookContext<'_>, pending: &PendingVersion) {
         let mut row = Map::from_iter([
             ("projectId".to_string(), json!(pending.project_id)),
-            ("hostCollectorConfigId".to_string(), json!(pending.config_id)),
+            (
+                "hostCollectorConfigId".to_string(),
+                json!(pending.config_id),
+            ),
             ("versionNumber".to_string(), json!(pending.version_number)),
             ("configYaml".to_string(), json!(pending.config_yaml)),
             ("configHash".to_string(), json!(pending.config_hash)),
@@ -299,7 +306,8 @@ impl ModelHooks for HostCollectorConfigHooks {
         let Some(row) = written.row else {
             return Ok(());
         };
-        let (Some(config_id), Some(project_id)) = (text_of(&row, "_id"), text_of(&row, "projectId"))
+        let (Some(config_id), Some(project_id)) =
+            (text_of(&row, "_id"), text_of(&row, "projectId"))
         else {
             return Ok(());
         };
@@ -348,7 +356,10 @@ impl ModelHooks for HostCollectorConfigHooks {
             .and_then(|value| serde_json::from_value::<PendingVersion>(value).ok());
         if let Some(pending) = pending {
             // Only when the update wrote the config the version is of.
-            if updated_ids.iter().any(|id| id.to_string() == pending.config_id) {
+            if updated_ids
+                .iter()
+                .any(|id| id.to_string() == pending.config_id)
+            {
                 self.write_version(&ctx, &pending).await;
             }
         }

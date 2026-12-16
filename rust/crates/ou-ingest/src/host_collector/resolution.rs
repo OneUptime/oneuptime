@@ -116,7 +116,12 @@ pub fn choose_host_collector_config(
 mod tests {
     use super::*;
 
-    fn candidate(id: &str, os: HostCollectorOsType, labels: &[&str], order: Option<i64>) -> ConfigCandidate {
+    fn candidate(
+        id: &str,
+        os: HostCollectorOsType,
+        labels: &[&str],
+        order: Option<i64>,
+    ) -> ConfigCandidate {
         ConfigCandidate {
             id: id.to_string(),
             os_type: Some(os),
@@ -175,7 +180,9 @@ mod tests {
         let mut target = linux_host(&[]);
         target.pinned_config_id = Some("odd".to_string());
         assert_eq!(
-            choose_host_collector_config(&configs, &target).config_id.as_deref(),
+            choose_host_collector_config(&configs, &target)
+                .config_id
+                .as_deref(),
             Some("odd")
         );
     }

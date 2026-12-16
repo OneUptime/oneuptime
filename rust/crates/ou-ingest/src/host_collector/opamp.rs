@@ -277,7 +277,9 @@ fn decode_health(reader: ProtoReader<'_>) -> Result<ComponentHealth, WireCodecEr
     Ok(health)
 }
 
-fn decode_remote_config_status(reader: ProtoReader<'_>) -> Result<RemoteConfigStatus, WireCodecError> {
+fn decode_remote_config_status(
+    reader: ProtoReader<'_>,
+) -> Result<RemoteConfigStatus, WireCodecError> {
     let mut status = RemoteConfigStatus {
         last_remote_config_hash: Vec::new(),
         status: RemoteConfigStatusCode::Unset,
@@ -463,7 +465,10 @@ fn cut_utf16(text: &str, max: usize) -> String {
 fn label_names(attributes: &[AgentAttribute]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for attribute in attributes {
-        let Some(rest) = attribute.key.strip_prefix(HOST_COLLECTOR_LABEL_ATTRIBUTE_PREFIX) else {
+        let Some(rest) = attribute
+            .key
+            .strip_prefix(HOST_COLLECTOR_LABEL_ATTRIBUTE_PREFIX)
+        else {
             continue;
         };
         let dimension = ou_config::js::trim(rest);
@@ -707,8 +712,9 @@ pub fn exchange_with_host_collector(
 
     // In every answer: a supervisor that restarts forgets the interval.
     if should_offer_poll_interval(message) {
-        response.connection_settings =
-            Some(opamp_connection_settings(HOST_COLLECTOR_POLL_INTERVAL_SECONDS));
+        response.connection_settings = Some(opamp_connection_settings(
+            HOST_COLLECTOR_POLL_INTERVAL_SECONDS,
+        ));
     }
 
     if should_send_host_collector_config(&state, desired) {
@@ -756,7 +762,8 @@ pub fn opamp_instance_uid_text(instance_uid: &[u8]) -> Option<String> {
 }
 
 /// What a message that is not an `AgentToServer` is answered with (HTTP 400).
-pub const NOT_AN_AGENT_TO_SERVER_MESSAGE: &str = "The request is not an OpAMP AgentToServer message.";
+pub const NOT_AN_AGENT_TO_SERVER_MESSAGE: &str =
+    "The request is not an OpAMP AgentToServer message.";
 /// What a message without a 16-byte instance is answered with.
 pub const INSTANCE_UID_MESSAGE: &str = "instance_uid must be 16 bytes.";
 /// What a description without `host.name` is answered with.
@@ -767,7 +774,11 @@ pub const NO_HOST_NAME_MESSAGE: &str =
 mod tests {
     use super::*;
 
-    fn status(hash: &[u8], code: RemoteConfigStatusCode, error: Option<&str>) -> RemoteConfigStatus {
+    fn status(
+        hash: &[u8],
+        code: RemoteConfigStatusCode,
+        error: Option<&str>,
+    ) -> RemoteConfigStatus {
         RemoteConfigStatus {
             last_remote_config_hash: hash.to_vec(),
             status: code,
@@ -790,21 +801,37 @@ mod tests {
             capabilities: AGENT_REPORTS_HEARTBEAT | 0x3,
             ..AgentToServer::default()
         };
-        let exchange = exchange_with_host_collector(&HostCollectorAgentState::default(), &message, &desired());
+        let exchange =
+            exchange_with_host_collector(&HostCollectorAgentState::default(), &message, &desired());
         assert_eq!(
             exchange.state.config_status,
             Some(HostCollectorConfigStatus::Waiting)
         );
-        let remote = exchange.response.remote_config.clone().unwrap_or(AgentRemoteConfig {
-            files: vec![],
-            config_hash: vec![],
-        });
+        let remote = exchange
+            .response
+            .remote_config
+            .clone()
+            .unwrap_or(AgentRemoteConfig {
+                files: vec![],
+                config_hash: vec![],
+            });
         assert_eq!(remote.config_hash.len(), 32);
         assert_eq!(remote.config_hash, sent_bytes(&desired()));
         assert_eq!(remote.files[0].0, HOST_COLLECTOR_OPAMP_SETTINGS_FILE);
-        assert_eq!(remote.files[1], (String::new(), "receivers: {}\n".to_string(), "text/yaml".to_string()));
         assert_eq!(
-            exchange.response.connection_settings.as_ref().map(|c| c.heartbeat_interval_seconds),
+            remote.files[1],
+            (
+                String::new(),
+                "receivers: {}\n".to_string(),
+                "text/yaml".to_string()
+            )
+        );
+        assert_eq!(
+            exchange
+                .response
+                .connection_settings
+                .as_ref()
+                .map(|c| c.heartbeat_interval_seconds),
             Some(120)
         );
         assert_eq!(exchange.response.capabilities, Some(0x23));
@@ -815,28 +842,44 @@ mod tests {
         let message = AgentToServer {
             instance_uid: vec![7; 16],
             sequence_num: 4,
-            remote_config_status: Some(status(&sent_bytes(&desired()), RemoteConfigStatusCode::Applied, None)),
+            remote_config_status: Some(status(
+                &sent_bytes(&desired()),
+                RemoteConfigStatusCode::Applied,
+                None,
+            )),
             ..AgentToServer::default()
         };
-        let exchange = exchange_with_host_collector(&HostCollectorAgentState::default(), &message, &desired());
+        let exchange =
+            exchange_with_host_collector(&HostCollectorAgentState::default(), &message, &desired());
         assert_eq!(exchange.response.remote_config, None);
         assert_eq!(exchange.sent_config_hash, None);
-        assert_eq!(exchange.state.config_status, Some(HostCollectorConfigStatus::Applied));
+        assert_eq!(
+            exchange.state.config_status,
+            Some(HostCollectorConfigStatus::Applied)
+        );
         // A supervisor without heartbeats is not told an interval.
         assert_eq!(exchange.response.connection_settings, None);
     }
 
     #[test]
     fn a_config_that_failed_is_not_sent_again_until_it_changes() {
-        let failed = status(&sent_bytes(&desired()), RemoteConfigStatusCode::Failed, Some("bad receiver"));
+        let failed = status(
+            &sent_bytes(&desired()),
+            RemoteConfigStatusCode::Failed,
+            Some("bad receiver"),
+        );
         let message = AgentToServer {
             instance_uid: vec![7; 16],
             sequence_num: 2,
             remote_config_status: Some(failed),
             ..AgentToServer::default()
         };
-        let exchange = exchange_with_host_collector(&HostCollectorAgentState::default(), &message, &desired());
-        assert_eq!(exchange.state.config_status, Some(HostCollectorConfigStatus::Failed));
+        let exchange =
+            exchange_with_host_collector(&HostCollectorAgentState::default(), &message, &desired());
+        assert_eq!(
+            exchange.state.config_status,
+            Some(HostCollectorConfigStatus::Failed)
+        );
         assert_eq!(exchange.state.config_error.as_deref(), Some("bad receiver"));
         assert_eq!(exchange.response.remote_config, None);
 
@@ -875,9 +918,16 @@ mod tests {
             }),
             ..AgentToServer::default()
         };
-        let exchange = exchange_with_host_collector(&HostCollectorAgentState::default(), &unhealthy, &desired());
+        let exchange = exchange_with_host_collector(
+            &HostCollectorAgentState::default(),
+            &unhealthy,
+            &desired(),
+        );
         assert_eq!(exchange.state.is_healthy, Some(false));
-        assert_eq!(exchange.state.health_error.as_deref(), Some("exporter failing"));
+        assert_eq!(
+            exchange.state.health_error.as_deref(),
+            Some("exporter failing")
+        );
 
         let stopping = AgentToServer {
             instance_uid: vec![7; 16],
@@ -886,8 +936,15 @@ mod tests {
             capabilities: AGENT_REPORTS_HEARTBEAT,
             ..AgentToServer::default()
         };
-        let exchange = exchange_with_host_collector(&HostCollectorAgentState::default(), &stopping, &desired());
-        assert_eq!(exchange.state.health_error.as_deref(), Some("The collector service stopped."));
+        let exchange = exchange_with_host_collector(
+            &HostCollectorAgentState::default(),
+            &stopping,
+            &desired(),
+        );
+        assert_eq!(
+            exchange.state.health_error.as_deref(),
+            Some("The collector service stopped.")
+        );
         assert_eq!(exchange.response.remote_config, None);
         assert_eq!(exchange.response.connection_settings, None);
     }
@@ -921,7 +978,10 @@ mod tests {
         assert_eq!(described.label_names, vec!["env:production".to_string()]);
         assert_eq!(
             described.host_features,
-            Some(HostFeatures { journald: true, systemd: false })
+            Some(HostFeatures {
+                journald: true,
+                systemd: false
+            })
         );
         assert_eq!(describe_agent(&AgentToServer::default()), None);
     }
