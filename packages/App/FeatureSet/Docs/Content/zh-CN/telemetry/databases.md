@@ -711,7 +711,6 @@ SQL Server 的 `sqlserver.*.rate` 指标（批处理请求、编译、锁等待�
 
 | 变量 | 默认值 | 控制的内容 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 在每次 10 分钟运行所查看的 15 分钟窗口内，一个端点需要收到多少个查询，追踪才会为它创建数据库（`pg.connect` 之类的连接 span 不计入） |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | 在追踪、Kubernetes、Docker、Podman 和 Collector 停止创建新数据库之前，一个项目可以拥有的活跃且未归档的已发现数据库数量。只有手动创建的数据库不受此限制；`0` 关闭自动创建 |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 未经改动的已发现数据库在多少天未被看到后被归档（最少 1） |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector 沉默多少分钟后 Engine metrics 显示已断开（最少 10）：距离最后的数据至少这么久，并且最多再多约 12 分钟（见 [生命周期](#生命周期归档和保留)） |

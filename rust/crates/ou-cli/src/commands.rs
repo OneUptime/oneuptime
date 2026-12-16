@@ -2100,6 +2100,34 @@ fn cmd_context(
     }
 }
 
+/// What `whoami --check` says first when OneUptime takes the key (`KEY_TAKEN`).
+const KEY_TAKEN: &str = "OneUptime takes this API key.";
+
+/// The version a development build reports: it names no release, so it is never compared.
+const DEVELOPMENT_VERSION: &str = "1.0.0";
+
+/// `versionsMatch`: whether the CLI and the OneUptime it talks to are of one release, or
+/// nothing when the server did not say, or either is a development build.
+fn versions_match(cli_version: &str, server_version: Option<&str>) -> Option<bool> {
+    match server_version {
+        Some(sv)
+            if !sv.is_empty()
+                && cli_version != DEVELOPMENT_VERSION
+                && sv != DEVELOPMENT_VERSION =>
+        {
+            Some(cli_version == sv)
+        }
+        _ => None,
+    }
+}
+
+/// `getVersionMismatchWarning`: what to install when the CLI is of another release.
+fn version_mismatch_warning(cli_version: &str, server_version: &str) -> String {
+    format!(
+        "This CLI is {cli_version}, and the OneUptime it talks to is {server_version}. Install the CLI of your OneUptime's version, so its commands match the resources your server has: npm install -g @oneuptime/cli@{server_version}"
+    )
+}
+
 async fn cmd_whoami(
     check: bool,
     cred_flags: &CredentialFlags,
@@ -2107,93 +2135,90 @@ async fn cmd_whoami(
     runtime: &CliRuntime,
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
-    let resolved = runtime.config.resolve_credentials(cred_flags, &runtime.env);
-    let creds = match resolved {
+    let creds = match runtime.config.resolve_credentials(cred_flags, &runtime.env) {
         Ok(c) => c,
-        Err(msg) => {
-            if check {
-                return Err(CliError::new(msg));
-            }
-            if display.is_structured_requested() {
-                return Ok((
-                    format_value(&json!({ "authenticated": false }), display),
-                    CliExitCode::Success,
-                ));
-            }
+        // Asked to check, a missing key is the answer: it exits with 2.
+        Err(msg) if check => return Err(CliError::new(msg)),
+        Err(_) if display.is_structured_requested() => {
             return Ok((
-                "Not logged in. Run `oneuptime login` to authenticate.".to_string(),
+                format_value(&json!({ "authenticated": false }), display),
+                CliExitCode::Success,
+            ));
+        }
+        Err(_) => {
+            return Ok((
+                crate::color::info(
+                    "Not authenticated. Run `oneuptime login` to authenticate.",
+                    display.use_color,
+                ),
                 CliExitCode::Success,
             ));
         }
     };
 
     let masked = mask_api_key(&creds.api_key);
+    let cli_version = runtime.cli_version.as_str();
     let mut payload = json!({
         "authenticated": true,
         "url": creds.api_url,
         "apiKey": masked,
         "context": creds.context_name,
-        "cliVersion": runtime.cli_version,
+        "cliVersion": cli_version,
     });
+    let mut warning = None;
+    let mut project = None;
+    let mut server_version = None;
 
-    if !check {
-        if display.is_structured_requested() {
-            return Ok((format_value(&payload, display), CliExitCode::Success));
+    if check {
+        let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
+        project = client
+            .read_key_project()
+            .await?
+            .map(|row| key_project(&row));
+        server_version = client.get_server_version().await.ok().flatten();
+        let matched = versions_match(cli_version, server_version.as_deref());
+        payload["project"] = project
+            .as_ref()
+            .map_or(Value::Null, |(id, name)| json!({ "_id": id, "name": name }));
+        payload["serverVersion"] = server_version.clone().map_or(Value::Null, Value::String);
+        payload["versionsMatch"] = matched.map_or(Value::Null, Value::Bool);
+        if let (Some(false), Some(sv)) = (matched, server_version.as_deref()) {
+            warning = Some(version_mismatch_warning(cli_version, sv));
         }
-        let mut lines = vec![
-            format!("URL: {}", creds.api_url),
-            format!("API Key: {masked}"),
-        ];
+    }
+
+    let out = if display.is_structured_requested() {
+        format_value(&payload, display)
+    } else {
+        // A key OneUptime refused never gets here: it exits with 2.
+        let mut lines = Vec::new();
+        if check {
+            lines.push(crate::color::success(KEY_TAKEN, display.use_color));
+        }
+        lines.push(format!("URL:     {}", creds.api_url));
+        lines.push(format!("API Key: {masked}"));
         if let Some(ref ctx) = creds.context_name {
             lines.push(format!("Context: {ctx}"));
         }
-        lines.push(format!("CLI: {}", runtime.cli_version));
-        return Ok((lines.join("\n"), CliExitCode::Success));
-    }
-
-    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
-    let project = client.read_key_project().await?;
-    let server_version = client.get_server_version().await.ok().flatten();
-    let versions_match = match (&server_version, runtime.cli_version.as_str()) {
-        (Some(sv), cv) if cv != "1.0.0" => Some(sv == cv),
-        _ => None,
+        if check {
+            lines.push(match &project {
+                Some((id, name)) => format!("Project: {name} ({id})"),
+                None => "Project: this key may not read its project".to_string(),
+            });
+            lines.push(format!(
+                "Server:  {}",
+                server_version
+                    .as_deref()
+                    .unwrap_or("did not say its version")
+            ));
+            lines.push(format!("CLI:     {cli_version}"));
+        }
+        lines.join("\n")
     };
-
-    if let (Some(false), Some(sv)) = (versions_match, server_version.as_deref()) {
-        stderr_lines.push(format!(
-            "Warning: CLI version ({}) differs from server ({sv}). Run `npm install -g @oneuptime/cli@{sv}`.",
-            runtime.cli_version
-        ));
+    if let Some(warning) = warning {
+        stderr_lines.push(crate::color::warning(&warning, display.use_color));
     }
-
-    payload["project"] = project.clone().unwrap_or(Value::Null);
-    payload["serverVersion"] = server_version.clone().map_or(Value::Null, Value::String);
-    payload["versionsMatch"] = versions_match.map_or(Value::Null, Value::Bool);
-
-    if display.is_structured_requested() {
-        return Ok((format_value(&payload, display), CliExitCode::Success));
-    }
-
-    let mut lines = vec![
-        "OneUptime takes this API key.".to_string(),
-        format!("URL: {}", creds.api_url),
-        format!("API Key: {masked}"),
-    ];
-    if let Some(ref ctx) = creds.context_name {
-        lines.push(format!("Context: {ctx}"));
-    }
-    if let Some(name) = project
-        .as_ref()
-        .and_then(|p| p.get("name"))
-        .and_then(Value::as_str)
-    {
-        lines.push(format!("Project: {name}"));
-    }
-    if let Some(ref sv) = server_version {
-        lines.push(format!("Server: {sv}"));
-    }
-    lines.push(format!("CLI: {}", runtime.cli_version));
-    Ok((lines.join("\n"), CliExitCode::Success))
+    Ok((out, CliExitCode::Success))
 }
 
 fn cmd_resources(
@@ -2300,127 +2325,145 @@ async fn cmd_doctor(
         )));
     }
 
-    // Remote API diagnostics
+    // The server the key reaches: its credentials, reachability, the key, and its own health.
     let mut checks: Vec<Value> = Vec::new();
     let mut exit_code = CliExitCode::Success;
+    let cli_version = runtime.cli_version.as_str();
 
     let creds = match runtime.config.resolve_credentials(cred_flags, &runtime.env) {
         Ok(c) => {
+            let masked = mask_api_key(&c.api_key);
             checks.push(json!({
                 "name": "credentials",
                 "status": "pass",
-                "detail": format!("Using {} ({})", c.api_url, mask_api_key(&c.api_key)),
+                "detail": match &c.context_name {
+                    Some(name) => format!("Using context \"{name}\" ({}, key {masked})", c.api_url),
+                    None => format!("Using {} (key {masked})", c.api_url),
+                },
             }));
-            c
+            Some(c)
         }
         Err(msg) => {
             checks.push(json!({ "name": "credentials", "status": "fail", "detail": msg }));
-            let out = format_doctor_output(false, &runtime.cli_version, &checks, display);
-            return Ok((out, CliExitCode::AuthError));
+            exit_code = CliExitCode::AuthError;
+            None
         }
     };
 
-    let spinner = Spinner::start(
-        &format!("Checking server reachability at {}...", creds.api_url),
-        display.spinner && !display.is_structured_requested(),
-        &runtime.live_stderr,
-    );
-    let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
-    match client.get_server_version().await {
-        Ok(Some(sv)) => {
-            if runtime.cli_version != "1.0.0" && sv != runtime.cli_version {
-                checks.push(json!({
-                    "name": "version",
-                    "status": "warn",
-                    "detail": format!("Server is {sv}, CLI is {}.", runtime.cli_version),
-                }));
-            } else {
+    if let Some(creds) = creds {
+        let spinner = Spinner::start(
+            &format!("Checking server reachability at {}...", creds.api_url),
+            display.spinner && !display.is_structured_requested(),
+            &runtime.live_stderr,
+        );
+        let client = runtime.api_client(&creds.api_url, &creds.api_key)?;
+
+        // 1. Reachability, and whether the CLI is of the server's release.
+        match client.get_server_version().await {
+            Ok(server_version) => {
+                match (
+                    versions_match(cli_version, server_version.as_deref()),
+                    server_version.as_deref(),
+                ) {
+                    (Some(false), Some(sv)) => checks.push(json!({
+                        "name": "version",
+                        "status": "warn",
+                        "detail": version_mismatch_warning(cli_version, sv),
+                    })),
+                    (_, Some(sv)) => checks.push(json!({
+                        "name": "reachability",
+                        "status": "pass",
+                        "detail": format!(
+                            "Reachable at {} (server {sv}, CLI {cli_version})",
+                            creds.api_url
+                        ),
+                    })),
+                    (_, None) => checks.push(json!({
+                        "name": "reachability",
+                        "status": "pass",
+                        "detail": format!("Reachable at {} (CLI {cli_version})", creds.api_url),
+                    })),
+                }
+            }
+            Err(e) => {
                 checks.push(json!({
                     "name": "reachability",
-                    "status": "pass",
-                    "detail": format!("Server reachable (version {sv})."),
+                    "status": "fail",
+                    "detail": format!("Could not reach {}: {}", creds.api_url, e.message),
+                }));
+                exit_code = CliExitCode::GeneralError;
+            }
+        }
+
+        // 2. Whether OneUptime takes the key.
+        spinner.update("Checking authentication...");
+        match client.read_key_project().await {
+            Ok(project) => {
+                let detail = match project.map(|row| key_project(&row)) {
+                    Some((id, name)) => format!("Authenticated for project \"{name}\" ({id})"),
+                    None => "API key accepted by server (limited project read scope)".to_string(),
+                };
+                checks
+                    .push(json!({ "name": "authentication", "status": "pass", "detail": detail }));
+            }
+            Err(e) => {
+                checks.push(json!({
+                    "name": "authentication",
+                    "status": "fail",
+                    "detail": e.message,
+                }));
+                if exit_code == CliExitCode::Success {
+                    exit_code = CliExitCode::AuthError;
+                }
+            }
+        }
+
+        // 3. What the server's own checks found, which only a master admin may read.
+        spinner.update("Checking installation health...");
+        match client.get_admin_doctor_health().await {
+            Ok(AdminDoctorHealthResponse::Ok(report)) => {
+                // What OneUptime Health lists: fail on a finding to fix (#12810).
+                checks
+                    .push(crate::doctor::server_health_verdict_of(&report, &creds.api_url).check());
+            }
+            Ok(AdminDoctorHealthResponse::Skipped(_)) => {
+                checks.push(json!({
+                    "name": "server-health",
+                    "status": "skip",
+                    "detail": "Skipped /api/admin/health/doctor (master admin access required)",
+                }));
+            }
+            Ok(AdminDoctorHealthResponse::Error { status, message }) => {
+                checks.push(json!({
+                    "name": "server-health",
+                    "status": "warn",
+                    "detail": format!("Admin doctor returned HTTP {status}: {message}"),
+                }));
+            }
+            Err(e) => {
+                checks.push(json!({
+                    "name": "server-health",
+                    "status": "skip",
+                    "detail": format!("Skipped /api/admin/health/doctor: {}", e.message),
                 }));
             }
         }
-        Ok(None) => {
-            checks.push(json!({
-                "name": "reachability",
-                "status": "pass",
-                "detail": "Server reachable.",
-            }));
-        }
-        Err(e) => {
-            checks.push(json!({
-                "name": "reachability",
-                "status": "fail",
-                "detail": e.message,
-            }));
-            exit_code = CliExitCode::GeneralError;
-        }
+
+        spinner.stop();
     }
 
-    spinner.update("Checking authentication...");
-    match client.read_key_project().await {
-        Ok(proj) => {
-            let detail = proj
-                .and_then(|p| p.get("name").and_then(Value::as_str).map(ToOwned::to_owned))
-                .map_or_else(
-                    || "API key accepted (scoped permissions).".to_string(),
-                    |n| format!("Authenticated for project \"{n}\"."),
-                );
-            checks.push(json!({ "name": "authentication", "status": "pass", "detail": detail }));
-        }
-        Err(e) => {
-            checks.push(json!({
-                "name": "authentication",
-                "status": "fail",
-                "detail": e.message,
-            }));
-            if exit_code == CliExitCode::Success {
-                exit_code = CliExitCode::AuthError;
-            }
-        }
-    }
-
-    spinner.update("Checking installation health...");
-    match client.get_admin_doctor_health().await {
-        Ok(AdminDoctorHealthResponse::Ok(report)) => {
-            // What OneUptime Health lists: fail on a finding to fix (#12810).
-            let verdict = crate::doctor::server_health_verdict_of(&report, &creds.api_url);
-            if verdict.status == "fail" && exit_code == CliExitCode::Success {
-                exit_code = CliExitCode::GeneralError;
-            }
-            checks.push(verdict.check());
-        }
-        Ok(AdminDoctorHealthResponse::Skipped(code)) => {
-            checks.push(json!({
-                "name": "server-health",
-                "status": "skip",
-                "detail": format!("Admin health endpoint unavailable (HTTP {code})."),
-            }));
-        }
-        Ok(AdminDoctorHealthResponse::Error { status, message }) => {
-            checks.push(json!({
-                "name": "server-health",
-                "status": "warn",
-                "detail": format!("HTTP {status}: {message}"),
-            }));
-        }
-        Err(e) => {
-            checks.push(json!({
-                "name": "server-health",
-                "status": "warn",
-                "detail": e.message,
-            }));
-        }
-    }
-
-    spinner.stop();
-
-    let ok = exit_code == CliExitCode::Success;
+    // It passes when no check failed; one that failed exits with its code, else 1.
+    let ok = !checks
+        .iter()
+        .any(|check| check.get("status").and_then(Value::as_str) == Some("fail"));
+    let code = match (ok, exit_code) {
+        (true, _) => CliExitCode::Success,
+        (false, CliExitCode::Success) => CliExitCode::GeneralError,
+        (false, code) => code,
+    };
     Ok((
-        format_doctor_output(ok, &runtime.cli_version, &checks, display),
-        exit_code,
+        format_doctor_output(ok, cli_version, &checks, display),
+        code,
     ))
 }
 
@@ -2441,21 +2484,34 @@ fn format_doctor_output(
     checks
         .iter()
         .map(|c| {
-            let status = c
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("info")
-                .to_ascii_uppercase();
+            let status = c.get("status").and_then(Value::as_str).unwrap_or("skip");
             let name = c.get("name").and_then(Value::as_str).unwrap_or("check");
             let detail = c.get("detail").and_then(Value::as_str).unwrap_or("");
+            let label = doctor_status_label(status, display.use_color);
             // Under server-health, each of the server's findings and its fix.
-            std::iter::once(format!("[{status}] {name}: {detail}"))
+            std::iter::once(format!("{label} {name}: {detail}"))
                 .chain(crate::doctor::server_health_lines_of(c))
                 .collect::<Vec<_>>()
                 .join("\n")
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `formatDoctorStatus`: `[PASS]`, `[WARN]`, `[FAIL]` or `[SKIP]`, its word painted green,
+/// yellow, red or gray when output is painted.
+fn doctor_status_label(status: &str, use_color: bool) -> String {
+    let label = format!("{:<4}", status.to_uppercase());
+    if !use_color {
+        return format!("[{label}]");
+    }
+    let open = match status {
+        "pass" => crate::error::GREEN,
+        "warn" => crate::error::YELLOW,
+        "fail" => crate::error::RED,
+        _ => GRAY,
+    };
+    format!("[{}]", crate::error::chalk_foreground(open, &label))
 }
 
 async fn cmd_logs(
@@ -4957,12 +5013,23 @@ mod tests {
             ops_runner: None,
         };
 
-        // Doctor shows reachability fail + authentication fail + server-health fail
+        // A server that answers its version with an error is reachable and did not say it, as
+        // Node's `getServerVersion` reads it. The refused key fails with 2, and the server's
+        // finding to fix fails too.
         let doc = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
-        assert_eq!(doc.exit_code, CliExitCode::GeneralError);
-        assert!(doc.stdout.contains("[FAIL] reachability"));
-        assert!(doc.stdout.contains("[FAIL] authentication"));
-        assert!(doc.stdout.contains("[FAIL] server-health"));
+        assert_eq!(doc.exit_code, CliExitCode::AuthError, "{doc:?}");
+        assert!(
+            doc.stdout.contains(&format!(
+                "[PASS] reachability: Reachable at {base} (CLI 18.7.0)\n"
+            )),
+            "{doc:?}"
+        );
+        assert!(
+            doc.stdout
+                .contains("[FAIL] authentication: API error (401): Invalid API key\n"),
+            "{doc:?}"
+        );
+        assert!(doc.stdout.contains("[FAIL] server-health"), "{doc:?}");
 
         // Deploy ingested=0 error
         assert_eq!(
@@ -5735,10 +5802,11 @@ mod tests {
 
         let text = run_cli(&args(&["oneuptime", "whoami"]), &rt).await;
         assert_eq!(text.exit_code, CliExitCode::Success);
-        // Credentials from the environment belong to no saved context.
+        // Credentials from the environment belong to no saved context, and only --check
+        // names the versions.
         assert_eq!(
             text.stdout,
-            "URL: http://127.0.0.1:9\nAPI Key: test****3456\nCLI: 18.7.0"
+            "URL:     http://127.0.0.1:9\nAPI Key: test****3456"
         );
 
         let structured = run_cli(&args(&["oneuptime", "whoami", "--json"]), &rt).await;
@@ -5757,10 +5825,9 @@ mod tests {
     }
 
     /// Stand-in: OneUptime answers its own release and lets each of a project's keys read the
-    /// project, so only an older or a stricter server leaves these lines out.
+    /// project, so only an older or a stricter server leaves these unknown.
     #[tokio::test]
-    async fn whoami_check_omits_project_and_server_lines_it_could_not_learn(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    async fn whoami_check_says_what_it_could_not_learn() -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_fake(vec![
             (
                 Method::GET,
@@ -5782,9 +5849,17 @@ mod tests {
 
         let out = run_cli(&args(&["oneuptime", "whoami", "--check"]), &rt).await;
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
+        // A version that names no release is none, so there is nothing to compare.
         assert_eq!(
             out.stdout,
-            format!("OneUptime takes this API key.\nURL: {base_url}\nAPI Key: test****3456\nCLI: 18.7.0")
+            format!(
+                "OneUptime takes this API key.\n\
+                 URL:     {base_url}\n\
+                 API Key: test****3456\n\
+                 Project: this key may not read its project\n\
+                 Server:  did not say its version\n\
+                 CLI:     18.7.0"
+            )
         );
         assert_eq!(out.stderr, "");
         assert_eq!(
@@ -5886,10 +5961,10 @@ mod tests {
         assert_eq!(
             out.stdout,
             format!(
-                "[PASS] credentials: Using {base_url} (test****3456)\n\
-                 [PASS] reachability: Server reachable.\n\
-                 [PASS] authentication: API key accepted (scoped permissions).\n\
-                 [SKIP] server-health: Admin health endpoint unavailable (HTTP 404)."
+                "[PASS] credentials: Using {base_url} (key test****3456)\n\
+                 [PASS] reachability: Reachable at {base_url} (CLI 18.7.0)\n\
+                 [PASS] authentication: API key accepted by server (limited project read scope)\n\
+                 [SKIP] server-health: Skipped /api/admin/health/doctor (master admin access required)"
             )
         );
         Ok(())
@@ -5920,10 +5995,10 @@ mod tests {
         assert_eq!(
             out.stdout,
             format!(
-                "[PASS] credentials: Using {base_url} (test****3456)\n\
-                 [PASS] reachability: Server reachable (version 18.7.0).\n\
+                "[PASS] credentials: Using {base_url} (key test****3456)\n\
+                 [PASS] reachability: Reachable at {base_url} (server 18.7.0, CLI 18.7.0)\n\
                  [FAIL] authentication: API error (401): Invalid API key\n\
-                 [WARN] server-health: HTTP 500: database down"
+                 [WARN] server-health: Admin doctor returned HTTP 500: database down"
             )
         );
         Ok(())
@@ -5962,7 +6037,7 @@ mod tests {
 
     /// Stand-in: OneUptime does not redirect its admin health; a proxy in front of it might.
     #[tokio::test]
-    async fn doctor_warns_when_admin_health_redirects_to_another_server(
+    async fn doctor_skips_admin_health_that_redirects_to_another_server(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_doctor_fake(
             Reply::ok(json!({ "version": "18.7.0" })),
@@ -5977,12 +6052,13 @@ mod tests {
         let rt = env_runtime(dir.path(), &base_url)?;
 
         let out = run_cli(&args(&["oneuptime", "doctor"]), &rt).await;
-        // A refused redirect is a warning, not a failure.
+        // A refused redirect leaves the check unrun: skipped, not failed.
         assert_eq!(out.exit_code, CliExitCode::Success);
         let last = out.stdout.lines().last().ok_or("doctor printed nothing")?;
         assert!(
-            last.starts_with("[WARN] server-health: Request failed to http://127.0.0.1:")
-                && last.contains("Refused redirect to different server: elsewhere.invalid"),
+            last.starts_with(
+                "[SKIP] server-health: Skipped /api/admin/health/doctor: Request failed to http://127.0.0.1:"
+            ) && last.contains("Refused redirect to different server: elsewhere.invalid"),
             "{last}"
         );
         assert_eq!(

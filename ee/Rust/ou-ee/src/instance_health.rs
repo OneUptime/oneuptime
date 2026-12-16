@@ -711,17 +711,57 @@ const POSTGRES_WRAPAROUND_SQL: &str = r#"SELECT max(age(datfrozenxid))::float8 A
                   max(mxid_age(datminmxid))::float8 AS max_mxid_age
            FROM pg_database"#;
 
-/// The connection figures, from their probe's row when it answered.
-fn fill_connections(snapshot: &mut PostgresHealthSnapshot, row: Option<PgRow>) {
-    let Some(row) = row else {
+/// What the connections probe answered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ConnectionFigures {
+    /// `max_connections`.
+    max: Option<f64>,
+    /// The connections reserved for superusers and for roles granted them.
+    reserved: f64,
+    /// Every database's backends.
+    backends: Option<f64>,
+}
+
+impl ConnectionFigures {
+    fn of(row: &PgRow) -> Self {
+        Self {
+            max: row.try_get("max_connections").unwrap_or(None),
+            reserved: row
+                .try_get::<Option<f64>, _>("reserved_connections")
+                .unwrap_or(None)
+                .unwrap_or(0.0),
+            backends: row.try_get("backends").unwrap_or(None),
+        }
+    }
+}
+
+/// What the wraparound probe answered: the oldest transaction and multixact
+/// IDs' ages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WraparoundFigures {
+    xid: Option<f64>,
+    mxid: Option<f64>,
+}
+
+impl WraparoundFigures {
+    fn of(row: &PgRow) -> Self {
+        Self {
+            xid: row.try_get("max_xid_age").unwrap_or(None),
+            mxid: row.try_get("max_mxid_age").unwrap_or(None),
+        }
+    }
+}
+
+/// The connection figures, from their probe's answer when it answered.
+fn fill_connections(snapshot: &mut PostgresHealthSnapshot, figures: Option<ConnectionFigures>) {
+    let Some(ConnectionFigures {
+        max,
+        reserved,
+        backends,
+    }) = figures
+    else {
         return;
     };
-    let max: Option<f64> = row.try_get("max_connections").unwrap_or(None);
-    let reserved: f64 = row
-        .try_get::<Option<f64>, _>("reserved_connections")
-        .unwrap_or(None)
-        .unwrap_or(0.0);
-    let backends: Option<f64> = row.try_get("backends").unwrap_or(None);
     let usable = max.map(|max| (max - reserved.max(0.0)).max(1.0));
     snapshot.max_connections = max;
     snapshot.usable_connections = usable;
@@ -731,13 +771,11 @@ fn fill_connections(snapshot: &mut PostgresHealthSnapshot, row: Option<PgRow>) {
         .map(|(usable, backends)| backends / usable * 100.0);
 }
 
-/// The transaction-ID ages, from their probe's row when it answered.
-fn fill_wraparound(snapshot: &mut PostgresHealthSnapshot, row: Option<PgRow>) {
-    let Some(row) = row else {
+/// The transaction-ID ages, from their probe's answer when it answered.
+fn fill_wraparound(snapshot: &mut PostgresHealthSnapshot, figures: Option<WraparoundFigures>) {
+    let Some(WraparoundFigures { xid, mxid }) = figures else {
         return;
     };
-    let xid: Option<f64> = row.try_get("max_xid_age").unwrap_or(None);
-    let mxid: Option<f64> = row.try_get("max_mxid_age").unwrap_or(None);
     let max_age =
         (xid.is_some() || mxid.is_some()).then(|| xid.unwrap_or(0.0).max(mxid.unwrap_or(0.0)));
     snapshot.transaction_id_age = xid;
@@ -771,12 +809,18 @@ pub async fn read_postgres_health_snapshot(pool: &PgPool) -> Option<PostgresHeal
         .fetch_one(pool)
         .await
         .ok();
-    fill_connections(&mut snapshot, connections);
+    fill_connections(
+        &mut snapshot,
+        connections.as_ref().map(ConnectionFigures::of),
+    );
     let wraparound = sqlx::query(POSTGRES_WRAPAROUND_SQL)
         .fetch_one(pool)
         .await
         .ok();
-    fill_wraparound(&mut snapshot, wraparound);
+    fill_wraparound(
+        &mut snapshot,
+        wraparound.as_ref().map(WraparoundFigures::of),
+    );
     snapshot.replication_slots = sqlx::query_scalar::<_, Value>(
         r#"SELECT COALESCE(json_agg(json_build_object(
                   'slotName', slot_name::text,
@@ -1647,6 +1691,58 @@ mod tests {
         fill_wraparound(&mut snapshot, None);
         assert_eq!(snapshot.max_connections, Some(100.0));
         assert_eq!(snapshot.max_transaction_id_age, Some(1_700_000_000.0));
+    }
+
+    #[test]
+    fn a_probe_that_answered_gives_its_figures_and_their_shares() {
+        let mut snapshot = PostgresHealthSnapshot::default();
+        fill_connections(
+            &mut snapshot,
+            Some(ConnectionFigures {
+                max: Some(100.0),
+                reserved: 3.0,
+                backends: Some(48.5),
+            }),
+        );
+        assert_eq!(snapshot.max_connections, Some(100.0));
+        assert_eq!(snapshot.usable_connections, Some(97.0));
+        assert_eq!(snapshot.client_backends, Some(48.5));
+        assert_eq!(snapshot.connection_utilization_percent, Some(50.0));
+        // More reserved than there are connections still leaves one to share.
+        fill_connections(
+            &mut snapshot,
+            Some(ConnectionFigures {
+                max: Some(3.0),
+                reserved: 5.0,
+                backends: None,
+            }),
+        );
+        assert_eq!(snapshot.usable_connections, Some(1.0));
+        assert_eq!(snapshot.connection_utilization_percent, None);
+
+        fill_wraparound(
+            &mut snapshot,
+            Some(WraparoundFigures {
+                xid: Some(1_000_000.0),
+                mxid: Some(21_474_836.48),
+            }),
+        );
+        assert_eq!(snapshot.transaction_id_age, Some(1_000_000.0));
+        assert_eq!(snapshot.multi_xact_id_age, Some(21_474_836.48));
+        assert_eq!(snapshot.max_transaction_id_age, Some(21_474_836.48));
+        assert_eq!(
+            snapshot.wraparound_utilization_percent,
+            Some(21_474_836.48 / WRAPAROUND_CEILING * 100.0)
+        );
+        fill_wraparound(
+            &mut snapshot,
+            Some(WraparoundFigures {
+                xid: None,
+                mxid: None,
+            }),
+        );
+        assert_eq!(snapshot.max_transaction_id_age, None);
+        assert_eq!(snapshot.wraparound_utilization_percent, None);
     }
 
     #[test]
