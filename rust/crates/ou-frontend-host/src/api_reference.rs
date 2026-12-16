@@ -1313,6 +1313,7 @@ const REFERENCE_PAGE_TEMPLATE: &str = r#"<!DOCTYPE html>
 *{box-sizing:border-box}
 body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);line-height:1.6}
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.ref-main p a,.ref-main li a,.ref-main td a{text-decoration:underline;text-underline-offset:2px}
 code,pre{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
 .ref-header{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;background:var(--bg);border-bottom:1px solid var(--border)}
 .ref-brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;color:var(--fg)}
