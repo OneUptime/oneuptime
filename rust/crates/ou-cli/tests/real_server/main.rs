@@ -3,8 +3,13 @@
 //! the server holds afterwards.
 
 mod actions;
+mod client;
+mod crud;
 mod data_checks;
 mod deploy;
 mod prompts;
 mod reads;
+mod session;
 mod support;
+mod telemetry;
+mod tour;

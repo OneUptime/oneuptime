@@ -456,12 +456,49 @@ const shellValueOf = (value) => {
     : `'${value.replace(/'/g, "'\\''")}'`;
 };
 
-const removedSettingOf = (name) => {
+/*
+ * The setting `name` is, when nothing reads it any more (#14400): one a
+ * release stopped reading, or one the list still holds that this release's
+ * code does not read (SettingRegistry.json's notRead, which npm run
+ * generate-settings makes from the code). null for any other name.
+ */
+const notReadSettingOf = (name) => {
+  const registry = readSettingRegistry();
+
+  if (registry && registry.notReadByName) {
+    return registry.notReadByName.get(name) || null;
+  }
+
   return (
     REMOVED_SETTINGS.find((entry) => {
       return entry.name === name;
     }) || null
   );
+};
+
+/*
+ * Whether `value` in config.env sets a setting nothing reads: not empty,
+ * and not a value a release ships for one the list still holds, which
+ * config.env has without anyone choosing it.
+ */
+const setsNotReadSetting = (notRead, value) => {
+  const trimmed = String(
+    value === undefined || value === null ? "" : value,
+  ).trim();
+
+  return (
+    trimmed !== "" &&
+    (Array.isArray(notRead.shipped) ? notRead.shipped : []).indexOf(trimmed) ===
+      -1
+  );
+};
+
+// What npm start, npm run doctor and npm run config -- check say of a setting nothing reads that config.env sets.
+const describeNotReadSetting = (name, notRead) => {
+  return {
+    message: `${name} in ${CONFIG_FILE} does nothing: ${notRead.why}${notRead.lastShippedIn ? ` ${notRead.lastShippedIn} was the last release with it.` : ""}`,
+    fix: `Delete ${name} from ${CONFIG_FILE}.`,
+  };
 };
 
 const NOT_PASSED_SAYS = {
@@ -494,9 +531,11 @@ const NOT_PASSED_SAYS = {
 /*
  * Pure: config.env's settings (a Map, as readSettings reads them) and the
  * known names in, a warning out for each name in config.env that reaches
- * no part of OneUptime, and for each switch for one run it holds a value
- * for. A removed setting is not warned about: npm run update names it
- * once. [] when `known` is null (could not be read).
+ * no part of OneUptime, for each switch for one run it holds a value for,
+ * and for each setting it sets that nothing reads any more (#14400): the
+ * server names that one as it starts too. A setting nothing reads is not
+ * warned about while it is empty, or at a value a release ships: nobody
+ * set it. [] when `known` is null (could not be read).
  */
 const settingNameFindings = (settings, known) => {
   if (!known) {
@@ -526,7 +565,27 @@ const settingNameFindings = (settings, known) => {
       continue;
     }
 
-    if (known.has(name) || removedSettingOf(name)) {
+    const notRead = notReadSettingOf(name);
+
+    if (notRead) {
+      if (setsNotReadSetting(notRead, settings.get(name))) {
+        findings.push(
+          Object.assign(
+            {
+              id: "setting-no-longer-read",
+              component: name,
+              level: "warn",
+              name: name,
+            },
+            describeNotReadSetting(name, notRead),
+          ),
+        );
+      }
+
+      continue;
+    }
+
+    if (known.has(name)) {
       continue;
     }
 
@@ -586,5 +645,8 @@ module.exports = {
   closestName,
   notPassedKindOf,
   oneRunCommandOf,
+  notReadSettingOf,
+  setsNotReadSetting,
+  describeNotReadSetting,
   settingNameFindings,
 };
