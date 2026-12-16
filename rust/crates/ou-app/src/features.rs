@@ -1541,7 +1541,10 @@ fn not_served_yet(router: Router) -> Router {
 }
 
 /// The Code product's routes' name in the report.
-const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product: /api/code-task repositories, tasks, conversations and progress, and asking AI in a repository, replying to, retrying and stopping its tasks; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+
+/// Code's connection routes' name in the report.
+const CODE_CONNECTION_ROUTER: &str = "ou_ai::code_connect::build_code_connection_router (Code's GitLab, Forgejo, Gitea and Git connections: /api/code-repository-connection repositories, connect, connect-git, list and token) on PostgreSQL, reaching Git servers through the egress guard, telling callers apart with the shared PgAuthResolver";
 
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
@@ -1551,6 +1554,16 @@ const AI_PIPELINES_ROUTER: &str = "ou_ai::build_app_pipelines_router (Ask AI cha
 
 /// What charging for AI credits lacks when no payment provider is configured.
 const AI_CHARGES_LACK: &str = "an ou_ai::billing::AiCreditCharger: this edition has no payment provider to charge (requires Enterprise Edition with BILLING_ENABLED=true)";
+
+/// Whether global Runners stay out of repositories reached with their connection's own token:
+/// on OneUptime Cloud, and wherever `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` says so.
+fn keeps_connection_tokens_off_global_runners(context: &Context<'_>) -> bool {
+    crate::billing_enabled(context.env)
+        || context
+            .env
+            .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true"))
+}
 
 /// The AI routes on PostgreSQL (`PgAiStore` + `PgAiPipelinesStore`), as Node's
 /// `AIService`, `AIBillingService`, and AI pipeline routers serve them.
@@ -1573,6 +1586,18 @@ fn ai(
         AI_ROUTER,
         not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
     );
+    // The writes are refused while the server has Code switched off (`SERVER_PRODUCTS` and
+    // what an admin saved), count Try again presses where every replica counts them, and
+    // make a task's turns one at a time under a lock every replica takes.
+    let mut warnings = Vec::new();
+    let server_products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let code_state = ou_ai::code_task::CodeTaskApiState::new(
         Arc::clone(&resolver),
         context.database.service(),
@@ -1581,6 +1606,14 @@ fn ai(
         ai_core.store.clone(),
         ai_core.usage.clone(),
         ai_core.billing.clone(),
+    )
+    .with_server_products(server_products)
+    .with_try_again_counters(context.datastores.atomic_cache())
+    .with_task_locks(ou_cache::redis_semaphore::Semaphore::from_backend(
+        context.datastores.cache.as_deref(),
+    ))
+    .with_connection_tokens_kept_off_global_runners(
+        keeps_connection_tokens_off_global_runners(context),
     );
     builder.mount(
         feature_set,
@@ -1588,6 +1621,41 @@ fn ai(
         not_served_yet(Router::new().nest(
             "/api",
             ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+        )),
+    );
+    // GitLab, Forgejo, Gitea and Git servers a person names are reached through the egress
+    // guard: private addresses are kept out on OneUptime Cloud, and wherever
+    // DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES says so (`DataSourceEgressGuard`).
+    let mut warnings = Vec::new();
+    let billing_enabled = crate::billing_enabled(context.env);
+    let block_private = billing_enabled
+        || context.env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            false,
+            false,
+            &mut warnings,
+        );
+    let products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    let connection_state = ou_ai::code_connect::CodeConnectionApiState::guarded(
+        Arc::clone(&resolver),
+        context.database.service(),
+        block_private,
+        products,
+        billing_enabled,
+    );
+    builder.mount(
+        feature_set,
+        CODE_CONNECTION_ROUTER,
+        not_served_yet(Router::new().nest(
+            "/api",
+            ou_ai::code_connect::build_code_connection_router(Arc::new(connection_state)),
         )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
@@ -1660,11 +1728,7 @@ fn ai(
     // Global Runners stay out of repositories reached with their connection's own token on
     // OneUptime Cloud, and wherever GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY says so.
     state_builder = state_builder.with_connection_tokens_kept_off_global_runners(
-        crate::billing_enabled(context.env)
-            || context
-                .env
-                .get_non_empty("GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY")
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")),
+        keeps_connection_tokens_off_global_runners(context),
     );
     let pipeline_state = Arc::new(state_builder);
     builder.mount(

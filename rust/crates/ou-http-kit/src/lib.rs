@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod cluster_key;
+pub mod egress;
 pub mod proxy;
 pub mod request_host;
 pub mod ssrf;
