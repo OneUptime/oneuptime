@@ -21,6 +21,7 @@ chrono.workspace = true
 chrono-tz.workspace = true
 futures.workspace = true
 hex.workspace = true
+hmac.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 md-5.workspace = true
@@ -63,6 +64,7 @@ yaml-rust2.workspace = true
 
 [dev-dependencies]
 ou-cache.workspace = true
+ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
 ou-domain-platform = { path = ".", features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true

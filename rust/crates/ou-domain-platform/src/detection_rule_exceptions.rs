@@ -218,7 +218,7 @@ fn column(name: &str) -> Statement {
 }
 
 fn any_element_matches(array_column: &str, value: &str, is_address_range: bool) -> Statement {
-    let mut stmt = Statement::from_sql(&format!("arrayExists({ELEMENT} -> "));
+    let mut stmt = Statement::from_sql(format!("arrayExists({ELEMENT} -> "));
     stmt.append(&text_matches(&column(ELEMENT), value, is_address_range));
     stmt.push_sql(&format!(", {array_column})"));
     stmt
