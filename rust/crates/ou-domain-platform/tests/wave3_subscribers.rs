@@ -423,7 +423,6 @@ async fn atomic_unsubscribe_read_only_get_and_team_notice_on_live_postgres() -> 
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
             Arc::new(InMemoryHealthProbe::default()),
-            Arc::new(InMemoryImporterClient::default()),
         )
         .with_subscriber_notifier(Arc::clone(&notifier) as Arc<dyn SubscriberNotifier>)
         .with_audit_emitter(Arc::clone(&audit) as Arc<dyn AuditEmitter>)
