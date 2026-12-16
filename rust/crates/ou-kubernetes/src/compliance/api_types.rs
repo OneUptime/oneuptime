@@ -77,27 +77,28 @@ pub struct DataSecurityResourceRef {
 
 /// `KubernetesComplianceTurnedOff` (with `DataSecurityComplianceTurnedOff`, which it
 /// extends): what is turned off of a framework, and why - the whole framework or one
-/// control, for the cluster or one namespace, with who turned it off and when.
+/// control, for the cluster or one namespace, with who turned it off and when. Its fields
+/// are in the order `readTurnedOff` wrote them, which the answer's JSON keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KubernetesComplianceTurnedOff {
     /// `id`: the setting's own id, which its reason is written to.
     pub id: String,
+    /// `framework`.
+    pub framework: KubernetesComplianceFramework,
     /// `resource`.
     pub resource: DataSecurityResourceRef,
     /// `requirement`: the requirement, as the catalog names it; `null` for the whole
     /// framework.
     pub requirement: Option<String>,
+    /// `namespace`: the namespace it is for; `null` for the whole cluster.
+    pub namespace: Option<String>,
     /// `note`: why it does not apply there, as written; "" when nobody said.
     pub note: String,
     /// `turnedOffAt`: when it was last turned off; `null` when not known.
     pub turned_off_at: Option<String>,
     /// `turnedOffBy`: who, by name or email; `null` for an API key, or when not known.
     pub turned_off_by: Option<String>,
-    /// `framework`.
-    pub framework: KubernetesComplianceFramework,
-    /// `namespace`: the namespace it is for; `null` for the whole cluster.
-    pub namespace: Option<String>,
 }
 
 /// `MAX_COMPLIANCE_TURNED_OFF` (Node's `DataSecurityApiTypes`): the most of a framework's

@@ -17,24 +17,32 @@ use crate::compliance::agent_workloads::{get_one_uptime_agent_component, OneUpti
 use crate::compliance::api_types::{
     DataSecurityResourceRef, DataStoreResourceKind, KubernetesComplianceAcceptanceEntry,
     KubernetesComplianceFrameworkResponse, KubernetesComplianceNamespace,
-    KubernetesComplianceTurnedOff,
+    KubernetesComplianceResponse, KubernetesComplianceTurnedOff,
 };
+use crate::compliance::cis_kubernetes_benchmark::find_policy_engine;
 use crate::compliance::finding::{get_compliance_object_key, KubernetesComplianceObject};
 use crate::compliance::framework::{
     is_cluster_scoped_compliance_object_kind, is_kubernetes_acceptance_in_force,
     is_kubernetes_compliance_object_kind, KubernetesComplianceFramework,
 };
+use crate::compliance::node_benchmark_scoring::{
+    get_node_benchmark_scope, summarize_node_benchmark,
+};
 use crate::compliance::rbac::{
     KubernetesComplianceBinding, KubernetesComplianceRole, KubernetesLabels,
 };
 use crate::compliance::scoring::{
-    KubernetesComplianceAcceptance, KubernetesComplianceFrameworkResult,
-    KubernetesComplianceSetting,
+    score_kubernetes_frameworks, KubernetesComplianceAcceptance,
+    KubernetesComplianceFrameworkResult, KubernetesComplianceSetting,
 };
 use crate::compliance::snapshot::{
+    get_templates_to_score, KubernetesComplianceNamespace as SnapshotNamespace,
     KubernetesComplianceNetworkPolicy, KubernetesComplianceNodeBenchmarkRun,
     KubernetesCompliancePod, KubernetesCompliancePodRef, KubernetesComplianceServiceAccount,
-    KubernetesComplianceTemplate,
+    KubernetesComplianceSnapshot, KubernetesComplianceTemplate,
+};
+use crate::compliance::version::{
+    format_kubernetes_version, get_newest_kubernetes_version, get_pod_security_standard_version,
 };
 use crate::health::{job_cron_job, owners, pod_workload, HealthRow, ObjectRef};
 use crate::js_builtins::{locale_compare_default, trim};
@@ -47,7 +55,7 @@ use crate::policy_objects::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// `MAX_COMPLIANCE_PODS`: the most pods one answer scores; a cluster with more says so.
 pub const MAX_COMPLIANCE_PODS: usize = 25_000;
@@ -474,13 +482,14 @@ pub fn summarize_namespaces(
 ) -> Vec<KubernetesComplianceNamespace> {
     // The pods' namespaces in the order they came, as a Map keeps them.
     let mut pod_counts: Vec<(&str, u64)> = Vec::new();
+    let mut positions: HashMap<&str, usize> = HashMap::new();
     for pod in pods {
-        match pod_counts
-            .iter_mut()
-            .find(|(name, _)| *name == pod.namespace)
-        {
-            Some((_, count)) => *count += 1,
-            None => pod_counts.push((&pod.namespace, 1)),
+        let at = *positions.entry(pod.namespace.as_str()).or_insert_with(|| {
+            pod_counts.push((pod.namespace.as_str(), 0));
+            pod_counts.len() - 1
+        });
+        if let Some((_, count)) = pod_counts.get_mut(at) {
+            *count += 1;
         }
     }
     let labels_of: BTreeMap<&str, &KubernetesLabels> = namespaces
@@ -971,6 +980,152 @@ pub struct KubernetesComplianceInputs {
     pub setting_rows: Vec<KubernetesComplianceSettingRow>,
     /// The rows [`read_turned_off`] and [`read_acceptances`] read (one read serves both).
     pub turned_off_rows: Vec<KubernetesComplianceSettingRow>,
+}
+
+/// `readCompliance` after its reads: how the cluster stands against each framework, as
+/// the cluster's Compliance page and its API read it - exactly what Node's
+/// `readCompliance` answered from the same rows.
+///
+/// Each pod is folded into its workload ([`to_compliance_pod`]); the workloads that run
+/// no pod are read from their templates; kube-bench's runs come from the pod rows, or
+/// from [`NODE_BENCHMARK_ROWS_SQL`]'s when the pods passed the cap; the cluster's version
+/// is its newest kubelet's; every framework is scored with the settings in force, the
+/// acceptances in force and what is turned off listed, the latest first.
+pub fn compliance_response(inputs: &KubernetesComplianceInputs) -> KubernetesComplianceResponse {
+    let cluster = &inputs.cluster;
+    let provider = cluster.provider.as_deref();
+    let pod_rows = &inputs.pod_rows;
+    let workload_rows = &inputs.workload_rows;
+    let job_rows: Vec<KubernetesComplianceObjectRow> = workload_rows
+        .iter()
+        .filter(|row| row.kind == "Job")
+        .cloned()
+        .collect();
+    // kube-bench's runs (#9873): read with the pods, or past the cap by a query of their own.
+    let node_benchmark_rows: Vec<KubernetesNodeBenchmarkPodRow> =
+        if needs_node_benchmark_rows(pod_rows.len()) {
+            inputs.node_benchmark_rows.clone().unwrap_or_default()
+        } else {
+            pod_rows
+                .iter()
+                .filter(|row| {
+                    row.node_benchmark
+                        .as_ref()
+                        .is_some_and(|block| !block.is_null())
+                })
+                .take(MAX_POLICY_OBJECTS)
+                .map(KubernetesCompliancePodScanRow::node_benchmark_row)
+                .collect()
+        };
+    let cron_jobs_by_job = get_cron_jobs_by_job(&job_rows);
+    let unowned_replica_sets = get_unowned_replica_sets(workload_rows);
+    let agent_components = get_agent_components_by_workload(workload_rows);
+    let pods: Vec<KubernetesCompliancePod> = pod_rows
+        .iter()
+        .take(MAX_COMPLIANCE_PODS)
+        .filter_map(|row| {
+            to_compliance_pod(
+                &row.pod,
+                &cron_jobs_by_job,
+                &unowned_replica_sets,
+                &agent_components,
+            )
+        })
+        .collect();
+    let namespaces: Vec<(String, KubernetesLabels)> = inputs
+        .namespace_rows
+        .iter()
+        .filter_map(|row| {
+            let name = row.name.clone().filter(|name| !name.is_empty())?;
+            Some((name, read_labels(row.labels.as_ref())))
+        })
+        .collect();
+    let cluster_version = get_newest_kubernetes_version(
+        inputs
+            .node_version_rows
+            .iter()
+            .map(|row| row.kubelet_version.as_deref()),
+    );
+    let node_rows: Vec<KubernetesComplianceObjectRow> = inputs
+        .node_version_rows
+        .iter()
+        .map(|row| KubernetesComplianceObjectRow {
+            kind: "Node".to_string(),
+            name: row.name.clone(),
+            ..KubernetesComplianceObjectRow::default()
+        })
+        .collect();
+    let policies = to_policy_snapshot(&inputs.policy_rows);
+    // Every cluster has ClusterRoles: none means the agent does not send them.
+    let has_policy_objects = policies.roles.iter().any(|role| role.kind == "ClusterRole");
+    let snapshot = KubernetesComplianceSnapshot {
+        version: get_pod_security_standard_version(cluster_version),
+        provider: cluster.provider.clone(),
+        pods,
+        templates: Some(to_compliance_templates(workload_rows)),
+        namespaces: namespaces
+            .iter()
+            .map(|(name, labels)| SnapshotNamespace {
+                name: name.clone(),
+                labels: labels.clone(),
+            })
+            .collect(),
+        roles: policies.roles,
+        bindings: policies.bindings,
+        service_accounts: policies.service_accounts,
+        network_policies: policies.network_policies,
+        has_policy_objects,
+        node_benchmarks: Some(to_node_benchmark_runs(
+            &node_benchmark_rows,
+            &get_one_uptime_agent_namespaces(workload_rows),
+        )),
+    };
+    let settings = read_settings(&inputs.setting_rows);
+    let turned_off = read_turned_off(&inputs.turned_off_rows, &cluster.id, &cluster.name);
+    let objects_on_cluster = get_objects_on_cluster(
+        &snapshot.pods,
+        workload_rows
+            .iter()
+            .chain(&inputs.namespace_rows)
+            .chain(&inputs.policy_rows)
+            .chain(&node_rows),
+    );
+    let acceptances = read_acceptances(&inputs.turned_off_rows, inputs.now, &objects_on_cluster);
+    let node_scope = get_node_benchmark_scope(snapshot.node_benchmarks.as_deref());
+
+    KubernetesComplianceResponse {
+        cluster_id: cluster.id.clone(),
+        kubernetes_version: cluster_version.map(|version| format_kubernetes_version(&version)),
+        standard_version: format_kubernetes_version(&snapshot.version),
+        provider: cluster.provider.clone(),
+        is_managed_control_plane: is_managed_control_plane(provider),
+        pod_count: snapshot.pods.len() as u64,
+        pods_read: snapshot
+            .pods
+            .iter()
+            .filter(|pod| pod.security.is_some())
+            .count() as u64,
+        template_count: Some(
+            get_templates_to_score(&snapshot)
+                .iter()
+                .filter(|template| template.security.is_some())
+                .count() as u64,
+        ),
+        has_policy_objects: snapshot.has_policy_objects,
+        policy_engine: find_policy_engine(&snapshot).map(str::to_string),
+        is_truncated: pod_rows.len() > MAX_COMPLIANCE_PODS,
+        namespaces: summarize_namespaces(&snapshot.pods, &namespaces),
+        node_benchmark: summarize_node_benchmark(node_scope.as_ref(), provider),
+        frameworks: with_turned_off(
+            score_kubernetes_frameworks(
+                &snapshot,
+                &settings,
+                &get_acceptances_in_force(&acceptances),
+            ),
+            &turned_off,
+            &acceptances,
+        ),
+    }
 }
 
 #[cfg(test)]
