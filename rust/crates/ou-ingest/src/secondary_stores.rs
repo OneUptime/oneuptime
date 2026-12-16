@@ -2289,6 +2289,59 @@ fn android_session_transition(
     })
 }
 
+/// The most nodes of a manifest Data Observability reads (`MAX_DBT_NODES`).
+const MAX_DBT_NODES: usize = 20_000;
+
+/// `readDbtManifest`: the unique ids of a manifest's tables (models, seeds, snapshots and
+/// sources), and the node each test is on (`attached_node`, else the first it depends on),
+/// of the first [`MAX_DBT_NODES`] nodes.
+pub(crate) fn read_dbt_tables_and_tests(
+    manifest: &Map<String, Value>,
+) -> (HashSet<String>, Vec<Option<String>>) {
+    let text = |node: &Map<String, Value>, key: &str| {
+        node.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let mut tables = HashSet::new();
+    let mut tests = Vec::new();
+    let mut read = 0;
+    for group in ["nodes", "sources"] {
+        let Some(nodes) = manifest.get(group).and_then(Value::as_object) else {
+            continue;
+        };
+        for node in nodes.values().filter_map(Value::as_object) {
+            if read >= MAX_DBT_NODES {
+                break;
+            }
+            read += 1;
+            let (Some(unique_id), Some(_name)) = (text(node, "unique_id"), text(node, "name"))
+            else {
+                continue;
+            };
+            match node.get("resource_type").and_then(Value::as_str) {
+                Some("model" | "seed" | "snapshot" | "source") => {
+                    tables.insert(unique_id);
+                }
+                Some("test") => {
+                    let first_dependency = node
+                        .get("depends_on")
+                        .and_then(|depends| depends.get("nodes"))
+                        .and_then(Value::as_array)
+                        .and_then(|nodes| nodes.first())
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    tests.push(text(node, "attached_node").or(first_dependency));
+                }
+                _ => {}
+            }
+        }
+    }
+    (tables, tests)
+}
+
 #[cfg(test)]
 mod host_log_session_tests {
     use super::*;
@@ -2366,57 +2419,4 @@ mod host_log_session_tests {
             android_session_transition("Declined", "Ended", 15, None, None, None, now).is_none()
         );
     }
-}
-
-/// The most nodes of a manifest Data Observability reads (`MAX_DBT_NODES`).
-const MAX_DBT_NODES: usize = 20_000;
-
-/// `readDbtManifest`: the unique ids of a manifest's tables (models, seeds, snapshots and
-/// sources), and the node each test is on (`attached_node`, else the first it depends on),
-/// of the first [`MAX_DBT_NODES`] nodes.
-pub(crate) fn read_dbt_tables_and_tests(
-    manifest: &Map<String, Value>,
-) -> (HashSet<String>, Vec<Option<String>>) {
-    let text = |node: &Map<String, Value>, key: &str| {
-        node.get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
-    };
-    let mut tables = HashSet::new();
-    let mut tests = Vec::new();
-    let mut read = 0;
-    for group in ["nodes", "sources"] {
-        let Some(nodes) = manifest.get(group).and_then(Value::as_object) else {
-            continue;
-        };
-        for node in nodes.values().filter_map(Value::as_object) {
-            if read >= MAX_DBT_NODES {
-                break;
-            }
-            read += 1;
-            let (Some(unique_id), Some(_name)) = (text(node, "unique_id"), text(node, "name"))
-            else {
-                continue;
-            };
-            match node.get("resource_type").and_then(Value::as_str) {
-                Some("model" | "seed" | "snapshot" | "source") => {
-                    tables.insert(unique_id);
-                }
-                Some("test") => {
-                    let first_dependency = node
-                        .get("depends_on")
-                        .and_then(|depends| depends.get("nodes"))
-                        .and_then(Value::as_array)
-                        .and_then(|nodes| nodes.first())
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    tests.push(text(node, "attached_node").or(first_dependency));
-                }
-                _ => {}
-            }
-        }
-    }
-    (tables, tests)
 }

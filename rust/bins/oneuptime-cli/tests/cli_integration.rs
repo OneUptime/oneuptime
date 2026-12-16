@@ -30,7 +30,10 @@ fn a_secret_file_that_cannot_be_read_changes_nothing() -> Result<(), Box<dyn std
         .arg("version")
         .output()?;
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8(output.stdout)?, format!("{}\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("{}\n", env!("CARGO_PKG_VERSION"))
+    );
     Ok(())
 }
 

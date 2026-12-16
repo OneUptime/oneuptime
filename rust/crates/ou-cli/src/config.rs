@@ -632,12 +632,18 @@ mod tests {
         )?;
         let cfg = mgr.load();
         assert_eq!(cfg.current_context, "");
-        assert_eq!(cfg.contexts.keys().collect::<Vec<_>>(), vec!["zeta", "alpha"]);
+        assert_eq!(
+            cfg.contexts.keys().collect::<Vec<_>>(),
+            vec!["zeta", "alpha"]
+        );
 
         // A login saves its context beside them, and the file keeps what else it held.
         mgr.add_context(context("prod"))?;
         let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(mgr.path())?)?;
-        assert_eq!(saved["contexts"].as_object().map(serde_json::Map::len), Some(3));
+        assert_eq!(
+            saved["contexts"].as_object().map(serde_json::Map::len),
+            Some(3)
+        );
         assert_eq!(saved["contexts"]["alpha"]["apiUrl"], "https://a.example");
         assert_eq!(saved["telemetry"], serde_json::json!({ "seen": true }));
         assert_eq!(saved["currentContext"], "prod");
@@ -658,7 +664,10 @@ mod tests {
             ..CredentialFlags::default()
         };
         let err = mgr
-            .resolve_credentials(&flags, &EnvSource::from_pairs(Vec::<(String, String)>::new()))
+            .resolve_credentials(
+                &flags,
+                &EnvSource::from_pairs(Vec::<(String, String)>::new()),
+            )
             .err()
             .ok_or("a key alone is no credentials")?;
         assert!(err.starts_with("No credentials found"), "{err}");

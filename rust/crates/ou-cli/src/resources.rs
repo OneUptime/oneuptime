@@ -896,7 +896,9 @@ where
         };
         left_out.push(column);
     }
-    Err(CliError::new("A read was asked again more times than there are."))
+    Err(CliError::new(
+        "A read was asked again more times than there are.",
+    ))
 }
 
 /// `readWithSelect`'s warning about the fields it left out, or `None` when it left out none.

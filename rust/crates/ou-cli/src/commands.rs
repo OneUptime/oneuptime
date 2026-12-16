@@ -28,10 +28,9 @@ use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
     default_select_for, describe_fields, field_flag_options_for, fields_left_out_note,
     find_person_id_by_email, friendly_id_query, groupable_columns_pg, is_valid_uuid,
-    left_out_fields_warning, normalize_person_email,
-    parse_dynamic_field_flags_for, parse_group_by_flag, person_fields, read_with_auto_strip,
-    ActionSpecKind, FieldFlagOperation, FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
-    COUNT_BY_GROUP_MAX_GROUPS,
+    left_out_fields_warning, normalize_person_email, parse_dynamic_field_flags_for,
+    parse_group_by_flag, person_fields, read_with_auto_strip, ActionSpecKind, FieldFlagOperation,
+    FriendlyIdColumns, ResourceDescriptor, ResourceModelType, COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::telemetry::{
     build_change_event, describe_recorded, dsym_upload_retry_wait_seconds,
@@ -135,7 +134,8 @@ impl LiveStdout {
             let mut out = std::io::stdout().lock();
             if let Err(error) = writeln!(out, "{line}").and_then(|()| out.flush()) {
                 if error.kind() == std::io::ErrorKind::BrokenPipe {
-                    self.closed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.closed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
@@ -3206,9 +3206,7 @@ async fn cmd_dynamic_resource(
         "create" => {
             cmd_resource_create(resource, parsed, cred_flags, display, runtime, stderr_lines).await
         }
-        "update" => {
-            cmd_resource_update(resource, parsed, cred_flags, display, runtime).await
-        }
+        "update" => cmd_resource_update(resource, parsed, cred_flags, display, runtime).await,
         "delete" => cmd_resource_delete(resource, parsed, cred_flags, display, runtime).await,
         "count" => cmd_resource_count(resource, parsed, cred_flags, display, runtime).await,
         "count-by-group" => {
@@ -3465,7 +3463,11 @@ async fn cmd_resource_create(
             })
         })?;
     // What the create left out because only OneUptime writes it (`FieldsLeftOut.getNote`).
-    if let Some(note) = resp.fields_left_out.as_deref().and_then(fields_left_out_note) {
+    if let Some(note) = resp
+        .fields_left_out
+        .as_deref()
+        .and_then(fields_left_out_note)
+    {
         stderr_lines.push(crate::color::warning(&note, display.use_color));
     }
     Ok((format_value(&resp.body, display), CliExitCode::Success))
@@ -9424,7 +9426,15 @@ mod tests {
         );
 
         let fraction = run_cli(
-            &args(&["oneuptime", "logs", "--follow", "--interval", "0.5", "-o", "json"]),
+            &args(&[
+                "oneuptime",
+                "logs",
+                "--follow",
+                "--interval",
+                "0.5",
+                "-o",
+                "json",
+            ]),
             &{
                 let mut follow_rt = env_runtime(dir.path(), &base_url)?;
                 follow_rt.follow_max_polls = Some(1);
@@ -9432,11 +9442,22 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(fraction.exit_code, CliExitCode::Success, "{}", fraction.stderr);
-        let refused = run_cli(&args(&["oneuptime", "logs", "--follow", "--interval", "0"]), &rt).await;
+        assert_eq!(
+            fraction.exit_code,
+            CliExitCode::Success,
+            "{}",
+            fraction.stderr
+        );
+        let refused = run_cli(
+            &args(&["oneuptime", "logs", "--follow", "--interval", "0"]),
+            &rt,
+        )
+        .await;
         assert_eq!(refused.exit_code, CliExitCode::GeneralError);
         assert!(
-            refused.stderr.contains("Invalid --interval value \"0\". Provide a positive number of seconds."),
+            refused
+                .stderr
+                .contains("Invalid --interval value \"0\". Provide a positive number of seconds."),
             "{}",
             refused.stderr
         );

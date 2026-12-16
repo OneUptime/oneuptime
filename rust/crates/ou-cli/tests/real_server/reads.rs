@@ -13,7 +13,9 @@ async fn get_and_list_hold_the_relations_a_key_may_read() -> TestResult {
         return Ok(());
     };
 
-    let get = server.cli(&["incident", "get", INCIDENT_1, "-o", "json"]).await;
+    let get = server
+        .cli(&["incident", "get", INCIDENT_1, "-o", "json"])
+        .await;
     assert_eq!(get.exit_code, CliExitCode::Success, "{get:?}");
     let incident: Value = serde_json::from_str(&get.stdout)?;
     assert_eq!(
