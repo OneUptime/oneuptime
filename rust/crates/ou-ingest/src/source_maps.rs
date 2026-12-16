@@ -36,12 +36,17 @@ use uuid::Uuid;
 pub const MAX_SHORT_TEXT_LEN: usize = 100;
 /// Maximum length for `bundlePath` (`LongText`).
 pub const MAX_BUNDLE_PATH_LEN: usize = 500;
-/// Default maximum size of a single source map file (25 MiB).
-pub const DEFAULT_MAX_SOURCE_MAP_FILE_BYTES: usize = 25 * 1024 * 1024;
-/// Default maximum source map files per upload request.
-pub const DEFAULT_MAX_FILES_PER_REQUEST: usize = 50;
-/// Default maximum source maps stored per `(projectId, serviceId, serviceVersion)` release.
-pub const DEFAULT_MAX_MAPS_PER_RELEASE: usize = 200;
+/// Default maximum size of a single source map file (50 MiB,
+/// `SOURCE_MAP_MAX_FILE_SIZE_BYTES`).
+pub const DEFAULT_MAX_SOURCE_MAP_FILE_BYTES: usize =
+    ou_config::limits::SOURCE_MAP_FILE_SIZE_CEILING;
+/// Default maximum source map files per upload request (50,
+/// `SOURCE_MAP_MAX_FILES_PER_REQUEST`).
+pub const DEFAULT_MAX_FILES_PER_REQUEST: usize =
+    ou_config::limits::SOURCE_MAP_FILES_PER_REQUEST_CEILING;
+/// Default maximum source maps stored per `(projectId, serviceId, serviceVersion)`
+/// release (1000, `SOURCE_MAP_MAX_MAPS_PER_RELEASE`).
+pub const DEFAULT_MAX_MAPS_PER_RELEASE: usize = 1000;
 /// Context lines included before and after the resolved line.
 pub const SNIPPET_CONTEXT_LINES: usize = 3;
 /// Maximum line length included in a snippet before appending `…`.
@@ -1580,6 +1585,15 @@ impl SourceMapState {
     /// Configures whether `DISABLE_TELEMETRY_INGESTION` short-circuits uploads with `200 {}`.
     pub fn with_ingestion_disabled(mut self, disabled: bool) -> Self {
         self.ingestion_disabled = disabled;
+        self
+    }
+
+    /// Holds uploads to `limits` (`SOURCE_MAP_MAX_FILES_PER_REQUEST`,
+    /// `SOURCE_MAP_MAX_FILE_SIZE_BYTES`, `SOURCE_MAP_MAX_MAPS_PER_RELEASE`).
+    pub fn with_limits(mut self, limits: ou_config::SourceMapLimits) -> Self {
+        self.max_files_per_request = limits.max_files_per_request;
+        self.max_file_size_bytes = limits.max_file_size_bytes;
+        self.max_maps_per_release = limits.max_maps_per_release;
         self
     }
 

@@ -196,12 +196,6 @@ impl SubscriptionPlans {
 /// Maximum active monitors allowed on the Free plan (`AllowedActiveMonitorCountInFreePlan`).
 pub const ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN: usize = 10;
 
-/// Maximum status pages allowed on the Free plan (`AllowedStatusPageCountInFreePlan`).
-pub const ALLOWED_STATUS_PAGE_COUNT_IN_FREE_PLAN: usize = 1;
-
-/// Maximum status page subscribers allowed on the Free plan (`AllowedSubscribersCountInFreePlan`).
-pub const ALLOWED_SUBSCRIBERS_COUNT_IN_FREE_PLAN: usize = 100;
-
 /// The switch column that turns a plan-gated table's record off below the plan
 /// (`PlanGatedTable.ts`).
 pub const PLAN_GATED_TABLE_SWITCH_COLUMN: &str = "isEnabled";

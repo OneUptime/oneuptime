@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
-use ou_config::EnvSource;
+use ou_config::{EnvSource, FreePlanLimits, SourceMapLimits};
 use ou_db_pg::{AccessChangeRelay, PermissionRefreshRelay};
 use sqlx::PgPool;
 
@@ -41,6 +41,10 @@ pub struct ModelHookDeps {
     /// Where a hook refreshes or invalidates cached user/project permission snapshots
     /// (`AccessTokenService.refreshUserAllPermissions` / `TeamMemberService.refreshTokens`).
     pub permissions: PermissionRefreshRelay,
+    /// What a source map written through the API may be (`SOURCE_MAP_*`).
+    pub source_map_limits: SourceMapLimits,
+    /// What a project on the Free plan may have (`ALLOWED_*_IN_FREE_PLAN`).
+    pub free_plan: FreePlanLimits,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -95,6 +99,18 @@ impl ModelHookDeps {
     /// The same, refreshing permissions through `permissions`.
     pub fn with_permissions(mut self, permissions: PermissionRefreshRelay) -> Self {
         self.permissions = permissions;
+        self
+    }
+
+    /// The same, holding source maps to `limits`.
+    pub fn with_source_map_limits(mut self, limits: SourceMapLimits) -> Self {
+        self.source_map_limits = limits;
+        self
+    }
+
+    /// The same, holding a project on the Free plan to `limits`.
+    pub fn with_free_plan_limits(mut self, limits: FreePlanLimits) -> Self {
+        self.free_plan = limits;
         self
     }
 }
