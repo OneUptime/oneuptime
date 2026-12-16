@@ -4,7 +4,7 @@
 //! (`getDateAsLocalFormattedString`).
 
 use chrono::{DateTime, Utc};
-use chrono_tz::Tz;
+use ou_tz::Tz;
 
 /// The zones Node writes a moment in for somebody who chose none.
 pub const DEFAULT_TIMEZONES: [&str; 6] = [
@@ -78,7 +78,7 @@ pub fn dates_in_timezones(at: DateTime<Utc>, timezones: &[&str], twelve_hour: bo
     zones
         .iter()
         .map(|name| {
-            let zone: Tz = name.trim().parse().unwrap_or(chrono_tz::UTC);
+            let zone: Tz = name.trim().parse().unwrap_or(ou_tz::UTC);
             format!(
                 "{} {}",
                 long_date(at, zone, twelve_hour),
@@ -91,7 +91,7 @@ pub fn dates_in_timezones(at: DateTime<Utc>, timezones: &[&str], twelve_hour: bo
 /// `at` on the server's clock, as Node's `getDateAsLocalFormattedString` writes it in a job:
 /// in UTC, on a 24-hour clock, with the zone's name ("Nov 5, 2025, 05:14 UTC").
 pub fn server_date(at: DateTime<Utc>) -> String {
-    format!("{} UTC", long_date(at, chrono_tz::UTC, false))
+    format!("{} UTC", long_date(at, ou_tz::UTC, false))
 }
 
 #[cfg(test)]

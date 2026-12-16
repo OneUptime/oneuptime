@@ -15,7 +15,7 @@ use std::fmt::Display;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use thiserror::Error;
 
 /// Whether a pinned request checks the certificate an HTTPS server presents.
@@ -904,6 +904,149 @@ impl ServerCertVerifier for NodeCertificateCheck {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.web_pki.supported_verify_schemes()
     }
+}
+
+/// What a server presented to a client that takes any certificate, as Node's
+/// `tls.connect` with `rejectUnauthorized: false` takes it, and whether Node
+/// would have trusted it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PresentedCertificate {
+    /// The certificates it presented, its own first.
+    pub chain: Vec<CertificateDer<'static>>,
+    /// Why Node would not have trusted it (`TLSSocket.authorizationError`):
+    /// OpenSSL's code for a chain it refuses (`DEPTH_ZERO_SELF_SIGNED_CERT`,
+    /// `CERT_HAS_EXPIRED`, ...), or `ERR_TLS_CERT_ALTNAME_INVALID` for a
+    /// chain it trusts that does not name the host; `None` when it would.
+    pub authorization_error: Option<String>,
+}
+
+/// Where a client made with [`node_tls_config_reading`] keeps what the
+/// server presented, once its handshake has checked it.
+#[derive(Debug, Clone, Default)]
+pub struct PresentedCertificates(Arc<Mutex<Option<PresentedCertificate>>>);
+
+impl PresentedCertificates {
+    /// What the server presented: `None` until a handshake got that far.
+    pub fn take(&self) -> Option<PresentedCertificate> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    fn keep(&self, presented: PresentedCertificate) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(presented);
+    }
+}
+
+/// The TLS config of a client that reads whatever certificate a server
+/// presents, as Node's `tls.connect` does with `rejectUnauthorized: false`
+/// and no ALPN: the handshake goes on whatever the chain is (the server must
+/// still prove it holds the certificate's key), and what it presented is
+/// kept in the slot it comes with, with what Node would have refused it for
+/// against `roots` (see [`PresentedCertificate::authorization_error`]).
+pub fn node_tls_config_reading(
+    roots: &TrustRoots,
+) -> Result<(ClientConfig, PresentedCertificates), String> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let web_pki = WebPkiServerVerifier::builder_with_provider(roots.store(), Arc::clone(&provider))
+        .build()
+        .map_err(setup_error)?;
+    let presented = PresentedCertificates::default();
+    let verifier = Arc::new(ReadingCertificateCheck {
+        web_pki,
+        presented: presented.clone(),
+    });
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .map_err(setup_error)?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    Ok((config, presented))
+}
+
+/// reqwest's web PKI check, made only to say what Node would have said of
+/// the chain: the chain is taken, and kept, whatever it says.
+#[derive(Debug)]
+struct ReadingCertificateCheck {
+    web_pki: Arc<WebPkiServerVerifier>,
+    presented: PresentedCertificates,
+}
+
+impl ServerCertVerifier for ReadingCertificateCheck {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let authorization_error = self
+            .web_pki
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+            .err()
+            .map(|error| authorization_error(&error, end_entity, intermediates));
+        let chain = std::iter::once(end_entity)
+            .chain(intermediates)
+            .map(|certificate| certificate.clone().into_owned())
+            .collect();
+        self.presented.keep(PresentedCertificate {
+            chain,
+            authorization_error,
+        });
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.web_pki.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.web_pki.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.web_pki.supported_verify_schemes()
+    }
+}
+
+/// Node's code for why it does not trust what a server presented
+/// (`TLSSocket.authorizationError`, which is OpenSSL's code for the chain, or
+/// `tls.checkServerIdentity`'s for the name): the OpenSSL refusals a pinned
+/// request words ([`CertificateProblem`]), a few more OpenSSL names, and
+/// rustls's own words for the rest.
+fn authorization_error(
+    error: &rustls::Error,
+    end_entity: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+) -> String {
+    if let Some(problem) = problem(error, end_entity, intermediates) {
+        return problem.code().to_string();
+    }
+    let rustls::Error::InvalidCertificate(certificate) = error else {
+        return error.to_string();
+    };
+    match certificate {
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+            NameMismatch::CODE
+        }
+        CertificateError::BadSignature => "CERT_SIGNATURE_FAILURE",
+        CertificateError::Revoked => "CERT_REVOKED",
+        CertificateError::InvalidPurpose | CertificateError::InvalidPurposeContext { .. } => {
+            "INVALID_PURPOSE"
+        }
+        _ => return error.to_string(),
+    }
+    .to_string()
 }
 
 /// What OpenSSL would report for `error`, where Node's words are not rustls's.
