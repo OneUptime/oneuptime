@@ -950,13 +950,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote a Kubernetes cluster feed entry when a person was added to or removed from its owners.",
     },
     NotPortedHook {
-        table: "KubernetesCostAllocation",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Worked out each new cost row's efficiency weight and weighted efficiency from its CPU cost, memory cost and efficiency, for rows written through the API.",
-    },
-    NotPortedHook {
         table: "LlmCostBudget",
         when: &[When::Create, When::Update],
         gap: Gap::NotRun,
@@ -1041,13 +1034,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Required a device in the project with a hostname and probe, a valid type and walk settings and no concurrent walk, set it pending and woke the probe; without it a diagnostic never runs.",
     },
     NotPortedHook {
-        table: "NetworkDeviceLabelRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Refused device name and description patterns that are neither a valid regular expression nor a wildcard.",
-    },
-    NotPortedHook {
         table: "NetworkDeviceLink",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
@@ -1055,46 +1041,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Refused linking a device to itself and required the parent to be one of the two ends, on create and update.",
     },
     NotPortedHook {
-        table: "NetworkDeviceNamingRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Validated conditions, address ranges, sites, patterns, the name template and the lookup table, and trimmed the entries.",
-    },
-    NotPortedHook {
-        table: "NetworkDeviceOwnerRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Refused device name and description patterns that are neither a valid regular expression nor a wildcard.",
-    },
-    NotPortedHook {
         table: "NetworkEndpoint",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14523,
         missing: "Marked devices as edited by a person when people changed their vendor, address or site, or created them with an API key or workflow, so age-out would not remove them.",
-    },
-    NotPortedHook {
-        table: "NetworkSiteAssignmentRule",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked the rule's conditions: at least one, valid IPv4 ranges, supported fields and operators, and sane hostname patterns.",
-    },
-    NotPortedHook {
-        table: "NetworkSiteStatusTimeline",
-        when: &[When::Delete],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Refused deleting a site's current status or any status change from the last 90 days.",
-    },
-    NotPortedHook {
-        table: "NetworkTopologySuppression",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Trimmed and required the hidden node's key and refused hiding the same node twice.",
     },
     NotPortedHook {
         table: "OnCallDutyPolicyExecutionLogTimeline",
@@ -1501,13 +1452,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::Partial,
         issue: 14523,
         missing: "Checked the scope and part, copied the part's names, allowed one override per target, and checked and tidied the rules for the scope.",
-    },
-    NotPortedHook {
-        table: "VMwareHealthSetting",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Checked health thresholds are whole numbers in range, and saved empty thresholds as off and empty waits as zero.",
     },
     NotPortedHook {
         table: "VMwareVCenterConnectionTest",
