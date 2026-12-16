@@ -348,6 +348,8 @@ pub(crate) const RED: &str = "\x1b[31m";
 pub(crate) const YELLOW: &str = "\x1b[33m";
 /// chalk's green, which `printSuccess` paints in.
 pub(crate) const GREEN: &str = "\x1b[32m";
+/// chalk's blue, which `printInfo` paints in.
+pub(crate) const BLUE: &str = "\x1b[34m";
 /// The code that ends a foreground colour, whichever it is.
 const FOREGROUND_CLOSE: &str = "\x1b[39m";
 

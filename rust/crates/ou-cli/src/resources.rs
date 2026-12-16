@@ -132,6 +132,52 @@ impl ActionSpecKind {
         }
     }
 
+    /// The relation that reads the record's current state (`currentStateRelation` of
+    /// `getCliStateMachine` in `Common/Utils/DeveloperDocs/CliCommands.ts`).
+    pub fn current_state_relation(self) -> &'static str {
+        match self {
+            Self::Incident | Self::IncidentEpisode => "currentIncidentState",
+            Self::Alert | Self::AlertEpisode => "currentAlertState",
+            Self::ScheduledMaintenance => "currentScheduledMaintenanceState",
+        }
+    }
+
+    /// The flag of the state an action moves the record into (`CliStateChange.stateFlag`):
+    /// `None` for an action that is no state change (`add-note`) or that the record lacks.
+    pub fn state_flag(self, action: &str) -> Option<&'static str> {
+        match (self, action) {
+            (Self::ScheduledMaintenance, "start") => Some("isOngoingState"),
+            (Self::ScheduledMaintenance, "end") => Some("isEndedState"),
+            (Self::ScheduledMaintenance, _) => None,
+            (_, "acknowledge") => Some("isAcknowledgedState"),
+            (_, "resolve") => Some("isResolvedState"),
+            _ => None,
+        }
+    }
+
+    /// The flags a state of this record's list has, as `stateFlagsOf` in
+    /// `packages/CLI/Commands/ActionCommands.ts` names them: `isResolvedState`, each change's
+    /// own flag, and `isAcknowledgedState` except on scheduled maintenance, whose states have
+    /// none. Asking for a flag the state table lacks is refused by the server.
+    pub fn state_flags(self) -> &'static [&'static str] {
+        match self {
+            Self::ScheduledMaintenance => &["isResolvedState", "isOngoingState", "isEndedState"],
+            _ => &["isResolvedState", "isAcknowledgedState"],
+        }
+    }
+
+    /// `stateSelect`: the state's `_id`, `name` and `order`, and its flags.
+    pub fn state_select(self) -> Value {
+        let mut select = Map::new();
+        for column in ["_id", "name", "order"] {
+            select.insert(column.to_string(), Value::Bool(true));
+        }
+        for flag in self.state_flags() {
+            select.insert((*flag).to_string(), Value::Bool(true));
+        }
+        Value::Object(select)
+    }
+
     /// State foreign key field name on the parent record and state-timeline table.
     pub fn state_id_field(self) -> (&'static str, &'static str) {
         match self {

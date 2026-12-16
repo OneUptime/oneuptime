@@ -3382,11 +3382,11 @@ async fn cmd_resource_action(
     let (state_path, timeline_path, internal_note_path, public_note_path) =
         spec.related_api_paths();
 
-    if let Some((body_md, is_public)) = parsed_note {
-        let target_path = if is_public {
-            public_note_path.unwrap_or(internal_note_path)
-        } else {
-            internal_note_path
+    if let Some((body_md, wants_public)) = parsed_note {
+        // `Boolean(options.public && target.publicNoteModelType)`.
+        let (is_public, target_path) = match public_note_path {
+            Some(public_path) if wants_public => (true, public_path),
+            _ => (false, internal_note_path),
         };
         let created = client
             .create(
@@ -3405,6 +3405,11 @@ async fn cmd_resource_action(
             .unwrap_or("")
             .to_string();
         let visibility = if is_public { "public" } else { "internal" };
+        // `registerAddNoteCommand`: `-q` the note's ID (nothing when the answer had none),
+        // JSON or YAML the note, else what became of it.
+        if display.quiet {
+            return Ok((note_id, CliExitCode::Success));
+        }
         if display.is_structured_requested() {
             return Ok((
                 format_value(
@@ -3414,133 +3419,180 @@ async fn cmd_resource_action(
                 CliExitCode::Success,
             ));
         }
-        return Ok((
+        let singular = &resource.singular_name;
+        let line = if is_public {
+            format!("Posted the note on the status pages that show {singular} {raw_id}.")
+        } else {
             format!(
-                "Added {visibility} note to {} {record_id}.",
-                resource.singular_name
-            ),
+                "Added the note to {singular} {raw_id}. Only the people who can see the {singular} can read it."
+            )
+        };
+        return Ok((
+            crate::color::success(&line, display.use_color),
             CliExitCode::Success,
         ));
     }
 
-    // State transition: acknowledge / resolve / start / end
-    let (current_state_col, _) = spec.state_id_field();
+    // State transition: acknowledge / resolve / start / end, as `changeRecordState` in
+    // `packages/CLI/Commands/ActionCommands.ts` makes it. `action_names()` admitted the action
+    // above and `add-note` returned early, so only the four state changes get here.
+    let flag = spec.state_flag(action).ok_or_else(|| {
+        CliError::new(format!(
+            "{} has no \"{action}\" action.",
+            resource.singular_name
+        ))
+    })?;
+    // The first state from the top with the action's flag: where the action moves the record.
+    // The select names only the flags the state table has; the server refuses any other.
+    let states_resp = client
+        .list(
+            state_path,
+            json!({ flag: true }),
+            spec.state_select(),
+            0,
+            1,
+            json!({ "order": "ASC" }),
+        )
+        .await?;
+    let target = rows_of(&states_resp.body).first().cloned();
+    let target_id = id_of(target.as_ref().and_then(|t| t.get("_id")));
+    let Some(target) = target.filter(|_| !target_id.is_empty()) else {
+        let states_name = state_path_plural_name(state_path);
+        return Err(CliError::new(format!(
+            "This project has no state for \"{action}\" that this key may read. Give the key a permission that reads {states_name}."
+        )));
+    };
+    let target_name = js_string_or_empty(target.get("name"));
+
+    // The record's own state, read through its relation with the same flags.
+    let relation = spec.current_state_relation();
     let record = client
         .read(
             &resource.api_path,
             &record_id,
-            json!({ "_id": true, current_state_col: true }),
+            json!({ "_id": true, relation: spec.state_select() }),
         )
         .await?;
-    let current_state_id = record
+    let current = record
         .body
-        .get(current_state_col)
-        .and_then(|v| v.get("value").or(Some(v)))
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
-    let states_resp = client
-        .list(
-            state_path,
-            json!({}),
-            json!({
-                "_id": true,
-                "name": true,
-                "order": true,
-                "isAcknowledgedState": true,
-                "isResolvedState": true,
-                "isOngoingState": true,
-                "isEndedState": true,
-            }),
-            0,
-            100,
-            json!({ "order": "ASC" }),
-        )
-        .await?;
-    let states = states_resp
-        .body
-        .get("data")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .get(relation)
+        .filter(|state| state.is_object())
+        .cloned();
 
-    // `action_names()` admitted the action above and `add-note` returned early, so only the
-    // four state transitions get here; `end` is the one left for the last arm.
-    let flag_key = match action {
-        "acknowledge" => "isAcknowledgedState",
-        "resolve" => "isResolvedState",
-        "start" => "isOngoingState",
-        _ => "isEndedState",
-    };
-    let target_state = states
-        .iter()
-        .find(|s| s.get(flag_key).and_then(Value::as_bool) == Some(true))
-        .ok_or_else(|| CliError::new(format!("No {action} state configured in this project.")))?;
-    let target_id = target_state
-        .get("_id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let target_name = target_state
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or(action)
-        .to_string();
-    let target_order = target_state
-        .get("order")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-
-    let current_order = current_state_id.as_deref().and_then(|cid| {
-        states
-            .iter()
-            .find(|s| s.get("_id").and_then(Value::as_str) == Some(cid))
-            .and_then(|s| s.get("order").and_then(Value::as_i64))
-    });
-
-    let already_reached = current_state_id.as_deref() == Some(target_id.as_str())
-        || (action == "acknowledge" && current_order.is_some_and(|co| co >= target_order));
-
-    let changed = !already_reached;
-    if changed {
-        let (_, timeline_state_field) = spec.state_id_field();
-        client
-            .create(
-                timeline_path,
-                json!({
-                    spec.parent_id_field(): record_id,
-                    timeline_state_field: target_id,
-                }),
-                None,
-            )
-            .await?;
-    }
-
-    if display.is_structured_requested() {
-        return Ok((
-            format_value(
-                &json!({
-                    "_id": record_id,
-                    "action": action,
-                    "changed": changed,
-                    "state": { "_id": target_id, "name": target_name },
-                }),
-                display,
-            ),
-            CliExitCode::Success,
+    if let Some(current) = current.filter(|current| {
+        current.get(flag).and_then(Value::as_bool) == Some(true)
+            || (action == "acknowledge" && is_state_acknowledged(current, &target))
+    }) {
+        let result = json!({
+            "_id": record_id,
+            "action": action,
+            "changed": false,
+            "state": {
+                "_id": id_of(current.get("_id")),
+                "name": js_string_or_empty(current.get("name")),
+            },
+        });
+        return Ok(state_change_output(
+            &result, resource, &raw_id, action, display,
         ));
     }
-    let summary = if changed {
-        format!(
-            "Updated {} {record_id} to {target_name}.",
-            resource.singular_name
+
+    let (_, timeline_state_field) = spec.state_id_field();
+    client
+        .create(
+            timeline_path,
+            json!({
+                spec.parent_id_field(): record_id,
+                timeline_state_field: target_id,
+            }),
+            None,
+        )
+        .await?;
+    let result = json!({
+        "_id": record_id,
+        "action": action,
+        "changed": true,
+        "state": { "_id": target_id, "name": target_name },
+    });
+    Ok(state_change_output(
+        &result, resource, &raw_id, action, display,
+    ))
+}
+
+/// `DONE` in `ActionCommands.ts`: what a state change did, in the past tense.
+fn state_change_done(action: &str) -> &'static str {
+    match action {
+        "acknowledge" => "acknowledged",
+        "resolve" => "resolved",
+        "start" => "started",
+        _ => "ended",
+    }
+}
+
+/// The plural name of the states at `state_path` (`new machine.stateModelType().pluralName`):
+/// "Incident States", "Alert States", "Scheduled Maintenance States".
+fn state_path_plural_name(state_path: &str) -> String {
+    build_resource_catalog()
+        .iter()
+        .find(|resource| resource.api_path == state_path)
+        .map(|resource| resource.plural_name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "states".to_string())
+}
+
+/// `AcknowledgedStateUtil.isStateAcknowledged` with the project's acknowledged state as the
+/// only row: a state flagged acknowledged or resolved, or one placed at or after it.
+fn is_state_acknowledged(current: &Value, acknowledged: &Value) -> bool {
+    let flagged = |flag: &str| current.get(flag).and_then(Value::as_bool) == Some(true);
+    if flagged("isAcknowledgedState") || flagged("isResolvedState") {
+        return true;
+    }
+    match (
+        current.get("order").and_then(Value::as_f64),
+        acknowledged.get("order").and_then(Value::as_f64),
+    ) {
+        (Some(order), Some(acknowledged_order)) => order >= acknowledged_order,
+        _ => false,
+    }
+}
+
+/// What a state change prints, as `registerStateChangeCommand` prints it: `-q` the record's
+/// ID; JSON or YAML the result; else a sentence naming the record as it was given and the
+/// state it is in (green when it moved, blue when it was there already).
+fn state_change_output(
+    result: &Value,
+    resource: &ResourceDescriptor,
+    given_id: &str,
+    action: &str,
+    display: DisplayOptions,
+) -> (String, CliExitCode) {
+    if display.quiet {
+        return (id_of(result.get("_id")), CliExitCode::Success);
+    }
+    if display.is_structured_requested() {
+        return (format_value(result, display), CliExitCode::Success);
+    }
+    let done = state_change_done(action);
+    let state_name = result
+        .get("state")
+        .and_then(|state| state.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let singular = &resource.singular_name;
+    let line = if result.get("changed").and_then(Value::as_bool) == Some(true) {
+        crate::color::success(
+            &format!("{singular} {given_id} {done}: it is in {state_name} now."),
+            display.use_color,
         )
     } else {
-        format!(
-            "{} {record_id} is already {target_name}.",
-            resource.singular_name
+        crate::color::info(
+            &format!(
+                "{singular} {given_id} is {done} already: it is in {state_name}. Nothing changed."
+            ),
+            display.use_color,
         )
     };
-    Ok((summary, CliExitCode::Success))
+    (line, CliExitCode::Success)
 }
 
 /// `resolveRecordId` in `packages/CLI/Commands/ActionCommands.ts`: a UUID as it is; a
@@ -4188,27 +4240,8 @@ mod tests {
         assert!(grp.stdout.contains("DB"));
         assert!(grp.stderr.contains("More than 1000 groups"));
 
-        // Incident actions (friendly ID + acknowledge + public note)
-        let ack = run_cli(
-            &args(&["oneuptime", "incident", "acknowledge", "INC-1", "--json"]),
-            &rt,
-        )
-        .await;
-        assert!(ack.stdout.contains("\"changed\": true"));
-        let note = run_cli(
-            &args(&[
-                "oneuptime",
-                "incident",
-                "add-note",
-                "INC-1",
-                "--note",
-                "Looking into it",
-                "--public",
-            ]),
-            &rt,
-        )
-        .await;
-        assert!(note.stdout.contains("Added public note"));
+        // Incident actions (acknowledge, resolve, start, end, add-note) run against the real
+        // API in `tests/real_server/actions.rs`: this fake ignores the select they send.
 
         // TeamMember email invite fallback
         let invite = run_cli(
@@ -5137,12 +5170,7 @@ mod tests {
         let logs = run_cli(&args(&["oneuptime", "logs", "-o", "table"]), &rt).await;
         assert_eq!(logs.stdout, "No logs found matching the filter.");
 
-        // Already-acknowledged idempotency (UUID path) & resolve transition
         let uid = "11111111-1111-4111-8111-111111111111";
-        let ack_idem = run_cli(&args(&["oneuptime", "incident", "acknowledge", uid]), &rt).await;
-        assert!(ack_idem.stdout.contains("is already Acknowledged"));
-        let res_ok = run_cli(&args(&["oneuptime", "incident", "resolve", uid]), &rt).await;
-        assert!(res_ok.stdout.contains("Updated Incident"));
 
         // An update names a team member's person by address in --data (Node has no
         // --user-email on an update, where userId cannot change): found, given twice, and
@@ -8449,7 +8477,7 @@ mod tests {
         assert_eq!(text.exit_code, CliExitCode::Success, "{}", text.stderr);
         assert_eq!(
             text.stdout,
-            format!("Added internal note to Incident {INCIDENT_ID}.")
+            format!("Added the note to Incident {INCIDENT_ID}. Only the people who can see the Incident can read it.")
         );
 
         let structured = run_cli(
@@ -8484,47 +8512,6 @@ mod tests {
                 json!({ "data": { "incidentId": INCIDENT_ID, "note": "  Rolled back  " } }),
                 json!({ "data": { "incidentId": INCIDENT_ID, "note": "Paged" } }),
             ]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn resolve_needs_a_resolved_state_in_the_project(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let item_path = format!("/api/incident/{INCIDENT_ID}/get-item");
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                item_path.as_str(),
-                vec![Reply::ok(json!({ "_id": INCIDENT_ID, "currentIncidentStateId": "s1" }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-state/get-list",
-                vec![Reply::ok(json!({
-                    "data": [
-                        { "_id": "s1", "name": "Created", "order": 1 },
-                        { "_id": "s2", "name": "Acknowledged", "order": 2, "isAcknowledgedState": true },
-                    ]
-                }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        assert_fails(
-            &rt,
-            &["incident", "resolve", INCIDENT_ID],
-            CliExitCode::GeneralError,
-            "Error: No resolve state configured in this project.",
-        )
-        .await;
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/incident-state-timeline")
-                .await
-                .len(),
-            0
         );
         Ok(())
     }
@@ -8657,216 +8644,6 @@ mod tests {
                 .len(),
             8
         );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn scheduled_maintenance_starts_and_ends_by_friendly_id(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/scheduled-maintenance/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "sm1" }] }))],
-            ),
-            (
-                Method::POST,
-                "/api/scheduled-maintenance/sm1/get-item",
-                vec![Reply::ok(json!({
-                    "_id": "sm1", "currentScheduledMaintenanceStateId": "st-scheduled"
-                }))],
-            ),
-            (
-                Method::POST,
-                "/api/scheduled-maintenance-state/get-list",
-                vec![Reply::ok(json!({
-                    "data": [
-                        { "_id": "st-scheduled", "name": "Scheduled", "order": 1 },
-                        { "_id": "st-ongoing", "name": "Ongoing", "order": 2, "isOngoingState": true },
-                        { "_id": "st-ended", "name": "Ended", "order": 3, "isEndedState": true },
-                    ]
-                }))],
-            ),
-            (
-                Method::POST,
-                "/api/scheduled-maintenance-state-timeline",
-                vec![Reply::ok(json!({ "_id": "tl1" }))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        let start = run_cli(
-            &args(&["oneuptime", "scheduled-maintenance-event", "start", "SM-5"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(start.exit_code, CliExitCode::Success, "{}", start.stderr);
-        assert_eq!(start.stdout, "Updated Maintenance Event sm1 to Ongoing.");
-
-        let end = run_cli(
-            &args(&["oneuptime", "scheduled-maintenance-event", "end", "SM-5"]),
-            &rt,
-        )
-        .await;
-        assert_eq!(end.exit_code, CliExitCode::Success, "{}", end.stderr);
-        assert_eq!(end.stdout, "Updated Maintenance Event sm1 to Ended.");
-
-        let queries: Vec<Value> = fake
-            .bodies(Method::POST, "/api/scheduled-maintenance/get-list")
-            .await
-            .iter()
-            .map(|body| body["query"].clone())
-            .collect();
-        assert_eq!(
-            queries,
-            [
-                json!({ "scheduledMaintenanceNumberWithPrefix": "SM-5" }),
-                json!({ "scheduledMaintenanceNumberWithPrefix": "SM-5" }),
-            ]
-        );
-        assert_eq!(
-            fake.bodies(Method::POST, "/api/scheduled-maintenance-state-timeline")
-                .await,
-            [
-                json!({ "data": { "scheduledMaintenanceId": "sm1", "scheduledMaintenanceStateId": "st-ongoing" } }),
-                json!({ "data": { "scheduledMaintenanceId": "sm1", "scheduledMaintenanceStateId": "st-ended" } }),
-            ]
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn friendly_ids_look_up_each_kind_by_its_prefixed_column(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let alert_states = Reply::ok(json!({
-            "data": [
-                { "_id": "as-new", "name": "Created", "order": 1 },
-                { "_id": "as-ack", "name": "Acknowledged", "order": 2, "isAcknowledgedState": true },
-                { "_id": "as-done", "name": "Resolved", "order": 3, "isResolvedState": true },
-            ]
-        }));
-        let (base_url, fake) = spawn_fake(vec![
-            (
-                Method::POST,
-                "/api/alert/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "a1" }] }))],
-            ),
-            (
-                Method::POST,
-                "/api/alert/a1/get-item",
-                vec![Reply::ok(json!({ "_id": "a1", "currentAlertStateId": "as-new" }))],
-            ),
-            (Method::POST, "/api/alert-state/get-list", vec![alert_states]),
-            (Method::POST, "/api/alert-state-timeline", vec![Reply::ok(json!({}))]),
-            (
-                Method::POST,
-                "/api/incident-episode/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "ie1" }] }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-episode/ie1/get-item",
-                vec![Reply::ok(json!({
-                    "_id": "ie1", "currentIncidentStateId": { "_type": "ObjectID", "value": "is-new" }
-                }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-state/get-list",
-                vec![Reply::ok(json!({
-                    "data": [
-                        { "_id": "is-new", "name": "Created", "order": 1 },
-                        { "_id": "is-ack", "name": "Acknowledged", "order": 2, "isAcknowledgedState": true },
-                    ]
-                }))],
-            ),
-            (
-                Method::POST,
-                "/api/incident-episode-state-timeline",
-                vec![Reply::ok(json!({}))],
-            ),
-            (
-                Method::POST,
-                "/api/alert-episode/get-list",
-                vec![Reply::ok(json!({ "data": [{ "_id": "ae1" }] }))],
-            ),
-            (
-                Method::POST,
-                "/api/alert-episode/ae1/get-item",
-                vec![Reply::ok(json!({ "_id": "ae1", "currentAlertStateId": "as-ack" }))],
-            ),
-            (
-                Method::POST,
-                "/api/alert-episode-state-timeline",
-                vec![Reply::ok(json!({}))],
-            ),
-        ])
-        .await?;
-        let dir = tempdir()?;
-        let rt = env_runtime(dir.path(), &base_url)?;
-
-        for (tokens, summary) in [
-            (
-                ["alert", "acknowledge", "ALT-3"],
-                "Updated Alert a1 to Acknowledged.",
-            ),
-            (
-                ["incident-episode", "acknowledge", "IE-4"],
-                "Updated Incident Episode ie1 to Acknowledged.",
-            ),
-            (
-                ["alert-episode", "resolve", "AE-7"],
-                "Updated Alert Episode ae1 to Resolved.",
-            ),
-        ] {
-            let mut argv = vec!["oneuptime"];
-            argv.extend(tokens);
-            let out = run_cli(&args(&argv), &rt).await;
-            assert_eq!(
-                out.exit_code,
-                CliExitCode::Success,
-                "{argv:?}: {}",
-                out.stderr
-            );
-            assert_eq!(out.stdout, summary);
-        }
-
-        for (path, query) in [
-            (
-                "/api/alert/get-list",
-                json!({ "alertNumberWithPrefix": "ALT-3" }),
-            ),
-            (
-                "/api/incident-episode/get-list",
-                json!({ "episodeNumberWithPrefix": "IE-4" }),
-            ),
-            (
-                "/api/alert-episode/get-list",
-                json!({ "episodeNumberWithPrefix": "AE-7" }),
-            ),
-        ] {
-            let bodies = fake.bodies(Method::POST, path).await;
-            assert_eq!(bodies.len(), 1, "{path}");
-            assert_eq!(bodies[0]["query"], query, "{path}");
-        }
-        for (path, timeline) in [
-            (
-                "/api/alert-state-timeline",
-                json!({ "data": { "alertId": "a1", "alertStateId": "as-ack" } }),
-            ),
-            (
-                "/api/incident-episode-state-timeline",
-                json!({ "data": { "incidentEpisodeId": "ie1", "incidentStateId": "is-ack" } }),
-            ),
-            (
-                "/api/alert-episode-state-timeline",
-                json!({ "data": { "alertEpisodeId": "ae1", "alertStateId": "as-done" } }),
-            ),
-        ] {
-            assert_eq!(fake.bodies(Method::POST, path).await, [timeline], "{path}");
-        }
         Ok(())
     }
 
