@@ -26,8 +26,9 @@ use crate::output::{format_json, format_value, render_grid, DisplayOptions, Outp
 use crate::prompt::SharedPrompter;
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
-    default_select_for, describe_fields, field_flag_options_for, find_person_id_by_email,
-    friendly_id_query, groupable_columns_pg, is_valid_uuid, normalize_person_email,
+    default_select_for, describe_fields, field_flag_options_for, fields_left_out_note,
+    find_person_id_by_email, friendly_id_query, groupable_columns_pg, is_valid_uuid,
+    left_out_fields_warning, normalize_person_email,
     parse_dynamic_field_flags_for, parse_group_by_flag, person_fields, read_with_auto_strip,
     ActionSpecKind, FieldFlagOperation, FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
     COUNT_BY_GROUP_MAX_GROUPS,
@@ -3206,7 +3207,7 @@ async fn cmd_dynamic_resource(
             cmd_resource_create(resource, parsed, cred_flags, display, runtime, stderr_lines).await
         }
         "update" => {
-            cmd_resource_update(resource, parsed, cred_flags, display, runtime, stderr_lines).await
+            cmd_resource_update(resource, parsed, cred_flags, display, runtime).await
         }
         "delete" => cmd_resource_delete(resource, parsed, cred_flags, display, runtime).await,
         "count" => cmd_resource_count(resource, parsed, cred_flags, display, runtime).await,
@@ -3278,6 +3279,11 @@ fn cmd_resource_fields(
     ))
 }
 
+/// `--all`: the page size, and how many records it reads at most (`LIST_ALL_PAGE_SIZE`,
+/// `LIST_ALL_MAX_RECORDS`).
+const LIST_ALL_PAGE_SIZE: usize = 100;
+const LIST_ALL_MAX_RECORDS: usize = 100_000;
+
 async fn cmd_resource_list(
     resource: &ResourceDescriptor,
     parsed: &Parsed,
@@ -3320,17 +3326,14 @@ async fn cmd_resource_list(
                 let q2 = q.clone();
                 let s2 = s.clone();
                 async move {
-                    c.list(&p, q2, sel, page_skip, 100, s2)
+                    c.list(&p, q2, sel, page_skip, LIST_ALL_PAGE_SIZE as u64, s2)
                         .await
                         .map(|r| r.body)
                 }
             })
             .await?;
-            if !stripped.is_empty() {
-                stderr_lines.push(format!(
-                    "Warning: skipped restricted columns: {}",
-                    stripped.join(", ")
-                ));
+            if let Some(warning) = left_out_fields_warning(&stripped) {
+                stderr_lines.push(crate::color::warning(&warning, display.use_color));
             }
             let batch = resp_val
                 .get("data")
@@ -3339,13 +3342,20 @@ async fn cmd_resource_list(
                 .unwrap_or_default();
             let batch_len = batch.len();
             all_rows.extend(batch);
-            if batch_len < 100 || all_rows.len() >= 100_000 {
-                if all_rows.len() >= 100_000 {
-                    stderr_lines.push("Warning: reached 100,000 record cap for --all.".to_string());
-                }
+            // `listAll`: a short page is the last; past the most it reads, it stops and says so.
+            if batch_len < LIST_ALL_PAGE_SIZE {
                 break;
             }
-            page_skip += 100;
+            if all_rows.len() >= LIST_ALL_MAX_RECORDS {
+                stderr_lines.push(crate::color::warning(
+                    &format!(
+                        "Stopped after {LIST_ALL_MAX_RECORDS} records. Narrow the list with --query, or page with --limit and --skip."
+                    ),
+                    display.use_color,
+                ));
+                break;
+            }
+            page_skip += LIST_ALL_PAGE_SIZE as u64;
         }
         return Ok((
             format_value(&Value::Array(all_rows), display),
@@ -3363,11 +3373,8 @@ async fn cmd_resource_list(
         async move { c.list(&p, q, sel, skip, limit, s).await.map(|r| r.body) }
     })
     .await?;
-    if !stripped.is_empty() {
-        stderr_lines.push(format!(
-            "Warning: skipped restricted columns: {}",
-            stripped.join(", ")
-        ));
+    if let Some(warning) = left_out_fields_warning(&stripped) {
+        stderr_lines.push(crate::color::warning(&warning, display.use_color));
     }
     let data = resp_val.get("data").cloned().unwrap_or(resp_val);
     Ok((format_value(&data, display), CliExitCode::Success))
@@ -3405,11 +3412,8 @@ async fn cmd_resource_get(
         }
     })
     .await?;
-    if !stripped.is_empty() {
-        stderr_lines.push(format!(
-            "Warning: skipped restricted columns: {}",
-            stripped.join(", ")
-        ));
+    if let Some(warning) = left_out_fields_warning(&stripped) {
+        stderr_lines.push(crate::color::warning(&warning, display.use_color));
     }
     Ok((format_value(&val, display), CliExitCode::Success))
 }
@@ -3460,8 +3464,9 @@ async fn cmd_resource_create(
                 custom_hint: None,
             })
         })?;
-    if let Some(left_out) = resp.fields_left_out {
-        stderr_lines.push(format!("Warning: fields left out by server: {left_out}"));
+    // What the create left out because only OneUptime writes it (`FieldsLeftOut.getNote`).
+    if let Some(note) = resp.fields_left_out.as_deref().and_then(fields_left_out_note) {
+        stderr_lines.push(crate::color::warning(&note, display.use_color));
     }
     Ok((format_value(&resp.body, display), CliExitCode::Success))
 }
@@ -3472,7 +3477,6 @@ async fn cmd_resource_update(
     cred_flags: &CredentialFlags,
     display: DisplayOptions,
     runtime: &CliRuntime,
-    stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
     let id = parsed.operands[0].clone();
     let creds = runtime
@@ -3500,9 +3504,7 @@ async fn cmd_resource_update(
                 custom_hint: None,
             })
         })?;
-    if let Some(left_out) = resp.fields_left_out {
-        stderr_lines.push(format!("Warning: fields left out by server: {left_out}"));
-    }
+    // Node's update says nothing of what OneUptime left out: the note is about a new record.
     let out = format_value(&resp.body, display);
     if display.quiet && out.is_empty() {
         Ok((id, CliExitCode::Success))
@@ -8317,7 +8319,7 @@ mod tests {
         );
         assert_eq!(
             out.stderr,
-            "Warning: skipped restricted columns: description"
+            "Left out fields this API key may not read: description."
         );
         let bodies = fake.bodies(Method::POST, "/api/incident/get-list").await;
         assert_eq!(bodies.len(), 2);
@@ -8357,7 +8359,7 @@ mod tests {
         // Only the first page was refused a column.
         assert_eq!(
             out.stderr,
-            "Warning: skipped restricted columns: description"
+            "Left out fields this API key may not read: description."
         );
         let skips: Vec<Value> = fake
             .bodies(Method::POST, "/api/incident/get-list")
@@ -8389,7 +8391,7 @@ mod tests {
         .await;
         assert_eq!(out.exit_code, CliExitCode::Success, "{}", out.stderr);
         assert_eq!(out.stdout.lines().count(), 100_000);
-        assert_eq!(out.stderr, "Warning: reached 100,000 record cap for --all.");
+        assert_eq!(out.stderr, "Stopped after 100000 records. Narrow the list with --query, or page with --limit and --skip.");
         let bodies = fake.bodies(Method::POST, "/api/incident/get-list").await;
         assert_eq!(bodies.len(), 1_000);
         assert_eq!(
@@ -8422,7 +8424,7 @@ mod tests {
         );
         assert_eq!(
             out.stderr,
-            "Warning: skipped restricted columns: description"
+            "Left out fields this API key may not read: description."
         );
         let bodies = fake.bodies(Method::POST, "/api/incident/i1/get-item").await;
         assert_eq!(bodies.len(), 2);
@@ -8599,12 +8601,15 @@ mod tests {
             serde_json::from_str::<Value>(&out.stdout)?,
             json!({ "_id": "i9", "title": "Disk full" })
         );
-        assert_eq!(out.stderr, "Warning: fields left out by server: rootCause");
+        assert_eq!(
+            out.stderr,
+            "OneUptime left out rootCause: only OneUptime writes it, so the new record has OneUptime's value."
+        );
         Ok(())
     }
 
     #[tokio::test]
-    async fn update_turns_email_flags_into_user_ids_and_warns_about_left_out_fields(
+    async fn update_turns_email_flags_into_user_ids_and_says_nothing_of_left_out_fields(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (base_url, fake) = spawn_fake(vec![
             (
@@ -8640,10 +8645,7 @@ mod tests {
             serde_json::from_str::<Value>(&out.stdout)?,
             json!({ "_id": "o1" })
         );
-        assert_eq!(
-            out.stderr,
-            "Warning: fields left out by server: routeAlertsToUserId"
-        );
+        assert_eq!(out.stderr, "");
         assert_eq!(
             fake.bodies(Method::PUT, "/api/on-call-duty-policy-user-override/o1/")
                 .await,
