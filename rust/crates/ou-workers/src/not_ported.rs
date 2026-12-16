@@ -287,10 +287,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14468,
         "Moved monitors, dashboards, SLOs and feeds off retired Azure and Pub/Sub metrics; the job here matched none of Node's metric names.",
     ),
-    not_run(
+    partial(
         "Cloud:SendCloudCostReports",
-        14468,
-        "Emailed due cost reports with their spend to their recipients on each schedule; the job here marked them sent with no content.",
+        14597,
+        "Sends due reports to their people, teams, addresses and Slack channels; Node also sent reports of a cost view or a cost group (#14597), posted in Microsoft Teams channels (#14598) and wrote the figures in each reader's language (#14599).",
     ),
     not_run(
         "Cloud:WatchCloudTags",

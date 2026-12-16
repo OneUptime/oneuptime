@@ -105,6 +105,14 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
         issue: 14597,
     },
     NotPortedRoute {
+        answer: "A report of a cost view or a cost group is not served by this OneUptime server yet.",
+        routes: &[
+            "POST /api/cloud-cost-report/:id/preview",
+            "POST /api/cloud-cost-report/:id/send-copy",
+        ],
+        issue: 14597,
+    },
+    NotPortedRoute {
         answer: "Adding people to a record's channels is not served by this OneUptime server yet.",
         routes: &[
             "POST /api/workspace-channel-members/:recordType/:recordId/add",
@@ -161,13 +169,6 @@ pub const NOT_PORTED_ROUTES: &[NotPortedRoute] = &[
             "POST /api/security-block-cloud-waf/check-access",
         ],
         issue: 14511,
-    },
-    NotPortedRoute {
-        answer: "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
-        routes: &[
-            "POST /api/dashboard/import/convert-query-with-ai",
-        ],
-        issue: 14462,
     },
     NotPortedRoute {
         answer: "Data Observability is not served by this OneUptime server yet.",
@@ -663,13 +664,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14524,
         missing: "Checked the rules, the shared-cost split (Proportional by default), that percentages name groups of the same view and a per-view group limit, and kept people from changing automatic groups.",
-    },
-    NotPortedHook {
-        table: "CloudCostReport",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14524,
-        missing: "Checked a report's name, scope, recipients, period and interval, let only Cloud admins add outside recipients, and worked out its send times, without which the worker never sends it.",
     },
     NotPortedHook {
         table: "CloudResourceOwnerTeam",

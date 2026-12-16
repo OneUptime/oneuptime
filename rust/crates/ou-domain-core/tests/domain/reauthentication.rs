@@ -1274,3 +1274,49 @@ async fn the_in_memory_store_counts_and_forgets_as_valkey_does() -> TestResult {
     assert_eq!(store.get("word").await?, None);
     Ok(())
 }
+
+/// A master admin's change a route outside this crate serves - OneUptime
+/// Health's fixes - waits as every master admin change does
+/// (`assert_admin_session_confirmed`): never without a session, refused
+/// with the code the Admin Dashboard asks on until the session confirmed
+/// it's theirs, and let through once it has.
+#[tokio::test]
+async fn a_master_admin_change_served_outside_waits_until_its_session_confirms() -> TestResult {
+    let fx = Fixture::new()?;
+    let session = session_of(MASTER);
+
+    let no_session =
+        ou_domain_core::assert_admin_session_confirmed(&fx.state, Some(MASTER), None).await;
+    assert!(
+        matches!(&no_session, Err(DomainError::BadData(message)) if message == "This change can only be made from a session you signed in to, after you confirm it's you. An API key cannot make it."),
+        "{no_session:?}"
+    );
+
+    let refused =
+        ou_domain_core::assert_admin_session_confirmed(&fx.state, Some(MASTER), Some(&session))
+            .await;
+    let Err(DomainError::Refused { message, details }) = refused else {
+        return Err(format!("not refused: {refused:?}").into());
+    };
+    assert_eq!(
+        message,
+        "Confirm it's you before you make this change, then try again."
+    );
+    assert_eq!(details["refusalCode"], json!("reauthentication_required"));
+    assert_eq!(details["reauthenticationPurpose"], json!("AdminChange"));
+
+    fx.confirm_master().await?;
+    ou_domain_core::assert_admin_session_confirmed(&fx.state, Some(MASTER), Some(&session)).await?;
+    // Another session of theirs did not confirm.
+    let other = ou_domain_core::assert_admin_session_confirmed(
+        &fx.state,
+        Some(MASTER),
+        Some("5e551010-0000-4000-8000-00000000abcd"),
+    )
+    .await;
+    assert!(
+        matches!(&other, Err(DomainError::Refused { .. })),
+        "{other:?}"
+    );
+    Ok(())
+}

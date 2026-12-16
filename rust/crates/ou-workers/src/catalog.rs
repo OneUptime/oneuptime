@@ -520,15 +520,16 @@ impl DomainJobExecutor for NoRustExecutor {
 /// The jobs of a domain `ou-workers` has an executor for whose work a domain crate does,
 /// registering its own executor for each of them by name: `ou_ai`'s insight scan reads with
 /// its detectors and redaction, `ou_domain_core`'s cloud budgets and commitments raise alerts
-/// from the costs read, its cloud savings stop and start machines in customers' clouds, and
-/// `ou_domain_incidents`' reminders follow the reminder rules it matches. The domain's
-/// executor here refuses them, and a registry without the domain crate's executors neither
-/// schedules nor takes them.
+/// from the costs read, its cloud cost reports read each reader's costs from ClickHouse, its
+/// cloud savings stop and start machines in customers' clouds, and `ou_domain_incidents`'
+/// reminders follow the reminder rules it matches. The domain's executor here refuses them,
+/// and a registry without the domain crate's executors neither schedules nor takes them.
 pub const RUN_BY_A_DOMAIN_CRATE: &[&str] = &[
     "AIInsight:ScanForInsights",
     "AlertOwner:SendUnresolvedReminderNotification",
     "Cloud:EvaluateCloudBudgets",
     "Cloud:EvaluateCloudCommitments",
+    "Cloud:SendCloudCostReports",
     "CloudSavings:RunOffHoursSchedules",
     "CloudSavings:StepActions",
     "IncidentOwner:SendUnresolvedReminderNotification",

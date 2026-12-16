@@ -507,7 +507,7 @@ describe("adopting ENCRYPTION_SECRET (#13026)", () => {
         screen.getByTestId("encryption-secret-adoption-incomplete"),
       ).replace(/\u00a0/g, " "),
     ).toBe(
-      "OneUptime stopped reading after 20 seconds, so there may be more. To list them all, run npm run adopt-encryption-secret on Docker Compose, or node AdoptEncryptionSecret.js in an app pod on Kubernetes: neither changes anything.",
+      "OneUptime stopped reading after 20 seconds, so there may be more. To list them all, run npm run adopt-encryption-secret on Docker Compose, or oneuptime adopt-encryption-secret --database-only in an app pod on Kubernetes: neither changes anything.",
     );
     expect(
       screen.queryByTestId("encryption-secret-adoption-all-decrypt"),
@@ -624,7 +624,7 @@ describe("adopting ENCRYPTION_SECRET (#13026)", () => {
         "ENCRYPTION_SECRET is now the key this database is encrypted with. Take ALLOW_ENCRYPTION_SECRET_MISMATCH out of .env beside compose.quickstart.yml and run docker compose -f compose.quickstart.yml up -d: from then on it checks this key at every start.",
       );
       expect(incomplete).toBe(
-        "OneUptime stopped reading after 20 seconds, so there may be more. To list them all, run docker compose -f compose.quickstart.yml exec -e ENCRYPTION_SECRET_FILE=/run/oneuptime-secrets/ENCRYPTION_SECRET -e DATABASE_PASSWORD_FILE=/run/oneuptime-secrets/DATABASE_PASSWORD app node AdoptEncryptionSecret.js beside compose.quickstart.yml: it changes nothing.",
+        "OneUptime stopped reading after 20 seconds, so there may be more. To list them all, run docker compose -f compose.quickstart.yml exec app oneuptime adopt-encryption-secret --database-only beside compose.quickstart.yml: it changes nothing.",
       );
 
       for (const words of [done, incomplete]) {
