@@ -37,6 +37,7 @@ pub mod health_actions;
 pub mod healthcheck;
 pub mod http;
 pub mod identity;
+pub mod import_query;
 pub mod incidents;
 pub mod ingest;
 pub mod keys;

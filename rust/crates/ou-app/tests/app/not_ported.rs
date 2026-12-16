@@ -63,7 +63,11 @@ const ANSWERED_BY_NO_ROUTE: &[(&str, &str)] = &[
     ),
     (
         "Converting a query with AI is not served by this OneUptime server yet.",
-        "production converts with LiveAiQueryConverter",
+        "production converts with LiveImportQueryConverter",
+    ),
+    (
+        "Converting a query with OneUptime AI is not served by this OneUptime server yet.",
+        "production converts with LiveImportQueryConverter",
     ),
     (
         "Finding the Zoom connections to reconnect is not served by this OneUptime server yet.",
