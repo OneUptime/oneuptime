@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 するとログテイラーが、Windows ノード上の Pod だけを対象に、ノードコレクターと並んで動作します。Linux の Pod は引き続きコストの低いファイル追跡を使い、両者はノードの OS で Pod を分け合うため、同じログ行が二度送信されることはありません。
 
-- **テイラーのイメージのバージョン。** Windows だけを対象にする分割は `kubernetes-log-tailer` イメージに組み込まれています。古いイメージはこれを無視して *すべての* Pod を追跡するため、Linux の各 Pod のログが二度送信されます。`logs.api.image.tag` をチャートのリリースより古いバージョンに固定しないでください。また、ノードに古い `release` イメージがキャッシュされている可能性がある場合は、アップグレードに `--set logs.api.image.pullPolicy=Always` を追加してください。
+- **テイラーのイメージのバージョン。** Windows だけを対象にする分割はログテイラーに組み込まれており、ログテイラーは `oneuptime/agent` イメージで動きます。チャートは、置き換えられた `kubernetes-log-tailer` イメージをまだ指定している値を拒否します。`logs.api.image.repository` を `oneuptime/agent` か、そのミラーに設定してください。`logs.api.image.tag` をチャートのリリースより古いバージョンに固定しないでください。また、ノードに古い `release` イメージがキャッシュされている可能性がある場合は、アップグレードに `--set logs.api.image.pullPolicy=Always` を追加してください。
 - **重大度によるフィルタリング。** `filters.logs.minSeverity` を設定すると、認識できる重大度のない行は、ノードコレクターの経路では破棄されますが、ログテイラーの経路では残ります。[ログの重大度によるフィルタリング](/docs/telemetry/kubernetes-agent#ログの重大度によるフィルタリング) を参照してください。その結果、Windows の Pod は Linux の Pod よりも多くのレベルなしの行を送信することがあります。
 
 ## eBPF によるアプリケーショントレース
