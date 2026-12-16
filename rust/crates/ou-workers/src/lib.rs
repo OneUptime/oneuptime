@@ -12,6 +12,7 @@ pub mod consumers;
 pub mod cron;
 pub mod driver;
 pub mod execution;
+pub mod not_ported;
 pub mod owner_dispatch;
 mod pg_queue;
 pub mod process_registry;
@@ -21,9 +22,11 @@ pub mod run_history;
 pub mod self_heartbeat;
 pub mod user_notifications;
 
-/// The real executors of the catalog's jobs, organized by domain under
+/// The executors of the catalog's jobs, organized by domain under
 /// `src/executors/<domain>.rs`, each registering the jobs it runs in
-/// [`register_executors`]. A job no file registers keeps the registry's default.
+/// [`register_executors`]. A job no file registers keeps the registry's
+/// default; a job [`not_ported::NOT_PORTED_JOBS`] says is not ported is not
+/// run, whatever is registered for it.
 pub mod executors {
     pub mod ai_and_platform;
     pub mod domain_jobs;
@@ -59,11 +62,14 @@ pub use crate::executors::support::{
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
 
-/// Registers every real executor on `registry` for all 351 core jobs across
-/// all 47 core domains (plus dedicated per-job overrides), reading and writing
-/// through `deps`. Downstream domain crates (`ou-domain-incidents`,
-/// `ou-domain-core`, `ou-telemetry-jobs`) may subsequently register per-job
-/// overrides via `registry.register_job(...)`.
+/// Registers `ou-workers`' executors on `registry`: one per domain of the
+/// core catalog (plus dedicated per-job overrides), reading and writing
+/// through `deps`. The domain crates (`ou-domain-incidents`,
+/// `ou-domain-core`, `ou-telemetry-jobs`, `ou-domain-platform`) then register
+/// their own per-job executors over them (`registry.register_job(...)`).
+/// Registering an executor does not make a job run: one that
+/// [`not_ported::NOT_PORTED_JOBS`] says is not ported is neither scheduled
+/// nor run.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     executors::on_call::register(registry, deps);
     executors::incidents::register(registry, deps);
@@ -1344,6 +1350,7 @@ pub struct WorkerRuntime {
     basic_cron: Arc<BasicCronRegistry>,
     boot: Arc<BootCoordinator>,
     unported: Mutex<Vec<UnportedJob>>,
+    partly_ported: Mutex<Vec<&'static not_ported::NotPortedJob>>,
     also_worked: Mutex<Vec<QueueName>>,
     named_queues: Mutex<Vec<NamedQueueBinding>>,
     shutdown_begun: tokio::sync::watch::Sender<bool>,
@@ -1384,6 +1391,7 @@ impl WorkerRuntime {
             basic_cron: Arc::new(BasicCronRegistry::new()),
             boot: Arc::new(BootCoordinator::new()),
             unported: Mutex::new(Vec::new()),
+            partly_ported: Mutex::new(Vec::new()),
             also_worked: Mutex::new(Vec::new()),
             named_queues: Mutex::new(Vec::new()),
             shutdown_begun: tokio::sync::watch::Sender::new(false),
@@ -1461,8 +1469,8 @@ impl WorkerRuntime {
         &self.boot
     }
 
-    /// Registers the complete job catalog (351 core + 21 EE when `ee_enabled`, or 19 Community
-    /// placeholders), claims active schedules, deduplicates & queues `runOnStartup` jobs,
+    /// Registers the job catalog (351 core + 21 EE when `ee_enabled`, or 19 Community
+    /// placeholders) but for the jobs this server does not run, claims active schedules, deduplicates & queues `runOnStartup` jobs,
     /// and cleans up startup failed jobs (sparing `AuditLogWrite`).
     pub async fn init_catalog(
         &self,
@@ -1507,8 +1515,12 @@ impl WorkerRuntime {
             self.config.cron_stagger_enabled,
         );
         *self.unported.lock() = catalog.unported.clone();
+        *self.partly_ported.lock() = catalog.partly_ported.clone();
         if !catalog.unported.is_empty() {
             tracing::warn!("{}", catalog::unported_words(&catalog.unported));
+        }
+        if !catalog.partly_ported.is_empty() {
+            tracing::warn!("{}", catalog::partly_ported_words(&catalog.partly_ported));
         }
 
         // Claim active schedules on schedule-claimed queues for rolling-upgrade safety.
@@ -1592,6 +1604,11 @@ impl WorkerRuntime {
     }
 
     /// Starts the local `ServerAlerts:Standby` 1-minute `BasicCron` timer outside the queue subsystem.
+    ///
+    /// Not while the not-ported register says the standby is not run
+    /// ([`not_ported::is_not_run`]): it would run, every minute, a check that
+    /// is not ported either. The start-up log names it with the other jobs
+    /// that are not run.
     pub fn start_server_alerts_standby<F, Fut>(
         &self,
         check_store: Arc<dyn ServerAlertsCheckStore>,
@@ -1602,6 +1619,9 @@ impl WorkerRuntime {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
     {
+        if not_ported::is_not_run(SERVER_ALERTS_STANDBY_JOB_NAME) {
+            return Ok(());
+        }
         let runner = Arc::new(run_locked_alert_check);
         let task = FnBasicCronTask::new(SERVER_ALERTS_STANDBY_JOB_NAME, move || {
             let store = Arc::clone(&check_store);
@@ -1989,24 +2009,37 @@ impl WorkerRuntime {
         }
     }
 
-    /// The jobs of the catalog this server has no executor for, as
-    /// [`Self::init_catalog`] found them: never scheduled, never taken.
+    /// The jobs of the catalog this server does not run, as
+    /// [`Self::init_catalog`] found them: those it has no executor for, and
+    /// those whose work is not ported ([`not_ported::Gap::NotRun`]). Never
+    /// scheduled, never taken.
     pub fn unported_jobs(&self) -> Vec<UnportedJob> {
         self.unported.lock().clone()
     }
 
+    /// The jobs of the catalog that run here and do less than Node's did
+    /// ([`not_ported::Gap::Partial`]), as [`Self::init_catalog`] found them.
+    pub fn partly_ported_jobs(&self) -> Vec<&'static not_ported::NotPortedJob> {
+        self.partly_ported.lock().clone()
+    }
+
     /// What a job no worker ran fails with: for a catalog job this server
-    /// has no executor for, that first, then `reason`.
+    /// does not run, that first (with the issue that tracks its port, when
+    /// the register names one), then `reason`.
     fn no_executor_words(&self, job_name: &str, reason: &str) -> String {
         let unported = self
             .unported
             .lock()
             .iter()
-            .any(|job| job.job_name == job_name);
-        if unported {
-            format!("no Rust executor for {job_name}. {reason}")
-        } else {
-            reason.to_string()
+            .find(|job| job.job_name == job_name)
+            .map(|job| job.issue);
+        match unported {
+            Some(Some(issue)) => format!(
+                "{job_name} is not ported to Rust yet ({}). {reason}",
+                not_ported::issue_url(issue)
+            ),
+            Some(None) => format!("no Rust executor for {job_name}. {reason}"),
+            None => reason.to_string(),
         }
     }
 

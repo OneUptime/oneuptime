@@ -827,6 +827,21 @@ impl PgHookRegistry {
         names
     }
 
+    /// The tables that have hooks of their own (registered with `register`
+    /// or `register_additional`), in order: not only those of the base class
+    /// their Node service extends.
+    pub fn tables_with_own_hooks(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self
+            .own
+            .keys()
+            .chain(self.additional.keys())
+            .copied()
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
     /// How many tables have hooks.
     pub fn len(&self) -> usize {
         self.hooks.len()
