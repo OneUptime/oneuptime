@@ -32,6 +32,7 @@ pub mod agentic;
 pub mod ai_context;
 pub mod api;
 pub mod billing;
+pub mod code_connect;
 pub mod code_fix;
 pub mod code_task;
 pub mod daily_limits;
@@ -51,6 +52,7 @@ pub mod redaction;
 pub mod rejected_parameter;
 pub mod remediation;
 pub mod run_limits;
+pub mod run_queue;
 pub mod run_transcript;
 pub mod service;
 pub mod store;
@@ -189,6 +191,7 @@ pub use remediation::{
     REMEDIATION_PLAN_FINGERPRINT_LENGTH,
 };
 pub use run_limits::{run_limits_settings_url, AiRunLimitsSource, PgAiRunLimitsReader};
+pub use run_queue::{queued_run_must_wait, QueuedAiRun};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
 pub use store::{
     AiAgentRecord, AiInsightAction, AiInsightHighlightRow, AiInsightRecord, AiPipelineStore,

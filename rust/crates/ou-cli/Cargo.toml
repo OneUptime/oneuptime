@@ -35,9 +35,13 @@ ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# The server's Data Observability routes (`data-checks apply`) and the hooks they save through.
+ou-domain-platform = { version = "18.8.0", path = "../ou-domain-platform" }
 ou-http-kit = { workspace = true, features = ["testing"] }
 # The telemetry ingest the CLI's uploads go to (`deploy`, `dbt upload`), for its tests.
 ou-ingest = { version = "18.8.0", path = "../ou-ingest" }
+ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
+ou-security.workspace = true
 ou-telemetry.workspace = true
 ou-testkit.workspace = true
 sqlx.workspace = true
