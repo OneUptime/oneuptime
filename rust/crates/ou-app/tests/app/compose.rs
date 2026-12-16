@@ -48,6 +48,25 @@ fn the_image_s_files_are_where_node_keeps_them() {
     );
 }
 
+/// The jobs `/api/runtime-info` says are not run here; an entry without the
+/// issue that tracks its port is named `<job> (no issue)`.
+fn unported_job_names(info: &Value) -> std::collections::BTreeSet<String> {
+    info["unportedJobs"]
+        .as_array()
+        .map(|jobs| {
+            jobs.iter()
+                .map(|job| {
+                    let name = job["jobName"].as_str().unwrap_or("?");
+                    match job["issue"].as_u64() {
+                        Some(_) => name.to_string(),
+                        None => format!("{name} (no issue)"),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn names(list: &Value, key: &str) -> Vec<String> {
     list[key]
         .as_array()
@@ -170,8 +189,13 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
             .is_some_and(|l| l.starts_with("an ou_ai::billing::AiCreditCharger")),
         "unexpected notMounted entry: {not_mounted_entries:?}"
     );
-    // All 351 core worker jobs and all 6 background queue consumers are registered.
-    assert_eq!(info["unportedJobs"], json!([]), "{info}");
+    // Every core worker job but those the not-ported register says are not run, and all
+    // background queue consumers, are registered; those not run are named with their issue.
+    assert_eq!(
+        unported_job_names(&info),
+        crate::not_ported::not_run_core_jobs(),
+        "{info}"
+    );
     for queue_name in [
         "MarketingEvent",
         "AuditLogWrite",
@@ -1166,7 +1190,8 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     })
     .await?;
 
-    // Inspect /api/runtime-info: ZERO core routers unmounted, 0 unported core jobs, all 6 consumers worked.
+    // Inspect /api/runtime-info: ZERO core routers unmounted, no unported core job but those the
+    // not-ported register says are not run, all 6 consumers worked.
     let info = get(router, "/api/runtime-info", &[]).await?.json()?;
     assert_eq!(info["role"], "all");
     assert_eq!(info["routesMounted"], true);
@@ -1181,7 +1206,11 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     assert!(not_mounted_entries[0]["lacks"]
         .as_str()
         .is_some_and(|l| l.starts_with("an ou_ai::billing::AiCreditCharger")));
-    assert_eq!(info["unportedJobs"], json!([]), "{info}");
+    assert_eq!(
+        unported_job_names(&info),
+        crate::not_ported::not_run_core_jobs(),
+        "{info}"
+    );
     for queue_name in [
         "MarketingEvent",
         "AuditLogWrite",
@@ -1309,6 +1338,42 @@ async fn single_node_zero_valkey_mode_mounts_every_feature_set_and_serves_live_r
     )
     .await?;
     assert_eq!(preview_llms.status, 200, "{}", preview_llms.body);
+
+    // The MCP server's public status page tool reads that page through the page's own route,
+    // without credentials, and answers what the route serves.
+    let overview = post_json(
+        router,
+        "/mcp",
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "get_public_status_page_overview",
+            "arguments": {"statusPageIdOrDomain": sp_host},
+        }}),
+        &[("accept", "application/json")],
+    )
+    .await?;
+    assert_eq!(overview.status, 200, "{}", overview.body);
+    let overview = overview.json()?;
+    let content = &overview["result"]["structuredContent"];
+    assert_eq!(content["success"], true, "{overview}");
+    assert_eq!(content["operation"], "get_overview", "{overview}");
+    let route = post_json(
+        router,
+        &format!("/api/status-page/overview/{status_page_id}"),
+        &json!({}),
+        &[],
+    )
+    .await?;
+    assert_eq!(route.status, 200, "{}", route.body);
+    assert_eq!(
+        content["data"]["statusPage"],
+        route.json()?["statusPage"],
+        "{overview}"
+    );
+    assert_eq!(
+        content["data"]["statusPage"]["_id"],
+        json!(status_page_id),
+        "{overview}"
+    );
 
     // 5. OTLP, MCP, Workflow, Runbook, Notification, and in-process Identity rate limits.
     let unknown_tok = [("x-oneuptime-token", "no-such-key")];

@@ -2013,3 +2013,152 @@ async fn status_page_resource_group_private_user_and_subscriber_hooks() -> TestR
 
     Ok(())
 }
+
+/// A workspace notification rule its project's owner edits is saved: `brokenSince` and
+/// `brokenReason` are OneUptime's to write, and no caller may update them, so the server never
+/// writes them in the caller's name. Writing the rule's `notificationRule` again forgets what
+/// its channel refused, as Node's `onUpdateSuccess` does (#12939); an edit that leaves
+/// `notificationRule` out keeps it. (Terraform Provider E2E's 63-on-call-notification-rule-updates
+/// got 422 "You do not have permission to update column 'brokenReason'".)
+#[tokio::test]
+async fn an_owners_edit_of_a_workspace_notification_rule_clears_its_broken_state_with_the_rule(
+) -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::new().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..Default::default()
+        },
+    );
+    let root = InteractionProps::root();
+
+    let project_table = find_table("Project").ok_or("Project table")?;
+    let project = svc
+        .create(
+            project_table,
+            obj(json!({ "name": "Broken Rule Project" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_id = project["_id"].as_str().ok_or("project _id")?.to_string();
+
+    let rule_table =
+        find_table("WorkspaceNotificationRule").ok_or("WorkspaceNotificationRule table")?;
+    let rule = svc
+        .create(
+            rule_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "On-Call Key Updates",
+                "description": "Before",
+                "eventType": "On-Call Duty Policy",
+                "workspaceType": "Slack",
+                "notificationRule": {
+                    "shouldPostToExistingChannel": true,
+                    "existingChannelNames": "oncall",
+                },
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let rule_id = Uuid::parse_str(rule["_id"].as_str().ok_or("rule _id")?)?;
+
+    // The rule's channel refused a post: OneUptime marks the rule broken.
+    let refused = json!("#oncall: is_archived");
+    svc.update_one_by_id(
+        rule_table,
+        rule_id,
+        obj(json!({ "brokenSince": Utc::now().to_rfc3339(), "brokenReason": refused }))?,
+        None,
+        &root,
+    )
+    .await?;
+
+    let mut owner = InteractionProps::for_user(Uuid::new_v4().to_string(), Some(&project_id));
+    owner.user_tenant_access_permission.insert(
+        project_id.clone(),
+        ou_db_pg::UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    owner.current_plan = Some(ou_db_pg::PlanType::Enterprise);
+
+    let broken_state = || async {
+        let select = obj(json!({
+            "description": true,
+            "brokenSince": true,
+            "brokenReason": true,
+            "notificationRule": true,
+        }))?;
+        svc.find_one_by_id(rule_table, rule_id, Some(&select), &root)
+            .await?
+            .ok_or_else(|| Box::<dyn std::error::Error>::from("the rule"))
+    };
+
+    // An edit that leaves notificationRule out is saved and keeps what the channel refused.
+    svc.update_one_by_id(
+        rule_table,
+        rule_id,
+        obj(json!({ "description": "After" }))?,
+        None,
+        &owner,
+    )
+    .await?;
+    let kept = broken_state().await?;
+    assert_eq!(kept["description"], json!("After"));
+    assert_eq!(kept["brokenReason"], refused);
+    assert!(!kept["brokenSince"].is_null());
+
+    // An edit that writes notificationRule again is saved and forgets it.
+    svc.update_one_by_id(
+        rule_table,
+        rule_id,
+        obj(json!({
+            "notificationRule": {
+                "shouldPostToExistingChannel": true,
+                "existingChannelNames": "on-call",
+            },
+        }))?,
+        None,
+        &owner,
+    )
+    .await?;
+    let cleared = broken_state().await?;
+    assert_eq!(
+        cleared["notificationRule"]["existingChannelNames"],
+        json!("on-call")
+    );
+    assert!(cleared["brokenReason"].is_null());
+    assert!(cleared["brokenSince"].is_null());
+
+    // The owner still may not write either column in its own name.
+    let refused_write = svc
+        .update_one_by_id(
+            rule_table,
+            rule_id,
+            obj(json!({ "brokenReason": "written by hand" }))?,
+            None,
+            &owner,
+        )
+        .await;
+    assert_eq!(
+        refused_write,
+        Err(DbError::NotAuthorized(
+            "You do not have permission to update column 'brokenReason' on Workspace Notification Rule."
+                .to_string()
+        ))
+    );
+    Ok(())
+}
