@@ -16,6 +16,13 @@ async fn main() -> ExitCode {
     let stdout_is_tty = std::io::stdout().is_terminal();
     let mut runtime = CliRuntime::from_process(env, stdout_is_tty);
     runtime.stderr_is_tty = std::io::stderr().is_terminal();
+    // Help is wrapped to the terminal it is written to, as commander wraps it.
+    if stdout_is_tty {
+        runtime.stdout_columns = ou_cli::help::terminal_columns(std::io::stdout());
+    }
+    if runtime.stderr_is_tty {
+        runtime.stderr_columns = ou_cli::help::terminal_columns(std::io::stderr());
+    }
     runtime.stdin_is_tty = std::io::stdin().is_terminal();
     runtime.live_stdout = ou_cli::commands::LiveStdout::streaming();
     if args.iter().any(|a| a == "--api-key-stdin") {

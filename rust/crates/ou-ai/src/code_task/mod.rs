@@ -9,6 +9,12 @@
 //!   need to read the repository from its Git server, which this server does not do yet -
 //!   there they say so ([`CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE`],
 //!   [`CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE`]).
+//! - `POST /code-task/create`, `/reply/:taskId`, `/retry/:taskId`, `/retry-many` and
+//!   `/stop/:taskId`: a person asks AI in a repository, replies to a task, asks a failed or
+//!   stopped request again, or stops the turn at work ([`writes`]) - refused while the server
+//!   has Code switched off, and while AI cannot work in the repository ([`gate`]: the plan,
+//!   permission, the AI switch, the connection, the LLM provider, the daily limits and a
+//!   Runner online).
 //! - `POST /code-fix-run/get/:runId` and `/logs/:runId`: a run, its events and LLM calls.
 //! - `GET /ai-agent-task-pull-request/outcome-stats`: how AI's pull requests fared.
 //! - `POST /ai-readiness/code-fix` ([`readiness::build_ai_readiness_router`], a router of its
@@ -16,9 +22,13 @@
 //!
 //! Every route is a member's: the caller is resolved as Node's `UserMiddleware` resolves it,
 //! then must be a person in the project (`CommonAPI.assertAuthenticatedProjectMember`); a
-//! refusal is answered as Node's error handler answers it (`error`).
+//! refusal is answered as Node's error handler answers it (`error`) - but for the Try again
+//! limit in front of `/retry` and `/retry-many`, which answers as Node's middleware does
+//! (`message`, with `Retry-After`).
 
 mod access;
+pub(crate) mod brief;
+mod context;
 mod filter;
 mod fix_runs;
 mod gate;
@@ -27,7 +37,9 @@ mod pull_requests;
 pub mod readiness;
 mod reads;
 mod routes;
+mod runner;
 mod runners;
+mod writes;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -40,6 +52,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use ou_base_api::router::{middleware_error_answer, route_error_answer};
 use ou_base_api::{resolve_caller, AuthRefusal, AuthRequestInput, AuthResolver, RefusedBy};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::AtomicCacheBackend;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService};
 use ou_wire::{is_valid_request_id, WireErrorResponse, HEADER_REQUEST_ID};
 use serde_json::{Map, Value};
@@ -55,13 +70,22 @@ pub use access::{
     CODE_TASK_REPOSITORY_CONNECTION_GONE_MESSAGE, CODE_TASK_REPOSITORY_NOT_CONNECTED_MESSAGE,
     CODE_TASK_REPOSITORY_NOT_FOUND_MESSAGE,
 };
+pub use context::context_not_served_message;
 pub use gate::{
     CODE_FIX_AI_CREDITS_USED_UP_DETAIL, CODE_FIX_NO_LLM_PROVIDER_DETAIL,
-    CODE_TASK_PLAN_REQUIRED_MESSAGE, CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
+    CODE_TASK_PLAN_REQUIRED_MESSAGE, CODE_TASK_REPOSITORY_NEEDS_OWN_RUNNER_MESSAGE,
+    CODE_TASK_SUBSCRIPTION_UNPAID_MESSAGE,
 };
 pub use routes::{
     CODE_TASK_BRANCHES_NOT_READ_MESSAGE, CODE_TASK_BRANCHES_NOT_SERVED_MESSAGE,
     CODE_TASK_SOURCE_LINKS_NOT_SERVED_MESSAGE,
+};
+pub use writes::{
+    CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE, CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE,
+    CODE_TASK_BUSY_MESSAGE, CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE,
+    CODE_TASK_NOT_LINKED_MESSAGE, CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE,
+    CODE_TASK_STOP_REFUSED_MESSAGE, CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE,
+    CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE, CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE,
 };
 
 /// A request made by no one, to a route that needs someone
@@ -86,6 +110,16 @@ pub struct CodeTaskApiState {
     providers: Arc<dyn LlmProviderStore>,
     usage: AiUsage,
     billing: AiBilling,
+    /// Which products the server has switched off: the writes are refused while Code is.
+    server_products: ServerProducts,
+    /// Where Try again presses are counted (Valkey, or the process's own cache); none lets
+    /// every press through, as Node does without Valkey.
+    counters: Option<Arc<dyn AtomicCacheBackend>>,
+    /// The locks a task's next turn is made under (`Semaphore`, as Node takes them).
+    locks: Semaphore,
+    /// Whether global Runners stay out of repositories reached with their connection's own
+    /// token (OneUptime Cloud, `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
+    keeps_connection_tokens_off_global_runners: bool,
 }
 
 impl CodeTaskApiState {
@@ -100,6 +134,7 @@ impl CodeTaskApiState {
         usage: AiUsage,
         billing: AiBilling,
     ) -> Self {
+        let server_products = ServerProducts::new(Arc::clone(&db), "", false);
         Self {
             resolver,
             db,
@@ -108,12 +143,47 @@ impl CodeTaskApiState {
             providers,
             usage,
             billing,
+            server_products,
+            counters: None,
+            locks: Semaphore::in_process(),
+            keeps_connection_tokens_off_global_runners: false,
         }
+    }
+
+    /// Reads which products are switched off from `server_products` (the server's own,
+    /// with `SERVER_PRODUCTS`), instead of the saved settings alone.
+    pub fn with_server_products(mut self, server_products: ServerProducts) -> Self {
+        self.server_products = server_products;
+        self
+    }
+
+    /// Counts Try again presses in `counters` (Valkey in HA mode, the process's cache in
+    /// single-node mode).
+    pub fn with_try_again_counters(mut self, counters: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.counters = Some(counters);
+        self
+    }
+
+    /// Takes a task's lock with `locks` (on Valkey, so every replica - and a Node server
+    /// sharing it - waits for the same one).
+    pub fn with_task_locks(mut self, locks: Semaphore) -> Self {
+        self.locks = locks;
+        self
+    }
+
+    /// Keeps global Runners out of repositories reached with their connection's own token, as
+    /// the claim does: the gate then says so before a task is asked.
+    pub fn with_connection_tokens_kept_off_global_runners(mut self, keeps_off: bool) -> Self {
+        self.keeps_connection_tokens_off_global_runners = keeps_off;
+        self
     }
 
     fn gate(&self) -> gate::Gate<'_> {
         gate::Gate {
             db: &self.db,
+            pool: &self.pool,
+            keeps_connection_tokens_off_global_runners: self
+                .keeps_connection_tokens_off_global_runners,
             projects: self.projects.as_ref(),
             providers: self.providers.as_ref(),
             usage: &self.usage,
@@ -166,6 +236,11 @@ pub fn build_code_task_router(state: Arc<CodeTaskApiState>) -> Router {
         .route("/code-task/turns/{taskId}", post(routes::turns))
         .route("/code-task/progress/{taskId}", post(routes::progress))
         .route("/code-task/source-links", post(routes::source_links))
+        .route("/code-task/create", post(writes::create))
+        .route("/code-task/reply/{taskId}", post(writes::reply))
+        .route("/code-task/retry/{taskId}", post(writes::retry))
+        .route("/code-task/retry-many", post(writes::retry_many))
+        .route("/code-task/stop/{taskId}", post(writes::stop))
         .route("/code-fix-run/get/{runId}", post(fix_runs::get_run))
         .route("/code-fix-run/logs/{runId}", post(fix_runs::get_logs))
         .route(

@@ -8,6 +8,9 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
+use ou_db_pg::server_products::{
+    product_off_message, OffProduct, ProductKey, ServerProductOffReason,
+};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{build_router, CoreDomainConfig, CoreDomainState};
@@ -434,5 +437,92 @@ async fn live_pg_monitor_parity_series_telemetry_cloud_suggestions_and_template_
         "expected policy name in refusal: {body}"
     );
 
+    Ok(())
+}
+
+/// `POST /monitor/import/convert-query-with-ai` refuses while Monitors is
+/// switched off on the server, as Node's `ServerProductRoutes.refuseWhileOff`
+/// does, after the sign-in and before anything is converted; with Monitors
+/// on, the alert rule's query is converted.
+#[tokio::test]
+async fn live_pg_monitor_query_conversion_waits_for_monitors_to_be_on() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let owner_id = Uuid::new_v4();
+    let resolver = Arc::new(InMemoryAuthResolver::new("parity-pg-secret"));
+    resolver.add_project(ProjectAuthState {
+        project_id: project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        owner_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        owner_id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+        },
+        Vec::new(),
+    );
+    let owner_jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: owner_id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+    let app_with = |server_products: &str| {
+        let mut state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            resolver.clone(),
+            Arc::new(PgCoreStore::new(pool.clone())),
+        );
+        state.server_products_env = server_products.to_string();
+        build_router(Arc::new(state))
+    };
+    let uri = "/api/monitor/import/convert-query-with-ai";
+    let body = json!({ "language": "PromQL", "query": "up", "variableNames": ["job"] });
+
+    let (status, refused) = send_json(
+        &app_with("dashboards"),
+        Method::POST,
+        uri,
+        &owner_jwt,
+        project_id,
+        Some(body.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(
+        refused.get("message").or_else(|| refused.get("error")),
+        Some(&json!(product_off_message(OffProduct {
+            product: ProductKey::Monitors,
+            reason: ServerProductOffReason::SwitchedOff,
+        }))),
+        "{refused}"
+    );
+
+    let (status, converted) = send_json(
+        &app_with(""),
+        Method::POST,
+        uri,
+        &owner_jwt,
+        project_id,
+        Some(body),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{converted}");
+    assert_eq!(
+        converted,
+        json!({ "promQL": "up", "explanation": "The query as it was sent." })
+    );
     Ok(())
 }

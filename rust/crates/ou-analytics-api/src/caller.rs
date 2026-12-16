@@ -146,7 +146,7 @@ fn refused_by_auth(err: DbError) -> AnalyticsApiError {
 /// The caller `props` describe, in the terms the analytics checks read: what
 /// its rows grant and block, and the rows themselves, project by project, for
 /// a table's read scope to be worked out from ([`ReadScopes`]).
-fn caller_of(props: &InteractionProps) -> CallerContext {
+pub(crate) fn caller_of(props: &InteractionProps) -> CallerContext {
     let mut caller = CallerContext {
         tenant_id: props.normalized_tenant_id(),
         api_key: props.api_key_id.clone(),

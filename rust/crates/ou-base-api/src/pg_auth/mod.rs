@@ -41,6 +41,7 @@ use uuid::Uuid;
 
 pub use api_keys::SubscriptionPlan;
 pub use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
+pub use permissions::props_of_person_in_project;
 
 /// The channel every server announces access changes on (`RealtimeAccessChanges.CHANNEL`).
 pub const ACCESS_CHANGES_CHANNEL: &str = "oneuptime:realtime:access-changes";

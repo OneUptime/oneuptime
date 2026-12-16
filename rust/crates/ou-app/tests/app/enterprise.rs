@@ -314,6 +314,7 @@ impl Parts {
             otlp: None,
             mcp_broadcaster: None,
             email_event_secrets: Default::default(),
+            migrations: None,
         }
     }
 
@@ -504,6 +505,7 @@ async fn init_is_isolated_as_nodes_loader_isolates_it() -> TestResult {
         edition: decide(&parts.env, None)?,
         gate: StartupGate::new("OneUptime", "the routes"),
         started: Started::default(),
+        migrations: None,
     };
     let before = EnterpriseContext::of_composition(&composition, &key);
     assert_eq!(before.config.role, AppRole::All);
@@ -680,6 +682,7 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
         datastore_wait: Duration::from_secs(5),
         health_interval: Duration::from_millis(50),
         enterprise: Some(Arc::clone(&module) as Arc<dyn EnterpriseModule>),
+        migrations: None,
     };
     let server = ou_app::compose(inputs).await?;
     let mounts = server

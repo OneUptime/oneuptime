@@ -3252,7 +3252,62 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     );
     assert!(ad_term
         .said()
-        .contains("TelemetryIngestionKey.secretKey: 2 rows"));
+        .contains("TelemetryIngestionKey.secretKey: 2 values"));
+    assert!(
+        ad_term.said().contains("    - \"ingest-1\" (id "),
+        "{}",
+        ad_term.said()
+    );
+
+    // What OneUptime Health's button reads: the rows by name, and a reading
+    // that stops at its time says it is incomplete. The key check written
+    // above is the key's now: nothing is written again.
+    let read = ou_ops::encryption_secret::adopt_encryption_secret(
+        &pool,
+        "brand-new-lost-key",
+        None,
+        true,
+        Some(std::time::Duration::from_secs(20)),
+    )
+    .await?;
+    assert_eq!(read.refusal, None);
+    assert!(read.was_the_key);
+    assert!(!read.is_written);
+    assert!(read.is_complete);
+    let column = read
+        .undecryptable
+        .iter()
+        .find(|column| column.table == "TelemetryIngestionKey" && column.column == "secretKey")
+        .ok_or("TelemetryIngestionKey.secretKey is not listed")?;
+    assert_eq!(column.count, 2);
+    let mut names: Vec<Option<String>> = column.rows.iter().map(|row| row.name.clone()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![Some("ingest-1".to_string()), Some("ingest-2".to_string())]
+    );
+    let stopped = ou_ops::encryption_secret::adopt_encryption_secret(
+        &pool,
+        "brand-new-lost-key",
+        None,
+        false,
+        Some(std::time::Duration::ZERO),
+    )
+    .await?;
+    assert!(!stopped.is_complete);
+    assert!(stopped.undecryptable.is_empty());
+    let refused = ou_ops::encryption_secret::adopt_encryption_secret(
+        &pool,
+        "brand-new-lost-key",
+        Some("the-key-before"),
+        true,
+        None,
+    )
+    .await?;
+    assert_eq!(
+        refused.refusal.as_deref(),
+        Some(ou_ops::encryption_secret::ADOPTION_REFUSED_WHILE_ROTATING_MESSAGE)
+    );
     let adopted_check: String = sqlx::query_scalar(
         r#"SELECT "keyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1::uuid"#,
     )

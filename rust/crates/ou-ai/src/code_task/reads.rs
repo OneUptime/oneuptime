@@ -251,14 +251,26 @@ impl Runs<'_> {
         task: &Turn,
         detailed: bool,
     ) -> Result<(Vec<Turn>, i64), DbError> {
+        self.turns_created_before(task, None, detailed).await
+    }
+
+    /// [`Self::turns`], of the replies asked before `created_before` when given
+    /// (`getTurns`' `createdBefore`).
+    pub(crate) async fn turns_created_before(
+        &self,
+        task: &Turn,
+        created_before: Option<DateTime<Utc>>,
+        detailed: bool,
+    ) -> Result<(Vec<Turn>, i64), DbError> {
         let mut binder = ParamBinder::new();
         let project = binder.push(SqlParam::Uuid(self.project_id));
         let task_id = binder.push(SqlParam::Uuid(task.id));
+        let before = created_before_clause(created_before, &mut binder);
         let limit = binder.push(SqlParam::I64(MAX_TURNS_PER_TASK - 1));
         let sql = format!(
             "SELECT {} FROM \"AIRun\" WHERE \"projectId\" = {project} AND \"runType\" = \
-             '{CODE_FIX}' AND \"deletedAt\" IS NULL AND \"codeTaskId\" = {task_id} ORDER BY \
-             \"createdAt\" DESC, \"_id\" ASC LIMIT {limit}",
+             '{CODE_FIX}' AND \"deletedAt\" IS NULL AND \"codeTaskId\" = {task_id}{before} ORDER \
+             BY \"createdAt\" DESC, \"_id\" ASC LIMIT {limit}",
             columns(detailed)
         );
         let mut replies = fetch_turns(self.pool, sql, binder.into_params()).await?;
@@ -267,25 +279,54 @@ impl Runs<'_> {
         let left_out = if read < MAX_TURNS_PER_TASK - 1 {
             0
         } else {
-            (self.count_replies(task.id).await? - read).max(0)
+            (self.count_replies(task.id, created_before).await? - read).max(0)
         };
         let mut turns = vec![task.clone()];
         turns.extend(replies);
         Ok((turns, left_out))
     }
 
-    /// How many replies the task has.
-    async fn count_replies(&self, task_id: Uuid) -> Result<i64, DbError> {
+    /// How many replies the task has (asked before `created_before`, when given).
+    async fn count_replies(
+        &self,
+        task_id: Uuid,
+        created_before: Option<DateTime<Utc>>,
+    ) -> Result<i64, DbError> {
+        let mut binder = ParamBinder::new();
+        let project = binder.push(SqlParam::Uuid(self.project_id));
+        let task = binder.push(SqlParam::Uuid(task_id));
+        let before = created_before_clause(created_before, &mut binder);
         let rows = fetch(
             self.pool,
             format!(
-                "SELECT COUNT(*)::bigint AS \"count\" FROM \"AIRun\" WHERE \"projectId\" = $1 AND \
-                 \"runType\" = '{CODE_FIX}' AND \"deletedAt\" IS NULL AND \"codeTaskId\" = $2"
+                "SELECT COUNT(*)::bigint AS \"count\" FROM \"AIRun\" WHERE \"projectId\" = \
+                 {project} AND \"runType\" = '{CODE_FIX}' AND \"deletedAt\" IS NULL AND \
+                 \"codeTaskId\" = {task}{before}"
+            ),
+            binder.into_params(),
+        )
+        .await?;
+        Ok(rows.first().map(|row| count_of(row, "count")).unwrap_or(0))
+    }
+
+    /// Every run of the task: itself, then its replies, newest first (`getRunIds`).
+    pub(crate) async fn run_ids(&self, task_id: Uuid) -> Result<Vec<Uuid>, DbError> {
+        let rows = fetch(
+            self.pool,
+            format!(
+                "SELECT \"_id\" FROM \"AIRun\" WHERE \"projectId\" = $1 AND \"runType\" = \
+                 '{CODE_FIX}' AND \"deletedAt\" IS NULL AND \"codeTaskId\" = $2 ORDER BY \
+                 \"createdAt\" DESC, \"_id\" ASC LIMIT {LIMIT_PER_PROJECT}"
             ),
             vec![SqlParam::Uuid(self.project_id), SqlParam::Uuid(task_id)],
         )
         .await?;
-        Ok(rows.first().map(|row| count_of(row, "count")).unwrap_or(0))
+        let mut ids = vec![task_id];
+        ids.extend(
+            rows.iter()
+                .filter_map(|row| row.try_get::<Uuid, _>("_id").ok()),
+        );
+        Ok(ids)
     }
 
     /// `CodeTaskThread.getTurnsLeftOut`: the replies a conversation does not show - older
@@ -960,6 +1001,20 @@ impl Runs<'_> {
             people.insert(id, shown);
         }
         Ok(people)
+    }
+}
+
+/// ` AND "createdAt" < <created_before>`, or nothing.
+fn created_before_clause(
+    created_before: Option<DateTime<Utc>>,
+    binder: &mut ParamBinder,
+) -> String {
+    match created_before {
+        Some(at) => {
+            let at = binder.push(SqlParam::Timestamp(at));
+            format!(" AND \"createdAt\" < {at}")
+        }
+        None => String::new(),
     }
 }
 

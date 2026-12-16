@@ -19,6 +19,7 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+pub mod cloud_cost_report;
 pub mod custom_role_sync;
 pub mod dashboard;
 pub mod data_alert;
@@ -38,6 +39,7 @@ pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_picks;
 pub mod recommendation;
+pub mod report_schedule;
 pub mod required_tags;
 pub mod resource_defaults;
 pub mod runbook;
@@ -69,6 +71,12 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
         (
             "CloudCostLineItem",
             Arc::new(line_items::CloudCostLineItemHooks),
+        ),
+        (
+            "CloudCostReport",
+            Arc::new(cloud_cost_report::CloudCostReportHooks::new(
+                deps.postgres.clone(),
+            )),
         ),
         (
             "CloudCostSetting",
@@ -295,6 +303,7 @@ mod tests {
         let mut tables = vec![
             // Cloud & budget hooks
             "CloudCostLineItem",
+            "CloudCostReport",
             "CloudCostSetting",
             "CloudCostView",
             "CloudOffHoursSchedule",
