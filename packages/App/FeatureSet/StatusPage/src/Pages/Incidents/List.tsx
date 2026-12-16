@@ -802,7 +802,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             {selectedCategory.publicName}
           </h2>
           {selectedCategory.publicDescription && (
-            <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
+            <p className="mt-1 text-sm text-gray-600">
               {selectedCategory.publicDescription}
             </p>
           )}
