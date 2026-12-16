@@ -1934,7 +1934,7 @@ services:
       # waits until the App has applied them (SchemaMigrationWait), as the
       # Helm chart's runtime pods wait for its migrate Job.
       # The ingress sidecar only reads cert/domain rows periodically, so cap
-      # its Postgres pool well below the app's default of 50 connections.
+      # its Postgres pool well below the app's default of 20 connections.
       DATABASE_MAX_OPEN_CONNECTIONS: ${INGRESS_DATABASE_MAX_OPEN_CONNECTIONS:-5}
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
     # TRUSTED_CA_CERTIFICATES_FILE, as the app mounts it (#12974).

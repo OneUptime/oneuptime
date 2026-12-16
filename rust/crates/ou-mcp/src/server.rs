@@ -5,9 +5,9 @@
 use crate::authorization::authorization_location;
 use crate::catalog::{
     parse_toolsets_param, unknown_toolsets_message, InMemoryMcpBackend, McpCatalog, McpToolAccess,
-    McpToolBackend, McpToolDescriptor, ToolCallRefusal, ToolExecutionContext, WritePolicy,
-    ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS,
-    CALL_READ_TOOL_NAME, NOT_OFFERED_YET_SUGGESTION,
+    McpToolBackend, McpToolDescriptor, McpToolFailure, ToolCallRefusal, ToolExecutionContext,
+    WritePolicy, ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION,
+    AVAILABLE_TOOLSETS, CALL_READ_TOOL_NAME, NOT_OFFERED_YET_SUGGESTION,
 };
 use crate::closed_loop_events::{
     format_sse_comment, format_sse_event, format_sse_retry, parse_mcp_event_filter_query,
@@ -554,13 +554,15 @@ impl std::fmt::Debug for McpCredential {
 }
 
 impl McpCredential {
-    /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw `oumcp_at_`).
+    /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw
+    /// `oumcp_at_`; an API key, which is the caller's own credential, as it came).
     pub fn to_execution_context(&self) -> ToolExecutionContext {
         match self {
             Self::None => ToolExecutionContext::default(),
-            Self::ApiKey { identity, .. } => match identity {
+            Self::ApiKey { raw_key, identity } => match identity {
                 Some(id) => ToolExecutionContext {
                     project_id: id.project_id.clone(),
+                    api_key: Some(raw_key.clone()),
                     mcp_client_name: Some(id.key_name.clone()),
                     permissions: id.permissions.clone(),
                     can_write: id.can_write,
@@ -581,6 +583,7 @@ impl McpCredential {
                 permissions: p.permissions.iter().cloned().collect(),
                 can_write: p.can_write,
                 is_master_admin: false,
+                api_key: None,
             },
         }
     }
@@ -2089,7 +2092,7 @@ async fn call_tool(
     let ctx = cred.to_execution_context();
     let result = state
         .backend
-        .execute_tool(&state.catalog, tool, arguments, &ctx)
+        .execute_tool_reporting_status(&state.catalog, tool, arguments, &ctx)
         .await;
     state
         .record_audit_async(McpAuditEntry {
@@ -2104,11 +2107,20 @@ async fn call_tool(
         .await;
     Ok(match result {
         Ok(value) => tool_result(&value),
-        Err(message) => {
+        Err(failure) => {
             // A write OneUptime asks a person about is never retried (getAsksAPersonSuggestion).
-            let asks = message.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX);
-            let suggestion = asks.then_some(ASKS_IN_EVERY_MODE_SUGGESTION);
-            tool_error_result(name, &message, suggestion)
+            let asks = failure
+                .message
+                .starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX);
+            let suggestion = if asks {
+                Some(ASKS_IN_EVERY_MODE_SUGGESTION)
+            } else if tool.is_analytics {
+                // A filter to write again, or what the status the API answered with means.
+                crate::telemetry_tools::suggestion_for_failure(&failure, ctx.is_oauth)
+            } else {
+                None
+            };
+            api_error_result(name, &failure, suggestion)
         }
     })
 }
@@ -2220,14 +2232,30 @@ fn tool_result(value: &Value) -> Value {
 /// (`buildErrorResult`): `isError`, with what failed and what to try next, as text and as
 /// `structuredContent`.
 fn tool_error_result(tool: &str, error: &str, suggestion: Option<&str>) -> Value {
+    api_error_result(tool, &McpToolFailure::from(error.to_owned()), suggestion)
+}
+
+/// A failed tool call as Node's `buildErrorResult` answered it: what went wrong and what to do
+/// next, and for a request one of OneUptime's routes refused, the status code it answered with
+/// and what it answered (`statusCode`, `details`).
+fn api_error_result(tool: &str, failure: &McpToolFailure, suggestion: Option<&str>) -> Value {
     let default =
         "Check the tool's input schema for required parameters. Use 'oneuptime_help' for guidance.";
-    let payload = json!({
-        "success": false,
-        "tool": tool,
-        "error": error,
-        "suggestion": suggestion.unwrap_or(default),
-    });
+    let mut payload = Map::new();
+    payload.insert("success".to_owned(), Value::Bool(false));
+    payload.insert("tool".to_owned(), json!(tool));
+    payload.insert("error".to_owned(), json!(failure.message));
+    if let Some(status_code) = failure.status_code {
+        payload.insert("statusCode".to_owned(), json!(status_code));
+        if let Some(details) = failure.details.clone() {
+            payload.insert("details".to_owned(), details);
+        }
+    }
+    payload.insert(
+        "suggestion".to_owned(),
+        json!(suggestion.unwrap_or(default)),
+    );
+    let payload = Value::Object(payload);
     json!({
         "content": [{ "type": "text", "text": payload.to_string() }],
         "structuredContent": payload,
