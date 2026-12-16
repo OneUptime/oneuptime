@@ -648,9 +648,14 @@ fn every_route() -> Vec<Route> {
         post_route("/api/resource-ai-access/insights", resource, false),
     ];
     for part in K8S_CLUSTER_PARTS {
+        let body = if part == "part" {
+            json!({ "kind": "Pod", "name": "web-1", "namespace": "shop" })
+        } else {
+            json!({})
+        };
         routes.push(post_route(
             format!("/api/kubernetes-resource/{part}/{CLUSTER}"),
-            json!({}),
+            body,
             false,
         ));
     }
@@ -723,16 +728,30 @@ const K8S_CLUSTER_PARTS: [&str; 5] = [
     "latest-pod-metrics-by-namespace",
 ];
 
-/// The inventory summaries, by route prefix, with the kind each answers.
+/// The inventory summaries, by route prefix, with Node's refusal of an id
+/// in the address that is not one.
 const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
-    ("docker-swarm-resource", "docker-swarm"),
-    ("proxmox-resource", "proxmox"),
-    ("vmware-resource", "vmware"),
-    ("ceph-resource", "ceph"),
-    ("storage-array-resource", "storage-array"),
-    ("xcp-ng-resource", "xcp-ng"),
-    ("iot-device", "iot-device"),
+    ("docker-swarm-resource", "Invalid Cluster ID"),
+    ("proxmox-resource", "Invalid Cluster ID"),
+    ("vmware-resource", "Invalid vCenter ID"),
+    ("ceph-resource", "Invalid Cluster ID"),
+    ("storage-array-resource", "Invalid resource scope ID."),
+    (
+        "xcp-ng-resource",
+        "The XCP-ng pool ID in the address is not a valid ID. Copy it from the pool's page.",
+    ),
+    ("iot-device", "Invalid Fleet ID"),
 ];
+
+/// Whether a route reads its record and inventory from Postgres alone, so a
+/// store without it finds no such record (tested in `infra_inventory_pg`).
+fn reads_postgres_inventory(uri: &str) -> bool {
+    uri.starts_with("/api/kubernetes-resource/")
+        || INVENTORY_SUMMARIES.iter().any(|(prefix, _)| {
+            *prefix != "storage-array-resource"
+                && uri.starts_with(&format!("/api/{prefix}/inventory-summary/"))
+        })
+}
 
 // ---------------------------------------------------------------------------
 // Who may call
@@ -834,7 +853,10 @@ async fn a_route_that_changes_anything_refuses_a_read_only_credential() -> TestR
 async fn a_route_that_only_reads_answers_any_principal_of_the_project() -> TestResult {
     let fx = Fixture::new()?;
     seed_everything(&fx).await?;
-    for route in every_route().into_iter().filter(|route| !route.writes) {
+    for route in every_route()
+        .into_iter()
+        .filter(|route| !route.writes && !reads_postgres_inventory(&route.uri))
+    {
         let mut calls = vec![route.call(&fx).through_read_only_mcp()];
         calls.push(if is_for_admins(&route.uri) {
             route.call(&fx).by_owner()
@@ -933,7 +955,7 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
         ("/api/host/of-cloud-resource/x", "Invalid cloudResourceId."),
         (
             "/api/kubernetes-resource/latest-pod-metrics-by-owner/x/Deployment",
-            "Invalid clusterId.",
+            "Invalid Cluster ID",
         ),
         (
             "/api/openstack-project-notice/preview/x",
@@ -947,7 +969,7 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
             "/api/openstack-project-notice/turn-off/x",
             "Invalid noticeId.",
         ),
-        ("/api/proxmox-resource/remove-node/x", "Invalid clusterId."),
+        ("/api/proxmox-resource/remove-node/x", "Invalid Cluster ID"),
         ("/api/cloud-connection/x/read-now", "Invalid connectionId."),
         (
             "/api/cloud-connection/x/stream-key",
@@ -968,7 +990,7 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
     for part in K8S_CLUSTER_PARTS {
         cases.push((
             format!("/api/kubernetes-resource/{part}/x"),
-            "Invalid clusterId.",
+            "Invalid Cluster ID",
         ));
     }
     for action in OPENSTACK_CLOUD_ACTIONS {
@@ -989,11 +1011,8 @@ async fn a_malformed_id_in_the_path_is_refused_first() -> TestResult {
             "Invalid cloudId.",
         ));
     }
-    for (prefix, _) in INVENTORY_SUMMARIES {
-        cases.push((
-            format!("/api/{prefix}/inventory-summary/x"),
-            "Invalid resource scope ID.",
-        ));
+    for (prefix, invalid_id) in INVENTORY_SUMMARIES {
+        cases.push((format!("/api/{prefix}/inventory-summary/x"), invalid_id));
     }
     for action in [
         "published",
@@ -2596,29 +2615,15 @@ async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
     Ok(())
 }
 
+/// Trying a host's collection again writes the host's row in Postgres
+/// (`infra_inventory_pg`): a store without it holds no host to retry, and
+/// says so rather than that it retried one.
 #[tokio::test]
-async fn a_hosts_collection_is_tried_again() -> TestResult {
+async fn a_hosts_collection_is_not_said_tried_again_without_its_row() -> TestResult {
     let fx = Fixture::new()?;
     seed_hosts(&fx);
-    let config = fx
-        .post(&format!("/api/host/{HOST_DB}/try-collector-config-again"))
-        .by_owner()
-        .send()
-        .await?;
-    config.assert_ok();
-    assert_eq!(config.json, json!({ "hostId": HOST_DB, "retried": true }));
-    let probe = fx
-        .post(&format!("/api/host/{HOST_DB}/retry-probe-collection"))
-        .by_owner()
-        .send()
-        .await?;
-    probe.assert_ok();
-    assert_eq!(
-        probe.json,
-        json!({ "hostId": HOST_DB, "probeCollectionRetried": true })
-    );
     for route in ["try-collector-config-again", "retry-probe-collection"] {
-        fx.post(&format!("/api/host/{HOST_ELSEWHERE}/{route}"))
+        fx.post(&format!("/api/host/{HOST_DB}/{route}"))
             .by_owner()
             .send()
             .await?
@@ -2689,36 +2694,52 @@ async fn a_host_log_sessions_lines_are_read_in_its_own_project() -> TestResult {
 // Kubernetes
 // ---------------------------------------------------------------------------
 
+/// A cluster's views read its inventory in Postgres (`infra_inventory_pg`):
+/// a store without it holds no cluster, and never answers a view with
+/// nothing in it as if the cluster were empty.
 #[tokio::test]
-async fn the_kubernetes_views_answer_with_nothing_in_them() -> TestResult {
+async fn the_kubernetes_views_find_no_cluster_without_its_row() -> TestResult {
     let fx = Fixture::new()?;
-    for part in K8S_CLUSTER_PARTS {
-        let reply = fx
-            .post(&format!(
-                "/api/kubernetes-resource/{part}/{}",
-                CLUSTER.to_uppercase()
-            ))
+    let mut uris: Vec<(String, Value)> = K8S_CLUSTER_PARTS
+        .iter()
+        .map(|part| {
+            let body = if *part == "part" {
+                json!({ "kind": "Pod", "name": "web-1" })
+            } else {
+                json!({})
+            };
+            (
+                format!("/api/kubernetes-resource/{part}/{}", CLUSTER.to_uppercase()),
+                body,
+            )
+        })
+        .collect();
+    uris.push((
+        format!("/api/kubernetes-resource/latest-pod-metrics-by-owner/{CLUSTER}/StatefulSet"),
+        json!({}),
+    ));
+    for (uri, body) in uris {
+        fx.post(&uri)
             .by_member()
+            .json(body)
             .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "projectId": PROJECT, "clusterId": CLUSTER, "action": part, "items": [] })
-        );
+            .await?
+            .assert_error(StatusCode::NOT_FOUND, "Kubernetes Cluster not found");
     }
-    let owner = fx
-        .post(&format!(
-            "/api/kubernetes-resource/latest-pod-metrics-by-owner/{CLUSTER}/StatefulSet"
-        ))
+    // What the request says wrong is refused before the cluster is looked for.
+    fx.post(&format!(
+        "/api/kubernetes-resource/latest-pod-metrics-by-owner/{CLUSTER}/Secret"
+    ))
+    .by_member()
+    .send()
+    .await?
+    .assert_error(StatusCode::BAD_REQUEST, "Unsupported owner kind: Secret");
+    fx.post(&format!("/api/kubernetes-resource/part/{CLUSTER}"))
         .by_member()
+        .json(json!({ "kind": "Secret", "name": "token" }))
         .send()
-        .await?;
-    owner.assert_ok();
-    assert_eq!(
-        owner.json,
-        json!({ "projectId": PROJECT, "clusterId": CLUSTER, "ownerKind": "StatefulSet", "metrics": [] })
-    );
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, "Unsupported kind");
     Ok(())
 }
 
@@ -3126,77 +3147,94 @@ async fn an_openstack_notice_is_previewed_and_turned_on_and_off() -> TestResult 
 // Hypervisors, storage and IoT
 // ---------------------------------------------------------------------------
 
+/// The storage array summary counts the array's inventory; the other
+/// platforms' read their record and inventory in Postgres
+/// (`infra_inventory_pg`), so a store without it holds no such record.
 #[tokio::test]
-async fn the_inventory_summaries_count_nothing_yet() -> TestResult {
+async fn the_inventory_summaries_find_no_record_without_its_row() -> TestResult {
     let fx = Fixture::new()?;
-    for (prefix, kind) in INVENTORY_SUMMARIES {
-        let reply = fx
-            .post(&format!(
-                "/api/{prefix}/inventory-summary/{}",
-                SCOPE.to_uppercase()
-            ))
-            .by_member()
-            .send()
-            .await?;
-        reply.assert_ok();
-        if kind == "storage-array" {
-            assert_eq!(
-                reply.json,
-                json!({
-                    "countsByKind": {},
-                    "volumeCount": 0,
-                    "hostCount": 0,
-                    "podCount": 0,
-                    "hardwareCount": 0,
-                    "driveCount": 0,
-                    "controllerCount": 0,
-                    "networkInterfaceCount": 0,
-                    "directoryCount": 0,
-                    "fileSystemCount": 0,
-                    "bucketCount": 0,
-                    "unhealthyHardwareCount": 0,
-                    "projectId": PROJECT,
-                    "kind": kind,
-                    "scopeId": SCOPE,
-                    "totalResources": 0,
-                })
-            );
-        } else {
-            assert_eq!(
-                reply.json,
-                json!({ "projectId": PROJECT, "kind": kind, "scopeId": SCOPE, "totalResources": 0 })
-            );
-        }
+    for (prefix, not_found) in [
+        ("docker-swarm-resource", "Docker Swarm Cluster not found"),
+        ("proxmox-resource", "Proxmox Cluster not found"),
+        ("vmware-resource", "vCenter not found"),
+        ("ceph-resource", "Ceph Cluster not found"),
+        (
+            "xcp-ng-resource",
+            "No XCP-ng pool with this ID is in this project. Check the ID, and that you can see the pool.",
+        ),
+        ("iot-device", "IoT Fleet not found"),
+    ] {
+        fx.post(&format!(
+            "/api/{prefix}/inventory-summary/{}",
+            SCOPE.to_uppercase()
+        ))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::NOT_FOUND, not_found);
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn removing_a_proxmox_node_needs_its_name() -> TestResult {
-    let fx = Fixture::new()?;
-    let uri = format!("/api/proxmox-resource/remove-node/{SCOPE}");
     let reply = fx
-        .post(&uri)
-        .by_owner()
-        .json(json!({ "nodeName": "pve-2" }))
+        .post(&format!(
+            "/api/storage-array-resource/inventory-summary/{SCOPE}"
+        ))
+        .by_member()
         .send()
         .await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "projectId": PROJECT, "clusterId": SCOPE, "nodeName": "pve-2", "removed": true })
+        json!({
+            "countsByKind": {},
+            "volumeCount": 0,
+            "hostCount": 0,
+            "podCount": 0,
+            "hardwareCount": 0,
+            "driveCount": 0,
+            "controllerCount": 0,
+            "networkInterfaceCount": 0,
+            "directoryCount": 0,
+            "fileSystemCount": 0,
+            "bucketCount": 0,
+            "unhealthyHardwareCount": 0,
+            "projectId": PROJECT,
+            "kind": "storage-array",
+            "scopeId": SCOPE,
+            "totalResources": 0,
+        })
     );
-    for body in [
-        json!({}),
-        json!({ "nodeName": "  " }),
-        json!({ "nodeName": 3 }),
+    Ok(())
+}
+
+/// Removing a Proxmox node deletes its row in Postgres (`infra_inventory_pg`):
+/// a store without it holds no cluster the caller may edit, and never says a
+/// node was removed.
+#[tokio::test]
+async fn a_proxmox_node_is_not_said_removed_without_its_cluster() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.post(&format!("/api/proxmox-resource/remove-node/{SCOPE}"))
+        .by_owner()
+        .json(json!({ "nodeName": "pve-2" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::NOT_FOUND,
+            "Proxmox Cluster not found, or you do not have permission to edit it. Removing a node needs permission to edit its cluster.",
+        );
+    for (body, message) in [
+        (json!({}), "Node name is required"),
+        (json!({ "nodeName": "  " }), "Node name is required"),
+        (json!({ "nodeName": 3 }), "Node name is required"),
+        (
+            json!({ "nodeName": "pve/2" }),
+            "Node name must not contain a slash",
+        ),
     ] {
-        fx.post(&uri)
+        fx.post(&format!("/api/proxmox-resource/remove-node/{SCOPE}"))
             .by_owner()
             .json(body)
             .send()
             .await?
-            .assert_error(StatusCode::BAD_REQUEST, "nodeName is required.");
+            .assert_error(StatusCode::BAD_REQUEST, message);
     }
     Ok(())
 }
