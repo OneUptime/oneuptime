@@ -82,3 +82,40 @@ pub async fn write_unchecked(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error
         .await?;
     Ok(())
 }
+
+/// A ClickHouse database of the test's own holding only the baseline's
+/// `tables` (each with its storage table), as `oneuptime migrate` creates
+/// them; `None` to skip. The whole baseline is some seventy `ON CLUSTER`
+/// statements, minutes on a busy server.
+pub async fn clickhouse_with(
+    tables: &[&str],
+) -> Result<
+    Option<(
+        ou_testkit::TestClickHouseDatabase,
+        ou_db_ch::ClickHouseClient,
+    )>,
+    AnyError,
+> {
+    let Some(db) = ou_testkit::TestClickHouseDatabase::reserve()? else {
+        return Ok(None);
+    };
+    let client = ou_db_ch::testing::client_for(&db)?;
+    let mut text = String::new();
+    for object in ou_db_ch::ClickHouseBaseline::embedded()?.objects() {
+        let name = object.name();
+        if tables
+            .iter()
+            .any(|table| name == *table || name == format!("{table}Local"))
+        {
+            text.push_str(&format!(
+                "-- ou:statement {name}\n{}\n\n",
+                object.statement()
+            ));
+        }
+    }
+    let baseline = ou_db_ch::ClickHouseBaseline::parse(&text)?;
+    let target =
+        ou_db_ch::ClusterTarget::new(db.database(), ou_db_ch::testing::TEST_CLUSTER, None)?;
+    ou_db_ch::apply_clickhouse_baseline(&client, &baseline, &target).await?;
+    Ok(Some((db, client)))
+}
