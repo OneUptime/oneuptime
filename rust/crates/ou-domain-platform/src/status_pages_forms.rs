@@ -424,10 +424,9 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             post(status_page_form_follow_up_stop),
         )
         // -- ScheduledMaintenanceAPI & Companions --
-        .route(
-            "/scheduled-maintenance/generate-note-from-ai/{scheduledMaintenanceId}",
-            refusing(MethodFilter::POST, &GENERATE_NOTE_FROM_AI),
-        )
+        // (`/scheduled-maintenance/generate-note-from-ai/:id`, which drafts a note with
+        // OneUptime AI, is served by `ou-domain-incidents` with the other "Generate with AI"
+        // routes.)
         .route(
             "/scheduled-maintenance/public-note-reach",
             post(maintenance_public_note_reach),
@@ -4651,26 +4650,6 @@ static TEST_EMAIL_REPORT: Unserved = Unserved::thrown(
         ),
     ],
     "Sending a status page's report is not served by this OneUptime server yet.",
-);
-
-/// `ScheduledMaintenanceAPI`'s `/generate-note-from-ai/:scheduledMaintenanceId`.
-static GENERATE_NOTE_FROM_AI: Unserved = Unserved::thrown(
-    &[
-        Check::SignedIn,
-        Check::ProductOn(ProductKey::ScheduledMaintenance),
-        Check::TenantScoped,
-        Check::HoldsAnyOf(
-            &[
-                "ProjectOwner",
-                "ProjectAdmin",
-                "EditProjectScheduledMaintenance",
-                "CreateScheduledMaintenanceInternalNote",
-                "CreateScheduledMaintenancePublicNote",
-            ],
-            "You do not have permission to generate notes for this scheduled maintenance.",
-        ),
-    ],
-    "Drafting a note with OneUptime AI is not served by this OneUptime server yet.",
 );
 
 /// `ScheduledMaintenanceExternalCalendarAPI`'s `/:id/read-now`. The read of

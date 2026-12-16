@@ -1280,15 +1280,6 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
             not_authorized("You do not have permission to send this status page's report."),
             not_authorized(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        Route::post(format!("/api/scheduled-maintenance/generate-note-from-ai/{}", Uuid::new_v4())).answers(
-            not_served("Drafting a note with OneUptime AI is not served by this OneUptime server yet."),
-            sign_in_required(),
-            thrown(
-                StatusCode::BAD_REQUEST,
-                "You do not have permission to generate notes for this scheduled maintenance.",
-            ),
-            not_served("Drafting a note with OneUptime AI is not served by this OneUptime server yet."),
-        ),
         Route::post(format!("/api/scheduled-maintenance-external-calendar/{}/read-now", Uuid::new_v4())).answers(
             not_served("Reading an external calendar now is not served by this OneUptime server yet."),
             credentials_required(),
@@ -1299,24 +1290,8 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
     assert_routes(&router, &who, &routes).await?;
 
     let project = leak(who.project.clone());
-    // Whoever may write a note may have one drafted; a master admin too.
-    let note_writer = member_headers(
-        leak(Uuid::new_v4().to_string()),
-        project,
-        "CreateScheduledMaintenancePublicNote",
-    );
-    let generate = format!(
-        "/api/scheduled-maintenance/generate-note-from-ai/{}",
-        Uuid::new_v4()
-    );
-    for headers in [note_writer, master_admin_session(project)?] {
-        assert_eq!(
-            ask(&router, Method::POST, &generate, &headers, None).await?,
-            not_served(
-                "Drafting a note with OneUptime AI is not served by this OneUptime server yet."
-            )
-        );
-    }
+    // (`/api/scheduled-maintenance/generate-note-from-ai/:id` is served by
+    // `ou-domain-incidents`, with the other "Generate with AI" routes.)
     // A status page's report is sent by whoever may edit the page.
     let page_editor = member_headers(
         leak(Uuid::new_v4().to_string()),

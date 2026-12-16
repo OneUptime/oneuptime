@@ -414,24 +414,9 @@ async fn server_product_switches_refuse_off_products_with_403_and_node_message()
     );
     state.clear_disabled_products();
 
-    // 6. ScheduledMaintenance off -> refuses generate-note-from-ai & calendar feed rotate.
+    // 6. ScheduledMaintenance off -> refuses the calendar feed rotate (its
+    // generate-note-from-ai is `ou-domain-incidents`', which refuses it there).
     state.set_product_off(ProductKey::ScheduledMaintenance, reason);
-    let sm_resp = send_json(
-        &router,
-        Method::POST,
-        &format!(
-            "/api/scheduled-maintenance/generate-note-from-ai/{}",
-            Uuid::new_v4()
-        ),
-        &auth,
-        &json!({}),
-    )
-    .await?;
-    assert_eq!(sm_resp.status, StatusCode::FORBIDDEN);
-    assert_eq!(
-        sm_resp.json()?["error"],
-        off_msg(ProductKey::ScheduledMaintenance, reason)
-    );
     let cal_resp = send_json(
         &router,
         Method::POST,
