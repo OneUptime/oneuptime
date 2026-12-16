@@ -30,6 +30,7 @@
 
 pub mod agentic;
 pub mod api;
+pub mod ask_ai_ratings;
 pub mod billing;
 pub mod code_fix;
 pub mod code_task;
@@ -54,6 +55,7 @@ pub mod store;
 pub mod telemetry;
 pub mod tokens;
 pub mod toolbox;
+pub mod unified_approval;
 pub mod usage;
 
 use axum::http::StatusCode;
