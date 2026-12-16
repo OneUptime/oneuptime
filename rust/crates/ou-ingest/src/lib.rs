@@ -15,6 +15,7 @@ pub mod compatible_decoders;
 pub mod dsym;
 pub mod dsym_macho;
 pub mod dsym_zip;
+pub mod host_collector;
 pub mod monitor_ingest;
 pub mod msgpack;
 pub mod otlp_bridge;
