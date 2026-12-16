@@ -15,8 +15,9 @@ use ou_ee::license_hooks::{
     build_license_updated_audit_line, describe_actor_for_audit, describe_license_for_audit,
     format_audited_value, generate_enterprise_license_key, mask_license_key,
     normalize_other_contact_emails, parse_license_contacts, register_model_hooks,
-    EnterpriseLicenseHooks, ENTERPRISE_LICENSE_AUDITED_COLUMNS,
-    ENTERPRISE_LICENSE_KEY_RANDOM_BYTES, ENTERPRISE_LICENSE_TABLE, OTHER_CONTACTS_REFUSED,
+    EnterpriseLicenseHooks, MarketingEventSink, PgMarketingEventSink,
+    ENTERPRISE_LICENSE_AUDITED_COLUMNS, ENTERPRISE_LICENSE_KEY_RANDOM_BYTES,
+    ENTERPRISE_LICENSE_TABLE, OTHER_CONTACTS_REFUSED,
 };
 use ou_ee::server::OneUptimeEnterprise;
 use parking_lot::Mutex;
@@ -614,5 +615,19 @@ async fn a_license_is_changed_and_deleted_as_nodes_service_does_it() -> TestResu
         )
         .await?;
     assert_eq!(lines.lock().len(), told);
+
+    // Exercise PgMarketingEventSink both on a live pool and on a closed pool.
+    let sink = PgMarketingEventSink::new(pool.clone());
+    sink.enqueue_event(
+        "enterprise_license_issued:test-live",
+        json!({ "eventType": "enterprise_license_issued" }),
+    )
+    .await;
+    pool.close().await;
+    sink.enqueue_event(
+        "enterprise_license_issued:test-closed",
+        json!({ "eventType": "enterprise_license_issued" }),
+    )
+    .await;
     Ok(())
 }

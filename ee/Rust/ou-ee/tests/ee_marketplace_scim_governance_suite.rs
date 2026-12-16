@@ -978,6 +978,7 @@ async fn governance_stealth_branding_audit_export_compliance_and_16_area_assembl
         expires_at: None,
         grace_ends_at: None,
         can_be_white_labelled: true,
+        environment: None,
         valid_until_ms: 0,
     };
     let cases = [

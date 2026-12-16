@@ -645,7 +645,7 @@ async fn audit_export_routes_check_feature_project_and_admin() -> TestResult {
             &lapsed,
             "/audit-log-export/test",
             &[member, tenant(project)][..],
-            StatusCode::FORBIDDEN,
+            StatusCode::PAYMENT_REQUIRED,
         ),
         (
             &router,
@@ -675,7 +675,7 @@ async fn audit_export_routes_check_feature_project_and_admin() -> TestResult {
             &lapsed,
             "/audit-log-export/entries-lost-at",
             &[member, tenant(project)],
-            StatusCode::FORBIDDEN,
+            StatusCode::PAYMENT_REQUIRED,
         ),
         (
             &router,
@@ -699,7 +699,7 @@ async fn audit_export_routes_check_feature_project_and_admin() -> TestResult {
             &lapsed,
             "/audit-log-export/instance/test",
             &[admin],
-            StatusCode::FORBIDDEN,
+            StatusCode::PAYMENT_REQUIRED,
         ),
         (
             &router,
@@ -895,7 +895,7 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             "/session-length/preview",
             &[admin],
             preview.as_str(),
-            StatusCode::FORBIDDEN,
+            StatusCode::PAYMENT_REQUIRED,
         ),
         (
             &router,
@@ -993,7 +993,7 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             "/global-config/help-and-support",
             &[admin],
             "{}",
-            StatusCode::FORBIDDEN,
+            StatusCode::PAYMENT_REQUIRED,
         ),
         (
             &router,
@@ -1041,7 +1041,7 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             "/backup/run-now",
             &[admin],
             "",
-            StatusCode::FORBIDDEN,
+            StatusCode::PAYMENT_REQUIRED,
         ),
         (
             &router,
@@ -1065,7 +1065,7 @@ async fn admin_routes_refuse_and_answer() -> TestResult {
             "/backup/restore",
             &[admin],
             "",
-            StatusCode::FORBIDDEN,
+            StatusCode::PAYMENT_REQUIRED,
         ),
         (
             &router,
@@ -1296,7 +1296,7 @@ async fn admin_health_routes_need_an_admin_and_the_feature() -> TestResult {
                 StatusCode::UNAUTHORIZED,
             ),
             (&router, &[master_key, json], key_answer),
-            (&lapsed, &[admin, json], StatusCode::FORBIDDEN),
+            (&lapsed, &[admin, json], StatusCode::PAYMENT_REQUIRED),
             (&router, &[admin, json], StatusCode::OK),
         ] {
             let (got, _, _) = send(router, request(method.clone(), uri, headers, &query)?).await?;

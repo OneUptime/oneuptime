@@ -10,6 +10,7 @@
 //! queues once a license is issued (`MarketingEventUtil.emitInBackground`),
 //! which waits for a producer of the MarketingEvent queue.
 
+use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -21,8 +22,12 @@ use ou_db_pg::{
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry,
     PgRow, UpdateBy,
 };
-use parking_lot::Mutex;
-use serde_json::{Map, Value};
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_workers::queues::QueueName;
+use parking_lot::{Mutex, RwLock};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 /// The table these hooks are for.
@@ -58,11 +63,144 @@ const VALUE_NOT_PRINTED: [&str; 2] = ["email", "otherContactEmails"];
 pub const OTHER_CONTACTS_REFUSED: &str =
     "Other contacts must be email addresses, separated by commas.";
 
+/// Event type for the outbound `enterprise_license_issued` marketing conversion.
+pub const ENTERPRISE_LICENSE_ISSUED_EVENT_TYPE: &str = "enterprise_license_issued";
+
+/// Late-bound sink for enqueueing `MarketingEvent` jobs from `EnterpriseLicenseHooks`.
+#[derive(Clone, Default)]
+pub struct LicenseMarketingSinkCell {
+    inner: Arc<RwLock<Option<Arc<dyn MarketingEventSink>>>>,
+}
+
+impl fmt::Debug for LicenseMarketingSinkCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LicenseMarketingSinkCell")
+            .field("configured", &self.inner.read().is_some())
+            .finish()
+    }
+}
+
+impl LicenseMarketingSinkCell {
+    /// Installs `sink` as the active marketing event sink.
+    pub fn set(&self, sink: Arc<dyn MarketingEventSink>) {
+        *self.inner.write() = Some(sink);
+    }
+
+    fn get(&self) -> Option<Arc<dyn MarketingEventSink>> {
+        self.inner.read().clone()
+    }
+}
+
+/// Sink that queues an outbound `MarketingEvent` payload.
+#[async_trait]
+pub trait MarketingEventSink: Send + Sync + fmt::Debug {
+    /// Queues `event` under `event_id` for delivery by `MarketingEventConsumer`.
+    async fn enqueue_event(&self, event_id: &str, event: Value);
+}
+
+/// Production [`MarketingEventSink`] writing to `PgJobQueue` (`QueueName::MarketingEvent`).
+#[derive(Debug, Clone)]
+pub struct PgMarketingEventSink {
+    pool: PgPool,
+}
+
+impl PgMarketingEventSink {
+    /// Wraps `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl MarketingEventSink for PgMarketingEventSink {
+    async fn enqueue_event(&self, event_id: &str, event: Value) {
+        let queue = PgJobQueue::new(self.pool.clone());
+        let mut job = EnqueueJob::new(
+            QueueName::MarketingEvent.as_str(),
+            json!({ "jobName": "MarketingEvent", "data": event }),
+        );
+        job.idempotency_key = Some(event_id.to_string());
+        if let Err(err) = queue.enqueue(&job).await {
+            tracing::warn!(%err, event_id, "failed to enqueue enterprise_license_issued marketing event");
+        }
+    }
+}
+
+/// Builds the outbound `enterprise_license_issued` marketing conversion payload
+/// matching Node's `EnterpriseLicenseService.onCreateSuccess`.
+pub fn build_license_issued_marketing_event(license: &PgRow) -> (String, Value) {
+    let id = text_of(license, "_id").unwrap_or_default();
+    let event_id = format!("{ENTERPRISE_LICENSE_ISSUED_EVENT_TYPE}:{id}");
+    let email = text_of(license, "email")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let email_hash = email
+        .as_deref()
+        .map(|e| hex::encode(Sha256::digest(e.as_bytes())));
+    let occurred_at = license
+        .get("createdAt")
+        .and_then(|v| {
+            let s = js_string(v);
+            moment(js::trim(&s))
+        })
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let expires_at = license.get("expiresAt").and_then(|v| {
+        let s = js_string(v);
+        moment(js::trim(&s)).map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    });
+    let acv = license
+        .get("annualContractValue")
+        .map(as_node_reads)
+        .filter(|v| !v.is_null())
+        .unwrap_or(Value::Null);
+    let user_limit = license
+        .get("userLimit")
+        .map(as_node_reads)
+        .filter(|v| !v.is_null())
+        .unwrap_or(Value::Null);
+    let is_eval = license
+        .get("isEvaluationLicense")
+        .map(as_node_reads)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let company_name = text_of(license, "companyName").unwrap_or_default();
+
+    let payload = json!({
+        "eventType": ENTERPRISE_LICENSE_ISSUED_EVENT_TYPE,
+        "eventId": event_id,
+        "occurredAt": occurred_at,
+        "email": email,
+        "emailHash": email_hash,
+        "data": {
+            "enterpriseLicenseId": id,
+            "companyName": company_name,
+            "annualContractValueInUSD": acv,
+            "currency": "USD",
+            "isEvaluationLicense": is_eval,
+            "userLimit": user_limit,
+            "expiresAt": expires_at,
+        }
+    });
+    (event_id, payload)
+}
+
 /// Registers `EnterpriseLicense`'s hooks into `registry`.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+    register_model_hooks_with_marketing(registry, Arc::new(LicenseMarketingSinkCell::default()))
+}
+
+/// Registers `EnterpriseLicense`'s hooks with an attached `marketing` event sink cell.
+pub fn register_model_hooks_with_marketing(
+    registry: &mut PgHookRegistry,
+    marketing: Arc<LicenseMarketingSinkCell>,
+) -> Result<(), HookRegistryError> {
     registry.register(
         ENTERPRISE_LICENSE_TABLE,
-        Arc::new(EnterpriseLicenseHooks::default()),
+        Arc::new(EnterpriseLicenseHooks {
+            kept: None,
+            marketing,
+        }),
     )
 }
 
@@ -357,6 +495,8 @@ impl LicensesBeforeWrite {
 pub struct EnterpriseLicenseHooks {
     /// The audit lines, in order, when they are kept as well as logged.
     kept: Option<Arc<Mutex<Vec<String>>>>,
+    /// Optional marketing conversion event sink for `enterprise_license_issued`.
+    marketing: Arc<LicenseMarketingSinkCell>,
 }
 
 impl EnterpriseLicenseHooks {
@@ -365,7 +505,18 @@ impl EnterpriseLicenseHooks {
     pub fn kept() -> (Self, Arc<Mutex<Vec<String>>>) {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let kept = Some(Arc::clone(&lines));
-        (Self { kept }, lines)
+        (
+            Self {
+                kept,
+                marketing: Arc::new(LicenseMarketingSinkCell::default()),
+            },
+            lines,
+        )
+    }
+
+    /// Attaches a custom marketing event sink for tests or server boot.
+    pub fn with_marketing(self, marketing: Arc<LicenseMarketingSinkCell>) -> Self {
+        Self { marketing, ..self }
     }
 
     /// Logs `line`, and keeps it when the lines are kept
@@ -418,7 +569,8 @@ impl ModelHooks for EnterpriseLicenseHooks {
         Ok(OnCreate::new(create_by))
     }
 
-    /// Who issued it, in the log (`onCreateSuccess`).
+    /// Who issued it, in the log (`onCreateSuccess`), plus the `enterprise_license_issued`
+    /// marketing conversion event.
     async fn on_create_success(
         &self,
         _ctx: HookContext<'_>,
@@ -429,6 +581,10 @@ impl ModelHooks for EnterpriseLicenseHooks {
             &created,
             &on_create.create_by.props,
         ));
+        if let Some(sink) = self.marketing.get() {
+            let (event_id, payload) = build_license_issued_marketing_event(&created);
+            sink.enqueue_event(&event_id, payload).await;
+        }
         Ok(created)
     }
 
@@ -517,5 +673,52 @@ impl ModelHooks for EnterpriseLicenseHooks {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Default)]
+    struct CapturingSink(Mutex<Vec<(String, Value)>>);
+
+    #[async_trait]
+    impl MarketingEventSink for CapturingSink {
+        async fn enqueue_event(&self, event_id: &str, event: Value) {
+            self.0.lock().push((event_id.to_string(), event));
+        }
+    }
+
+    #[tokio::test]
+    async fn builds_enterprise_license_issued_marketing_event() {
+        let mut row = Map::new();
+        row.insert("_id".to_string(), json!("lic-123"));
+        row.insert("companyName".to_string(), json!("Acme Corp"));
+        row.insert("email".to_string(), json!(" Buyer@Acme.com "));
+        row.insert("annualContractValue".to_string(), json!(24000));
+        row.insert("userLimit".to_string(), json!(50));
+        row.insert("isEvaluationLicense".to_string(), json!(false));
+        row.insert("createdAt".to_string(), json!("2026-12-01T12:00:00Z"));
+        row.insert("expiresAt".to_string(), json!("2027-12-01T00:00:00Z"));
+
+        let (event_id, payload) = build_license_issued_marketing_event(&row);
+        assert_eq!(event_id, "enterprise_license_issued:lic-123");
+        assert_eq!(payload["eventType"], "enterprise_license_issued");
+        assert_eq!(payload["email"], "buyer@acme.com");
+        assert!(payload["emailHash"].as_str().is_some_and(|h| h.len() == 64));
+        assert_eq!(payload["data"]["annualContractValueInUSD"], 24000);
+        assert_eq!(payload["data"]["currency"], "USD");
+        assert_eq!(payload["data"]["userLimit"], 50);
+
+        let cell = Arc::new(LicenseMarketingSinkCell::default());
+        assert!(format!("{cell:?}").contains("configured: false"));
+        let sink = Arc::new(CapturingSink::default());
+        sink.enqueue_event(&event_id, payload).await;
+        assert_eq!(sink.0.lock().len(), 1);
+        cell.set(sink);
+        assert!(format!("{cell:?}").contains("configured: true"));
+        let (hooks, _) = EnterpriseLicenseHooks::kept();
+        let _ = hooks.with_marketing(cell);
     }
 }

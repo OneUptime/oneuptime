@@ -581,6 +581,7 @@ fn marketplace(
         expires_at: Some(ends_at - ChronoDuration::days(30)),
         grace_ends_at: Some(ends_at),
         can_be_white_labelled: false,
+        environment: None,
         valid_until_ms: 0,
     }
 }

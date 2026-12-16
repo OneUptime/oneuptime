@@ -7,12 +7,33 @@
 //! `BackupRun`, `CustomNotificationChannel`, `UserNotificationRule`, and ClickHouse
 //! `AuditLogV2`.
 
+use crate::audit_export::{
+    build_session_audit_changes, build_test_export_record, decrypt_json_secrets,
+    deliver_audit_export_batch, deliver_audit_export_batch_with_retries,
+    describe_session_timeout_reason, export_backoff_minutes, format_export_record,
+    infer_root_resource_column, is_audit_reported_column, is_audit_secret_column,
+    is_audit_table_exempt, is_operation_excluded_from_audit, limit_audit_value,
+    looks_like_secret_name, merge_secret_overrides, resource_name_columns_for_table,
+    SessionAuditDetails, AUDIT_NAME_LIKE_COLUMNS,
+};
+use crate::backup_engine::{
+    build_backup_manifest, build_backup_storage_backend, build_clickhouse_backup_sql,
+    build_clickhouse_engine_clause, build_clickhouse_restore_sql, compute_file_sha256,
+    compute_next_backup_at, compute_next_drill_at, format_backup_name, is_backup_name,
+    run_pg_restore_to_dbname, select_expired_backup_names, stream_pg_dump_to_file,
+    verify_pg_dump_toc, BackupStorageBackend, BACKUP_CLICKHOUSE_FOLDER_NAME,
+    BACKUP_MANIFEST_FILE_NAME, BACKUP_POSTGRES_FILE_NAME, BACKUP_RETRY_DELAY_SECS,
+    BACKUP_STALE_RUN_SECS, BACKUP_STATUS_CANCELLED, BACKUP_STATUS_FAILED, BACKUP_STATUS_QUEUED,
+    BACKUP_STATUS_RUNNING, BACKUP_STATUS_SUCCEEDED,
+};
 use crate::caller::{thrown, with_callers, Caller, EeAuth, NOT_YOUR_PROJECTS_DATA};
 use crate::governance::{
-    refused_value, stealth_not_found, validate_branding_image_data_url, validate_readonly_query,
-    BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
+    license_required_response, refused_value, stealth_not_found, validate_branding_image_data_url,
+    validate_readonly_query, BrandingSettings, AUDIT_LOG_EXPORT_SETTLE_SECS,
+    AUDIT_LOG_OBJECT_FLUSH_AGE_SECS, BRANDING_IMAGE_CSP, HELP_LINKS_NEED_A_PERSON,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
+use crate::pg_billing::BillingMailer;
 use crate::session_length::parse_session_length_preview;
 use async_trait::async_trait;
 use axum::extract::{Path as AxumPath, State};
@@ -34,7 +55,10 @@ use ou_http_kit::{
     encode_cluster_key_header_value, send_pinned_request_direct, RetryConfig, SsrfPolicy,
     CLUSTER_KEY_HEADER,
 };
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
+use ou_workers::consumers::audit_log_write::AUDIT_LOG_WRITE_JOB_NAME;
+use ou_workers::queues::QueueName;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -78,6 +102,13 @@ pub const PROJECT_TABLE: &str = "Project";
 
 /// Exact Node `SessionEndCause.Expired` revoked reason (`SESSION_END_CAUSE_REVOKED_REASONS`).
 pub const SESSION_EXPIRED_REVOKED_REASON: &str = "Refresh token expired";
+
+/// Node `SESSIONS_RAN_OUT_LOOKBACK_IN_HOURS` (`UserSessionService.ts`): never backfill
+/// `SessionTimeout` entries for sessions that expired more than 24 hours ago.
+pub const SESSIONS_RAN_OUT_LOOKBACK_HOURS: i64 = 24;
+
+/// Node `IDLE_TIMEOUT_SWEEP_MARGIN_IN_MINUTES`: extra grace before revoking an idle browser session.
+pub const IDLE_TIMEOUT_SWEEP_MARGIN_MINUTES: i64 = 5;
 
 /// Redaction placeholder matching Node's `AUDIT_LOG_REDACTED_VALUE`.
 pub const AUDIT_LOG_REDACTED_VALUE: &str = "[REDACTED]";
@@ -181,23 +212,12 @@ pub fn register_governance_model_hooks(
     registry.register_additional(PROJECT_TABLE, Arc::new(PgAuditProjectHook::new(audit_cell)))
 }
 
-fn looks_like_secret_key(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("secret")
-        || lower.contains("password")
-        || lower.contains("token")
-        || lower.contains("privatekey")
-        || lower.contains("apikey")
-        || lower.contains("signingkey")
-        || lower.contains("authorization")
-}
-
 fn is_unreadable_column(col: &PgColumnDescriptor) -> bool {
     col.has_declared_access_control() && col.read_permissions().is_empty()
 }
 
-fn is_redacted_column(col: &PgColumnDescriptor) -> bool {
-    col.secret || col.encrypted || col.hashed || looks_like_secret_key(col.name)
+fn is_redacted_column(table_name: &str, col: &PgColumnDescriptor) -> bool {
+    is_audit_secret_column(table_name, col.name, Some(col))
 }
 
 fn redact_json_value(value: &Value) -> Value {
@@ -205,7 +225,7 @@ fn redact_json_value(value: &Value) -> Value {
         Value::Object(map) => {
             let mut out = Map::new();
             for (k, v) in map {
-                let shaped = if looks_like_secret_key(k) {
+                let shaped = if looks_like_secret_name(k) {
                     if v.is_null() {
                         Value::Null
                     } else {
@@ -224,6 +244,7 @@ fn redact_json_value(value: &Value) -> Value {
 }
 
 fn shape_audit_column_value(
+    table_name: &str,
     col_name: &str,
     col: Option<&PgColumnDescriptor>,
     value: &Value,
@@ -231,14 +252,15 @@ fn shape_audit_column_value(
     if value.is_null() {
         return Value::Null;
     }
-    if looks_like_secret_key(col_name) || col.is_some_and(is_redacted_column) {
+    if is_audit_secret_column(table_name, col_name, col) {
         return Value::String(AUDIT_LOG_REDACTED_VALUE.to_string());
     }
-    redact_json_value(value)
+    limit_audit_value(redact_json_value(value))
 }
 
 /// Resolves `(resource_type, resource_name, root_resource_type, root_resource_id)` from
-/// schema metadata and a PostgreSQL row snapshot.
+/// schema metadata and a PostgreSQL row snapshot using Node's exact `AUDIT_LOG_ROOT_RESOURCE_TABLES`
+/// and `inferRootResource` rules (`#14481` Finding 3).
 pub fn resolve_audit_resource_metadata(
     table: Option<&PgTableDescriptor>,
     table_name: &str,
@@ -255,9 +277,13 @@ pub fn resolve_audit_resource_metadata(
             candidates.push(display_col);
         }
         candidates.extend_from_slice(AUDIT_NAME_CANDIDATES);
+        if let Some(custom) = resource_name_columns_for_table(table_name) {
+            candidates.extend_from_slice(custom);
+        }
+        candidates.extend_from_slice(AUDIT_NAME_LIKE_COLUMNS);
         for field in candidates {
             let col = table.and_then(|t| t.find_column(field));
-            if col.is_some_and(|c| is_unreadable_column(c) || is_redacted_column(c)) {
+            if col.is_some_and(|c| is_unreadable_column(c) || is_redacted_column(table_name, c)) {
                 continue;
             }
             if let Some(text) = map
@@ -273,21 +299,12 @@ pub fn resolve_audit_resource_metadata(
     });
 
     let root = table.zip(row).and_then(|(t, map)| {
-        t.relations().iter().find_map(|rel| {
-            if rel.relation_type != "many-to-one" || matches!(rel.target_table, "Project" | "User")
-            {
-                return None;
-            }
-            let fk_col = rel.join_column?;
-            let fk_val = map
-                .get(fk_col)
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())?;
-            let target_type = find_table(rel.target_table)
-                .map(|target| target.singular_name)
-                .unwrap_or(rel.target_table);
-            Some((target_type.to_string(), fk_val.to_string()))
-        })
+        let (target_type, fk_col) = infer_root_resource_column(t)?;
+        let fk_val = map
+            .get(fk_col)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())?;
+        Some((target_type.to_string(), fk_val.to_string()))
     });
 
     let (root_type, root_id) =
@@ -295,13 +312,16 @@ pub fn resolve_audit_resource_metadata(
     (resource_type, resource_name, root_type, root_id)
 }
 
-/// Builds redacted Node-format audit `changes` JSON entries for `Create`, `Update`, or `Delete`.
+/// Builds redacted Node-format audit `changes` JSON entries for `Create`, `Update`, or `Delete`,
+/// skipping volatile/unreadable/reported/worker-timestamp columns and limiting large JSON values.
 pub fn build_redacted_audit_changes(
     action: &str,
     table: Option<&PgTableDescriptor>,
     before: Option<&Map<String, Value>>,
     after: Option<&Map<String, Value>>,
 ) -> Vec<Value> {
+    let table_name = table.map(|t| t.table_name).unwrap_or_default();
+    let root_fk = table.and_then(infer_root_resource_column).map(|(_, fk)| fk);
     let mut changes = Vec::new();
     let include_col = |name: &str| -> (bool, Option<&PgColumnDescriptor>) {
         if AUDIT_SKIPPED_COLUMNS.contains(&name) {
@@ -309,6 +329,9 @@ pub fn build_redacted_audit_changes(
         }
         let col = table.and_then(|t| t.find_column(name));
         if col.is_some_and(|c| c.volatile || is_unreadable_column(c)) {
+            return (false, col);
+        }
+        if root_fk != Some(name) && is_audit_reported_column(table_name, name) {
             return (false, col);
         }
         (true, col)
@@ -328,8 +351,8 @@ pub fn build_redacted_audit_changes(
                 if old_raw != new_raw {
                     changes.push(serde_json::json!({
                         "field": key,
-                        "oldValue": shape_audit_column_value(key, col, old_raw),
-                        "newValue": shape_audit_column_value(key, col, new_raw),
+                        "oldValue": shape_audit_column_value(table_name, key, col, old_raw),
+                        "newValue": shape_audit_column_value(table_name, key, col, new_raw),
                     }));
                 }
             }
@@ -355,7 +378,7 @@ pub fn build_redacted_audit_changes(
             }
             changes.push(serde_json::json!({
                 "field": key,
-                value_key: shape_audit_column_value(key, col, raw),
+                value_key: shape_audit_column_value(table_name, key, col, raw),
             }));
         }
     }
@@ -801,6 +824,40 @@ impl PgAuditLogRecorder {
         row.and_then(|v| v.as_object().cloned())
     }
 
+    async fn write_audit_rows(&self, rows: &[Value]) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut ndjson = String::new();
+        for row in rows {
+            ndjson.push_str(&row.to_string());
+            ndjson.push('\n');
+        }
+        match self
+            .clickhouse
+            .insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, ndjson.as_bytes())
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(ch_err) => {
+                // ClickHouse hiccuped: enqueue into the durable `AuditLogWrite` queue
+                // so entries are retried instead of lost (`#14481` Finding 5).
+                let queue = PgJobQueue::new(self.pool.clone());
+                let job = EnqueueJob::new(
+                    QueueName::AuditLogWrite.as_str(),
+                    serde_json::json!({
+                        "jobName": AUDIT_LOG_WRITE_JOB_NAME,
+                        "data": { "rows": rows },
+                    }),
+                );
+                queue.enqueue(&job).await.map_err(|q_err| {
+                    format!("ClickHouse insert failed ({ch_err}) and AuditLogWrite queue fallback failed ({q_err})")
+                })?;
+                Ok(())
+            }
+        }
+    }
+
     /// Evaluates eligibility and inserts one ClickHouse `AuditLogV2` row for `event`,
     /// enriching `resourceType` (singular display name), `resourceName`, `rootResourceType`,
     /// `rootResourceId`, and redacted `changes` from the schema descriptor and PG row.
@@ -820,11 +877,23 @@ impl PgAuditLogRecorder {
         before: Option<&Map<String, Value>>,
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
-        let Some(project_id) = event
-            .tenant_id
-            .as_deref()
-            .and_then(|id| Uuid::parse_str(id).ok())
-        else {
+        if is_audit_table_exempt(&event.table_name) {
+            return Ok(false);
+        }
+        let action = normalize_audit_action(&event.operation);
+        if is_operation_excluded_from_audit(&event.table_name, action) {
+            return Ok(false);
+        }
+
+        let table = find_table(&event.table_name);
+        let current_row = match (table, Uuid::parse_str(&event.record_id).ok()) {
+            (Some(t), Some(rid)) => self.fetch_row_snapshot(t, rid).await,
+            _ => None,
+        };
+
+        // Resolve project scope from caller tenant_id, else fall back to row's `projectId`
+        // (so master-admin / root writes with a project in the row are still audited, #14481).
+        let Some(project_id) = resolve_event_project_id(event, current_row.as_ref(), before) else {
             return Ok(false);
         };
         let Some(settings) = self
@@ -835,7 +904,15 @@ impl PgAuditLogRecorder {
             return Ok(false);
         };
         let is_system = event.actor_type.eq_ignore_ascii_case("System");
-        if !self.is_eligible(&settings, is_system, now).await {
+        // Switching audit logging OFF on `Project` is always recorded even after the setting flips.
+        let disabling_audit_logs =
+            is_disabling_project_audit_logs(&event.table_name, before, current_row.as_ref());
+        if !disabling_audit_logs && !self.is_eligible(&settings, is_system, now).await {
+            return Ok(false);
+        }
+        let changes = build_redacted_audit_changes(action, table, before, current_row.as_ref());
+        // Skip empty no-op updates when a `before` snapshot was provided.
+        if action == "Update" && before.is_some() && changes.is_empty() {
             return Ok(false);
         }
         let (user_name, user_email) = match event
@@ -846,12 +923,6 @@ impl PgAuditLogRecorder {
             Some(uid) => self.lookup_user(uid).await,
             None => (None, None),
         };
-        let table = find_table(&event.table_name);
-        let current_row = match (table, Uuid::parse_str(&event.record_id).ok()) {
-            (Some(t), Some(rid)) => self.fetch_row_snapshot(t, rid).await,
-            _ => None,
-        };
-        let action = normalize_audit_action(&event.operation);
         let metadata_row = current_row.as_ref().or(before);
         let (resource_type, resource_name, root_resource_type, root_resource_id) =
             resolve_audit_resource_metadata(
@@ -860,7 +931,6 @@ impl PgAuditLogRecorder {
                 &event.record_id,
                 metadata_row,
             );
-        let changes = build_redacted_audit_changes(action, table, before, current_row.as_ref());
         let changes_json = Value::Array(changes).to_string();
         let retention = now + ChronoDuration::days(settings.retention_days);
         let row = serde_json::json!({
@@ -886,19 +956,81 @@ impl PgAuditLogRecorder {
             "createdAt": format_ch_datetime(now),
             "retentionDate": format_ch_datetime(retention),
         });
-        let mut ndjson = row.to_string();
-        ndjson.push('\n');
-        self.clickhouse
-            .insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, ndjson.as_bytes())
-            .await
-            .map_err(gov_err_str)?;
+        self.write_audit_rows(&[row]).await?;
         Ok(true)
     }
 
+    /// Records a non-model session/authentication audit log entry (`SignIn`, `SignInFailed`,
+    /// `SignOut`, `SessionRevoked`, `SessionTimeout`) across every eligible project the user
+    /// belongs to (`#14481` Findings 4 & 6).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_user_session_event(
+        &self,
+        user_id: Uuid,
+        session_id: Option<Uuid>,
+        action: &str,
+        device_name: Option<&str>,
+        details: &SessionAuditDetails,
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
+        let project_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "projectId" FROM "TeamMember"
+               WHERE "userId" = $1 AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(gov_err_str)?;
+        if project_ids.is_empty() {
+            return Ok(0);
+        }
+        let (user_name, user_email) = self.lookup_user(user_id).await;
+        let changes_json = Value::Array(build_session_audit_changes(details)).to_string();
+        let resource_id = session_id.unwrap_or(user_id).to_string();
+        let resource_name = device_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Unknown device");
+        let mut rows = Vec::new();
+        for pid in project_ids {
+            let Some(settings) = self
+                .load_project_settings(pid, now)
+                .await
+                .map_err(gov_err_str)?
+            else {
+                continue;
+            };
+            if !self.is_eligible(&settings, false, now).await {
+                continue;
+            }
+            let retention = now + ChronoDuration::days(settings.retention_days);
+            rows.push(serde_json::json!({
+                "_id": Uuid::now_v7().to_string(),
+                "projectId": pid.to_string(),
+                "resourceType": "User Session",
+                "resourceId": resource_id,
+                "resourceName": resource_name,
+                "rootResourceType": "User",
+                "rootResourceId": user_id.to_string(),
+                "action": action,
+                "userId": user_id.to_string(),
+                "userName": user_name,
+                "userEmail": user_email,
+                "userType": "User",
+                "changes": changes_json,
+                "createdAt": format_ch_datetime(now),
+                "retentionDate": format_ch_datetime(retention),
+            }));
+        }
+        let count = rows.len() as u64;
+        self.write_audit_rows(&rows).await?;
+        Ok(count)
+    }
+
     /// Executes `AuditLog:EndSessionsThatRanOut`: revokes expired / over-length / idle
-    /// `"UserSession"` rows in PG (honoring standard vs SSO `isGlobalLogin` rules and writing
-    /// exact Node `revokedReason` strings) and writes `SessionTimeout` rows to ClickHouse
-    /// `AuditLogV2` in every eligible project the user belongs to.
+    /// `"UserSession"` rows in PG within the 24-hour lookback window (applying idle timeout
+    /// only to sessions with `additionalInfo.reportsActivityWhileInUse = true` + 5m margin,
+    /// `#14481` Finding 7) and writes `SessionTimeout` rows with full `changes` details.
     pub async fn end_sessions_that_ran_out(
         &self,
         lengths: Option<SessionLengths>,
@@ -920,11 +1052,12 @@ impl PgAuditLogRecorder {
             DateTime<Utc>,
             Option<DateTime<Utc>>,
             Option<String>,
+            Option<String>,
             Option<Value>,
         );
         let rows: Vec<ActiveSessionRow> = sqlx::query_as(
             r#"SELECT _id, "userId", "createdAt", "refreshTokenExpiresAt",
-                          "lastActiveAt", "deviceName", "additionalInfo"
+                          "lastActiveAt", "deviceName", "ipAddress", "additionalInfo"
                    FROM "UserSession"
                    WHERE "deletedAt" IS NULL AND "isRevoked" = false"#,
         )
@@ -933,39 +1066,43 @@ impl PgAuditLogRecorder {
         .map_err(gov_err_str)?;
 
         let mut ended_sessions = Vec::new();
-        for (sid, uid, created_at, refresh_exp, last_active, device_name, additional_info) in rows {
-            let is_sso = additional_info
-                .as_ref()
-                .and_then(|v| v.get("isGlobalLogin"))
-                == Some(&Value::Bool(false));
-            let rule = lengths.map(|l| if is_sso { l.sso } else { l.standard });
-            let idle_ref = last_active.unwrap_or(created_at);
-            let reason = if refresh_exp <= now {
-                Some(SESSION_EXPIRED_REVOKED_REASON)
-            } else if rule
-                .and_then(|r| r.length_in_minutes)
-                .is_some_and(|m| created_at + ChronoDuration::minutes(m) <= now)
-            {
-                Some(SessionEndReason::LengthReached.revoked_reason())
-            } else if rule
-                .and_then(|r| r.idle_timeout_in_minutes)
-                .is_some_and(|m| idle_ref + ChronoDuration::minutes(m) <= now)
-            {
-                Some(SessionEndReason::Inactive.revoked_reason())
-            } else {
-                None
-            };
-            if let Some(revoked_reason) = reason {
-                ended_sessions.push((sid, uid, device_name, revoked_reason));
+        for (
+            sid,
+            uid,
+            created_at,
+            refresh_exp,
+            last_active,
+            device_name,
+            ip_address,
+            additional_info,
+        ) in rows
+        {
+            if let Some(revoked_reason) = evaluate_session_timeout_reason(
+                created_at,
+                refresh_exp,
+                last_active,
+                additional_info.as_ref(),
+                lengths,
+                now,
+            ) {
+                ended_sessions.push((
+                    sid,
+                    uid,
+                    created_at,
+                    device_name,
+                    ip_address,
+                    revoked_reason,
+                ));
             }
         }
         if ended_sessions.is_empty() {
             return Ok(0);
         }
 
-        let mut ndjson_lines = Vec::new();
         let mut ended_count = 0u64;
-        for (session_id, user_id, device_name, revoked_reason) in ended_sessions {
+        for (session_id, user_id, created_at, device_name, ip_address, revoked_reason) in
+            ended_sessions
+        {
             let res = sqlx::query(
                 r#"UPDATE "UserSession"
                    SET "isRevoked" = true,
@@ -982,54 +1119,23 @@ impl PgAuditLogRecorder {
             .map_err(gov_err_str)?;
             ended_count += res.rows_affected();
 
-            let project_ids: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT DISTINCT "projectId" FROM "TeamMember"
-                   WHERE "userId" = $1 AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
-            )
-            .bind(user_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(gov_err_str)?;
-            let (user_name, user_email) = self.lookup_user(user_id).await;
-            for pid in project_ids {
-                let Some(settings) = self
-                    .load_project_settings(pid, now)
-                    .await
-                    .map_err(gov_err_str)?
-                else {
-                    continue;
-                };
-                if !self.is_eligible(&settings, false, now).await {
-                    continue;
-                }
-                let retention = now + ChronoDuration::days(settings.retention_days);
-                let entry = serde_json::json!({
-                    "_id": Uuid::now_v7().to_string(),
-                    "projectId": pid.to_string(),
-                    "resourceType": "User Session",
-                    "resourceId": session_id.to_string(),
-                    "resourceName": device_name,
-                    "rootResourceType": "User",
-                    "rootResourceId": user_id.to_string(),
-                    "action": "SessionTimeout",
-                    "userId": user_id.to_string(),
-                    "userName": user_name,
-                    "userEmail": user_email,
-                    "userType": "User",
-                    "changes": "[]",
-                    "createdAt": format_ch_datetime(now),
-                    "retentionDate": format_ch_datetime(retention),
-                });
-                ndjson_lines.push(entry.to_string());
-            }
-        }
-        if !ndjson_lines.is_empty() {
-            let mut body = ndjson_lines.join("\n");
-            body.push('\n');
-            self.clickhouse
-                .insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, body.as_bytes())
-                .await
-                .map_err(gov_err_str)?;
+            let details = SessionAuditDetails {
+                reason: Some(describe_session_timeout_reason(revoked_reason)),
+                device: device_name.clone(),
+                ip_address,
+                signed_in_at: Some(created_at),
+                ..SessionAuditDetails::default()
+            };
+            let _ = self
+                .record_user_session_event(
+                    user_id,
+                    Some(session_id),
+                    "SessionTimeout",
+                    device_name.as_deref(),
+                    &details,
+                    now,
+                )
+                .await?;
         }
         Ok(ended_count)
     }
@@ -1042,6 +1148,83 @@ impl AuditEmitter for PgAuditLogRecorder {
             tracing::warn!(%err, table = %event.table_name, "AuditLog: failed to record audit event");
         }
     }
+}
+
+fn resolve_event_project_id(
+    event: &AuditEvent,
+    current_row: Option<&Map<String, Value>>,
+    before: Option<&Map<String, Value>>,
+) -> Option<Uuid> {
+    if let Some(id) = event
+        .tenant_id
+        .as_deref()
+        .and_then(|s| Uuid::parse_str(s).ok())
+    {
+        return Some(id);
+    }
+    if event.table_name == PROJECT_TABLE {
+        return Uuid::parse_str(&event.record_id).ok();
+    }
+    for map in [current_row, before].into_iter().flatten() {
+        if let Some(id) = map
+            .get("projectId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+fn is_disabling_project_audit_logs(
+    table_name: &str,
+    before: Option<&Map<String, Value>>,
+    after: Option<&Map<String, Value>>,
+) -> bool {
+    table_name == PROJECT_TABLE
+        && before.and_then(|m| m.get("enableAuditLogs")) == Some(&Value::Bool(true))
+        && after.and_then(|m| m.get("enableAuditLogs")) == Some(&Value::Bool(false))
+}
+
+/// Evaluates whether a live `UserSession` ran out within the 24-hour lookback window,
+/// matching Node's `UserSessionService.endSessionsThatRanOut` (`#14481` Finding 7).
+pub fn evaluate_session_timeout_reason(
+    created_at: DateTime<Utc>,
+    refresh_exp: DateTime<Utc>,
+    last_active: Option<DateTime<Utc>>,
+    additional_info: Option<&Value>,
+    lengths: Option<SessionLengths>,
+    now: DateTime<Utc>,
+) -> Option<&'static str> {
+    let lookback = ChronoDuration::hours(SESSIONS_RAN_OUT_LOOKBACK_HOURS);
+    if refresh_exp <= now {
+        return (refresh_exp > now - lookback).then_some(SESSION_EXPIRED_REVOKED_REASON);
+    }
+    let is_sso = additional_info.and_then(|v| v.get("isGlobalLogin")) == Some(&Value::Bool(false));
+    let rule = lengths.map(|l| if is_sso { l.sso } else { l.standard })?;
+    if let Some(length_mins) = rule.length_in_minutes {
+        let len_dur = ChronoDuration::minutes(length_mins);
+        if created_at + len_dur <= now {
+            return (created_at > now - len_dur - lookback)
+                .then_some(SessionEndReason::LengthReached.revoked_reason());
+        }
+    }
+    let reports_activity = additional_info
+        .and_then(|v| v.get("reportsActivityWhileInUse"))
+        .is_some_and(|v| v == &Value::Bool(true) || v.as_str() == Some("true"));
+    if reports_activity {
+        if let (Some(idle_mins), Some(active_at)) = (rule.idle_timeout_in_minutes, last_active) {
+            let idle_dur = ChronoDuration::minutes(idle_mins);
+            let sweep_cutoff =
+                now - idle_dur - ChronoDuration::minutes(IDLE_TIMEOUT_SWEEP_MARGIN_MINUTES);
+            let lookback_cutoff = now - idle_dur - lookback;
+            if active_at <= sweep_cutoff && active_at > lookback_cutoff {
+                return Some(SessionEndReason::Inactive.revoked_reason());
+            }
+        }
+    }
+    None
 }
 
 fn normalize_audit_action(op: &str) -> &'static str {
@@ -1262,6 +1445,7 @@ pub struct PgGovernanceStore {
     help_cache: RwLock<Option<serde_json::Value>>,
     ssrf_policy: RwLock<SsrfPolicy>,
     backup_env: RwLock<EnvSource>,
+    mailer: RwLock<Option<Arc<dyn BillingMailer>>>,
 }
 
 impl fmt::Debug for PgGovernanceStore {
@@ -1281,6 +1465,28 @@ type BrandingRow = (
     Option<String>,
 );
 
+/// Loaded `"BackupSetting"` configuration row.
+#[derive(Debug, Clone)]
+struct PgBackupSettingRecord {
+    destination_type: String,
+    config: Map<String, Value>,
+    secrets_raw: Option<String>,
+    retention_in_days: i32,
+    includes_clickhouse: bool,
+}
+
+impl Default for PgBackupSettingRecord {
+    fn default() -> Self {
+        Self {
+            destination_type: "local".to_string(),
+            config: Map::new(),
+            secrets_raw: None,
+            retention_in_days: 30,
+            includes_clickhouse: false,
+        }
+    }
+}
+
 impl PgGovernanceStore {
     /// Creates a new governance store over PostgreSQL, ClickHouse, and optional Valkey cache.
     pub fn new(
@@ -1296,12 +1502,18 @@ impl PgGovernanceStore {
             help_cache: RwLock::new(None),
             ssrf_policy: RwLock::new(SsrfPolicy::default()),
             backup_env: RwLock::new(EnvSource::from_process_env().unwrap_or_default()),
+            mailer: RwLock::new(None),
         }
     }
 
-    /// Overrides the SSRF policy used for outbound custom-channel webhook deliveries.
+    /// Overrides the SSRF policy used for outbound custom-channel webhook & audit-export deliveries.
     pub fn set_webhook_ssrf_policy(&self, policy: SsrfPolicy) {
         *self.ssrf_policy.write() = policy;
+    }
+
+    /// Attaches an optional [`BillingMailer`] for Enterprise backup failure notifications.
+    pub fn set_mailer(&self, mailer: Option<Arc<dyn BillingMailer>>) {
+        *self.mailer.write() = mailer;
     }
 
     /// Configures the runtime environment used by Enterprise backup/restore handlers.
@@ -1312,6 +1524,15 @@ impl PgGovernanceStore {
     /// Returns a snapshot of the configured backup/restore runtime environment.
     pub fn backup_env(&self) -> EnvSource {
         self.backup_env.read().clone()
+    }
+
+    fn encryption_secrets(&self) -> (String, Option<String>) {
+        let env = self.backup_env.read();
+        let current = env
+            .get_non_empty("ENCRYPTION_SECRET")
+            .unwrap_or_else(|| "secret".to_string());
+        let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        (current, previous)
     }
 
     /// Reads white-label branding columns from zero `"GlobalConfig"` row and refreshes cache.
@@ -1590,11 +1811,56 @@ impl PgGovernanceStore {
         (first.cnt > 0).then(|| first.oldest.clone())?
     }
 
-    /// Runs one sweep of enabled `"AuditLogExport"` rows in PG against settled ClickHouse entries.
+    async fn record_audit_export_failure(
+        &self,
+        export_id: Uuid,
+        consecutive_failures: i32,
+        err_msg: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        let next_failures = consecutive_failures.saturating_add(1);
+        let backoff = export_backoff_minutes(next_failures);
+        let next_attempt = now + ChronoDuration::minutes(backoff);
+        sqlx::query(
+            r#"UPDATE "AuditLogExport"
+               SET "lastAttemptAt" = $2,
+                   "lastError" = $3,
+                   "failingSince" = COALESCE("failingSince", $2),
+                   "consecutiveFailureCount" = $4,
+                   "nextAttemptAt" = $5,
+                   "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(export_id)
+        .bind(now)
+        .bind(err_msg)
+        .bind(next_failures)
+        .bind(next_attempt)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Runs one sweep of enabled `"AuditLogExport"` rows in PG against settled ClickHouse entries,
+    /// delivering every batch to its real destination and advancing `(cursorCreatedAt, cursorEntryId)`
+    /// via compare-and-set ONLY after the destination accepts the batch (`#14481` Finding 1).
     pub async fn run_pending_audit_exports(&self, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
-        type AuditExportRow = (Uuid, Option<Uuid>, Option<DateTime<Utc>>, Option<Uuid>);
+        type AuditExportRow = (
+            Uuid,
+            Option<Uuid>,
+            String,
+            Option<Value>,
+            Option<String>,
+            i32,
+            Option<DateTime<Utc>>,
+            Option<Uuid>,
+            Option<DateTime<Utc>>,
+            i32,
+        );
         let exports: Vec<AuditExportRow> = sqlx::query_as(
-            r#"SELECT _id, "projectId", "cursorCreatedAt", "cursorEntryId"
+            r#"SELECT _id, "projectId", "destinationType", config, secrets,
+                      "schemaVersion", "cursorCreatedAt", "cursorEntryId",
+                      "startsAt", "consecutiveFailureCount"
                FROM "AuditLogExport"
                WHERE "isEnabled" = true
                  AND "deletedAt" IS NULL
@@ -1606,51 +1872,176 @@ impl PgGovernanceStore {
 
         let settle_cutoff =
             format_ch_datetime(now - ChronoDuration::seconds(AUDIT_LOG_EXPORT_SETTLE_SECS));
-        let mut exported_configs = 0u64;
-        for (export_id, project_id, cursor_at, _cursor_entry_id) in exports {
+        let (enc_secret, prev_secret) = self.encryption_secrets();
+        let ssrf_policy = self.ssrf_policy.read().clone();
+        let mut delivered_configs = 0u64;
+
+        for (
+            export_id,
+            project_id,
+            dest_type,
+            config_val,
+            secrets_raw,
+            schema_version,
+            cursor_at,
+            cursor_entry_id,
+            starts_at,
+            consecutive_failures,
+        ) in exports
+        {
+            let config = config_val
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            let secrets = match decrypt_json_secrets(
+                secrets_raw.as_deref(),
+                &enc_secret,
+                prev_secret.as_deref(),
+            ) {
+                Ok(s) => s,
+                Err(err) => {
+                    self.record_audit_export_failure(export_id, consecutive_failures, &err, now)
+                        .await?;
+                    continue;
+                }
+            };
+
+            let is_stream = matches!(dest_type.as_str(), "webhook" | "syslog");
+            let batch_limit: usize = if is_stream { 500 } else { 5000 };
             let mut where_parts = vec![format!("createdAt <= '{settle_cutoff}'")];
             if let Some(pid) = project_id {
                 where_parts.push(format!("projectId = '{pid}'"));
             }
             if let Some(after) = cursor_at {
-                where_parts.push(format!("createdAt > '{}'", format_ch_datetime(after)));
+                let ts = format_ch_datetime(after);
+                if let Some(after_id) = cursor_entry_id {
+                    where_parts.push(format!(
+                        "(createdAt > '{ts}' OR (createdAt = '{ts}' AND _id > '{after_id}'))"
+                    ));
+                } else {
+                    where_parts.push(format!("createdAt > '{ts}'"));
+                }
+            } else if let Some(start) = starts_at {
+                where_parts.push(format!("createdAt >= '{}'", format_ch_datetime(start)));
             }
+
             let sql = format!(
-                "SELECT _id, createdAt FROM {AUDIT_LOG_CH_TABLE} WHERE {} ORDER BY createdAt ASC, _id ASC LIMIT 100",
+                "SELECT _id, createdAt, projectId, action, resourceType, resourceId, resourceName, \
+                 rootResourceType, rootResourceId, userId, userName, userEmail, userType, \
+                 apiKeyId, apiKeyName, mcpOAuthGrantId, mcpClientName, workflowId, workflowName, \
+                 changes \
+                 FROM {AUDIT_LOG_CH_TABLE} WHERE {} ORDER BY createdAt ASC, _id ASC LIMIT {batch_limit}",
                 where_parts.join(" AND ")
             );
-            let rows = self
-                .clickhouse
-                .query_json_rows::<serde_json::Value>(&sql)
-                .await
-                .unwrap_or_default();
-            let count = i32::try_from(rows.len()).unwrap_or(i32::MAX);
-            let last_id = rows
-                .last()
-                .and_then(|r| r["_id"].as_str())
-                .and_then(|s| Uuid::parse_str(s).ok());
-            sqlx::query(
-                r#"UPDATE "AuditLogExport"
-                   SET "lastAttemptAt" = $2,
-                       "lastExportedAt" = CASE WHEN $3 > 0 THEN $2 ELSE "lastExportedAt" END,
-                       "exportedEntryCount" = "exportedEntryCount" + $3,
-                       "cursorCreatedAt" = CASE WHEN $3 > 0 THEN $2 ELSE "cursorCreatedAt" END,
-                       "cursorEntryId" = COALESCE($4, "cursorEntryId"),
-                       "consecutiveFailureCount" = 0,
-                       "failingSince" = NULL,
-                       "lastError" = NULL,
-                       "updatedAt" = NOW()
-                   WHERE _id = $1"#,
+            let rows = match self.clickhouse.query_json_rows::<Value>(&sql).await {
+                Ok(r) => r,
+                Err(ch_err) => {
+                    // Never swallow ClickHouse errors or move the cursor on read failure!
+                    let msg = format!("Failed reading audit log entries from ClickHouse: {ch_err}");
+                    self.record_audit_export_failure(export_id, consecutive_failures, &msg, now)
+                        .await?;
+                    continue;
+                }
+            };
+
+            if rows.is_empty() {
+                sqlx::query(
+                    r#"UPDATE "AuditLogExport"
+                       SET "lastAttemptAt" = $2, "updatedAt" = NOW()
+                       WHERE _id = $1"#,
+                )
+                .bind(export_id)
+                .bind(now)
+                .execute(&self.pool)
+                .await?;
+                continue;
+            }
+
+            // Object-storage destinations wait until a batch is full or its oldest entry is >= 5m old.
+            if !is_stream && rows.len() < batch_limit {
+                let oldest_ready = rows
+                    .first()
+                    .and_then(|r| r["createdAt"].as_str())
+                    .and_then(parse_ch_datetime)
+                    .is_some_and(|dt| (now - dt).num_seconds() >= AUDIT_LOG_OBJECT_FLUSH_AGE_SECS);
+                if !oldest_ready {
+                    continue;
+                }
+            }
+
+            let version = u8::try_from(schema_version.clamp(1, 3)).unwrap_or(1);
+            let formatted: Vec<Value> = rows
+                .iter()
+                .map(|r| format_export_record(r, version))
+                .collect();
+            let first_id = rows[0]["_id"].as_str().unwrap_or("batch");
+            let batch_digest = Sha256::digest(format!("{export_id}:{first_id}").as_bytes());
+            let batch_id = format!("audit-{first_id}-{}", hex::encode(&batch_digest[..8]));
+
+            match deliver_audit_export_batch_with_retries(
+                &dest_type,
+                &config,
+                &secrets,
+                &batch_id,
+                &formatted,
+                &ssrf_policy,
+                false,
+                now,
+                3,
+                Duration::from_millis(50),
             )
-            .bind(export_id)
-            .bind(now)
-            .bind(count)
-            .bind(last_id)
-            .execute(&self.pool)
-            .await?;
-            exported_configs += 1;
+            .await
+            {
+                Ok(_) => {
+                    let count = i32::try_from(rows.len()).unwrap_or(i32::MAX);
+                    let last_row = &rows[rows.len() - 1];
+                    let next_cursor_at = last_row["createdAt"]
+                        .as_str()
+                        .and_then(parse_ch_datetime)
+                        .unwrap_or(now);
+                    let next_cursor_id = last_row["_id"]
+                        .as_str()
+                        .and_then(|s| Uuid::parse_str(s).ok());
+                    // Compare-and-set cursor advancement ONLY to the last delivered row!
+                    sqlx::query(
+                        r#"UPDATE "AuditLogExport"
+                           SET "lastAttemptAt" = $2,
+                               "lastExportedAt" = $2,
+                               "exportedEntryCount" = "exportedEntryCount" + $3,
+                               "cursorCreatedAt" = $4,
+                               "cursorEntryId" = COALESCE($5, "cursorEntryId"),
+                               "consecutiveFailureCount" = 0,
+                               "failingSince" = NULL,
+                               "lastError" = NULL,
+                               "nextAttemptAt" = NULL,
+                               "updatedAt" = NOW()
+                           WHERE _id = $1
+                             AND "cursorCreatedAt" IS NOT DISTINCT FROM $6
+                             AND "cursorEntryId" IS NOT DISTINCT FROM $7"#,
+                    )
+                    .bind(export_id)
+                    .bind(now)
+                    .bind(count)
+                    .bind(next_cursor_at)
+                    .bind(next_cursor_id)
+                    .bind(cursor_at)
+                    .bind(cursor_entry_id)
+                    .execute(&self.pool)
+                    .await?;
+                    delivered_configs += 1;
+                }
+                Err(err) => {
+                    // Cursor is NEVER moved when delivery fails!
+                    self.record_audit_export_failure(
+                        export_id,
+                        consecutive_failures,
+                        &err.message,
+                        now,
+                    )
+                    .await?;
+                }
+            }
         }
-        Ok(exported_configs)
+        Ok(delivered_configs)
     }
 
     /// Lists `"BackupRun"` rows from PostgreSQL.
@@ -1662,12 +2053,14 @@ impl PgGovernanceStore {
             String,
             Option<String>,
             Option<i64>,
+            Option<i64>,
             Option<DateTime<Utc>>,
             Option<DateTime<Utc>>,
             Option<String>,
         );
         let rows: Vec<BackupRunRow> = sqlx::query_as(
-            r#"SELECT _id, kind, trigger, status, location, "postgresSizeInBytes", "startedAt", "finishedAt", error
+            r#"SELECT _id, kind, trigger, status, location, "postgresSizeInBytes",
+                      "clickhouseSizeInBytes", "startedAt", "finishedAt", error
                    FROM "BackupRun"
                    WHERE "deletedAt" IS NULL
                    ORDER BY "createdAt" DESC
@@ -1678,14 +2071,26 @@ impl PgGovernanceStore {
         Ok(rows
             .into_iter()
             .map(
-                |(id, kind, trigger, status, location, size, started, finished, error)| {
+                |(
+                    id,
+                    kind,
+                    trigger,
+                    status,
+                    location,
+                    pg_size,
+                    ch_size,
+                    started,
+                    finished,
+                    error,
+                )| {
                     serde_json::json!({
                         "id": id.to_string(),
                         "kind": kind,
                         "trigger": trigger,
                         "status": status,
                         "location": location,
-                        "postgresSizeInBytes": size,
+                        "postgresSizeInBytes": pg_size,
+                        "clickhouseSizeInBytes": ch_size,
                         "startedAt": started,
                         "finishedAt": finished,
                         "error": error,
@@ -1695,7 +2100,43 @@ impl PgGovernanceStore {
             .collect())
     }
 
-    /// Inserts a queued `"BackupRun"` row into PostgreSQL.
+    async fn insert_queued_backup_run(
+        &self,
+        kind: &str,
+        trigger: &str,
+        user_id: Option<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<(Uuid, serde_json::Value), sqlx::Error> {
+        let id = Uuid::new_v4();
+        let name = format_backup_name(now, id);
+        sqlx::query(
+            r#"INSERT INTO "BackupRun"
+               (_id, version, kind, trigger, status, name, "startedAt", "createdByUserId")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(trigger)
+        .bind(BACKUP_STATUS_QUEUED)
+        .bind(&name)
+        .bind(now)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        Ok((
+            id,
+            serde_json::json!({
+                "id": id.to_string(),
+                "kind": kind,
+                "trigger": trigger,
+                "status": BACKUP_STATUS_QUEUED,
+                "name": name,
+                "startedAt": now,
+            }),
+        ))
+    }
+
+    /// Inserts a queued `"BackupRun"` row into PostgreSQL using Node's exact `status = 'queued'`.
     pub async fn create_backup_run(
         &self,
         kind: &str,
@@ -1703,31 +2144,16 @@ impl PgGovernanceStore {
         user_id: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<serde_json::Value, sqlx::Error> {
-        let id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "BackupRun"
-               (_id, version, kind, trigger, status, "startedAt", "createdByUserId")
-               VALUES ($1, 1, $2, $3, 'scheduled', $4, $5)"#,
-        )
-        .bind(id)
-        .bind(kind)
-        .bind(trigger)
-        .bind(now)
-        .bind(user_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(serde_json::json!({
-            "id": id.to_string(),
-            "kind": kind,
-            "trigger": trigger,
-            "status": "scheduled",
-            "startedAt": now,
-        }))
+        Ok(self
+            .insert_queued_backup_run(kind, trigger, user_id, now)
+            .await?
+            .1)
     }
 
-    async fn load_latest_backup_setting(&self) -> (String, Option<String>) {
-        let row: Option<(String, Option<String>)> = sqlx::query_as(
-            r#"SELECT "destinationType", config->>'path'
+    async fn load_backup_setting_record(&self) -> PgBackupSettingRecord {
+        type SettingRow = (String, Option<Value>, Option<String>, i32, bool);
+        let row: Option<SettingRow> = sqlx::query_as(
+            r#"SELECT "destinationType", config, secrets, "retentionInDays", "includesClickhouse"
                FROM "BackupSetting"
                WHERE "deletedAt" IS NULL
                ORDER BY "createdAt" DESC
@@ -1737,13 +2163,51 @@ impl PgGovernanceStore {
         .await
         .ok()
         .flatten();
-        row.unwrap_or_else(|| ("local".to_string(), None))
+        match row {
+            Some((
+                destination_type,
+                config_val,
+                secrets_raw,
+                retention_in_days,
+                includes_clickhouse,
+            )) => PgBackupSettingRecord {
+                destination_type,
+                config: config_val
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default(),
+                secrets_raw,
+                retention_in_days,
+                includes_clickhouse,
+            },
+            None => PgBackupSettingRecord::default(),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn build_storage_for_setting(
+        &self,
+        setting: &PgBackupSettingRecord,
+        env: &EnvSource,
+    ) -> Result<(Box<dyn BackupStorageBackend>, Map<String, Value>), String> {
+        let (enc_secret, prev_secret) = self.encryption_secrets();
+        let secrets = decrypt_json_secrets(
+            setting.secrets_raw.as_deref(),
+            &enc_secret,
+            prev_secret.as_deref(),
+        )?;
+        let backend = build_backup_storage_backend(
+            &setting.destination_type,
+            &setting.config,
+            &secrets,
+            env,
+        )?;
+        Ok((backend, secrets))
     }
 
     async fn select_postgres_tools(
         &self,
         env: &EnvSource,
-    ) -> Result<(PostgresToolSet, Vec<(&'static str, String)>, u32), String> {
+    ) -> Result<(PostgresToolSet, Vec<(&'static str, String)>, u32, String), String> {
         let version_num: String = sqlx::query_scalar("SHOW server_version_num")
             .fetch_one(&self.pool)
             .await
@@ -1754,190 +2218,580 @@ impl PgGovernanceStore {
             .unwrap_or(0);
         let tools = find_postgres_tool_sets(env);
         let picked = pick_postgres_tool_set(&tools, server_major, 0)?.clone();
-        let tool_env = build_postgres_tool_env(&DatastoreConfig::from_env(env).postgres);
-        Ok((picked, tool_env, server_major))
+        let pg_cfg = DatastoreConfig::from_env(env).postgres;
+        let db_name = pg_cfg.database.clone();
+        let tool_env = build_postgres_tool_env(&pg_cfg);
+        Ok((picked, tool_env, server_major, db_name))
     }
 
+    async fn notify_backup_failure(&self, run_id: Uuid, err_msg: &str) {
+        let mailer = self.mailer.read().clone();
+        let Some(mailer) = mailer else {
+            return;
+        };
+        let admins: Vec<String> = sqlx::query_scalar(
+            r#"SELECT email FROM "User"
+               WHERE "isMasterAdmin" = true AND "deletedAt" IS NULL AND email IS NOT NULL"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        for email in admins {
+            let mut vars = serde_json::Map::new();
+            vars.insert(
+                "title".to_string(),
+                Value::String("OneUptime backup failed".to_string()),
+            );
+            vars.insert(
+                "message".to_string(),
+                Value::String(format!("Backup run {run_id} failed: {err_msg}")),
+            );
+            let _ = mailer
+                .send_template(
+                    &email,
+                    "OneUptime backup failed",
+                    "SimpleMessage.hbs",
+                    vars,
+                    None,
+                )
+                .await;
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
     async fn execute_backup_dump(
         &self,
         run_id: Uuid,
-        base_dir: &Path,
+        trigger: &str,
+        setting: &PgBackupSettingRecord,
         env: &EnvSource,
-    ) -> Result<(Option<String>, Option<i64>, Option<serde_json::Value>), String> {
-        let (tool, tool_env, server_major) = self.select_postgres_tools(env).await?;
-        let bytes = run_postgres_tool(
-            &tool.pg_dump,
-            &["--format=custom", "--no-owner", "--no-privileges"],
-            &tool_env,
-        )
-        .await?;
-        if bytes.is_empty() {
-            return Err("pg_dump produced an empty backup archive".to_string());
+        now: DateTime<Utc>,
+    ) -> Result<(Option<String>, Option<i64>, Option<i64>, Option<Value>), String> {
+        let (backend, secrets) = self.build_storage_for_setting(setting, env)?;
+        let (tool, tool_env, server_major, db_name) = self.select_postgres_tools(env).await?;
+        let backup_name = format_backup_name(now, run_id);
+        let folder_prefix = format!("{}{backup_name}/", backend.folder_prefix());
+        let pg_object_key = format!("{folder_prefix}{BACKUP_POSTGRES_FILE_NAME}");
+        let manifest_object_key = format!("{folder_prefix}{BACKUP_MANIFEST_FILE_NAME}");
+
+        // Stream pg_dump directly to a temporary staging file (NEVER buffered in RAM!).
+        let staging_dir = std::env::temp_dir().join(format!("oneuptime-backup-stage-{run_id}"));
+        tokio::fs::create_dir_all(&staging_dir)
+            .await
+            .map_err(gov_err_str)?;
+        let local_dump = staging_dir.join(BACKUP_POSTGRES_FILE_NAME);
+        let dump_result = async {
+            let (size_u64, sha256) =
+                stream_pg_dump_to_file(&tool.pg_dump, &local_dump, &tool_env).await?;
+            // Verify custom-format archive TOC via `pg_restore --list` before publishing.
+            let _toc_count = verify_pg_dump_toc(&tool.pg_restore, &local_dump, &tool_env).await?;
+            // Stream upload from staging file to configured S3 / Azure / GCS / local storage.
+            backend
+                .put_file(
+                    &pg_object_key,
+                    &local_dump,
+                    size_u64,
+                    &sha256,
+                    "application/octet-stream",
+                )
+                .await?;
+
+            // Optional ClickHouse native BACKUP DATABASE to the same off-site storage.
+            let mut ch_size: Option<i64> = None;
+            let mut ch_manifest: Option<Value> = None;
+            if setting.includes_clickhouse && setting.destination_type != "local" {
+                let ch_folder_key = format!("{folder_prefix}{BACKUP_CLICKHOUSE_FOLDER_NAME}");
+                let engine = build_clickhouse_engine_clause(
+                    &setting.destination_type,
+                    &setting.config,
+                    &secrets,
+                    &ch_folder_key,
+                )?;
+                let ch_db = env
+                    .get_non_empty("CLICKHOUSE_DATABASE")
+                    .unwrap_or_else(|| "oneuptime".to_string());
+                let ch_cluster = env.get_non_empty("CLICKHOUSE_CLUSTER_NAME");
+                let backup_sql = build_clickhouse_backup_sql(
+                    &ch_db,
+                    ch_cluster.as_deref(),
+                    &engine,
+                    &format!("oneuptime-{run_id}"),
+                );
+                self.clickhouse
+                    .execute(&backup_sql)
+                    .await
+                    .map_err(|e| format!("ClickHouse backup failed: {e}"))?;
+                ch_size = Some(0);
+                ch_manifest = Some(serde_json::json!({
+                    "folder": BACKUP_CLICKHOUSE_FOLDER_NAME,
+                    "database": ch_db,
+                    "serverVersion": "clickhouse",
+                    "sizeInBytes": 0,
+                    "fileCount": 1,
+                }));
+            }
+
+            let finished_at = Utc::now();
+            let manifest = build_backup_manifest(
+                run_id,
+                &backup_name,
+                trigger,
+                now,
+                finished_at,
+                &db_name,
+                &server_major.to_string(),
+                &tool.version,
+                size_u64,
+                &sha256,
+                ch_manifest,
+            );
+            // Write manifest.json LAST so incomplete uploads are never mistaken for complete backups.
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(gov_err_str)?;
+            backend
+                .put_bytes(&manifest_object_key, &manifest_bytes, "application/json")
+                .await?;
+
+            // Enforce retention policy by deleting expired backup folders while preserving newest.
+            if let Ok(all_keys) = backend.list_prefix(backend.folder_prefix()).await {
+                let mut folder_names: BTreeSet<String> = BTreeSet::new();
+                for k in all_keys {
+                    let rest = k.strip_prefix(backend.folder_prefix()).unwrap_or(&k);
+                    if let Some((folder_name, _)) = rest.split_once('/') {
+                        if is_backup_name(folder_name) {
+                            folder_names.insert(folder_name.to_string());
+                        }
+                    }
+                }
+                let names_vec: Vec<String> = folder_names.into_iter().collect();
+                for expired in select_expired_backup_names(
+                    &names_vec,
+                    i64::from(setting.retention_in_days),
+                    now,
+                ) {
+                    let _ = backend
+                        .delete_prefix(&format!("{}{expired}/", backend.folder_prefix()))
+                        .await;
+                }
+            }
+
+            let size = i64::try_from(size_u64).unwrap_or(i64::MAX);
+            let location = backend.display_location(&pg_object_key);
+            Ok((Some(location), Some(size), ch_size, Some(manifest)))
         }
-        let dest = resolve_safe_backup_artifact_path(base_dir, run_id);
-        std::fs::write(&dest, &bytes).map_err(gov_err_str)?;
-        let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-        let location = dest.to_string_lossy().into_owned();
-        let manifest = serde_json::json!({
-            "format": "custom",
-            "postgresMajor": server_major,
-            "toolVersion": tool.version,
-            "sizeInBytes": size,
-        });
-        Ok((Some(location), Some(size), Some(manifest)))
+        .await;
+
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+        if dump_result.is_err() {
+            // Clean up any partial artifacts at destination on failure.
+            let _ = backend.delete_prefix(&folder_prefix).await;
+        }
+        dump_result
+    }
+
+    async fn resolve_dump_to_local_file(
+        &self,
+        artifact_location: &str,
+        manifest: Option<&Value>,
+        setting: &PgBackupSettingRecord,
+        env: &EnvSource,
+        staging_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        let trimmed = artifact_location.trim();
+        if trimmed.is_empty() {
+            return Err("Backup artifact location is missing".to_string());
+        }
+        if setting.destination_type == "local"
+            && !trimmed.starts_with("s3://")
+            && !trimmed.starts_with("azure://")
+        {
+            let base_dir = resolve_backup_storage_dir(
+                setting.config.get("path").and_then(Value::as_str),
+                env,
+            )?;
+            let safe = verify_safe_artifact_path(trimmed, &base_dir)?;
+            return Ok(safe);
+        }
+        let (backend, _) = self.build_storage_for_setting(setting, env)?;
+        let object_key =
+            extract_object_key_from_location(trimmed, manifest, backend.folder_prefix());
+        tokio::fs::create_dir_all(staging_dir)
+            .await
+            .map_err(gov_err_str)?;
+        let local_dump = staging_dir.join(BACKUP_POSTGRES_FILE_NAME);
+        let _ = backend.get_to_file(&object_key, &local_dump).await?;
+        if let Some(expected_sha) = manifest
+            .and_then(|m| m["postgres"]["sha256"].as_str())
+            .filter(|s| s.len() == 64)
+        {
+            let (_, actual_sha) = compute_file_sha256(&local_dump).await?;
+            if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+                return Err("Backup SHA-256 checksum mismatch before restore".to_string());
+            }
+        }
+        Ok(local_dump)
     }
 
     async fn execute_backup_restore(
         &self,
         artifact_location: &str,
-        base_dir: &Path,
+        manifest: Option<&Value>,
+        setting: &PgBackupSettingRecord,
         env: &EnvSource,
     ) -> Result<(Option<String>, Option<i64>, Option<serde_json::Value>), String> {
-        let artifact = verify_safe_artifact_path(artifact_location, base_dir)?;
-        let (tool, tool_env, _) = self.select_postgres_tools(env).await?;
-        let artifact_str = artifact.to_string_lossy().into_owned();
-        let _ = run_postgres_tool(
-            &tool.pg_restore,
-            &[
-                "--clean",
-                "--if-exists",
-                "--no-owner",
-                "--no-privileges",
-                &artifact_str,
-            ],
-            &tool_env,
-        )
-        .await?;
-        Ok((
-            Some(artifact_str),
-            None,
-            Some(serde_json::json!({ "restoredWithToolVersion": tool.version })),
-        ))
+        let staging_dir =
+            std::env::temp_dir().join(format!("oneuptime-restore-stage-{}", Uuid::new_v4()));
+        let restore_res = async {
+            let local_dump = self
+                .resolve_dump_to_local_file(artifact_location, manifest, setting, env, &staging_dir)
+                .await?;
+            let (tool, tool_env, _, db_name) = self.select_postgres_tools(env).await?;
+            // ALWAYS pass `--dbname=<db_name>` so pg_restore 12+ succeeds!
+            run_pg_restore_to_dbname(&tool.pg_restore, &local_dump, &db_name, &tool_env).await?;
+
+            // Restore ClickHouse when the backup manifest includes ClickHouse on off-site storage.
+            if let Some(ch_info) = manifest
+                .and_then(|m| m.get("clickhouse"))
+                .filter(|v| v.is_object())
+            {
+                if setting.destination_type != "local" {
+                    let (_, secrets) = self.build_storage_for_setting(setting, env)?;
+                    let backup_name = manifest
+                        .and_then(|m| m["name"].as_str())
+                        .unwrap_or_default();
+                    let folder = crate::backup_engine::normalize_backup_folder(
+                        setting.config.get("folder").and_then(Value::as_str),
+                    );
+                    let ch_key = format!("{folder}{backup_name}/{BACKUP_CLICKHOUSE_FOLDER_NAME}");
+                    let engine = build_clickhouse_engine_clause(
+                        &setting.destination_type,
+                        &setting.config,
+                        &secrets,
+                        &ch_key,
+                    )?;
+                    let ch_db = ch_info["database"].as_str().unwrap_or("oneuptime");
+                    let ch_cluster = env.get_non_empty("CLICKHOUSE_CLUSTER_NAME");
+                    let restore_sql = build_clickhouse_restore_sql(
+                        ch_db,
+                        ch_cluster.as_deref(),
+                        &engine,
+                        &format!("oneuptime-restore-{}", Uuid::new_v4()),
+                    );
+                    self.clickhouse
+                        .execute(&restore_sql)
+                        .await
+                        .map_err(|e| format!("ClickHouse restore failed: {e}"))?;
+                }
+            }
+
+            Ok((
+                Some(artifact_location.to_string()),
+                None,
+                Some(serde_json::json!({ "restoredWithToolVersion": tool.version })),
+            ))
+        }
+        .await;
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+        restore_res
     }
 
+    async fn execute_backup_drill(
+        &self,
+        setting: &PgBackupSettingRecord,
+        env: &EnvSource,
+    ) -> Result<(Option<String>, Option<i64>, Option<serde_json::Value>), String> {
+        let newest: Option<(Uuid, Option<String>, Option<Value>)> = sqlx::query_as(
+            r#"SELECT _id, location, manifest FROM "BackupRun"
+               WHERE kind = 'backup' AND status = $1 AND "deletedAt" IS NULL
+               ORDER BY "finishedAt" DESC NULLS LAST, "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(BACKUP_STATUS_SUCCEEDED)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(gov_err_str)?;
+        let Some((src_id, Some(loc), manifest)) = newest else {
+            return Err("No succeeded backup available for restore drill".to_string());
+        };
+        let staging_dir =
+            std::env::temp_dir().join(format!("oneuptime-drill-stage-{}", Uuid::new_v4()));
+        let res = async {
+            let local_dump = self
+                .resolve_dump_to_local_file(&loc, manifest.as_ref(), setting, env, &staging_dir)
+                .await?;
+            let (tool, tool_env, _, _) = self.select_postgres_tools(env).await?;
+            let toc_entries = verify_pg_dump_toc(&tool.pg_restore, &local_dump, &tool_env).await?;
+            Ok((
+                Some(loc),
+                None,
+                Some(serde_json::json!({
+                    "verifiedBackupRunId": src_id.to_string(),
+                    "tocEntries": toc_entries,
+                    "toolVersion": tool.version,
+                })),
+            ))
+        }
+        .await;
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+        res
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     async fn run_backup_or_restore(
         &self,
         run_id: Uuid,
         kind: &str,
+        trigger: &str,
         restored_backup_run_id: Option<Uuid>,
-        configured_path: Option<&str>,
+        setting: &PgBackupSettingRecord,
         env: &EnvSource,
-    ) -> Result<(Option<String>, Option<i64>, Option<serde_json::Value>), String> {
-        let base_dir = resolve_backup_storage_dir(configured_path, env)?;
+        now: DateTime<Utc>,
+    ) -> Result<(Option<String>, Option<i64>, Option<i64>, Option<Value>), String> {
         if kind == "restore" {
             let Some(src_id) = restored_backup_run_id else {
                 return Err("Restore run is missing restoredBackupRunId".to_string());
             };
-            let src_loc: Option<String> = sqlx::query_scalar(
-                r#"SELECT location FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+            let src: Option<(Option<String>, Option<Value>)> = sqlx::query_as(
+                r#"SELECT location, manifest FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
             )
             .bind(src_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(gov_err_str)?
-            .flatten();
-            let Some(loc) = src_loc else {
+            .map_err(gov_err_str)?;
+            let Some((Some(loc), manifest)) = src else {
                 return Err("Source backup has no artifact location".to_string());
             };
-            return self.execute_backup_restore(&loc, &base_dir, env).await;
+            let (loc_out, size, m) =
+                Box::pin(self.execute_backup_restore(&loc, manifest.as_ref(), setting, env))
+                    .await?;
+            return Ok((loc_out, size, None, m));
         }
-        self.execute_backup_dump(run_id, &base_dir, env).await
+        if kind == "drill" {
+            let (loc_out, size, m) = Box::pin(self.execute_backup_drill(setting, env)).await?;
+            return Ok((loc_out, size, None, m));
+        }
+        Box::pin(self.execute_backup_dump(run_id, trigger, setting, env, now)).await
     }
 
-    /// Processes due `"BackupSetting"` schedules and queued `"BackupRun"` rows,
-    /// executing real `pg_dump` / `pg_restore` via [`run_postgres_tool`] and
-    /// transitioning each run through `running` -> `completed` | `failed`.
+    /// Sweeps stale runs, queues due scheduled backups and weekly restore drills using Node's
+    /// exact schedule frequencies, executes streaming `pg_dump`/ClickHouse backups & restores,
+    /// verifies archives, prunes expired backups, and transitions runs to `'succeeded'`/`'failed'`
+    /// (`#14401` Finding 1, `#14407` Finding 3).
     pub async fn process_scheduled_backups(
         &self,
         env: &EnvSource,
         now: DateTime<Utc>,
     ) -> Result<u64, sqlx::Error> {
-        let due_settings: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT _id FROM "BackupSetting"
-               WHERE "isEnabled" = true
-                 AND "deletedAt" IS NULL
-                 AND "nextBackupAt" IS NOT NULL
-                 AND "nextBackupAt" <= $1"#,
+        let mut processed = 0u64;
+
+        // 1. Fail stale `running` runs whose worker lost heartbeat (> 3 minutes) and schedule
+        //    a single 10-minute retry for interrupted scheduled backups.
+        let stale_cutoff = now - ChronoDuration::seconds(BACKUP_STALE_RUN_SECS);
+        let stale_runs: Vec<(Uuid, String, Option<Value>)> = sqlx::query_as(
+            r#"SELECT _id, trigger, "runnerState" FROM "BackupRun"
+               WHERE status = $1 AND "deletedAt" IS NULL
+                 AND "heartbeatAt" IS NOT NULL AND "heartbeatAt" < $2"#,
+        )
+        .bind(BACKUP_STATUS_RUNNING)
+        .bind(stale_cutoff)
+        .fetch_all(&self.pool)
+        .await?;
+        for (stale_id, trigger, runner_state) in stale_runs {
+            sqlx::query(
+                r#"UPDATE "BackupRun"
+                   SET status = $2, "finishedAt" = $3,
+                       error = 'The worker running this backup stopped before it finished.',
+                       "updatedAt" = NOW()
+                   WHERE _id = $1 AND status = $4"#,
+            )
+            .bind(stale_id)
+            .bind(BACKUP_STATUS_FAILED)
+            .bind(now)
+            .bind(BACKUP_STATUS_RUNNING)
+            .execute(&self.pool)
+            .await?;
+            let already_retried = runner_state
+                .as_ref()
+                .and_then(|v| v.get("isScheduledRetry"))
+                == Some(&Value::Bool(true));
+            if trigger == "scheduled" && !already_retried {
+                let retry_at = now + ChronoDuration::seconds(BACKUP_RETRY_DELAY_SECS);
+                sqlx::query(
+                    r#"UPDATE "BackupSetting"
+                       SET "retryBackupAt" = $1, "updatedAt" = NOW()
+                       WHERE "isEnabled" = true AND "deletedAt" IS NULL"#,
+                )
+                .bind(retry_at)
+                .execute(&self.pool)
+                .await?;
+            }
+            processed += 1;
+        }
+
+        // 2. Queue due scheduled backups (and scheduled retries) using the configured frequency!
+        type DueSettingRow = (
+            Uuid,
+            String,
+            String,
+            i32,
+            Option<DateTime<Utc>>,
+            Option<DateTime<Utc>>,
+            bool,
+            Option<DateTime<Utc>>,
+        );
+        let due_settings: Vec<DueSettingRow> = sqlx::query_as(
+            r#"SELECT _id, frequency, "timeOfDay", "dayOfWeek", "nextBackupAt",
+                      "retryBackupAt", "isDrillEnabled", "nextDrillAt"
+               FROM "BackupSetting"
+               WHERE "isEnabled" = true AND "deletedAt" IS NULL
+                 AND (
+                     ("nextBackupAt" IS NOT NULL AND "nextBackupAt" <= $1)
+                     OR ("retryBackupAt" IS NOT NULL AND "retryBackupAt" <= $1)
+                     OR ("isDrillEnabled" = true AND "nextDrillAt" IS NOT NULL AND "nextDrillAt" <= $1)
+                 )"#,
         )
         .bind(now)
         .fetch_all(&self.pool)
         .await?;
-        let mut processed = 0u64;
-        for setting_id in due_settings {
-            self.create_backup_run("backup", "scheduled", None, now)
+
+        for (
+            setting_id,
+            frequency,
+            time_of_day,
+            day_of_week,
+            next_backup_at,
+            retry_backup_at,
+            is_drill_enabled,
+            next_drill_at,
+        ) in due_settings
+        {
+            let backup_due = next_backup_at.is_some_and(|t| t <= now);
+            let retry_due = retry_backup_at.is_some_and(|t| t <= now);
+            if backup_due || retry_due {
+                let (rid, _) = self
+                    .insert_queued_backup_run("backup", "scheduled", None, now)
+                    .await?;
+                if retry_due && !backup_due {
+                    sqlx::query(r#"UPDATE "BackupRun" SET "runnerState" = $2 WHERE _id = $1"#)
+                        .bind(rid)
+                        .bind(serde_json::json!({ "isScheduledRetry": true }))
+                        .execute(&self.pool)
+                        .await?;
+                }
+                let next_at = if backup_due {
+                    compute_next_backup_at(
+                        Some(&frequency),
+                        Some(&time_of_day),
+                        Some(day_of_week),
+                        now,
+                    )
+                } else {
+                    next_backup_at.unwrap_or_else(|| {
+                        compute_next_backup_at(
+                            Some(&frequency),
+                            Some(&time_of_day),
+                            Some(day_of_week),
+                            now,
+                        )
+                    })
+                };
+                sqlx::query(
+                    r#"UPDATE "BackupSetting"
+                       SET "nextBackupAt" = $2, "retryBackupAt" = NULL, "updatedAt" = NOW()
+                       WHERE _id = $1"#,
+                )
+                .bind(setting_id)
+                .bind(next_at)
+                .execute(&self.pool)
                 .await?;
-            sqlx::query(
-                r#"UPDATE "BackupSetting"
-                   SET "nextBackupAt" = $2 + INTERVAL '1 day', "updatedAt" = NOW()
-                   WHERE _id = $1"#,
-            )
-            .bind(setting_id)
-            .bind(now)
-            .execute(&self.pool)
-            .await?;
-            processed += 1;
+                processed += 1;
+            }
+            if is_drill_enabled && next_drill_at.is_some_and(|t| t <= now) {
+                self.create_backup_run("drill", "scheduled", None, now)
+                    .await?;
+                let next_drill = compute_next_drill_at(Some(&time_of_day), Some(day_of_week), now);
+                sqlx::query(
+                    r#"UPDATE "BackupSetting"
+                       SET "nextDrillAt" = $2, "updatedAt" = NOW()
+                       WHERE _id = $1"#,
+                )
+                .bind(setting_id)
+                .bind(next_drill)
+                .execute(&self.pool)
+                .await?;
+                processed += 1;
+            }
         }
-        let (destination_type, configured_path) = self.load_latest_backup_setting().await;
-        let queued: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
-            r#"SELECT _id, kind, "restoredBackupRunId" FROM "BackupRun"
+
+        // 3. Execute queued backup / restore / drill runs.
+        let setting = self.load_backup_setting_record().await;
+        let queued: Vec<(Uuid, String, String, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT _id, kind, trigger, "restoredBackupRunId" FROM "BackupRun"
                WHERE status IN ('queued', 'scheduled') AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC LIMIT 10"#,
         )
         .fetch_all(&self.pool)
         .await?;
-        for (run_id, kind, restored_id) in queued {
+        for (run_id, kind, trigger, restored_id) in queued {
             sqlx::query(
                 r#"UPDATE "BackupRun"
-                   SET status = 'running', "startedAt" = COALESCE("startedAt", $2), "heartbeatAt" = $2, "updatedAt" = NOW()
+                   SET status = $2, "startedAt" = COALESCE("startedAt", $3), "heartbeatAt" = $3, "updatedAt" = NOW()
                    WHERE _id = $1"#,
             )
             .bind(run_id)
+            .bind(BACKUP_STATUS_RUNNING)
             .bind(now)
             .execute(&self.pool)
             .await?;
 
             match self
-                .run_backup_or_restore(run_id, &kind, restored_id, configured_path.as_deref(), env)
+                .run_backup_or_restore(run_id, &kind, &trigger, restored_id, &setting, env, now)
                 .await
             {
-                Ok((location, size, manifest)) => {
+                Ok((location, pg_size, ch_size, manifest)) => {
+                    let finished = Utc::now();
                     sqlx::query(
                         r#"UPDATE "BackupRun"
-                           SET status = 'completed',
-                               location = COALESCE($2, location),
-                               "postgresSizeInBytes" = COALESCE($3, "postgresSizeInBytes"),
-                               manifest = COALESCE($4, manifest),
-                               "destinationType" = COALESCE("destinationType", $5),
-                               "heartbeatAt" = $6,
-                               "finishedAt" = $6,
+                           SET status = $2,
+                               location = COALESCE($3, location),
+                               "postgresSizeInBytes" = COALESCE($4, "postgresSizeInBytes"),
+                               "clickhouseSizeInBytes" = COALESCE($5, "clickhouseSizeInBytes"),
+                               manifest = COALESCE($6, manifest),
+                               "destinationType" = COALESCE("destinationType", $7),
+                               "heartbeatAt" = $8,
+                               "finishedAt" = $8,
                                error = NULL,
                                "updatedAt" = NOW()
                            WHERE _id = $1"#,
                     )
                     .bind(run_id)
+                    .bind(BACKUP_STATUS_SUCCEEDED)
                     .bind(location)
-                    .bind(size)
+                    .bind(pg_size)
+                    .bind(ch_size)
                     .bind(manifest)
-                    .bind(&destination_type)
-                    .bind(now)
+                    .bind(&setting.destination_type)
+                    .bind(finished)
                     .execute(&self.pool)
                     .await?;
                 }
                 Err(err_msg) => {
+                    let finished = Utc::now();
                     sqlx::query(
                         r#"UPDATE "BackupRun"
-                           SET status = 'failed',
-                               "heartbeatAt" = $2,
-                               "finishedAt" = $2,
-                               error = $3,
+                           SET status = $2,
+                               "heartbeatAt" = $3,
+                               "finishedAt" = $3,
+                               error = $4,
                                "updatedAt" = NOW()
                            WHERE _id = $1"#,
                     )
                     .bind(run_id)
-                    .bind(now)
-                    .bind(err_msg)
+                    .bind(BACKUP_STATUS_FAILED)
+                    .bind(finished)
+                    .bind(&err_msg)
                     .execute(&self.pool)
                     .await?;
+                    self.notify_backup_failure(run_id, &err_msg).await;
                 }
             }
             processed += 1;
@@ -2579,20 +3433,139 @@ async fn pg_branding_get_favicon(State(state): State<Arc<PgGovernanceApiState>>)
     pg_serve_branding_image(&state, |b| b.favicon_data_url.clone(), true).await
 }
 
+async fn run_audit_export_test_request(
+    state: &PgGovernanceApiState,
+    scope_project_id: Option<Uuid>,
+    raw_body: &[u8],
+) -> Result<Response, Response> {
+    let body: Value = if raw_body.is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_slice(raw_body)
+            .map_err(|_| thrown(StatusCode::BAD_REQUEST, "Invalid JSON body"))?
+    };
+    let (enc_secret, prev_secret) = state.store.encryption_secrets();
+    let (dest_type, config, secrets, schema_version) = if let Some(export_id) = body["exportId"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+    {
+        type StoredExport = (Option<Uuid>, String, Option<Value>, Option<String>, i32);
+        let stored: Option<StoredExport> = sqlx::query_as(
+            r#"SELECT "projectId", "destinationType", config, secrets, "schemaVersion"
+               FROM "AuditLogExport"
+               WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(export_id)
+        .fetch_optional(&state.store.pool)
+        .await
+        .map_err(gov_db_error)?;
+        let Some((row_pid, row_type, row_cfg, row_sec, row_ver)) = stored else {
+            return Ok(thrown(
+                StatusCode::BAD_REQUEST,
+                "Audit log export not found",
+            ));
+        };
+        if row_pid != scope_project_id {
+            return Ok(thrown(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                NOT_YOUR_PROJECTS_DATA,
+            ));
+        }
+        let mut cfg = row_cfg
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        if let Some(patch_cfg) = body["config"].as_object() {
+            for (k, v) in patch_cfg {
+                cfg.insert(k.clone(), v.clone());
+            }
+        }
+        let stored_sec =
+            decrypt_json_secrets(row_sec.as_deref(), &enc_secret, prev_secret.as_deref())
+                .map_err(bad_request_str)?;
+        let merged_sec = merge_secret_overrides(&stored_sec, body["secrets"].as_object());
+        let ver = body["schemaVersion"]
+            .as_u64()
+            .map(|n| u8::try_from(n.clamp(1, 3)).unwrap_or(3))
+            .unwrap_or_else(|| u8::try_from(row_ver.clamp(1, 3)).unwrap_or(1));
+        (row_type, cfg, merged_sec, ver)
+    } else {
+        let Some(dest_type) = body["destinationType"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(thrown(
+                StatusCode::BAD_REQUEST,
+                "Provide `exportId` or `destinationType` with destination configuration to test.",
+            ));
+        };
+        let cfg = body["config"].as_object().cloned().unwrap_or_default();
+        let sec = body["secrets"].as_object().cloned().unwrap_or_default();
+        let ver = body["schemaVersion"]
+            .as_u64()
+            .map(|n| u8::try_from(n.clamp(1, 3)).unwrap_or(3))
+            .unwrap_or(3);
+        (dest_type.to_string(), cfg, sec, ver)
+    };
+
+    let now = Utc::now();
+    let test_record = build_test_export_record(scope_project_id, schema_version, now);
+    let ssrf_policy = state.store.ssrf_policy.read().clone();
+    match deliver_audit_export_batch(
+        &dest_type,
+        &config,
+        &secrets,
+        "audit-export-test",
+        &[test_record],
+        &ssrf_policy,
+        true,
+        now,
+    )
+    .await
+    {
+        Ok(receipt) => Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "isSuccessful": true,
+                "message": receipt.message,
+                "location": receipt.location,
+            })),
+        )
+            .into_response()),
+        Err(err) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "isSuccessful": false,
+                "message": err.message,
+                "error": err.message,
+            })),
+        )
+            .into_response()),
+    }
+}
+
+fn parse_project_uuid(raw: &str) -> Result<Uuid, Response> {
+    Uuid::parse_str(raw).map_err(|_| thrown(StatusCode::BAD_REQUEST, "Invalid project ID"))
+}
+
 async fn pg_audit_export_project_test(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
+    raw_body: Bytes,
 ) -> Result<Response, Response> {
     let session = caller.signed_in().await?;
-    session.assert_authenticated_project_member()?;
+    let project_id_str = session.assert_authenticated_project_member()?;
     if !state
         .license
         .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+        return Ok(license_required_response());
     }
-    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
+    let project_id = parse_project_uuid(project_id_str)?;
+    run_audit_export_test_request(&state, Some(project_id), &raw_body).await
 }
 
 async fn pg_audit_export_project_lost_at(
@@ -2606,7 +3579,7 @@ async fn pg_audit_export_project_lost_at(
         .is_feature_active(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+        return Ok(license_required_response());
     }
     let oldest = state
         .store
@@ -2622,6 +3595,7 @@ async fn pg_audit_export_project_lost_at(
 async fn pg_audit_export_instance_test(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
+    raw_body: Bytes,
 ) -> Result<Response, Response> {
     caller.master_admin_session().await?;
     if !state
@@ -2629,9 +3603,9 @@ async fn pg_audit_export_instance_test(
         .can_configure_feature(EnterpriseFeature::AuditLogs, Utc::now())
         .await
     {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+        return Ok(license_required_response());
     }
-    Ok((StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response())
+    run_audit_export_test_request(&state, None, &raw_body).await
 }
 
 async fn pg_audit_export_instance_lost_at(
@@ -2690,7 +3664,7 @@ async fn pg_session_length_preview(
         .can_configure_feature(EnterpriseFeature::SessionLength, Utc::now())
         .await
     {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+        return Ok(license_required_response());
     }
     let lengths = parse_session_length_preview(&raw_body)
         .map_err(|problem| thrown(StatusCode::BAD_REQUEST, problem))?;
@@ -2760,7 +3734,7 @@ async fn pg_help_and_support_post(
         .can_configure_feature(EnterpriseFeature::HelpAndSupport, Utc::now())
         .await
     {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+        return Ok(license_required_response());
     }
     state
         .store
@@ -2793,7 +3767,7 @@ async fn pg_backup_run_now(
         .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
         .await
     {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+        return Ok(license_required_response());
     }
     let uid = session.user_id().and_then(|id| Uuid::parse_str(id).ok());
     let run = state
@@ -2815,15 +3789,6 @@ fn parse_backup_run_id(body: &serde_json::Value) -> Result<Uuid, Response> {
         .ok_or_else(|| thrown(StatusCode::BAD_REQUEST, "A valid `backupRunId` is required"))
 }
 
-async fn resolve_store_backup_dir(
-    store: &PgGovernanceStore,
-) -> Result<(EnvSource, PathBuf), Response> {
-    let env = store.backup_env();
-    let (_, stored_path) = store.load_latest_backup_setting().await;
-    let dir = resolve_backup_storage_dir(stored_path.as_deref(), &env).map_err(bad_request_str)?;
-    Ok((env, dir))
-}
-
 async fn pg_backup_test(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
@@ -2835,23 +3800,34 @@ async fn pg_backup_test(
         .can_configure_feature(EnterpriseFeature::Backups, Utc::now())
         .await
     {
-        return Ok(StatusCode::FORBIDDEN.into_response());
+        return Ok(license_required_response());
     }
     let env = state.store.backup_env();
-    let (_, stored_path) = state.store.load_latest_backup_setting().await;
-    let configured_path = body["config"]["path"]
+    let stored = state.store.load_backup_setting_record().await;
+    let dest_type = body["destinationType"]
         .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .or(stored_path);
-    let storage_dir =
-        resolve_backup_storage_dir(configured_path.as_deref(), &env).map_err(bad_request_str)?;
-    let probe_file = storage_dir.join(format!(".oneuptime-backup-test-{}", Uuid::new_v4()));
-    std::fs::write(&probe_file, b"oneuptime-backup-probe")
-        .and_then(|()| std::fs::read(&probe_file))
-        .and_then(|_| std::fs::remove_file(&probe_file))
-        .map_err(gov_err_str)
+        .unwrap_or_else(|| stored.destination_type.clone());
+    let mut config = stored.config.clone();
+    if let Some(patch_cfg) = body["config"].as_object() {
+        for (k, v) in patch_cfg {
+            config.insert(k.clone(), v.clone());
+        }
+    }
+    let (enc_secret, prev_secret) = state.store.encryption_secrets();
+    let stored_secrets = decrypt_json_secrets(
+        stored.secrets_raw.as_deref(),
+        &enc_secret,
+        prev_secret.as_deref(),
+    )
+    .map_err(bad_request_str)?;
+    let merged_secrets = merge_secret_overrides(&stored_secrets, body["secrets"].as_object());
+    let backend = build_backup_storage_backend(&dest_type, &config, &merged_secrets, &env)
         .map_err(bad_request_str)?;
-    let (tool, _, server_major) = state
+    let storage_location = backend.test_access().await.map_err(bad_request_str)?;
+    let (tool, _, server_major, _) = state
         .store
         .select_postgres_tools(&env)
         .await
@@ -2860,7 +3836,9 @@ async fn pg_backup_test(
         StatusCode::OK,
         Json(serde_json::json!({
             "ok": true,
-            "storagePath": storage_dir.to_string_lossy(),
+            "isSuccessful": true,
+            "destinationType": dest_type,
+            "storagePath": storage_location,
             "postgresMajor": server_major,
             "toolVersion": tool.version,
             "pgDump": tool.pg_dump.to_string_lossy(),
@@ -2894,38 +3872,34 @@ async fn pg_backup_restore_preview(
             "Only a backup run can be restored",
         ));
     }
-    let (env, base_dir) = resolve_store_backup_dir(&state.store).await?;
-    let artifact = verify_safe_artifact_path(location.as_deref().unwrap_or(""), &base_dir)
-        .map_err(bad_request_str)?;
-    let size_in_bytes = std::fs::metadata(&artifact).map_or(0, |m| m.len());
-    let (tool, tool_env, _) = state
-        .store
-        .select_postgres_tools(&env)
-        .await
-        .map_err(bad_request_str)?;
-    let artifact_str = artifact.to_string_lossy().into_owned();
-    let toc_bytes = run_postgres_tool(&tool.pg_restore, &["--list", &artifact_str], &tool_env)
-        .await
-        .map_err(bad_request_str)?;
-    let toc_entries = String::from_utf8_lossy(&toc_bytes)
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with(';'))
-        .count();
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({
+    let env = state.store.backup_env();
+    let setting = state.store.load_backup_setting_record().await;
+    let loc_str = location.unwrap_or_default();
+    let staging_dir =
+        std::env::temp_dir().join(format!("oneuptime-preview-stage-{}", Uuid::new_v4()));
+    let preview_res = async {
+        let local_dump = state
+            .store
+            .resolve_dump_to_local_file(&loc_str, manifest.as_ref(), &setting, &env, &staging_dir)
+            .await?;
+        let size_in_bytes = std::fs::metadata(&local_dump).map_or(0, |m| m.len());
+        let (tool, tool_env, _, _) = state.store.select_postgres_tools(&env).await?;
+        let toc_entries = verify_pg_dump_toc(&tool.pg_restore, &local_dump, &tool_env).await?;
+        Ok::<Value, String>(serde_json::json!({
             "ok": true,
             "backupRunId": run_id.to_string(),
-            "location": artifact_str,
+            "location": loc_str,
             "sizeInBytes": size_in_bytes,
             "tocEntries": toc_entries,
             "toolVersion": tool.version,
             "manifest": manifest,
             "problems": [],
-        })),
-    )
-        .into_response())
+        }))
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+    let payload = preview_res.map_err(bad_request_str)?;
+    Ok((StatusCode::OK, Json(payload)).into_response())
 }
 
 async fn pg_backup_restore(
@@ -2945,14 +3919,14 @@ async fn pg_backup_restore(
             "Type restore to confirm the restore.",
         ));
     }
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        r#"SELECT kind, location FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    let row: Option<(String, Option<String>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT kind, location, manifest FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
     )
     .bind(source_id)
     .fetch_optional(&state.store.pool)
     .await
     .map_err(gov_db_error)?;
-    let Some((kind, location)) = row else {
+    let Some((kind, location, src_manifest)) = row else {
         return Ok(thrown(StatusCode::BAD_REQUEST, "Backup run not found"));
     };
     if kind != "backup" {
@@ -2961,7 +3935,8 @@ async fn pg_backup_restore(
             "Only a backup run can be restored",
         ));
     }
-    let (env, base_dir) = resolve_store_backup_dir(&state.store).await?;
+    let env = state.store.backup_env();
+    let setting = state.store.load_backup_setting_record().await;
     let artifact_loc = location.unwrap_or_default();
     let now = Utc::now();
     let restore_id = Uuid::new_v4();
@@ -2969,9 +3944,10 @@ async fn pg_backup_restore(
     sqlx::query(
         r#"INSERT INTO "BackupRun"
            (_id, version, kind, trigger, status, location, "restoredBackupRunId", "startedAt", "heartbeatAt", "createdByUserId")
-           VALUES ($1, 1, 'restore', 'manual', 'running', $2, $3, $4, $4, $5)"#,
+           VALUES ($1, 1, 'restore', 'manual', $2, $3, $4, $5, $5, $6)"#,
     )
     .bind(restore_id)
+    .bind(BACKUP_STATUS_RUNNING)
     .bind(&artifact_loc)
     .bind(source_id)
     .bind(now)
@@ -2983,16 +3959,17 @@ async fn pg_backup_restore(
     let finished = Utc::now();
     match state
         .store
-        .execute_backup_restore(&artifact_loc, &base_dir, &env)
+        .execute_backup_restore(&artifact_loc, src_manifest.as_ref(), &setting, &env)
         .await
     {
         Ok((_, _, manifest)) => {
             sqlx::query(
                 r#"UPDATE "BackupRun"
-                   SET status = 'completed', manifest = $2, "heartbeatAt" = $3, "finishedAt" = $3, error = NULL, "updatedAt" = NOW()
+                   SET status = $2, manifest = $3, "heartbeatAt" = $4, "finishedAt" = $4, error = NULL, "updatedAt" = NOW()
                    WHERE _id = $1"#,
             )
             .bind(restore_id)
+            .bind(BACKUP_STATUS_SUCCEEDED)
             .bind(manifest)
             .bind(finished)
             .execute(&state.store.pool)
@@ -3004,7 +3981,7 @@ async fn pg_backup_restore(
                     "ok": true,
                     "backupRunId": restore_id.to_string(),
                     "restoredBackupRunId": source_id.to_string(),
-                    "status": "completed",
+                    "status": BACKUP_STATUS_SUCCEEDED,
                 })),
             )
                 .into_response())
@@ -3012,10 +3989,11 @@ async fn pg_backup_restore(
         Err(err) => {
             sqlx::query(
                 r#"UPDATE "BackupRun"
-                   SET status = 'failed', "heartbeatAt" = $2, "finishedAt" = $2, error = $3, "updatedAt" = NOW()
+                   SET status = $2, "heartbeatAt" = $3, "finishedAt" = $3, error = $4, "updatedAt" = NOW()
                    WHERE _id = $1"#,
             )
             .bind(restore_id)
+            .bind(BACKUP_STATUS_FAILED)
             .bind(finished)
             .bind(&err)
             .execute(&state.store.pool)
@@ -3052,14 +4030,15 @@ async fn pg_backup_cancel(
     let now = Utc::now();
     sqlx::query(
         r#"UPDATE "BackupRun"
-           SET status = 'cancelled',
-               "cancelRequestedAt" = $2,
-               "finishedAt" = $2,
+           SET status = $2,
+               "cancelRequestedAt" = $3,
+               "finishedAt" = $3,
                error = 'Cancelled by a master admin.',
                "updatedAt" = NOW()
            WHERE _id = $1"#,
     )
     .bind(run_id)
+    .bind(BACKUP_STATUS_CANCELLED)
     .bind(now)
     .execute(&state.store.pool)
     .await
@@ -3069,7 +4048,7 @@ async fn pg_backup_cancel(
         Json(serde_json::json!({
             "ok": true,
             "backupRunId": run_id.to_string(),
-            "status": "cancelled",
+            "status": BACKUP_STATUS_CANCELLED,
             "isCancelled": true,
         })),
     )
@@ -3083,14 +4062,14 @@ async fn pg_backup_delete(
 ) -> Result<Response, Response> {
     caller.master_admin_session().await?;
     let run_id = parse_backup_run_id(&body)?;
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
-        r#"SELECT status, location FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+    let row: Option<(String, Option<String>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT status, location, manifest FROM "BackupRun" WHERE _id = $1 AND "deletedAt" IS NULL LIMIT 1"#,
     )
     .bind(run_id)
     .fetch_optional(&state.store.pool)
     .await
     .map_err(gov_db_error)?;
-    let Some((status, location)) = row else {
+    let Some((status, location, manifest)) = row else {
         return Ok(thrown(StatusCode::BAD_REQUEST, "Backup run not found"));
     };
     if matches!(status.as_str(), "queued" | "scheduled" | "running") {
@@ -3101,13 +4080,46 @@ async fn pg_backup_delete(
     }
     let mut artifact_deleted = false;
     if let Some(loc) = location.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let (_, base_dir) = resolve_store_backup_dir(&state.store).await?;
-        if Path::new(loc).exists() {
-            let safe_path = verify_safe_artifact_path(loc, &base_dir).map_err(bad_request_str)?;
-            std::fs::remove_file(&safe_path)
-                .map_err(gov_err_str)
+        let env = state.store.backup_env();
+        let setting = state.store.load_backup_setting_record().await;
+        if setting.destination_type == "local"
+            && !loc.starts_with("s3://")
+            && !loc.starts_with("azure://")
+        {
+            let base_dir = resolve_backup_storage_dir(
+                setting.config.get("path").and_then(Value::as_str),
+                &env,
+            )
+            .map_err(bad_request_str)?;
+            if Path::new(loc).exists() {
+                let safe_path =
+                    verify_safe_artifact_path(loc, &base_dir).map_err(bad_request_str)?;
+                std::fs::remove_file(&safe_path)
+                    .map_err(gov_err_str)
+                    .map_err(bad_request_str)?;
+                // Also remove sibling manifest.json if stored in a backup folder.
+                let _ = safe_path
+                    .parent()
+                    .map(|parent| parent.join(BACKUP_MANIFEST_FILE_NAME))
+                    .filter(|p| p.is_file())
+                    .map(std::fs::remove_file);
+                artifact_deleted = true;
+            }
+        } else {
+            let (backend, _) = state
+                .store
+                .build_storage_for_setting(&setting, &env)
                 .map_err(bad_request_str)?;
-            artifact_deleted = true;
+            let prefix = extract_folder_prefix_from_location(
+                loc,
+                manifest.as_ref(),
+                backend.folder_prefix(),
+            );
+            let removed = backend
+                .delete_prefix(&prefix)
+                .await
+                .map_err(bad_request_str)?;
+            artifact_deleted = removed > 0;
         }
     }
     let now = Utc::now();
@@ -3129,12 +4141,68 @@ async fn pg_backup_delete(
         .into_response())
 }
 
+async fn discover_offsite_backups(
+    store: &PgGovernanceStore,
+    setting: &PgBackupSettingRecord,
+    env: &EnvSource,
+    existing_ids: &BTreeSet<String>,
+) -> Vec<Value> {
+    let Ok((backend, _)) = store.build_storage_for_setting(setting, env) else {
+        return Vec::new();
+    };
+    let Ok(keys) = backend.list_prefix(backend.folder_prefix()).await else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for key in keys
+        .into_iter()
+        .filter(|k| k.ends_with(BACKUP_MANIFEST_FILE_NAME))
+    {
+        let Ok(bytes) = backend.get_bytes(&key).await else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let bid = manifest["backupId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if bid.is_empty() || existing_ids.contains(&bid) {
+            continue;
+        }
+        let dump_key = key.replace(BACKUP_MANIFEST_FILE_NAME, BACKUP_POSTGRES_FILE_NAME);
+        found.push(serde_json::json!({
+            "id": bid,
+            "kind": "backup",
+            "trigger": "found-at-destination",
+            "status": BACKUP_STATUS_SUCCEEDED,
+            "location": backend.display_location(&dump_key),
+            "postgresSizeInBytes": manifest["postgres"]["sizeInBytes"],
+            "startedAt": manifest["startedAt"],
+            "finishedAt": manifest["finishedAt"],
+            "manifest": manifest,
+        }));
+    }
+    found
+}
+
 async fn pg_backup_find(
     State(state): State<Arc<PgGovernanceApiState>>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Response> {
     caller.master_admin_session().await?;
-    let runs = state.store.list_backup_runs().await.map_err(gov_db_error)?;
+    let mut runs = state.store.list_backup_runs().await.map_err(gov_db_error)?;
+    // Also discover any off-site manifests not yet tracked in this DB (disaster recovery!).
+    let env = state.store.backup_env();
+    let setting = state.store.load_backup_setting_record().await;
+    if setting.destination_type != "local" {
+        let existing_ids: BTreeSet<String> = runs
+            .iter()
+            .filter_map(|r| r["id"].as_str().map(str::to_string))
+            .collect();
+        runs.extend(discover_offsite_backups(&state.store, &setting, &env, &existing_ids).await);
+    }
     Ok((StatusCode::OK, Json(serde_json::json!({ "backups": runs }))).into_response())
 }
 
@@ -3200,7 +4268,7 @@ async fn pg_require_instance_health(state: &PgGovernanceApiState) -> Result<(), 
         .is_feature_active(EnterpriseFeature::InstanceHealth, Utc::now())
         .await
     {
-        return Err(StatusCode::FORBIDDEN.into_response());
+        return Err(license_required_response());
     }
     Ok(())
 }
@@ -3403,5 +4471,334 @@ async fn pg_admin_health_query(
         )
             .into_response()),
         Err(err) => Ok(thrown(StatusCode::BAD_REQUEST, &err)),
+    }
+}
+
+fn parse_ch_datetime(raw: &str) -> Option<DateTime<Utc>> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S"))
+        .ok()
+        .map(|ndt| ndt.and_utc())
+}
+
+fn extract_object_key_from_location(
+    location: &str,
+    manifest: Option<&Value>,
+    folder_prefix: &str,
+) -> String {
+    if let Some(rest) = location.strip_prefix("s3://") {
+        if let Some((_, key)) = rest.split_once('/') {
+            return key.trim_start_matches('/').to_string();
+        }
+    }
+    if let Some(rest) = location.strip_prefix("azure://") {
+        let mut parts = rest.splitn(3, '/');
+        let _ = parts.next();
+        let _ = parts.next();
+        if let Some(key) = parts.next() {
+            return key.trim_start_matches('/').to_string();
+        }
+    }
+    if let Some(name) = manifest.and_then(|m| m["name"].as_str()) {
+        return format!("{folder_prefix}{name}/{BACKUP_POSTGRES_FILE_NAME}");
+    }
+    location.trim_start_matches('/').to_string()
+}
+
+fn extract_folder_prefix_from_location(
+    location: &str,
+    manifest: Option<&Value>,
+    folder_prefix: &str,
+) -> String {
+    if let Some(name) = manifest.and_then(|m| m["name"].as_str()) {
+        return format!("{folder_prefix}{name}/");
+    }
+    let key = extract_object_key_from_location(location, None, folder_prefix);
+    if let Some((parent, _)) = key.rsplit_once('/') {
+        format!("{parent}/")
+    } else {
+        key
+    }
+}
+
+#[cfg(test)]
+mod governance_unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn session_timeout_evaluation_enforces_24h_lookback_and_reports_activity_flag() {
+        let now = Utc::now();
+        let lengths = Some(SessionLengths {
+            standard: SessionLengthRule {
+                length_in_minutes: Some(60),
+                idle_timeout_in_minutes: Some(15),
+            },
+            sso: SessionLengthRule {
+                length_in_minutes: Some(120),
+                idle_timeout_in_minutes: Some(30),
+            },
+        });
+
+        // Expired refresh token within 24h -> revoked; older than 24h -> skipped (no upgrade flood!).
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::hours(2),
+                now - ChronoDuration::minutes(5),
+                None,
+                None,
+                lengths,
+                now,
+            ),
+            Some(SESSION_EXPIRED_REVOKED_REASON)
+        );
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::days(10),
+                now - ChronoDuration::hours(25),
+                None,
+                None,
+                lengths,
+                now,
+            ),
+            None
+        );
+
+        // Max session length reached within 24h -> revoked; older than length + 24h -> skipped.
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::minutes(90),
+                now + ChronoDuration::hours(2),
+                None,
+                None,
+                lengths,
+                now,
+            ),
+            Some(SessionEndReason::LengthReached.revoked_reason())
+        );
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::hours(30),
+                now + ChronoDuration::hours(2),
+                None,
+                None,
+                lengths,
+                now,
+            ),
+            None
+        );
+
+        // Idle timeout WITHOUT reportsActivityWhileInUse (e.g. mobile app) -> NOT revoked!
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::minutes(40),
+                now + ChronoDuration::hours(2),
+                Some(now - ChronoDuration::minutes(25)),
+                None,
+                lengths,
+                now,
+            ),
+            None
+        );
+
+        // Idle timeout WITH reportsActivityWhileInUse = true, within 5m sweep margin -> NOT yet revoked!
+        let browser_info = json!({ "reportsActivityWhileInUse": true });
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::minutes(40),
+                now + ChronoDuration::hours(2),
+                Some(now - ChronoDuration::minutes(17)),
+                Some(&browser_info),
+                lengths,
+                now,
+            ),
+            None
+        );
+
+        // Idle timeout WITH reportsActivityWhileInUse = true and past idle + 5m -> revoked!
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::minutes(40),
+                now + ChronoDuration::hours(2),
+                Some(now - ChronoDuration::minutes(25)),
+                Some(&browser_info),
+                lengths,
+                now,
+            ),
+            Some(SessionEndReason::Inactive.revoked_reason())
+        );
+
+        // SSO session uses SSO rule (`isGlobalLogin: false`).
+        let sso_info = json!({ "isGlobalLogin": false, "reportsActivityWhileInUse": "true" });
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::minutes(90),
+                now + ChronoDuration::hours(2),
+                Some(now - ChronoDuration::minutes(5)),
+                Some(&sso_info),
+                lengths,
+                now,
+            ),
+            None
+        );
+        // No max length configured and missing last_active with reportsActivityWhileInUse=true.
+        let no_len_rules = Some(SessionLengths {
+            standard: SessionLengthRule {
+                length_in_minutes: None,
+                idle_timeout_in_minutes: Some(30),
+            },
+            sso: SessionLengthRule {
+                length_in_minutes: None,
+                idle_timeout_in_minutes: Some(30),
+            },
+        });
+        assert_eq!(
+            evaluate_session_timeout_reason(
+                now - ChronoDuration::hours(2),
+                now + ChronoDuration::days(1),
+                None,
+                Some(&json!({"reportsActivityWhileInUse": true})),
+                no_len_rules,
+                now,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn event_project_resolution_disable_check_and_location_helpers() {
+        let pid = Uuid::new_v4();
+        let ev_no_tenant = AuditEvent {
+            table_name: "Monitor".to_string(),
+            operation: "update".to_string(),
+            record_id: Uuid::new_v4().to_string(),
+            tenant_id: None,
+            user_id: None,
+            actor_type: "MasterAdmin".to_string(),
+            actor_id: None,
+            api_key_name: None,
+            mcp_client_name: None,
+            workflow_name: None,
+        };
+        let row_map: Map<String, Value> =
+            serde_json::from_value(json!({"projectId": pid.to_string()})).unwrap_or_default();
+        assert_eq!(
+            resolve_event_project_id(&ev_no_tenant, Some(&row_map), None),
+            Some(pid)
+        );
+        let ev_with_tenant = AuditEvent {
+            tenant_id: Some(pid.to_string()),
+            ..ev_no_tenant.clone()
+        };
+        assert_eq!(
+            resolve_event_project_id(&ev_with_tenant, None, None),
+            Some(pid)
+        );
+        assert_eq!(
+            resolve_event_project_id(&ev_no_tenant, Some(&Map::new()), None),
+            None
+        );
+        let proj_ev = AuditEvent {
+            table_name: "Project".to_string(),
+            record_id: pid.to_string(),
+            ..ev_no_tenant.clone()
+        };
+        assert_eq!(resolve_event_project_id(&proj_ev, None, None), Some(pid));
+        assert_eq!(resolve_event_project_id(&ev_no_tenant, None, None), None);
+
+        let before_on: Map<String, Value> =
+            serde_json::from_value(json!({"enableAuditLogs": true})).unwrap_or_default();
+        let after_off: Map<String, Value> =
+            serde_json::from_value(json!({"enableAuditLogs": false})).unwrap_or_default();
+        assert!(is_disabling_project_audit_logs(
+            "Project",
+            Some(&before_on),
+            Some(&after_off)
+        ));
+        assert!(!is_disabling_project_audit_logs(
+            "Monitor",
+            Some(&before_on),
+            Some(&after_off)
+        ));
+
+        assert!(parse_ch_datetime("2026-05-01T10:00:00Z").is_some());
+        assert!(parse_ch_datetime("2026-05-01 10:00:00.123").is_some());
+        assert!(parse_ch_datetime("2026-05-01 10:00:00").is_some());
+        assert!(parse_ch_datetime("not-a-date").is_none());
+
+        assert_eq!(
+            extract_object_key_from_location(
+                "s3://bk/oneuptime/backups/r1/postgres.dump",
+                None,
+                "oneuptime/backups/"
+            ),
+            "oneuptime/backups/r1/postgres.dump"
+        );
+        assert_eq!(
+            extract_object_key_from_location(
+                "azure://acct/cont/oneuptime/backups/r1/postgres.dump",
+                None,
+                "oneuptime/backups/"
+            ),
+            "oneuptime/backups/r1/postgres.dump"
+        );
+        let m = json!({"name": "20260501T000000Z-12345678"});
+        assert_eq!(
+            extract_object_key_from_location("local", Some(&m), "oneuptime/backups/"),
+            "oneuptime/backups/20260501T000000Z-12345678/postgres.dump"
+        );
+        assert_eq!(
+            extract_object_key_from_location("/rel/path.dump", None, "oneuptime/backups/"),
+            "rel/path.dump"
+        );
+        assert_eq!(
+            extract_folder_prefix_from_location("s3://bk/a/b/postgres.dump", None, "f/"),
+            "a/b/"
+        );
+        assert_eq!(
+            extract_folder_prefix_from_location("s3://bk/onlyfile", None, "f/"),
+            "onlyfile"
+        );
+        assert_eq!(
+            extract_object_key_from_location("s3://bucket-no-slash", None, "f/"),
+            "s3://bucket-no-slash"
+        );
+        assert_eq!(
+            extract_object_key_from_location("azure://acct/cont-no-key", None, "f/"),
+            "azure://acct/cont-no-key"
+        );
+        assert_eq!(
+            extract_folder_prefix_from_location("any", Some(&m), "f/"),
+            "f/20260501T000000Z-12345678/"
+        );
+        assert_eq!(
+            parse_project_uuid(&Uuid::nil().to_string()).ok(),
+            Some(Uuid::nil())
+        );
+        assert!(parse_project_uuid("not-a-uuid").is_err());
+
+        let mut tl_valid = Map::new();
+        tl_valid.insert("monitorId".to_string(), json!("mon-42"));
+        let (_, _, rt_valid, rid_valid) = resolve_audit_resource_metadata(
+            find_table("MonitorStatusTimeline"),
+            "MonitorStatusTimeline",
+            "tl-1",
+            Some(&tl_valid),
+        );
+        assert_eq!(rt_valid, "Monitor");
+        assert_eq!(rid_valid, "mon-42");
+
+        let mut tl_empty = Map::new();
+        tl_empty.insert("monitorId".to_string(), json!(""));
+        let (_, _, _, rid_empty) = resolve_audit_resource_metadata(
+            find_table("MonitorStatusTimeline"),
+            "MonitorStatusTimeline",
+            "tl-2",
+            Some(&tl_empty),
+        );
+        assert_eq!(rid_empty, "tl-2");
     }
 }

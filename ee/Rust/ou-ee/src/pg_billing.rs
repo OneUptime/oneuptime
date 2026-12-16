@@ -3568,7 +3568,7 @@ impl PgBillingStore {
                     return Err(msg);
                 }
                 Err(err) => {
-                    let _ = sqlx::query(
+                    let release_res = sqlx::query(
                         r#"UPDATE "TelemetryUsageBilling"
                            SET "isReportedToBillingProvider" = false,
                                "reportedToBillingProviderAt" = NULL,
@@ -3583,7 +3583,12 @@ impl PgBillingStore {
                     .bind(report_id)
                     .execute(&self.pool)
                     .await;
-                    return Err(err.to_string());
+                    return Err(format_claim_release_outcome(
+                        &err.to_string(),
+                        release_res.err(),
+                        project_id,
+                        report_id,
+                    ));
                 }
             }
         }
@@ -4719,5 +4724,46 @@ async fn pg_customer_balance(
             tracing::error!(error = %err, "Reading a project's Stripe balance failed.");
             unexplained(&headers)
         }
+    }
+}
+
+const CLAIM_RELEASE_FAILED: &str =
+    "Failed to release TelemetryUsageBilling claim after provider refusal";
+
+fn format_claim_release_outcome(
+    provider_err: &str,
+    release_err: Option<sqlx::Error>,
+    project_id: Uuid,
+    report_id: Uuid,
+) -> String {
+    match release_err {
+        None => provider_err.to_string(),
+        Some(db_err) => {
+            tracing::error!(%db_err, %project_id, %report_id, "{CLAIM_RELEASE_FAILED}");
+            format!("{provider_err}; failed to release billing claim: {db_err}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod claim_release_tests {
+    use super::*;
+
+    #[test]
+    fn claim_release_error_is_preserved_not_dropped() {
+        let pid = Uuid::nil();
+        let rid = Uuid::nil();
+        assert_eq!(
+            format_claim_release_outcome("stripe refused", None, pid, rid),
+            "stripe refused"
+        );
+        let combined = format_claim_release_outcome(
+            "stripe refused",
+            Some(sqlx::Error::RowNotFound),
+            pid,
+            rid,
+        );
+        assert!(combined.contains("stripe refused"));
+        assert!(combined.contains("failed to release billing claim"));
     }
 }

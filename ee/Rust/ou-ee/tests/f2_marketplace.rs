@@ -1589,8 +1589,11 @@ async fn purchase_routes_act_for_a_signed_in_buyer_holding_the_claim() -> TestRe
     assert_eq!(details["externalId"], "aws-customer-1");
     let (status, completed) = purchase(&app, "/marketplace/purchase/complete", &signed_in).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(completed, json!({"completed": true, "marketplace": "aws"}));
+    assert_eq!(completed, json!({"completed": true, "marketplace": "AWS"}));
     assert!(state.claims.read().get(&key).ok_or("claim")?.completed);
+    // Replaying complete with the same cookie is refused with 409 Conflict.
+    let (replay_status, _) = purchase(&app, "/marketplace/purchase/complete", &signed_in).await?;
+    assert_eq!(replay_status, StatusCode::CONFLICT);
 
     // Dismissing asks nobody who they are (Node's route has no user middleware):
     // without the claim's cookie it lets go of nothing.

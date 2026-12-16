@@ -6,17 +6,24 @@
 
 use crate::caller::{thrown, with_callers, Caller, EeAuth};
 use crate::license::{
-    classify_license, evaluate_seat_limit, format_seat_limit_reached_message, is_license_live,
-    license_may_replace, license_server_rate_refusal, no_store_json, parse_instance_id,
-    sign_license_token, verify_license_token, ClientPeer, EnterpriseFeature, LicenseEnvironment,
-    LicenseError, LicenseInputs, LicenseInputsLoader, LicenseProvider,
-    LicenseServerRateLimitBucket, LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus,
-    LicenseTokenClaims, LicenseTokenSource, LicenseVerification, ReportedInstanceUsage,
+    classify_license, compute_effective_user_count, evaluate_seat_limit,
+    format_seat_limit_reached_message, get_due_reminder, instance_last_communicated_at,
+    is_instance_counted_towards_usage, is_license_live, is_timestamp_within_usage_window,
+    license_may_replace, license_reason_message, license_server_rate_refusal, no_store_json,
+    parse_instance_id, reminder_dedup_key, sanitize_master_admin_emails,
+    sanitize_user_email_hashes, sha256_hex, sign_license_token, verify_license_token, ClientPeer,
+    EffectiveLicenseUsageInput, EnterpriseFeature, LicenseEnvironment, LicenseError, LicenseInputs,
+    LicenseInputsLoader, LicenseInstanceUsageRecord, LicenseProvider, LicenseServerRateLimitBucket,
+    LicenseServerRateLimiter, LicenseSnapshot, LicenseStatus, LicenseTokenClaims,
+    LicenseTokenSource, LicenseUserCountSource, LicenseVerification, ReportedInstanceUsage,
+    DEFAULT_EXPIRY_REMINDER_DAYS, GRACE_PERIOD_DAYS, INSTANCE_USAGE_FRESHNESS_DAYS,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER, MAX_INSTANCES_PER_LICENSE,
     MAX_SELF_SERVED_OFFLINE_INSTALLATIONS, OFFLINE_TOKEN_EXPIRED_ERROR,
     OFFLINE_TOKEN_UNAVAILABLE_ERROR, TOO_MANY_INSTANCES,
 };
+use crate::license_hooks::{mask_license_key, parse_license_contacts};
 use crate::marketplace::{classify_marketplace_license, SelfHostedUsageState};
+use crate::pg_billing::BillingMailer;
 use async_trait::async_trait;
 use aws_lc_rs::signature::Ed25519KeyPair;
 use axum::extract::{Path as AxumPath, State};
@@ -29,44 +36,91 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_app::keys::{encryption_secret, DEFAULT_ENCRYPTION_SECRET};
 use ou_app::licensing::{
-    build_license_response, CloudMarketplace, EnterpriseLicenseFeatures,
-    EnterpriseLicenseGraceReason, EnterpriseLicenseSnapshot, EnterpriseLicenseStatus,
-    EnterpriseLicenseTokenSource, EnterpriseLicenseVerification, EnterpriseLicensing,
-    EnterpriseMarketplaceBillingState, LicenseResponseAudience, LicenseResponseConfig,
-    LicenseResponseData, LicenseResponseSettings, SeatUsage,
+    build_license_response, CloudMarketplace, EnterpriseLicenseEnvironment,
+    EnterpriseLicenseFeatures, EnterpriseLicenseGraceReason, EnterpriseLicenseSnapshot,
+    EnterpriseLicenseStatus, EnterpriseLicenseTokenSource, EnterpriseLicenseVerification,
+    EnterpriseLicensing, EnterpriseMarketplaceBillingState, LicenseResponseAudience,
+    LicenseResponseConfig, LicenseResponseData, LicenseResponseSettings, SeatUsage,
 };
+use ou_auth::crypto_tokens::generate_opaque_token;
 use ou_auth::server_sending::SeatLimitChecker;
 use ou_auth::AuthError;
+use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
 use ou_db_pg::DbError;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row as _};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Activity type recorded when an offline token is issued.
+/// Activity type recorded when an offline token is issued (`EnterpriseLicenseActivityType.OfflineTokenIssued`).
 pub const ACTIVITY_OFFLINE_TOKEN_ISSUED: &str = "OfflineTokenIssued";
 
-/// Activity type recorded when a license email is sent.
-pub const ACTIVITY_LICENSE_EMAIL_SENT: &str = "LicenseEmailSent";
+/// Activity type recorded when a license email is sent (`EnterpriseLicenseActivityType.LicenseEmail`).
+pub const ACTIVITY_LICENSE_EMAIL: &str = "LicenseEmail";
 
-/// Activity type recorded when an expiry reminder is sent.
+/// Backwards-compatible alias for [`ACTIVITY_LICENSE_EMAIL`].
+pub const ACTIVITY_LICENSE_EMAIL_SENT: &str = ACTIVITY_LICENSE_EMAIL;
+
+/// Activity type recorded when a renewal email is sent (`EnterpriseLicenseActivityType.RenewalEmail`).
+pub const ACTIVITY_RENEWAL_EMAIL: &str = "RenewalEmail";
+
+/// Activity type recorded when an expiry reminder is sent (`EnterpriseLicenseActivityType.ExpiryReminder`).
 pub const ACTIVITY_EXPIRY_REMINDER: &str = "ExpiryReminder";
 
-/// Parses an Ed25519 PKCS#8 private key from PEM or raw base64 DER
-/// (`ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY`).
+/// Activity type recorded when a license page link email is sent (`EnterpriseLicenseActivityType.PageLinkEmail`).
+pub const ACTIVITY_PAGE_LINK_EMAIL: &str = "PageLinkEmail";
+
+/// Activity type recorded when the license key is revealed on the customer page (`EnterpriseLicenseActivityType.LicenseKeyShown`).
+pub const ACTIVITY_LICENSE_KEY_SHOWN: &str = "LicenseKeyShown";
+
+/// Delivery status values (`EnterpriseLicenseEmailDelivery`).
+pub const DELIVERY_SENT: &str = "Sent";
+/// Some recipients succeeded and some failed (`EnterpriseLicenseEmailDelivery.PartlySent`).
+pub const DELIVERY_PARTLY_SENT: &str = "PartlySent";
+/// No recipient succeeded (`EnterpriseLicenseEmailDelivery.Failed`).
+pub const DELIVERY_FAILED: &str = "Failed";
+/// No valid recipient addresses existed (`EnterpriseLicenseEmailDelivery.NoRecipients`).
+pub const DELIVERY_NO_RECIPIENTS: &str = "NoRecipients";
+
+/// Lifetime of a customer license page access link in days (`ENTERPRISE_LICENSE_PAGE_LINK_VALID_FOR_DAYS`).
+pub const LICENSE_PAGE_LINK_VALID_FOR_DAYS: i64 = 14;
+
+/// Parses an Ed25519 PKCS#8 private key from multi-line PEM, single-line PEM with
+/// literal `\n` escapes, base64-encoded PEM, or raw base64 DER
+/// (`ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY`, as documented in `ee/README.md`).
 pub fn parse_ed25519_signing_key_pem(raw: &str) -> Option<Ed25519KeyPair> {
-    let b64: String = raw
+    let normalized = raw.trim().replace("\\r", "").replace("\\n", "\n");
+    let der = if normalized.contains("-----BEGIN") {
+        decode_pem_body(&normalized)?
+    } else {
+        let compact: String = normalized.chars().filter(|c| !c.is_whitespace()).collect();
+        let decoded = BASE64_STD.decode(compact.as_bytes()).ok()?;
+        if let Ok(as_utf8) = std::str::from_utf8(&decoded) {
+            let inner = as_utf8.trim().replace("\\r", "").replace("\\n", "\n");
+            if inner.contains("-----BEGIN") {
+                decode_pem_body(&inner)?
+            } else {
+                decoded
+            }
+        } else {
+            decoded
+        }
+    };
+    Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der).ok()
+}
+
+fn decode_pem_body(pem: &str) -> Option<Vec<u8>> {
+    let b64: String = pem
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with("-----"))
         .collect();
-    let der = BASE64_STD.decode(b64.as_bytes()).ok()?;
-    Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der).ok()
+    BASE64_STD.decode(b64.as_bytes()).ok()
 }
 
 /// One row from `"EnterpriseLicense"`.
@@ -88,8 +142,45 @@ pub struct PgEnterpriseLicense {
     pub can_be_white_labelled: bool,
     /// `"email"`.
     pub email: Option<String>,
+    /// `"otherContactEmails"`.
+    pub other_contact_emails: Option<String>,
     /// `"currentUserCount"`.
     pub current_user_count: Option<u64>,
+    /// `"userCountUpdatedAt"`.
+    pub user_count_updated_at: Option<DateTime<Utc>>,
+    /// `"userCountSource"`.
+    pub user_count_source: Option<String>,
+    /// `"legacyUserCount"`.
+    pub legacy_user_count: Option<u64>,
+    /// `"legacyUserCountUpdatedAt"`.
+    pub legacy_user_count_updated_at: Option<DateTime<Utc>>,
+    /// `"customerNotifiedExpiresAt"`.
+    pub customer_notified_expires_at: Option<DateTime<Utc>>,
+}
+
+impl PgEnterpriseLicense {
+    /// Returns every valid contact email for this license (primary first, then others),
+    /// matching `EnterpriseLicenseContacts.getContacts`.
+    pub fn contacts(&self) -> Vec<String> {
+        let mut contacts = Vec::new();
+        if let Some(primary) = self
+            .email
+            .as_deref()
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty() && is_valid_email(e))
+        {
+            contacts.push(primary);
+        }
+        if let Some(other) = self.other_contact_emails.as_deref() {
+            let (emails, _) = parse_license_contacts(other);
+            for email in emails {
+                if !contacts.contains(&email) {
+                    contacts.push(email);
+                }
+            }
+        }
+        contacts
+    }
 }
 
 /// Never prints the license key.
@@ -111,16 +202,33 @@ impl fmt::Debug for PgEnterpriseLicense {
 pub struct PgLicenseInstance {
     /// `"instanceId"`.
     pub instance_id: String,
+    /// `"createdAt"`.
+    pub created_at: Option<DateTime<Utc>>,
     /// `"userCount"`.
     pub user_count: u64,
     /// `"userEmailHashes"`.
     pub user_email_hashes: BTreeSet<String>,
+    /// `"masterAdminEmails"`.
+    pub master_admin_emails: Vec<String>,
     /// `"lastReportedAt"`.
     pub last_reported_at: Option<DateTime<Utc>>,
     /// `"host"`.
     pub host: Option<String>,
     /// `"oneuptimeVersion"`.
     pub oneuptime_version: Option<String>,
+}
+
+/// An opened customer license page access link (`OpenedLicensePage`).
+#[derive(Debug, Clone)]
+pub struct PgOpenedLicensePage {
+    /// Access link row `_id`.
+    pub link_id: Uuid,
+    /// Contact email the link was created for.
+    pub viewer_email: String,
+    /// When the link stops working.
+    pub link_expires_at: DateTime<Utc>,
+    /// Owning license record.
+    pub license: PgEnterpriseLicense,
 }
 
 /// Inputs for upserting an `"EnterpriseLicenseInstance"` row.
@@ -155,12 +263,16 @@ pub struct LicenseSyncUpdate {
     pub company_name: Option<String>,
     /// Seat limit.
     pub user_limit: Option<i32>,
+    /// When `true`, writes `user_limit` verbatim (clearing the column when `None`).
+    pub update_user_limit: bool,
     /// Evaluation flag.
     pub is_evaluation: Option<bool>,
     /// Aggregated user count across instances.
     pub current_user_count: Option<i32>,
     /// Timestamp when count was updated.
     pub user_count_updated_at: Option<DateTime<Utc>>,
+    /// Reported installation summaries (`GlobalConfig.enterpriseLicenseInstances`).
+    pub instances: Option<serde_json::Value>,
 }
 
 /// Default OneUptime Enterprise license server origin.
@@ -178,6 +290,8 @@ struct PgLicenseEnvConfig {
     validation_url: Option<String>,
     host: Option<String>,
     app_version: Option<String>,
+    public_url: String,
+    mailer: Option<Arc<dyn BillingMailer>>,
     response_settings: LicenseResponseSettings,
 }
 
@@ -186,7 +300,7 @@ impl Default for PgLicenseEnvConfig {
         Self {
             token_file_path: None,
             env_token: None,
-            accept_unverified_legacy: false,
+            accept_unverified_legacy: true,
             is_billing_enabled: false,
             encryption_secret: DEFAULT_ENCRYPTION_SECRET.to_string(),
             previous_encryption_secret: None,
@@ -195,6 +309,8 @@ impl Default for PgLicenseEnvConfig {
             validation_url: None,
             host: None,
             app_version: None,
+            public_url: DEFAULT_ENTERPRISE_LICENSE_SERVER_URL.to_string(),
+            mailer: None,
             response_settings: LicenseResponseSettings::from_env(&EnvSource::new()),
         }
     }
@@ -256,12 +372,20 @@ type EnterpriseLicenseRow = (
     bool,
     bool,
     Option<String>,
+    Option<String>,
     Option<i32>,
+    Option<DateTime<Utc>>,
+    Option<String>,
+    Option<i32>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
 );
 
 type LicenseInstanceRow = (
     String,
+    Option<DateTime<Utc>>,
     Option<i32>,
+    Option<serde_json::Value>,
     Option<serde_json::Value>,
     Option<DateTime<Utc>>,
     Option<String>,
@@ -292,7 +416,7 @@ impl PgLicenseStore {
         cfg.env_token = env.get_non_empty("ENTERPRISE_LICENSE_TOKEN");
         cfg.accept_unverified_legacy = env.parse_switch(
             "ACCEPT_UNVERIFIED_LEGACY_LICENSES",
-            false,
+            true,
             true,
             &mut Vec::new(),
         );
@@ -308,7 +432,28 @@ impl PgLicenseStore {
         cfg.validation_url = env.get_non_empty("ENTERPRISE_LICENSE_VALIDATION_URL");
         cfg.host = env.get_non_empty("HOST");
         cfg.app_version = env.get_non_empty("APP_VERSION");
+        if let Some(ref host) = cfg.host {
+            let proto = env
+                .get_non_empty("HTTP_PROTOCOL")
+                .unwrap_or_else(|| "https".to_string());
+            cfg.public_url = format!("{}://{}", proto.trim_end_matches("://"), host);
+        }
         cfg.response_settings = LicenseResponseSettings::from_env(env);
+    }
+
+    /// Attaches a transactional mailer and base public URL for license-server emails.
+    pub fn set_mailer(&self, mailer: Option<Arc<dyn BillingMailer>>, public_url: &str) {
+        let mut cfg = self.env_cfg.write();
+        cfg.mailer = mailer;
+        let url = public_url.trim();
+        if !url.is_empty() {
+            cfg.public_url = url.to_string();
+        }
+    }
+
+    fn configured_mailer_and_url(&self) -> (Option<Arc<dyn BillingMailer>>, String) {
+        let cfg = self.env_cfg.read();
+        (cfg.mailer.clone(), cfg.public_url.clone())
     }
 
     /// Returns whether billing/Cloud mode is currently configured on this store.
@@ -657,8 +802,9 @@ impl PgLicenseStore {
         Ok(())
     }
 
-    /// Applies non-None synced license terms from a report-user-count or refresh response to `"GlobalConfig"`
-    /// (encrypting `enterpriseLicenseToken`).
+    /// Applies synced license terms from a report-user-count or refresh response to `"GlobalConfig"`
+    /// (encrypting `enterpriseLicenseToken`, clearing `userLimit` when `update_user_limit` is true
+    /// and `user_limit` is `None`, and storing `instances` when present).
     pub async fn apply_client_sync(&self, update: &LicenseSyncUpdate) -> Result<(), sqlx::Error> {
         let enc_tok = update
             .license_token
@@ -669,10 +815,11 @@ impl PgLicenseStore {
                SET "enterpriseLicenseToken" = COALESCE($2, "enterpriseLicenseToken"),
                    "enterpriseLicenseExpiresAt" = COALESCE($3, "enterpriseLicenseExpiresAt"),
                    "enterpriseCompanyName" = COALESCE($4, "enterpriseCompanyName"),
-                   "enterpriseLicenseUserLimit" = COALESCE($5, "enterpriseLicenseUserLimit"),
+                   "enterpriseLicenseUserLimit" = CASE WHEN $9 THEN $5 ELSE COALESCE($5, "enterpriseLicenseUserLimit") END,
                    "enterpriseLicenseIsEvaluation" = COALESCE($6, "enterpriseLicenseIsEvaluation"),
                    "enterpriseLicenseCurrentUserCount" = COALESCE($7, "enterpriseLicenseCurrentUserCount"),
                    "enterpriseLicenseUserCountUpdatedAt" = COALESCE($8, "enterpriseLicenseUserCountUpdatedAt"),
+                   "enterpriseLicenseInstances" = COALESCE($10, "enterpriseLicenseInstances"),
                    "updatedAt" = NOW()
                WHERE "_id" = $1"#,
         )
@@ -684,6 +831,8 @@ impl PgLicenseStore {
         .bind(update.is_evaluation)
         .bind(update.current_user_count)
         .bind(update.user_count_updated_at)
+        .bind(update.update_user_limit)
+        .bind(&update.instances)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -727,7 +876,9 @@ impl PgLicenseStore {
     ) -> Result<Option<PgEnterpriseLicense>, sqlx::Error> {
         let row: Option<EnterpriseLicenseRow> = sqlx::query_as(
             r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
-                      "isEvaluationLicense", "canBeWhiteLabelled", email, "currentUserCount"
+                      "isEvaluationLicense", "canBeWhiteLabelled", email, "otherContactEmails",
+                      "currentUserCount", "userCountUpdatedAt", "userCountSource",
+                      "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
                FROM "EnterpriseLicense"
                WHERE _id = $1 AND "deletedAt" IS NULL
                LIMIT 1"#,
@@ -745,7 +896,9 @@ impl PgLicenseStore {
     ) -> Result<Option<PgEnterpriseLicense>, sqlx::Error> {
         let row: Option<EnterpriseLicenseRow> = sqlx::query_as(
             r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
-                      "isEvaluationLicense", "canBeWhiteLabelled", email, "currentUserCount"
+                      "isEvaluationLicense", "canBeWhiteLabelled", email, "otherContactEmails",
+                      "currentUserCount", "userCountUpdatedAt", "userCountSource",
+                      "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
                FROM "EnterpriseLicense"
                WHERE "licenseKey" = $1 AND "deletedAt" IS NULL
                LIMIT 1"#,
@@ -754,6 +907,32 @@ impl PgLicenseStore {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(row_to_license))
+    }
+
+    /// Finds all active `"EnterpriseLicense"` rows where `email` is a listed contact.
+    pub async fn find_licenses_for_contact_email(
+        &self,
+        email: &str,
+    ) -> Result<Vec<PgEnterpriseLicense>, sqlx::Error> {
+        let target = email.trim().to_ascii_lowercase();
+        let rows: Vec<EnterpriseLicenseRow> = sqlx::query_as(
+            r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
+                      "isEvaluationLicense", "canBeWhiteLabelled", email, "otherContactEmails",
+                      "currentUserCount", "userCountUpdatedAt", "userCountSource",
+                      "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
+               FROM "EnterpriseLicense"
+               WHERE "deletedAt" IS NULL
+                 AND (LOWER(email) = $1 OR LOWER(COALESCE("otherContactEmails", '')) LIKE '%' || $1 || '%')
+               ORDER BY "createdAt" DESC"#,
+        )
+        .bind(&target)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(row_to_license)
+            .filter(|lic| lic.contacts().iter().any(|c| c == &target))
+            .collect())
     }
 
     /// Lists all active `"EnterpriseLicense"` IDs.
@@ -773,8 +952,8 @@ impl PgLicenseStore {
         license_id: Uuid,
     ) -> Result<Vec<PgLicenseInstance>, sqlx::Error> {
         let rows: Vec<LicenseInstanceRow> = sqlx::query_as(
-            r#"SELECT "instanceId", "userCount", "userEmailHashes", "lastReportedAt",
-                      host, "oneuptimeVersion"
+            r#"SELECT "instanceId", "createdAt", "userCount", "userEmailHashes",
+                      "masterAdminEmails", "lastReportedAt", host, "oneuptimeVersion"
                FROM "EnterpriseLicenseInstance"
                WHERE "enterpriseLicenseId" = $1 AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC"#,
@@ -786,16 +965,30 @@ impl PgLicenseStore {
         Ok(rows
             .into_iter()
             .map(
-                |(instance_id, user_count, hashes_json, last_reported_at, host, version)| {
+                |(
+                    instance_id,
+                    created_at,
+                    user_count,
+                    hashes_json,
+                    admins_json,
+                    last_reported_at,
+                    host,
+                    version,
+                )| {
                     let hashes = hashes_json
                         .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
                         .unwrap_or_default()
                         .into_iter()
                         .collect();
+                    let master_admin_emails = admins_json
+                        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                        .unwrap_or_default();
                     PgLicenseInstance {
                         instance_id,
+                        created_at,
                         user_count: user_count.and_then(|n| u64::try_from(n).ok()).unwrap_or(0),
                         user_email_hashes: hashes,
+                        master_admin_emails,
                         last_reported_at,
                         host,
                         oneuptime_version: version,
@@ -823,8 +1016,12 @@ impl PgLicenseStore {
         let user_count_i32 = input
             .user_count
             .map(|c| i32::try_from(c).unwrap_or(i32::MAX));
-        let hashes_json = input.user_email_hashes.map(|v| serde_json::json!(v));
-        let admins_json = input.master_admin_emails.map(|v| serde_json::json!(v));
+        let hashes_json = input
+            .user_email_hashes
+            .map(|v| serde_json::json!(sanitize_user_email_hashes(v)));
+        let admins_json = input
+            .master_admin_emails
+            .map(|v| serde_json::json!(sanitize_master_admin_emails(v)));
 
         if let Some(row_id) = existing_id {
             sqlx::query(
@@ -883,34 +1080,97 @@ impl PgLicenseStore {
         Ok(Ok(()))
     }
 
-    /// Recomputes and updates `"EnterpriseLicense"."currentUserCount"` from its instances.
+    /// Records a legacy (no `instanceId`) user count heartbeat on `"EnterpriseLicense"`.
+    pub async fn record_legacy_user_count(
+        &self,
+        license_id: Uuid,
+        user_count: u64,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "EnterpriseLicense"
+               SET "legacyUserCount" = $2,
+                   "legacyUserCountUpdatedAt" = $3,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(license_id)
+        .bind(i32::try_from(user_count).unwrap_or(i32::MAX))
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Recomputes and updates `"EnterpriseLicense"."currentUserCount"` using Node's
+    /// `EnterpriseLicenseUsageUtil` (7-day freshness cutoff, hash dedup + overflow + unhashed
+    /// instances, legacy count preservation). Does NOT move `"userCountUpdatedAt"` on hourly
+    /// reconciliation (`stamp_updated_at = false`).
     pub async fn reconcile_license_usage(
         &self,
         license_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<u64, sqlx::Error> {
-        let instances = self.list_instances(license_id).await?;
-        let aggregated = compute_aggregated_users(&instances);
-        let source = if instances.iter().any(|i| !i.user_email_hashes.is_empty()) {
-            "email-hashes"
-        } else {
-            "user-count"
+        self.reconcile_license_usage_with_mode(license_id, now, false)
+            .await
+    }
+
+    /// Recomputes and updates `"EnterpriseLicense"."currentUserCount"`; when
+    /// `stamp_updated_at` is `true` (an incoming report), also updates `"userCountUpdatedAt"`.
+    pub async fn reconcile_license_usage_with_mode(
+        &self,
+        license_id: Uuid,
+        now: DateTime<Utc>,
+        stamp_updated_at: bool,
+    ) -> Result<u64, sqlx::Error> {
+        let Some(rec) = self.find_license_by_id(license_id).await? else {
+            return Ok(0);
         };
-        sqlx::query(
-            r#"UPDATE "EnterpriseLicense"
-               SET "currentUserCount" = $2,
-                   "userCountUpdatedAt" = $3,
-                   "userCountSource" = $4,
-                   "updatedAt" = NOW()
-               WHERE _id = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(license_id)
-        .bind(i32::try_from(aggregated).unwrap_or(i32::MAX))
-        .bind(now)
-        .bind(source)
-        .execute(&self.pool)
-        .await?;
-        Ok(aggregated)
+        let instances = self.list_instances(license_id).await?;
+        let usage_records = instances_to_usage_records(&instances);
+        let (effective_count, source) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+            instances: &usage_records,
+            stored_user_count: rec.current_user_count,
+            stored_user_count_updated_at: rec.user_count_updated_at,
+            stored_user_count_source: LicenseUserCountSource::parse(
+                rec.user_count_source.as_deref(),
+            ),
+            legacy_user_count: rec.legacy_user_count,
+            legacy_user_count_updated_at: rec.legacy_user_count_updated_at,
+            now,
+        });
+        let count_i32 = effective_count.map(|c| i32::try_from(c).unwrap_or(i32::MAX));
+        let source_str = source.map(LicenseUserCountSource::as_str);
+        if stamp_updated_at {
+            sqlx::query(
+                r#"UPDATE "EnterpriseLicense"
+                   SET "currentUserCount" = $2,
+                       "userCountUpdatedAt" = $3,
+                       "userCountSource" = $4,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(license_id)
+            .bind(count_i32)
+            .bind(now)
+            .bind(source_str)
+            .execute(&self.pool)
+            .await?;
+        } else {
+            sqlx::query(
+                r#"UPDATE "EnterpriseLicense"
+                   SET "currentUserCount" = $2,
+                       "userCountSource" = $3,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(license_id)
+            .bind(count_i32)
+            .bind(source_str)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(effective_count.unwrap_or(0))
     }
 
     /// Inserts an `"EnterpriseLicenseActivity"` audit row.
@@ -922,12 +1182,43 @@ impl PgLicenseStore {
         delivery_status: Option<&str>,
         license_expires_at: Option<DateTime<Utc>>,
     ) -> Result<Uuid, sqlx::Error> {
+        self.record_activity_detailed(
+            license_id,
+            activity_type,
+            instance_id,
+            delivery_status,
+            license_expires_at,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Inserts an `"EnterpriseLicenseActivity"` audit row with optional reminder stage,
+    /// dedup key, recipient list, and actor email.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_activity_detailed(
+        &self,
+        license_id: Uuid,
+        activity_type: &str,
+        instance_id: Option<&str>,
+        delivery_status: Option<&str>,
+        license_expires_at: Option<DateTime<Utc>>,
+        reminder_stage: Option<&str>,
+        dedup_key: Option<&str>,
+        recipients: Option<&[String]>,
+        actor_email: Option<&str>,
+    ) -> Result<Uuid, sqlx::Error> {
         let id = Uuid::new_v4();
+        let recipients_json = recipients.map(|r| serde_json::json!(r));
         sqlx::query(
             r#"INSERT INTO "EnterpriseLicenseActivity"
                (_id, version, "enterpriseLicenseId", "activityType",
-                "instanceId", "deliveryStatus", "licenseExpiresAt")
-               VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+                "instanceId", "deliveryStatus", "licenseExpiresAt",
+                "reminderStage", "dedupKey", recipients, "actorEmail")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
         )
         .bind(id)
         .bind(license_id)
@@ -935,9 +1226,36 @@ impl PgLicenseStore {
         .bind(instance_id)
         .bind(delivery_status)
         .bind(license_expires_at)
+        .bind(reminder_stage)
+        .bind(dedup_key)
+        .bind(recipients_json)
+        .bind(actor_email)
         .execute(&self.pool)
         .await?;
         Ok(id)
+    }
+
+    /// Lists distinct installation IDs that already received an offline token for `license_id`,
+    /// along with the latest issuance timestamp for each.
+    pub async fn list_offline_token_installation_history(
+        &self,
+        license_id: Uuid,
+    ) -> Result<Vec<(String, DateTime<Utc>)>, sqlx::Error> {
+        let rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+            r#"SELECT "instanceId", MAX("createdAt") AS "lastIssuedAt"
+               FROM "EnterpriseLicenseActivity"
+               WHERE "enterpriseLicenseId" = $1
+                 AND "activityType" = $2
+                 AND "instanceId" IS NOT NULL
+                 AND "deletedAt" IS NULL
+               GROUP BY "instanceId"
+               ORDER BY "lastIssuedAt" DESC"#,
+        )
+        .bind(license_id)
+        .bind(ACTIVITY_OFFLINE_TOKEN_ISSUED)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
     }
 
     /// Lists distinct installation IDs that already received an offline token for `license_id`.
@@ -945,30 +1263,58 @@ impl PgLicenseStore {
         &self,
         license_id: Uuid,
     ) -> Result<BTreeSet<String>, sqlx::Error> {
-        let rows: Vec<String> = sqlx::query_scalar(
-            r#"SELECT DISTINCT "instanceId"
-               FROM "EnterpriseLicenseActivity"
-               WHERE "enterpriseLicenseId" = $1
-                 AND "activityType" = $2
-                 AND "instanceId" IS NOT NULL
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(license_id)
-        .bind(ACTIVITY_OFFLINE_TOKEN_ISSUED)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().collect())
+        let history = self
+            .list_offline_token_installation_history(license_id)
+            .await?;
+        Ok(history.into_iter().map(|(id, _)| id).collect())
     }
 
-    /// Finds the active `"EnterpriseLicense"` matching an unrevoked, unexpired portal access link hash.
-    pub async fn find_license_by_access_link_hash(
+    /// Creates a new `"EnterpriseLicenseAccessLink"` row storing full 64-hex-char SHA-256 of
+    /// the generated 32-byte random token, returning `(raw_token, expires_at)`.
+    pub async fn create_access_link(
+        &self,
+        license_id: Uuid,
+        email: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(String, DateTime<Utc>), sqlx::Error> {
+        let token = generate_opaque_token();
+        let token_hash = sha256_hex(&token);
+        let expires_at = now + ChronoDuration::days(LICENSE_PAGE_LINK_VALID_FOR_DAYS);
+        let normalized_email = email.trim().to_ascii_lowercase();
+        sqlx::query(
+            r#"INSERT INTO "EnterpriseLicenseAccessLink"
+               (_id, version, "enterpriseLicenseId", email, "tokenHash", "expiresAt")
+               VALUES ($1, 1, $2, $3, $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(license_id)
+        .bind(&normalized_email)
+        .bind(&token_hash)
+        .bind(expires_at)
+        .execute(&self.pool)
+        .await?;
+        Ok((token, expires_at))
+    }
+
+    /// Opens an active `"EnterpriseLicenseAccessLink"` by its full 64-hex-char SHA-256 hash,
+    /// verifying it is not revoked, not expired, and its viewer is still a contact on the license.
+    pub async fn open_access_link_by_hash(
         &self,
         token_hash: &str,
         now: DateTime<Utc>,
-    ) -> Result<Option<PgEnterpriseLicense>, sqlx::Error> {
-        let row: Option<EnterpriseLicenseRow> = sqlx::query_as(
-            r#"SELECT l._id, l."companyName", l."licenseKey", l."expiresAt", l."userLimit",
-                      l."isEvaluationLicense", l."canBeWhiteLabelled", l.email, l."currentUserCount"
+    ) -> Result<Option<PgOpenedLicensePage>, sqlx::Error> {
+        let row = sqlx::query(
+            r#"SELECT a._id AS link_id, a.email AS viewer_email, a."expiresAt" AS link_expires_at,
+                      l._id AS id, l."companyName" AS company_name, l."licenseKey" AS license_key,
+                      l."expiresAt" AS expires_at, l."userLimit" AS user_limit,
+                      l."isEvaluationLicense" AS is_eval, l."canBeWhiteLabelled" AS white_label,
+                      l.email AS email, l."otherContactEmails" AS other_contacts,
+                      l."currentUserCount" AS current_user_count,
+                      l."userCountUpdatedAt" AS user_count_updated_at,
+                      l."userCountSource" AS user_count_source,
+                      l."legacyUserCount" AS legacy_user_count,
+                      l."legacyUserCountUpdatedAt" AS legacy_user_count_updated_at,
+                      l."customerNotifiedExpiresAt" AS customer_notified_expires_at
                FROM "EnterpriseLicenseAccessLink" a
                JOIN "EnterpriseLicense" l ON l._id = a."enterpriseLicenseId"
                WHERE a."tokenHash" = $1
@@ -982,7 +1328,78 @@ impl PgLicenseStore {
         .bind(now)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(row_to_license))
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let link_id: Uuid = row.try_get("link_id")?;
+        let viewer_email: String = row.try_get("viewer_email")?;
+        let link_expires_at: DateTime<Utc> = row.try_get("link_expires_at")?;
+        let id: Uuid = row.try_get("id")?;
+        let company_name: String = row.try_get("company_name")?;
+        let license_key: String = row.try_get("license_key")?;
+        let expires_at: DateTime<Utc> = row.try_get("expires_at")?;
+        let user_limit: Option<i32> = row.try_get("user_limit")?;
+        let is_eval: bool = row.try_get("is_eval")?;
+        let white_label: bool = row.try_get("white_label")?;
+        let email: Option<String> = row.try_get("email")?;
+        let other_contacts: Option<String> = row.try_get("other_contacts")?;
+        let current_user_count: Option<i32> = row.try_get("current_user_count")?;
+        let user_count_updated_at: Option<DateTime<Utc>> = row.try_get("user_count_updated_at")?;
+        let user_count_source: Option<String> = row.try_get("user_count_source")?;
+        let legacy_user_count: Option<i32> = row.try_get("legacy_user_count")?;
+        let legacy_user_count_updated_at: Option<DateTime<Utc>> =
+            row.try_get("legacy_user_count_updated_at")?;
+        let customer_notified_expires_at: Option<DateTime<Utc>> =
+            row.try_get("customer_notified_expires_at")?;
+        let license = row_to_license((
+            id,
+            company_name,
+            license_key,
+            expires_at,
+            user_limit,
+            is_eval,
+            white_label,
+            email,
+            other_contacts,
+            current_user_count,
+            user_count_updated_at,
+            user_count_source,
+            legacy_user_count,
+            legacy_user_count_updated_at,
+            customer_notified_expires_at,
+        ));
+        let normalized_viewer = viewer_email.trim().to_ascii_lowercase();
+        let contacts = license.contacts();
+        if !contacts.is_empty() && !contacts.iter().any(|c| c == &normalized_viewer) {
+            return Ok(None);
+        }
+        sqlx::query(
+            r#"UPDATE "EnterpriseLicenseAccessLink"
+               SET "lastUsedAt" = $2, "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(link_id)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(Some(PgOpenedLicensePage {
+            link_id,
+            viewer_email: normalized_viewer,
+            link_expires_at,
+            license,
+        }))
+    }
+
+    /// Finds the active `"EnterpriseLicense"` matching an unrevoked, unexpired portal access link hash.
+    pub async fn find_license_by_access_link_hash(
+        &self,
+        token_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PgEnterpriseLicense>, sqlx::Error> {
+        Ok(self
+            .open_access_link_by_hash(token_hash, now)
+            .await?
+            .map(|opened| opened.license))
     }
 
     /// Revokes all active `"EnterpriseLicenseAccessLink"` rows for `license_id`.
@@ -1018,79 +1435,352 @@ impl PgLicenseStore {
         Ok(res.rows_affected() > 0)
     }
 
-    /// Processes all `"EnterpriseLicense"` rows with `"isLicenseEmailPending" = true`.
+    /// Delivers a customer license email (`EnterpriseLicenseReady.hbs` or `EnterpriseLicenseRenewed.hbs`)
+    /// to every contact with a freshly created access link, records `EnterpriseLicenseActivity`
+    /// from the real delivery result, and returns `(delivery_status, recipients)`.
+    pub async fn send_license_email_now(
+        &self,
+        license: &PgEnterpriseLicense,
+        is_renewal: bool,
+        mailer: Option<&dyn BillingMailer>,
+        public_url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(&'static str, Vec<String>), sqlx::Error> {
+        let contacts = license.contacts();
+        let activity_type = if is_renewal {
+            ACTIVITY_RENEWAL_EMAIL
+        } else {
+            ACTIVITY_LICENSE_EMAIL
+        };
+        if contacts.is_empty() {
+            self.record_activity_detailed(
+                license.id,
+                activity_type,
+                None,
+                Some(DELIVERY_NO_RECIPIENTS),
+                Some(license.expires_at),
+                None,
+                None,
+                Some(&contacts),
+                None,
+            )
+            .await?;
+            return Ok((DELIVERY_NO_RECIPIENTS, contacts));
+        }
+
+        let Some(mailer) = mailer else {
+            self.record_activity_detailed(
+                license.id,
+                activity_type,
+                None,
+                Some(DELIVERY_FAILED),
+                Some(license.expires_at),
+                None,
+                None,
+                Some(&contacts),
+                None,
+            )
+            .await?;
+            return Ok((DELIVERY_FAILED, contacts));
+        };
+
+        let template = if is_renewal {
+            "EnterpriseLicenseRenewed.hbs"
+        } else {
+            "EnterpriseLicenseReady.hbs"
+        };
+        let subject = if is_renewal {
+            format!(
+                "Your OneUptime Enterprise license for {} has been renewed",
+                license.company_name
+            )
+        } else {
+            format!(
+                "Your OneUptime Enterprise license for {} is ready",
+                license.company_name
+            )
+        };
+        let base = public_url.trim_end_matches('/');
+        let masked_key = mask_license_key(&license.license_key);
+        let mut succeeded = 0usize;
+        for contact in &contacts {
+            let (token, _) = self.create_access_link(license.id, contact, now).await?;
+            let page_url = format!("{base}/accounts/enterprise-license/{token}");
+            let mut vars = serde_json::Map::new();
+            vars.insert(
+                "companyName".to_string(),
+                serde_json::json!(license.company_name),
+            );
+            vars.insert("licenseKey".to_string(), serde_json::json!(masked_key));
+            vars.insert(
+                "expiresAt".to_string(),
+                serde_json::json!(license.expires_at.format("%Y-%m-%d").to_string()),
+            );
+            vars.insert("licensePageUrl".to_string(), serde_json::json!(page_url));
+            vars.insert("homeUrl".to_string(), serde_json::json!(base));
+            vars.insert(
+                "recipientReason".to_string(),
+                serde_json::json!("You are receiving this email because you are a contact for this OneUptime Enterprise license."),
+            );
+            if mailer
+                .send_template(contact, &subject, template, vars, None)
+                .await
+                .is_ok()
+            {
+                succeeded += 1;
+            }
+        }
+        let delivery = classify_delivery_status(succeeded, contacts.len());
+        self.record_activity_detailed(
+            license.id,
+            activity_type,
+            None,
+            Some(delivery),
+            Some(license.expires_at),
+            None,
+            None,
+            Some(&contacts),
+            None,
+        )
+        .await?;
+        Ok((delivery, contacts))
+    }
+
+    /// Processes all `"EnterpriseLicense"` rows with `"isLicenseEmailPending" = true`
+    /// using the configured mailer on this store.
     pub async fn process_pending_customer_emails(
         &self,
         now: DateTime<Utc>,
     ) -> Result<u64, sqlx::Error> {
-        let rows: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
-            r#"SELECT _id, "expiresAt" FROM "EnterpriseLicense"
+        let (mailer, public_url) = self.configured_mailer_and_url();
+        self.process_pending_customer_emails_with_mailer(mailer.as_deref(), &public_url, now)
+            .await
+    }
+
+    /// Processes all `"EnterpriseLicense"` rows with `"isLicenseEmailPending" = true`,
+    /// delivering real emails via `mailer` and clearing `"isLicenseEmailPending"` ONLY after
+    /// delivery succeeded (or when there were no contacts).
+    pub async fn process_pending_customer_emails_with_mailer(
+        &self,
+        mailer: Option<&dyn BillingMailer>,
+        public_url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<u64, sqlx::Error> {
+        let rows: Vec<EnterpriseLicenseRow> = sqlx::query_as(
+            r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
+                      "isEvaluationLicense", "canBeWhiteLabelled", email, "otherContactEmails",
+                      "currentUserCount", "userCountUpdatedAt", "userCountSource",
+                      "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
+               FROM "EnterpriseLicense"
                WHERE "isLicenseEmailPending" = true AND "deletedAt" IS NULL"#,
         )
         .fetch_all(&self.pool)
         .await?;
 
         let mut processed = 0u64;
-        for (id, expires_at) in rows {
-            self.record_activity(
-                id,
-                ACTIVITY_LICENSE_EMAIL_SENT,
-                None,
-                Some("sent"),
-                Some(expires_at),
-            )
-            .await?;
-            sqlx::query(
-                r#"UPDATE "EnterpriseLicense"
-                   SET "isLicenseEmailPending" = false,
-                       "customerNotifiedExpiresAt" = $2,
-                       "updatedAt" = NOW()
-                   WHERE _id = $1"#,
-            )
-            .bind(id)
-            .bind(now)
-            .execute(&self.pool)
-            .await?;
-            processed += 1;
+        for row in rows {
+            let license = row_to_license(row);
+            let is_renewal = license.customer_notified_expires_at.is_some();
+            let (delivery, _) = self
+                .send_license_email_now(&license, is_renewal, mailer, public_url, now)
+                .await?;
+            if delivery != DELIVERY_FAILED {
+                sqlx::query(
+                    r#"UPDATE "EnterpriseLicense"
+                       SET "isLicenseEmailPending" = false,
+                           "customerNotifiedExpiresAt" = $2,
+                           "updatedAt" = NOW()
+                       WHERE _id = $1"#,
+                )
+                .bind(license.id)
+                .bind(license.expires_at)
+                .execute(&self.pool)
+                .await?;
+                processed += 1;
+            }
         }
         Ok(processed)
     }
 
-    /// Records expiry reminders for licenses expiring within 30 days not yet notified.
+    /// Processes expiry reminders using Node's 7-stage `ExpiryReminderSchedule` with dedup keys
+    /// and the configured mailer on this store.
     pub async fn process_expiry_reminders(&self, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
-        let horizon = now + ChronoDuration::days(30);
-        let rows: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
-            r#"SELECT _id, "expiresAt" FROM "EnterpriseLicense"
-               WHERE "deletedAt" IS NULL
-                 AND "expiresAt" > $1
-                 AND "expiresAt" <= $2
-                 AND ("customerNotifiedExpiresAt" IS NULL OR "customerNotifiedExpiresAt" < "expiresAt")"#,
+        let (mailer, public_url) = self.configured_mailer_and_url();
+        self.process_expiry_reminders_with_mailer(mailer.as_deref(), &public_url, now)
+            .await
+    }
+
+    /// Processes expiry reminders using `mailer` and `public_url`, claiming each
+    /// `(stage, expiresAt)` dedup key once and recording real delivery outcomes.
+    pub async fn process_expiry_reminders_with_mailer(
+        &self,
+        mailer: Option<&dyn BillingMailer>,
+        public_url: &str,
+        now: DateTime<Utc>,
+    ) -> Result<u64, sqlx::Error> {
+        let cfg_row: Option<(Option<i32>, Option<String>)> = sqlx::query_as(
+            r#"SELECT "enterpriseLicenseExpiryReminderDays", "enterpriseLicenseNotificationEmail"
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
         )
-        .bind(now)
-        .bind(horizon)
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await?;
+        let reminder_days = cfg_row
+            .as_ref()
+            .and_then(|(days, _)| *days)
+            .map(i64::from)
+            .unwrap_or(DEFAULT_EXPIRY_REMINDER_DAYS);
+        let notification_copy = cfg_row
+            .and_then(|(_, copy)| copy)
+            .map(|e| e.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty() && is_valid_email(e));
+
+        let rows: Vec<EnterpriseLicenseRow> = sqlx::query_as(
+            r#"SELECT _id, "companyName", "licenseKey", "expiresAt", "userLimit",
+                      "isEvaluationLicense", "canBeWhiteLabelled", email, "otherContactEmails",
+                      "currentUserCount", "userCountUpdatedAt", "userCountSource",
+                      "legacyUserCount", "legacyUserCountUpdatedAt", "customerNotifiedExpiresAt"
+               FROM "EnterpriseLicense"
+               WHERE "deletedAt" IS NULL"#,
+        )
         .fetch_all(&self.pool)
         .await?;
 
+        let base = public_url.trim_end_matches('/');
         let mut processed = 0u64;
-        for (id, expires_at) in rows {
-            self.record_activity(
-                id,
+        for row in rows {
+            let license = row_to_license(row);
+            let Some((stage, _due_at)) = get_due_reminder(license.expires_at, reminder_days, now)
+            else {
+                continue;
+            };
+            let dedup_key = reminder_dedup_key(stage, license.expires_at);
+            let already_sent: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS(
+                       SELECT 1 FROM "EnterpriseLicenseActivity"
+                       WHERE "enterpriseLicenseId" = $1
+                         AND "dedupKey" = $2
+                         AND "deletedAt" IS NULL
+                         AND "deliveryStatus" IN ('Sent', 'PartlySent', 'NoRecipients')
+                   )"#,
+            )
+            .bind(license.id)
+            .bind(&dedup_key)
+            .fetch_one(&self.pool)
+            .await?;
+            if already_sent {
+                continue;
+            }
+
+            let contacts = license.contacts();
+            let instances = self.list_instances(license.id).await?;
+            let mut all_recipients: Vec<(String, bool)> =
+                contacts.iter().map(|c| (c.clone(), true)).collect();
+            for inst in &instances {
+                for admin in &inst.master_admin_emails {
+                    let norm = admin.trim().to_ascii_lowercase();
+                    if !norm.is_empty()
+                        && is_valid_email(&norm)
+                        && !all_recipients.iter().any(|(r, _)| r == &norm)
+                    {
+                        all_recipients.push((norm, false));
+                    }
+                }
+            }
+            if let Some(ref copy) = notification_copy {
+                if !all_recipients.iter().any(|(r, _)| r == copy) {
+                    all_recipients.push((copy.clone(), false));
+                }
+            }
+            let recipient_emails: Vec<String> =
+                all_recipients.iter().map(|(e, _)| e.clone()).collect();
+            if recipient_emails.is_empty() {
+                self.record_activity_detailed(
+                    license.id,
+                    ACTIVITY_EXPIRY_REMINDER,
+                    None,
+                    Some(DELIVERY_NO_RECIPIENTS),
+                    Some(license.expires_at),
+                    Some(stage.as_str()),
+                    Some(&dedup_key),
+                    Some(&recipient_emails),
+                    None,
+                )
+                .await?;
+                continue;
+            }
+
+            let delivery = if let Some(mailer) = mailer {
+                let subject = format!(
+                    "OneUptime Enterprise license reminder for {} ({})",
+                    license.company_name,
+                    stage.as_str()
+                );
+                let masked_key = mask_license_key(&license.license_key);
+                let mut ok = 0usize;
+                for (recipient, is_contact) in &all_recipients {
+                    let mut vars = serde_json::Map::new();
+                    vars.insert(
+                        "companyName".to_string(),
+                        serde_json::json!(license.company_name),
+                    );
+                    vars.insert("licenseKey".to_string(), serde_json::json!(masked_key));
+                    vars.insert(
+                        "expiresAt".to_string(),
+                        serde_json::json!(license.expires_at.format("%Y-%m-%d").to_string()),
+                    );
+                    vars.insert(
+                        "expiryStatus".to_string(),
+                        serde_json::json!(stage.as_str()),
+                    );
+                    vars.insert("homeUrl".to_string(), serde_json::json!(base));
+                    if *is_contact {
+                        let (token, _) =
+                            self.create_access_link(license.id, recipient, now).await?;
+                        vars.insert(
+                            "licensePageUrl".to_string(),
+                            serde_json::json!(format!(
+                                "{base}/accounts/enterprise-license/{token}"
+                            )),
+                        );
+                    }
+                    if mailer
+                        .send_template(
+                            recipient,
+                            &subject,
+                            "EnterpriseLicenseExpiryReminder.hbs",
+                            vars,
+                            None,
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        ok += 1;
+                    }
+                }
+                classify_delivery_status(ok, all_recipients.len())
+            } else {
+                DELIVERY_FAILED
+            };
+
+            let stored_dedup_key = (delivery != DELIVERY_FAILED).then_some(dedup_key.as_str());
+            self.record_activity_detailed(
+                license.id,
                 ACTIVITY_EXPIRY_REMINDER,
                 None,
-                Some("sent"),
-                Some(expires_at),
+                Some(delivery),
+                Some(license.expires_at),
+                Some(stage.as_str()),
+                stored_dedup_key,
+                Some(&recipient_emails),
+                None,
             )
             .await?;
-            sqlx::query(
-                r#"UPDATE "EnterpriseLicense"
-                   SET "customerNotifiedExpiresAt" = $2, "updatedAt" = NOW()
-                   WHERE _id = $1"#,
-            )
-            .bind(id)
-            .bind(expires_at)
-            .execute(&self.pool)
-            .await?;
-            processed += 1;
+            if delivery != DELIVERY_FAILED {
+                processed += 1;
+            }
         }
         Ok(processed)
     }
@@ -1172,6 +1862,10 @@ pub fn to_app_license_snapshot(
         snapshot.reason.as_deref(),
         Some("marketplace" | "marketplace-refused")
     );
+    let environment = snapshot.environment.map(|e| match e {
+        LicenseEnvironment::Production => EnterpriseLicenseEnvironment::Production,
+        LicenseEnvironment::NonProduction => EnterpriseLicenseEnvironment::NonProduction,
+    });
     EnterpriseLicenseSnapshot {
         status,
         verification,
@@ -1182,9 +1876,9 @@ pub fn to_app_license_snapshot(
         user_limit: snapshot.user_limit,
         is_evaluation: snapshot.is_evaluation,
         features,
-        environment: None,
+        environment,
         token_source,
-        message: snapshot.reason.clone(),
+        message: license_reason_message(snapshot.reason.as_deref(), snapshot.status),
         marketplace: is_marketplace.then_some(marketplace).flatten(),
     }
 }
@@ -1290,6 +1984,54 @@ impl SeatLimitChecker for PgEnterpriseLicensing {
     }
 }
 
+fn classify_delivery_status(succeeded: usize, total: usize) -> &'static str {
+    if total == 0 {
+        DELIVERY_NO_RECIPIENTS
+    } else if succeeded == total {
+        DELIVERY_SENT
+    } else if succeeded > 0 {
+        DELIVERY_PARTLY_SENT
+    } else {
+        DELIVERY_FAILED
+    }
+}
+
+fn instances_to_usage_records(instances: &[PgLicenseInstance]) -> Vec<LicenseInstanceUsageRecord> {
+    instances
+        .iter()
+        .map(|inst| LicenseInstanceUsageRecord {
+            created_at: inst.created_at,
+            user_count: Some(inst.user_count),
+            user_email_hashes: inst.user_email_hashes.iter().cloned().collect(),
+            last_reported_at: inst.last_reported_at,
+        })
+        .collect()
+}
+
+fn build_instance_summaries(
+    instances: &[PgLicenseInstance],
+    now: DateTime<Utc>,
+) -> Vec<serde_json::Value> {
+    let usage_records = instances_to_usage_records(instances);
+    instances
+        .iter()
+        .zip(usage_records.iter())
+        .map(|(inst, rec)| {
+            let active = is_instance_counted_towards_usage(rec, now);
+            serde_json::json!({
+                "instanceId": inst.instance_id,
+                "userCount": inst.user_count,
+                "isActive": active,
+                "isCountedTowardsUsage": active,
+                "lastReportedAt": inst.last_reported_at,
+                "lastSeenAt": inst.last_reported_at.or(inst.created_at),
+                "host": inst.host,
+                "version": inst.oneuptime_version,
+            })
+        })
+        .collect()
+}
+
 fn row_to_license(row: EnterpriseLicenseRow) -> PgEnterpriseLicense {
     PgEnterpriseLicense {
         id: row.0,
@@ -1300,21 +2042,13 @@ fn row_to_license(row: EnterpriseLicenseRow) -> PgEnterpriseLicense {
         is_evaluation: row.5,
         can_be_white_labelled: row.6,
         email: row.7,
-        current_user_count: row.8.and_then(|n| u64::try_from(n).ok()),
-    }
-}
-
-fn compute_aggregated_users(instances: &[PgLicenseInstance]) -> u64 {
-    let mut distinct = BTreeSet::new();
-    for inst in instances {
-        for hash in &inst.user_email_hashes {
-            distinct.insert(hash.as_str());
-        }
-    }
-    if distinct.is_empty() {
-        instances.iter().map(|i| i.user_count).sum()
-    } else {
-        distinct.len() as u64
+        other_contact_emails: row.8,
+        current_user_count: row.9.and_then(|n| u64::try_from(n).ok()),
+        user_count_updated_at: row.10,
+        user_count_source: row.11,
+        legacy_user_count: row.12.and_then(|n| u64::try_from(n).ok()),
+        legacy_user_count_updated_at: row.13,
+        customer_notified_expires_at: row.14,
     }
 }
 
@@ -1341,13 +2075,21 @@ fn pg_license_claims(
     }
 }
 
+const UNSIGNED_LICENSE_RESPONSE_MSG: &str = "ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY is missing or unreadable; returning unsigned license response without token";
+
 fn sign_pg_license_token(
     signing_key: Option<&Ed25519KeyPair>,
     rec: &PgEnterpriseLicense,
     instance_id: Option<String>,
     now: DateTime<Utc>,
 ) -> Option<String> {
-    let kp = signing_key.filter(|_| is_license_live(rec.expires_at, now))?;
+    if !is_license_live(rec.expires_at, now) {
+        return None;
+    }
+    let Some(kp) = signing_key else {
+        tracing::error!(license_id = %rec.id, "{UNSIGNED_LICENSE_RESPONSE_MSG}");
+        return None;
+    };
     Some(sign_license_token(kp, pg_license_claims(rec, instance_id, None, now)).1)
 }
 
@@ -1803,6 +2545,73 @@ async fn pg_refresh_global_config_license(
     build_client_license_write_response(&state).await
 }
 
+fn build_active_usage_payload(
+    rec: &PgEnterpriseLicense,
+    instances: &[PgLicenseInstance],
+    now: DateTime<Utc>,
+) -> serde_json::Value {
+    let usage_records = instances_to_usage_records(instances);
+    let (current_user_count, _) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+        instances: &usage_records,
+        stored_user_count: rec.current_user_count,
+        stored_user_count_updated_at: rec.user_count_updated_at,
+        stored_user_count_source: LicenseUserCountSource::parse(rec.user_count_source.as_deref()),
+        legacy_user_count: rec.legacy_user_count,
+        legacy_user_count_updated_at: rec.legacy_user_count_updated_at,
+        now,
+    });
+    let active_instance_ids: Vec<String> = instances
+        .iter()
+        .zip(usage_records.iter())
+        .filter(|(_, u)| is_instance_counted_towards_usage(u, now))
+        .map(|(inst, _)| inst.instance_id.clone())
+        .collect();
+    let mut admin_set = BTreeSet::new();
+    for inst in instances {
+        for email in &inst.master_admin_emails {
+            let norm = email.trim().to_ascii_lowercase();
+            if !norm.is_empty() {
+                admin_set.insert(norm);
+            }
+        }
+    }
+    let master_admin_emails: Vec<String> = admin_set.into_iter().collect();
+    let freshness = ChronoDuration::days(INSTANCE_USAGE_FRESHNESS_DAYS);
+    let mut next_change: Option<DateTime<Utc>> = usage_records
+        .iter()
+        .filter(|u| is_instance_counted_towards_usage(u, now))
+        .filter_map(instance_last_communicated_at)
+        .map(|ts| ts + freshness)
+        .min();
+    if active_instance_ids.is_empty() {
+        if let Some(ts) = rec
+            .legacy_user_count_updated_at
+            .filter(|ts| is_timestamp_within_usage_window(Some(*ts), now))
+        {
+            let legacy_end = ts + freshness;
+            next_change = Some(legacy_end);
+        }
+    }
+    let last_usage_reported_at = instances
+        .iter()
+        .filter_map(|i| i.last_reported_at)
+        .max()
+        .or(rec.user_count_updated_at)
+        .or(rec.legacy_user_count_updated_at);
+    let instances_out = build_instance_summaries(instances, now);
+    serde_json::json!({
+        "currentUserCount": current_user_count,
+        "activeInstanceIds": active_instance_ids,
+        "masterAdminEmails": master_admin_emails,
+        "calculatedAt": now,
+        "lastUsageReportedAt": last_usage_reported_at,
+        "nextInstanceStatusChangeAt": next_change,
+        "licenseId": rec.id.to_string(),
+        "aggregatedUserCount": current_user_count.unwrap_or(0),
+        "instances": instances_out,
+    })
+}
+
 async fn pg_get_license_active_usage(
     State(state): State<Arc<PgLicenseApiState>>,
     AxumPath(id): AxumPath<String>,
@@ -1828,27 +2637,10 @@ async fn pg_get_license_active_usage(
         .list_instances(rec.id)
         .await
         .map_err(pg_error_response)?;
-    let aggregated = compute_aggregated_users(&instances);
-    let instances_out: Vec<serde_json::Value> = instances
-        .iter()
-        .map(|inst| {
-            serde_json::json!({
-                "instanceId": inst.instance_id,
-                "userCount": inst.user_count,
-                "isCountedTowardsUsage": true,
-                "lastSeenAt": inst.last_reported_at,
-                "host": inst.host,
-                "version": inst.oneuptime_version,
-            })
-        })
-        .collect();
+    let now = Utc::now();
     Ok((
         StatusCode::OK,
-        Json(serde_json::json!({
-            "licenseId": rec.id.to_string(),
-            "aggregatedUserCount": aggregated,
-            "instances": instances_out,
-        })),
+        Json(build_active_usage_payload(&rec, &instances, now)),
     )
         .into_response())
 }
@@ -1858,11 +2650,37 @@ async fn pg_get_license_active_usage(
 struct ValidateBody {
     #[serde(default)]
     license_key: String,
-    instance_id: String,
+    #[serde(default)]
+    instance_id: Option<String>,
     #[serde(default)]
     host: Option<String>,
     #[serde(default)]
     version: Option<String>,
+}
+
+fn build_validate_response_payload(
+    rec: &PgEnterpriseLicense,
+    current_user_count: Option<u64>,
+    user_count_updated_at: Option<DateTime<Utc>>,
+    instances: &[PgLicenseInstance],
+    token: Option<&str>,
+    now: DateTime<Utc>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "companyName": rec.company_name,
+        "expiresAt": rec.expires_at,
+        "licenseKey": rec.license_key,
+        "userLimit": rec.user_limit,
+        "currentUserCount": current_user_count,
+        "userCountUpdatedAt": user_count_updated_at,
+        "isEvaluationLicense": rec.is_evaluation,
+        "instances": build_instance_summaries(instances, now),
+        "token": token,
+        "valid": true,
+        "isEvaluation": rec.is_evaluation,
+        "features": ["*"],
+        "licenseToken": token,
+    })
 }
 
 async fn pg_validate_license_key(
@@ -1900,41 +2718,58 @@ async fn pg_validate_license_key(
     if !is_license_live(rec.expires_at, now) {
         return Ok(thrown(StatusCode::BAD_REQUEST, "License key has expired"));
     }
-    let upsert = UpsertLicenseInstance {
-        license_id: rec.id,
-        instance_id: &body.instance_id,
-        host: body.host.as_deref(),
-        version: body.version.as_deref(),
-        user_count: None,
-        user_email_hashes: None,
-        master_admin_emails: None,
-        now,
-    };
-    if let Err(msg) = state
-        .store
-        .upsert_instance(&upsert)
-        .await
-        .map_err(pg_error_response)?
-    {
-        return Ok(thrown(StatusCode::BAD_REQUEST, msg));
+    let cleaned_instance_id = body
+        .instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if let Some(ref inst_id) = cleaned_instance_id {
+        let upsert = UpsertLicenseInstance {
+            license_id: rec.id,
+            instance_id: inst_id,
+            host: body.host.as_deref(),
+            version: body.version.as_deref(),
+            user_count: None,
+            user_email_hashes: None,
+            master_admin_emails: None,
+            now,
+        };
+        if let Err(msg) = state
+            .store
+            .upsert_instance(&upsert)
+            .await
+            .map_err(pg_error_response)?
+        {
+            return Ok(thrown(StatusCode::BAD_REQUEST, msg));
+        }
     }
-    let token = sign_pg_license_token(
-        state.signing_key.as_deref(),
-        &rec,
-        Some(body.instance_id),
+    let instances = state
+        .store
+        .list_instances(rec.id)
+        .await
+        .map_err(pg_error_response)?;
+    let usage_records = instances_to_usage_records(&instances);
+    let (current_user_count, _) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+        instances: &usage_records,
+        stored_user_count: rec.current_user_count,
+        stored_user_count_updated_at: rec.user_count_updated_at,
+        stored_user_count_source: LicenseUserCountSource::parse(rec.user_count_source.as_deref()),
+        legacy_user_count: rec.legacy_user_count,
+        legacy_user_count_updated_at: rec.legacy_user_count_updated_at,
         now,
-    );
+    });
+    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, cleaned_instance_id, now);
     Ok((
         StatusCode::OK,
-        Json(serde_json::json!({
-            "valid": true,
-            "companyName": rec.company_name,
-            "userLimit": rec.user_limit,
-            "isEvaluation": rec.is_evaluation,
-            "features": ["*"],
-            "expiresAt": rec.expires_at,
-            "licenseToken": token,
-        })),
+        Json(build_validate_response_payload(
+            &rec,
+            current_user_count,
+            rec.user_count_updated_at,
+            &instances,
+            token.as_deref(),
+            now,
+        )),
     )
         .into_response())
 }
@@ -1944,7 +2779,8 @@ async fn pg_validate_license_key(
 struct ReportBody {
     #[serde(default)]
     license_key: String,
-    instance_id: String,
+    #[serde(default)]
+    instance_id: Option<String>,
     user_count: u64,
     #[serde(default)]
     host: Option<String>,
@@ -1954,6 +2790,29 @@ struct ReportBody {
     user_email_hashes: Vec<String>,
     #[serde(default)]
     master_admin_emails: Vec<String>,
+}
+
+fn build_report_response_payload(
+    rec: &PgEnterpriseLicense,
+    aggregated: u64,
+    instances: &[PgLicenseInstance],
+    token: Option<&str>,
+    now: DateTime<Utc>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "companyName": rec.company_name,
+        "expiresAt": rec.expires_at,
+        "licenseKey": rec.license_key,
+        "userLimit": rec.user_limit,
+        "currentUserCount": aggregated,
+        "userCountUpdatedAt": now,
+        "isEvaluationLicense": rec.is_evaluation,
+        "instances": build_instance_summaries(instances, now),
+        "token": token,
+        "aggregatedUserCount": aggregated,
+        "isEvaluation": rec.is_evaluation,
+        "licenseToken": token,
+    })
 }
 
 async fn pg_report_license_user_count(
@@ -1989,45 +2848,58 @@ async fn pg_report_license_user_count(
     else {
         return Ok(thrown(StatusCode::BAD_REQUEST, "License key is invalid"));
     };
-    let upsert = UpsertLicenseInstance {
-        license_id: rec.id,
-        instance_id: &body.instance_id,
-        host: body.host.as_deref(),
-        version: body.version.as_deref(),
-        user_count: Some(body.user_count),
-        user_email_hashes: Some(&body.user_email_hashes),
-        master_admin_emails: Some(&body.master_admin_emails),
-        now,
-    };
-    if let Err(msg) = state
-        .store
-        .upsert_instance(&upsert)
-        .await
-        .map_err(pg_error_response)?
-    {
-        return Ok(thrown(StatusCode::BAD_REQUEST, msg));
+    let cleaned_instance_id = body
+        .instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    if let Some(ref inst_id) = cleaned_instance_id {
+        let upsert = UpsertLicenseInstance {
+            license_id: rec.id,
+            instance_id: inst_id,
+            host: body.host.as_deref(),
+            version: body.version.as_deref(),
+            user_count: Some(body.user_count),
+            user_email_hashes: Some(&body.user_email_hashes),
+            master_admin_emails: Some(&body.master_admin_emails),
+            now,
+        };
+        if let Err(msg) = state
+            .store
+            .upsert_instance(&upsert)
+            .await
+            .map_err(pg_error_response)?
+        {
+            return Ok(thrown(StatusCode::BAD_REQUEST, msg));
+        }
+    } else {
+        state
+            .store
+            .record_legacy_user_count(rec.id, body.user_count, now)
+            .await
+            .map_err(pg_error_response)?;
     }
     let aggregated = state
         .store
-        .reconcile_license_usage(rec.id, now)
+        .reconcile_license_usage_with_mode(rec.id, now, true)
         .await
         .map_err(pg_error_response)?;
-    let token = sign_pg_license_token(
-        state.signing_key.as_deref(),
-        &rec,
-        Some(body.instance_id),
-        now,
-    );
+    let instances = state
+        .store
+        .list_instances(rec.id)
+        .await
+        .map_err(pg_error_response)?;
+    let token = sign_pg_license_token(state.signing_key.as_deref(), &rec, cleaned_instance_id, now);
     Ok((
         StatusCode::OK,
-        Json(serde_json::json!({
-            "aggregatedUserCount": aggregated,
-            "companyName": rec.company_name,
-            "userLimit": rec.user_limit,
-            "isEvaluation": rec.is_evaluation,
-            "expiresAt": rec.expires_at,
-            "licenseToken": token,
-        })),
+        Json(build_report_response_payload(
+            &rec,
+            aggregated,
+            &instances,
+            token.as_deref(),
+            now,
+        )),
     )
         .into_response())
 }
@@ -2077,7 +2949,7 @@ async fn pg_issue_offline_token(
     if !is_license_live(rec.expires_at, now) {
         return Ok(thrown(StatusCode::BAD_REQUEST, OFFLINE_TOKEN_EXPIRED_ERROR));
     }
-    let (_kid, token) = sign_license_token(
+    let (kid, token) = sign_license_token(
         kp,
         pg_license_claims(&rec, Some(instance_id.clone()), body.environment, now),
     );
@@ -2092,10 +2964,18 @@ async fn pg_issue_offline_token(
         )
         .await
         .map_err(pg_error_response)?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        serde_json::json!({ "licenseToken": token }),
-    ))
+    let mut resp = serde_json::json!({
+        "token": token,
+        "kid": kid,
+        "licenseId": rec.id.to_string(),
+        "instanceId": instance_id,
+        "expiresAt": rec.expires_at,
+        "licenseToken": token,
+    });
+    if let Some(env) = body.environment {
+        resp["environment"] = serde_json::json!(env);
+    }
+    Ok(no_store_json(StatusCode::OK, resp))
 }
 
 async fn pg_send_license_email(
@@ -2110,26 +2990,45 @@ async fn pg_send_license_email(
     let Ok(license_id) = Uuid::parse_str(&id) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    if !state
+    let Some(rec) = state
         .store
-        .mark_email_pending(license_id)
+        .find_license_by_id(license_id)
         .await
         .map_err(pg_error_response)?
-    {
+    else {
         return Ok(StatusCode::NOT_FOUND.into_response());
-    }
-    state
+    };
+    let now = Utc::now();
+    let (mailer, public_url) = state.store.configured_mailer_and_url();
+    let (delivery_status, recipients) = state
         .store
-        .record_activity(
-            license_id,
-            ACTIVITY_LICENSE_EMAIL_SENT,
-            None,
-            Some("queued"),
-            None,
-        )
+        .send_license_email_now(&rec, false, mailer.as_deref(), &public_url, now)
         .await
         .map_err(pg_error_response)?;
-    Ok((StatusCode::OK, Json(serde_json::json!({ "sent": true }))).into_response())
+    if delivery_status != DELIVERY_FAILED {
+        sqlx::query(
+            r#"UPDATE "EnterpriseLicense"
+               SET "isLicenseEmailPending" = false,
+                   "customerNotifiedExpiresAt" = $2,
+                   "updatedAt" = NOW()
+               WHERE _id = $1"#,
+        )
+        .bind(rec.id)
+        .bind(rec.expires_at)
+        .execute(&state.store.pool)
+        .await
+        .map_err(pg_error_response)?;
+    }
+    let sent = matches!(delivery_status, DELIVERY_SENT | DELIVERY_PARTLY_SENT);
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "deliveryStatus": delivery_status,
+            "recipients": recipients,
+            "sent": sent,
+        })),
+    )
+        .into_response())
 }
 
 async fn pg_revoke_page_links(
@@ -2171,6 +3070,66 @@ struct PortalTokenBody {
     token: String,
     #[serde(default)]
     instance_id: Option<String>,
+    #[serde(default)]
+    environment: Option<LicenseEnvironment>,
+}
+
+fn build_license_page_details_payload(
+    opened: &PgOpenedLicensePage,
+    instances: &[PgLicenseInstance],
+    offline_history: &[(String, DateTime<Utc>)],
+    can_issue_offline_tokens: bool,
+    now: DateTime<Utc>,
+) -> serde_json::Value {
+    let rec = &opened.license;
+    let usage_records = instances_to_usage_records(instances);
+    let (user_count, _) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+        instances: &usage_records,
+        stored_user_count: rec.current_user_count,
+        stored_user_count_updated_at: rec.user_count_updated_at,
+        stored_user_count_source: LicenseUserCountSource::parse(rec.user_count_source.as_deref()),
+        legacy_user_count: rec.legacy_user_count,
+        legacy_user_count_updated_at: rec.legacy_user_count_updated_at,
+        now,
+    });
+    let grace_ends_at = rec.expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
+    let installations: Vec<serde_json::Value> = instances
+        .iter()
+        .map(|inst| {
+            serde_json::json!({
+                "host": inst.host,
+                "version": inst.oneuptime_version,
+                "userCount": inst.user_count,
+                "lastReportedAt": inst.last_reported_at,
+            })
+        })
+        .collect();
+    let offline_installations: Vec<serde_json::Value> = offline_history
+        .iter()
+        .map(|(instance_id, last_issued_at)| {
+            serde_json::json!({
+                "instanceId": instance_id,
+                "lastIssuedAt": last_issued_at,
+            })
+        })
+        .collect();
+    let offline_left = MAX_SELF_SERVED_OFFLINE_INSTALLATIONS.saturating_sub(offline_history.len());
+    serde_json::json!({
+        "companyName": rec.company_name,
+        "maskedLicenseKey": mask_license_key(&rec.license_key),
+        "expiresAt": rec.expires_at,
+        "graceEndsAt": grace_ends_at,
+        "isEvaluation": rec.is_evaluation,
+        "userLimit": rec.user_limit,
+        "userCount": user_count,
+        "installations": installations,
+        "canIssueOfflineTokens": can_issue_offline_tokens,
+        "offlineInstallations": offline_installations,
+        "offlineInstallationsLeft": offline_left,
+        "viewerEmail": opened.viewer_email,
+        "linkExpiresAt": opened.link_expires_at,
+        "features": ["*"],
+    })
 }
 
 async fn pg_license_page_details(
@@ -2178,9 +3137,9 @@ async fn pg_license_page_details(
     headers: HeaderMap,
     ClientPeer(peer): ClientPeer,
     Json(body): Json<PortalTokenBody>,
-) -> Response {
+) -> Result<Response, Response> {
     if !state.is_billing_enabled {
-        return StatusCode::NOT_FOUND.into_response();
+        return Ok(StatusCode::NOT_FOUND.into_response());
     }
     if let Some(refusal) = license_server_rate_refusal(
         &state.rate_limiter,
@@ -2191,33 +3150,39 @@ async fn pg_license_page_details(
     )
     .await
     {
-        return refusal;
+        return Ok(refusal);
     }
-    let hash = LicenseServerRateLimiter::hash_key(&body.token);
-    let rec = match state
+    let now = Utc::now();
+    let hash = sha256_hex(body.token.trim());
+    let Some(opened) = state
         .store
-        .find_license_by_access_link_hash(&hash, Utc::now())
+        .open_access_link_by_hash(&hash, now)
         .await
-    {
-        Ok(Some(rec)) => rec,
-        Ok(None) => {
-            return no_store_json(
-                StatusCode::NOT_FOUND,
-                serde_json::json!({"error": "Not found"}),
-            );
-        }
-        Err(err) => return pg_error_response(err),
+        .map_err(pg_error_response)?
+    else {
+        return Ok(no_store_json(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"error": "Not found"}),
+        ));
     };
-    no_store_json(
-        StatusCode::OK,
-        serde_json::json!({
-            "companyName": rec.company_name,
-            "userLimit": rec.user_limit,
-            "isEvaluation": rec.is_evaluation,
-            "features": ["*"],
-            "expiresAt": rec.expires_at,
-        }),
-    )
+    let instances = state
+        .store
+        .list_instances(opened.license.id)
+        .await
+        .map_err(pg_error_response)?;
+    let offline_history = state
+        .store
+        .list_offline_token_installation_history(opened.license.id)
+        .await
+        .map_err(pg_error_response)?;
+    let payload = build_license_page_details_payload(
+        &opened,
+        &instances,
+        &offline_history,
+        state.signing_key.is_some() && is_license_live(opened.license.expires_at, now),
+        now,
+    );
+    Ok(no_store_json(StatusCode::OK, payload))
 }
 
 async fn pg_license_page_key(
@@ -2240,13 +3205,10 @@ async fn pg_license_page_key(
     {
         return refusal;
     }
-    let hash = LicenseServerRateLimiter::hash_key(&body.token);
-    let rec = match state
-        .store
-        .find_license_by_access_link_hash(&hash, Utc::now())
-        .await
-    {
-        Ok(Some(rec)) => rec,
+    let now = Utc::now();
+    let hash = sha256_hex(body.token.trim());
+    let opened = match state.store.open_access_link_by_hash(&hash, now).await {
+        Ok(Some(opened)) => opened,
         Ok(None) => {
             return no_store_json(
                 StatusCode::NOT_FOUND,
@@ -2255,9 +3217,23 @@ async fn pg_license_page_key(
         }
         Err(err) => return pg_error_response(err),
     };
+    let _ = state
+        .store
+        .record_activity_detailed(
+            opened.license.id,
+            ACTIVITY_LICENSE_KEY_SHOWN,
+            None,
+            None,
+            Some(opened.license.expires_at),
+            None,
+            None,
+            None,
+            Some(&opened.viewer_email),
+        )
+        .await;
     no_store_json(
         StatusCode::OK,
-        serde_json::json!({ "licenseKey": rec.license_key }),
+        serde_json::json!({ "licenseKey": opened.license.license_key }),
     )
 }
 
@@ -2294,10 +3270,10 @@ async fn pg_license_page_offline_token(
             serde_json::json!({"error": "instanceId must be a valid UUID"}),
         ));
     };
-    let hash = LicenseServerRateLimiter::hash_key(&body.token);
-    let Some(rec) = state
+    let hash = sha256_hex(body.token.trim());
+    let Some(opened) = state
         .store
-        .find_license_by_access_link_hash(&hash, now)
+        .open_access_link_by_hash(&hash, now)
         .await
         .map_err(pg_error_response)?
     else {
@@ -2306,6 +3282,7 @@ async fn pg_license_page_offline_token(
             serde_json::json!({"error": "Not found"}),
         ));
     };
+    let rec = &opened.license;
     let installations = state
         .store
         .list_offline_token_installations(rec.id)
@@ -2338,36 +3315,103 @@ async fn pg_license_page_offline_token(
     }
     let (_kid, tok) = sign_license_token(
         kp,
-        pg_license_claims(&rec, Some(inst_id.clone()), None, now),
+        pg_license_claims(rec, Some(inst_id.clone()), body.environment, now),
     );
     state
         .store
-        .record_activity(
+        .record_activity_detailed(
             rec.id,
             ACTIVITY_OFFLINE_TOKEN_ISSUED,
             Some(&inst_id),
             None,
             Some(rec.expires_at),
+            None,
+            None,
+            None,
+            Some(&opened.viewer_email),
         )
         .await
         .map_err(pg_error_response)?;
-    Ok(no_store_json(
-        StatusCode::OK,
-        serde_json::json!({ "licenseToken": tok }),
-    ))
+    let mut resp = serde_json::json!({
+        "token": tok,
+        "instanceId": inst_id,
+        "expiresAt": rec.expires_at,
+        "licenseToken": tok,
+    });
+    if let Some(env) = body.environment {
+        resp["environment"] = serde_json::json!(env);
+    }
+    Ok(no_store_json(StatusCode::OK, resp))
 }
 
 #[derive(Deserialize)]
 struct RequestLinkBody {
-    #[allow(dead_code)]
     email: String,
+}
+
+async fn send_request_link_emails(
+    store: &PgLicenseStore,
+    email: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let (mailer, public_url) = store.configured_mailer_and_url();
+    let base = public_url.trim_end_matches('/');
+    let licenses = store.find_licenses_for_contact_email(email).await?;
+    for license in licenses {
+        let (token, _) = store.create_access_link(license.id, email, now).await?;
+        let delivery = if let Some(ref mailer) = mailer {
+            let page_url = format!("{base}/accounts/enterprise-license/{token}");
+            let mut vars = serde_json::Map::new();
+            vars.insert(
+                "companyName".to_string(),
+                serde_json::json!(license.company_name),
+            );
+            vars.insert("licensePageUrl".to_string(), serde_json::json!(page_url));
+            vars.insert("homeUrl".to_string(), serde_json::json!(base));
+            if mailer
+                .send_template(
+                    email,
+                    &format!(
+                        "Your OneUptime Enterprise license link for {}",
+                        license.company_name
+                    ),
+                    "EnterpriseLicensePageLink.hbs",
+                    vars,
+                    None,
+                )
+                .await
+                .is_ok()
+            {
+                DELIVERY_SENT
+            } else {
+                DELIVERY_FAILED
+            }
+        } else {
+            DELIVERY_FAILED
+        };
+        let recipients = [email.to_string()];
+        let _ = store
+            .record_activity_detailed(
+                license.id,
+                ACTIVITY_PAGE_LINK_EMAIL,
+                None,
+                Some(delivery),
+                Some(license.expires_at),
+                None,
+                None,
+                Some(&recipients),
+                Some(email),
+            )
+            .await;
+    }
+    Ok(())
 }
 
 async fn pg_license_page_request_link(
     State(state): State<Arc<PgLicenseApiState>>,
     headers: HeaderMap,
     ClientPeer(peer): ClientPeer,
-    Json(_body): Json<RequestLinkBody>,
+    Json(body): Json<RequestLinkBody>,
 ) -> Response {
     if !state.is_billing_enabled {
         return StatusCode::NOT_FOUND.into_response();
@@ -2382,6 +3426,10 @@ async fn pg_license_page_request_link(
     .await
     {
         return refusal;
+    }
+    let email = body.email.trim().to_ascii_lowercase();
+    if is_valid_email(&email) {
+        let _ = send_request_link_emails(&state.store, &email, Utc::now()).await;
     }
     no_store_json(
         StatusCode::OK,
@@ -2406,8 +3454,28 @@ fn lic_err_str(err: impl fmt::Display) -> String {
     err.to_string()
 }
 
+/// Resolves the daily `report-user-count` endpoint URL from `env`, defaulting to
+/// [`DEFAULT_ENTERPRISE_LICENSE_SERVER_URL`] unless explicitly disabled via
+/// `ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL=none|off|disabled`.
+pub fn resolve_report_user_count_url(env: &EnvSource) -> Option<String> {
+    if let Some(explicit) = env.get_non_empty("ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL") {
+        let lower = explicit.trim().to_ascii_lowercase();
+        if matches!(lower.as_str(), "none" | "off" | "disabled") {
+            return None;
+        }
+        return Some(explicit);
+    }
+    let base = env
+        .get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
+        .unwrap_or_else(|| DEFAULT_ENTERPRISE_LICENSE_SERVER_URL.to_string());
+    Some(format!(
+        "{}/api/enterprise-license/report-user-count",
+        base.trim_end_matches('/')
+    ))
+}
+
 /// Executes the `EnterpriseLicense:ReportUserCount` job against PostgreSQL and
-/// the configured license server URL (`ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL`).
+/// the configured license server URL (defaulting to [`DEFAULT_ENTERPRISE_LICENSE_SERVER_URL`]).
 pub async fn run_report_user_count(
     store: &PgLicenseStore,
     provider: &LicenseProvider,
@@ -2442,18 +3510,7 @@ pub async fn run_report_user_count(
         .map_err(lic_err_str)?;
     let local_user_count = email_hashes.len() as u64;
 
-    let Some(report_url) = env
-        .get_non_empty("ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL")
-        .or_else(|| {
-            env.get_non_empty("ENTERPRISE_LICENSE_SERVER_URL")
-                .map(|base| {
-                    format!(
-                        "{}/api/enterprise-license/report-user-count",
-                        base.trim_end_matches('/')
-                    )
-                })
-        })
-    else {
+    let Some(report_url) = resolve_report_user_count_url(env) else {
         return Ok(ReportUserCountOutcome {
             reported: false,
             local_user_count,
@@ -2465,7 +3522,7 @@ pub async fn run_report_user_count(
         .timeout(std::time::Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(lic_err_str)?;
+        .unwrap_or_default();
     let payload = serde_json::json!({
         "licenseKey": license_key,
         "userCount": local_user_count,
@@ -2489,25 +3546,78 @@ pub async fn run_report_user_count(
     let aggregated = body["currentUserCount"]
         .as_u64()
         .or_else(|| body["aggregatedUserCount"].as_u64());
-    let update = LicenseSyncUpdate {
-        license_token: body["token"]
-            .as_str()
-            .or_else(|| body["licenseToken"].as_str())
-            .map(ToString::to_string),
-        expires_at: body["expiresAt"]
-            .as_str()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc)),
-        company_name: body["companyName"].as_str().map(ToString::to_string),
-        user_limit: body["userLimit"]
-            .as_i64()
-            .and_then(|n| i32::try_from(n).ok()),
-        is_evaluation: body["isEvaluationLicense"]
-            .as_bool()
-            .or_else(|| body["isEvaluation"].as_bool()),
+    let returned_token = body["token"]
+        .as_str()
+        .or_else(|| body["licenseToken"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let returned_expires_at = body["expiresAt"]
+        .as_str()
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc));
+    let returned_company = body["companyName"].as_str().map(ToString::to_string);
+    let has_user_limit = body.get("userLimit").is_some();
+    let returned_user_limit = body["userLimit"]
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok());
+    let returned_is_eval = body["isEvaluationLicense"]
+        .as_bool()
+        .or_else(|| body["isEvaluation"].as_bool());
+    let returned_instances = body.get("instances").filter(|v| v.is_array()).cloned();
+
+    let mut update = LicenseSyncUpdate {
+        license_token: returned_token.clone(),
+        expires_at: returned_expires_at,
+        company_name: returned_company.clone(),
+        user_limit: returned_user_limit,
+        update_user_limit: has_user_limit,
+        is_evaluation: returned_is_eval,
         current_user_count: aggregated.and_then(|n| i32::try_from(n).ok()),
         user_count_updated_at: Some(now),
+        instances: returned_instances,
     };
+
+    // Never-downgrade guard: if the returned license terms downgrade the installed license,
+    // keep the installed license terms AND still persist usage figures (count, timestamp, instances).
+    let current_inputs = store
+        .load_license_inputs_at(now)
+        .await
+        .map_err(lic_err_str)?;
+    let mut candidate_inputs = current_inputs.clone();
+    if let Some(tok) = returned_token {
+        candidate_inputs.db_token = Some(tok);
+    }
+    if let Some(exp) = returned_expires_at {
+        candidate_inputs.db_legacy_expires_at = Some(exp);
+    }
+    if let Some(comp) = returned_company {
+        candidate_inputs.db_legacy_company_name = Some(comp);
+    }
+    if has_user_limit {
+        candidate_inputs.db_legacy_user_limit =
+            returned_user_limit.and_then(|n| u64::try_from(n).ok());
+    }
+    if let Some(eval) = returned_is_eval {
+        candidate_inputs.db_legacy_is_evaluation = eval;
+    }
+    let current_snap = classify_license(&current_inputs, provider.key_ring(), now);
+    let candidate_snap = classify_license(&candidate_inputs, provider.key_ring(), now);
+    if !license_may_replace(
+        &current_snap,
+        &candidate_snap,
+        current_inputs.db_token == candidate_inputs.db_token,
+    ) {
+        const DOWNGRADE_REFUSED: &str = "EnterpriseLicense:ReportUserCount refused license term downgrade; preserving installed license while saving usage figures.";
+        tracing::warn!("{DOWNGRADE_REFUSED}");
+        update.license_token = None;
+        update.expires_at = None;
+        update.company_name = None;
+        update.user_limit = None;
+        update.update_user_limit = false;
+        update.is_evaluation = None;
+    }
+
     store
         .apply_client_sync(&update)
         .await
@@ -2519,4 +3629,260 @@ pub async fn run_report_user_count(
         local_user_count,
         aggregated_user_count: aggregated,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_lc_rs::signature::Ed25519KeyPair;
+
+    #[test]
+    fn signing_key_parser_accepts_all_three_documented_forms() {
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+            .ok()
+            .map(|d| d.as_ref().to_vec())
+            .unwrap_or_default();
+        let b64_der = BASE64_STD.encode(&pkcs8);
+        let multiline_pem =
+            format!("-----BEGIN PRIVATE KEY-----\n{b64_der}\n-----END PRIVATE KEY-----\n");
+        let escaped_pem = multiline_pem.replace('\n', "\\n");
+        let base64_of_pem = BASE64_STD.encode(multiline_pem.as_bytes());
+
+        assert!(parse_ed25519_signing_key_pem(&multiline_pem).is_some());
+        assert!(parse_ed25519_signing_key_pem(&escaped_pem).is_some());
+        assert!(parse_ed25519_signing_key_pem(&base64_of_pem).is_some());
+        assert!(parse_ed25519_signing_key_pem(&b64_der).is_some());
+        assert!(parse_ed25519_signing_key_pem("not-base64!!!").is_none());
+        assert!(parse_ed25519_signing_key_pem(&BASE64_STD.encode(b"plain text")).is_none());
+    }
+
+    #[test]
+    fn report_user_count_url_defaults_and_can_be_disabled() {
+        assert_eq!(
+            resolve_report_user_count_url(&EnvSource::new()).as_deref(),
+            Some("https://oneuptime.com/api/enterprise-license/report-user-count")
+        );
+        assert_eq!(
+            resolve_report_user_count_url(&EnvSource::from_pairs([(
+                "ENTERPRISE_LICENSE_SERVER_URL",
+                "https://lic.example.com/"
+            )]))
+            .as_deref(),
+            Some("https://lic.example.com/api/enterprise-license/report-user-count")
+        );
+        assert_eq!(
+            resolve_report_user_count_url(&EnvSource::from_pairs([(
+                "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+                "https://custom.example.com/report"
+            )]))
+            .as_deref(),
+            Some("https://custom.example.com/report")
+        );
+        assert_eq!(
+            resolve_report_user_count_url(&EnvSource::from_pairs([(
+                "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+                "disabled"
+            )])),
+            None
+        );
+        assert_eq!(
+            resolve_report_user_count_url(&EnvSource::from_pairs([(
+                "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+                "off"
+            )])),
+            None
+        );
+    }
+
+    #[test]
+    fn delivery_classification_and_node_contract_payloads() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert_eq!(classify_delivery_status(0, 0), DELIVERY_NO_RECIPIENTS);
+        assert_eq!(classify_delivery_status(2, 2), DELIVERY_SENT);
+        assert_eq!(classify_delivery_status(1, 2), DELIVERY_PARTLY_SENT);
+        assert_eq!(classify_delivery_status(0, 2), DELIVERY_FAILED);
+
+        let now = Utc::now();
+        let rec = PgEnterpriseLicense {
+            id: Uuid::new_v4(),
+            company_name: "Acme".to_string(),
+            license_key: "abcd1234efgh5678".to_string(),
+            expires_at: now + ChronoDuration::days(60),
+            user_limit: Some(50),
+            is_evaluation: false,
+            can_be_white_labelled: true,
+            email: Some("owner@acme.com".to_string()),
+            other_contact_emails: Some("ops@acme.com, owner@acme.com".to_string()),
+            current_user_count: Some(12),
+            user_count_updated_at: Some(now - ChronoDuration::hours(1)),
+            user_count_source: Some("Instance".to_string()),
+            legacy_user_count: None,
+            legacy_user_count_updated_at: None,
+            customer_notified_expires_at: None,
+        };
+        assert_eq!(
+            rec.contacts(),
+            vec!["owner@acme.com".to_string(), "ops@acme.com".to_string()]
+        );
+
+        let inst = PgLicenseInstance {
+            instance_id: "inst-1".to_string(),
+            created_at: Some(now - ChronoDuration::days(1)),
+            user_count: 5,
+            user_email_hashes: BTreeSet::from([sha256_hex("a@acme.com")]),
+            master_admin_emails: vec!["admin@acme.com".to_string()],
+            last_reported_at: Some(now - ChronoDuration::minutes(30)),
+            host: Some("oneuptime.acme.com".to_string()),
+            oneuptime_version: Some("18.7.0".to_string()),
+        };
+
+        // Contract check: Node's LicenseClient.mapValidationResponse fields.
+        let val_resp = build_validate_response_payload(
+            &rec,
+            Some(5),
+            Some(now),
+            std::slice::from_ref(&inst),
+            Some("signed.jwt.tok"),
+            now,
+        );
+        for required_key in [
+            "companyName",
+            "expiresAt",
+            "licenseKey",
+            "userLimit",
+            "currentUserCount",
+            "userCountUpdatedAt",
+            "isEvaluationLicense",
+            "instances",
+            "token",
+        ] {
+            assert!(
+                val_resp.get(required_key).is_some(),
+                "validate response missing Node key {required_key}"
+            );
+        }
+
+        let rep_resp = build_report_response_payload(
+            &rec,
+            5,
+            std::slice::from_ref(&inst),
+            Some("signed.jwt.tok"),
+            now,
+        );
+        for required_key in [
+            "companyName",
+            "expiresAt",
+            "licenseKey",
+            "userLimit",
+            "currentUserCount",
+            "userCountUpdatedAt",
+            "isEvaluationLicense",
+            "instances",
+            "token",
+        ] {
+            assert!(
+                rep_resp.get(required_key).is_some(),
+                "report-user-count response missing Node key {required_key}"
+            );
+        }
+
+        // Contract check: Admin Dashboard active-usage (EnterpriseLicenseUsageSnapshot).
+        let active = build_active_usage_payload(&rec, std::slice::from_ref(&inst), now);
+        assert_eq!(active["activeInstanceIds"], serde_json::json!(["inst-1"]));
+        assert_eq!(
+            active["masterAdminEmails"],
+            serde_json::json!(["admin@acme.com"])
+        );
+        assert_eq!(active["currentUserCount"], 5);
+
+        // Contract check: parseLicensePageDetails required fields.
+        let opened = PgOpenedLicensePage {
+            link_id: Uuid::new_v4(),
+            viewer_email: "owner@acme.com".to_string(),
+            link_expires_at: now + ChronoDuration::days(14),
+            license: rec.clone(),
+        };
+        let details = build_license_page_details_payload(
+            &opened,
+            std::slice::from_ref(&inst),
+            &[("inst-offline-1".to_string(), now)],
+            true,
+            now,
+        );
+        for required_key in [
+            "companyName",
+            "maskedLicenseKey",
+            "expiresAt",
+            "graceEndsAt",
+            "isEvaluation",
+            "userLimit",
+            "userCount",
+            "installations",
+            "canIssueOfflineTokens",
+            "offlineInstallations",
+            "offlineInstallationsLeft",
+            "viewerEmail",
+            "linkExpiresAt",
+        ] {
+            assert!(
+                details.get(required_key).is_some(),
+                "license page details missing required key {required_key}"
+            );
+        }
+        assert_eq!(details["maskedLicenseKey"], "abcd••••5678");
+        assert_eq!(details["offlineInstallationsLeft"], 9);
+
+        // Unused-legacy coverage for active usage next_change branch + empty/duplicate contacts + blank admin emails.
+        let mut blank_inst = inst.clone();
+        blank_inst.master_admin_emails.push("   ".to_string());
+        let active_with_blank = build_active_usage_payload(&rec, &[blank_inst], now);
+        assert_eq!(
+            active_with_blank["masterAdminEmails"],
+            serde_json::json!(["admin@acme.com"])
+        );
+
+        let mut no_contacts = rec.clone();
+        no_contacts.email = None;
+        no_contacts.other_contact_emails = None;
+        assert!(no_contacts.contacts().is_empty());
+        let empty_active = build_active_usage_payload(&no_contacts, &[], now);
+        assert!(empty_active["nextInstanceStatusChangeAt"].is_null());
+
+        let mut expired_rec = rec.clone();
+        expired_rec.expires_at = now - ChronoDuration::days(1);
+        assert!(sign_pg_license_token(None, &expired_rec, None, now).is_none());
+        assert!(sign_pg_license_token(None, &rec, None, now).is_none());
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)?;
+        let kp = Ed25519KeyPair::from_pkcs8_maybe_unchecked(pkcs8.as_ref())?;
+        assert!(sign_pg_license_token(Some(&kp), &rec, None, now).is_some());
+
+        for (env_in, env_out) in [
+            (
+                LicenseEnvironment::Production,
+                EnterpriseLicenseEnvironment::Production,
+            ),
+            (
+                LicenseEnvironment::NonProduction,
+                EnterpriseLicenseEnvironment::NonProduction,
+            ),
+        ] {
+            let mut snap = classify_license(
+                &LicenseInputs::default(),
+                &crate::license::TrustedLicenseKeyRing::empty(),
+                now,
+            );
+            snap.environment = Some(env_in);
+            let mapped = to_app_license_snapshot(&snap, None);
+            assert_eq!(mapped.environment, Some(env_out));
+        }
+
+        let mut legacy_rec = rec;
+        legacy_rec.legacy_user_count = Some(3);
+        legacy_rec.legacy_user_count_updated_at = Some(now - ChronoDuration::hours(2));
+        let legacy_active = build_active_usage_payload(&legacy_rec, &[], now);
+        assert_eq!(legacy_active["currentUserCount"], 3);
+        assert!(legacy_active["nextInstanceStatusChangeAt"].is_string());
+        Ok(())
+    }
 }

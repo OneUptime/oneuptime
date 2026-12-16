@@ -72,6 +72,11 @@ fn bad_data(headers: &HeaderMap, message: &str) -> Response {
     exception_answer(ExceptionCode::BadDataException, message, &req_id)
 }
 
+fn server_error(headers: &HeaderMap, message: &str) -> Response {
+    let req_id = request_id(headers);
+    exception_answer(ExceptionCode::GeneralException, message, &req_id)
+}
+
 fn install_kind_from_state(state: &AdminState) -> &'static str {
     let snap = state.config_snapshot();
     if snap
@@ -408,11 +413,12 @@ async fn collect_migrations(state: &AdminState) -> Value {
         r#"
         SELECT table_name FROM information_schema.tables
         WHERE table_schema = 'public'
-          AND table_name IN ('migrations', 'typeorm_migrations', '_sqlx_migrations')
+          AND table_name IN ('ou_schema_migrations', 'migrations', 'typeorm_migrations', '_sqlx_migrations')
         ORDER BY CASE table_name
-            WHEN 'migrations' THEN 1
-            WHEN 'typeorm_migrations' THEN 2
-            ELSE 3
+            WHEN 'ou_schema_migrations' THEN 1
+            WHEN 'migrations' THEN 2
+            WHEN 'typeorm_migrations' THEN 3
+            ELSE 4
         END
         LIMIT 1
         "#,
@@ -427,6 +433,53 @@ async fn collect_migrations(state: &AdminState) -> Value {
     let mut applied_list: Vec<Value> = Vec::new();
 
     match table_name.as_deref() {
+        Some("ou_schema_migrations") => {
+            applied_count =
+                sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM public.ou_schema_migrations"#)
+                    .fetch_one(pool)
+                    .await
+                    .unwrap_or(0)
+                    .max(0) as u64;
+            if let Ok(rows) = sqlx::query(
+                r#"SELECT "name", "timestamp", "appliedAt" FROM public.ou_schema_migrations ORDER BY "timestamp" DESC, "name" DESC LIMIT 50"#,
+            )
+            .fetch_all(pool)
+            .await
+            {
+                for row in rows {
+                    let name: String = row.try_get("name").unwrap_or_default();
+                    if latest_migration.is_none() {
+                        latest_migration = Some(name.clone());
+                    }
+                    let ts: i64 = row.try_get("timestamp").unwrap_or(0);
+                    let applied_at: Option<DateTime<Utc>> =
+                        row.try_get("appliedAt").ok().flatten();
+                    applied_list.push(json!({
+                        "name": name,
+                        "timestamp": ts,
+                        "appliedAt": applied_at.map(|t| t.to_rfc3339()),
+                    }));
+                }
+            }
+            if pg_table_exists(pool, "migrations").await {
+                let legacy_count =
+                    sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "migrations""#)
+                        .fetch_one(pool)
+                        .await
+                        .unwrap_or(0)
+                        .max(0) as u64;
+                applied_count = applied_count.saturating_add(legacy_count);
+                if latest_migration.is_none() {
+                    latest_migration = sqlx::query_scalar(
+                        r#"SELECT "name" FROM "migrations" ORDER BY "id" DESC LIMIT 1"#,
+                    )
+                    .fetch_optional(pool)
+                    .await
+                    .ok()
+                    .flatten();
+                }
+            }
+        }
         Some("migrations") => {
             applied_count = sqlx::query_scalar::<_, i64>(r#"SELECT COUNT(*) FROM "migrations""#)
                 .fetch_one(pool)
@@ -484,11 +537,11 @@ async fn collect_migrations(state: &AdminState) -> Value {
     }
 
     let mut data_migrations = Vec::new();
-    if pg_table_exists(pool, "DataMigration").await {
+    if pg_table_exists(pool, "DataMigrations").await {
         if let Ok(rows) = sqlx::query(
             r#"
             SELECT "_id", "name", "executed", "executedAt"
-            FROM "DataMigration"
+            FROM "DataMigrations"
             WHERE "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
             LIMIT 100
@@ -1398,40 +1451,46 @@ pub(crate) async fn handle_get_queue_failures(State(state): State<AdminState>) -
     json_ok(collect_queue_failures(&state).await)
 }
 
-async fn retry_queue_dead_letters(pool: &PgPool, queue_name: Option<&str>) -> u64 {
+async fn retry_queue_dead_letters(
+    pool: &PgPool,
+    queue_name: Option<&str>,
+) -> Result<u64, sqlx::Error> {
     if !pg_table_exists(pool, "ou_job_dead_letters").await
         || !pg_table_exists(pool, "ou_jobs").await
     {
-        return 0;
+        return Ok(0);
     }
+    let mut tx = pool.begin().await?;
     let rows = match queue_name {
-        Some(q) => sqlx::query(
-            r#"
-            DELETE FROM "ou_job_dead_letters"
-            WHERE "queue" = $1
-            RETURNING "queue", "payload"
-            "#,
-        )
-        .bind(q)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default(),
-        None => sqlx::query(
-            r#"
-            DELETE FROM "ou_job_dead_letters"
-            RETURNING "queue", "payload"
-            "#,
-        )
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default(),
+        Some(q) => {
+            sqlx::query(
+                r#"
+                DELETE FROM "ou_job_dead_letters"
+                WHERE "queue" = $1
+                RETURNING "queue", "payload"
+                "#,
+            )
+            .bind(q)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+        None => {
+            sqlx::query(
+                r#"
+                DELETE FROM "ou_job_dead_letters"
+                RETURNING "queue", "payload"
+                "#,
+            )
+            .fetch_all(&mut *tx)
+            .await?
+        }
     };
 
     let mut requeued: u64 = 0;
     for row in rows {
-        let queue: String = row.try_get("queue").unwrap_or_default();
-        let payload: Value = row.try_get("payload").unwrap_or_else(|_| json!({}));
-        if sqlx::query(
+        let queue: String = row.try_get("queue")?;
+        let payload: Value = row.try_get("payload")?;
+        sqlx::query(
             r#"
             INSERT INTO "ou_jobs" ("queue", "payload", "status", "attempts", "available_at")
             VALUES ($1, $2, 'queued', 0, NOW())
@@ -1439,26 +1498,23 @@ async fn retry_queue_dead_letters(pool: &PgPool, queue_name: Option<&str>) -> u6
         )
         .bind(queue)
         .bind(payload)
-        .execute(pool)
-        .await
-        .is_ok()
-        {
-            requeued += 1;
-        }
+        .execute(&mut *tx)
+        .await?;
+        requeued += 1;
     }
-    requeued
+    tx.commit().await?;
+    Ok(requeued)
 }
 
-async fn discard_queue_dead_letters(pool: &PgPool, queue_name: &str) -> u64 {
+async fn discard_queue_dead_letters(pool: &PgPool, queue_name: &str) -> Result<u64, sqlx::Error> {
     if !pg_table_exists(pool, "ou_job_dead_letters").await {
-        return 0;
+        return Ok(0);
     }
-    sqlx::query(r#"DELETE FROM "ou_job_dead_letters" WHERE "queue" = $1"#)
+    let res = sqlx::query(r#"DELETE FROM "ou_job_dead_letters" WHERE "queue" = $1"#)
         .bind(queue_name)
         .execute(pool)
-        .await
-        .map(|r| r.rows_affected())
-        .unwrap_or(0)
+        .await?;
+    Ok(res.rows_affected())
 }
 
 pub(crate) async fn handle_post_queue_failed_jobs_retry(
@@ -1470,7 +1526,13 @@ pub(crate) async fn handle_post_queue_failed_jobs_retry(
         return bad_data(&headers, "Queue name is required.");
     }
     let affected = match state.postgres_pool() {
-        Some(pool) => retry_queue_dead_letters(pool, Some(&queue_name)).await,
+        Some(pool) => match retry_queue_dead_letters(pool, Some(&queue_name)).await {
+            Ok(n) => n,
+            Err(err) => {
+                tracing::error!(error = %err, queue = %queue_name, "failed to retry dead-letter jobs");
+                return server_error(&headers, "Failed to re-queue failed jobs.");
+            }
+        },
         None => 0,
     };
     json_ok(json!({
@@ -1489,7 +1551,13 @@ pub(crate) async fn handle_post_queue_failed_jobs_discard(
         return bad_data(&headers, "Queue name is required.");
     }
     let affected = match state.postgres_pool() {
-        Some(pool) => discard_queue_dead_letters(pool, &queue_name).await,
+        Some(pool) => match discard_queue_dead_letters(pool, &queue_name).await {
+            Ok(n) => n,
+            Err(err) => {
+                tracing::error!(error = %err, queue = %queue_name, "failed to discard dead-letter jobs");
+                return server_error(&headers, "Failed to discard failed jobs.");
+            }
+        },
         None => 0,
     };
     json_ok(json!({
@@ -1907,6 +1975,30 @@ async fn build_support_bundle(state: &AdminState) -> Value {
     let findings_history = collect_findings_history(state, 30).await;
     let instance_health_logs = collect_instance_health_logs(state, 100).await;
 
+    let (backup_last_run, host_checks) = match state.postgres_pool() {
+        Some(pool) => {
+            let db_backup: Option<Value> = sqlx::query_scalar(
+                r#"SELECT "backupScriptLastRun" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+            )
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            let db_host_checks: Option<Value> = sqlx::query_scalar(
+                r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+            )
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+            (
+                db_backup.or_else(|| state.last_backup_run()),
+                db_host_checks.unwrap_or_else(|| json!(state.host_checks_snapshot())),
+            )
+        }
+        None => (state.last_backup_run(), json!(state.host_checks_snapshot())),
+    };
+
     json!({
         "generatedAt": Utc::now().to_rfc3339(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -1926,8 +2018,8 @@ async fn build_support_bundle(state: &AdminState) -> Value {
         "receiving": receiving,
         "findingsHistory": findings_history,
         "instanceHealthLogs": instance_health_logs["logs"],
-        "backupScriptLastRun": state.last_backup_run(),
-        "hostChecks": state.host_checks_snapshot(),
+        "backupScriptLastRun": backup_last_run,
+        "hostChecks": host_checks,
     })
 }
 
@@ -1938,6 +2030,240 @@ pub(crate) async fn handle_support_bundle(State(state): State<AdminState>) -> Re
 // ---------------------------------------------------------------------------
 // 17. Cluster-Key Routes: `POST /backup-run`, `POST /host-checks`, `POST /address-check`
 // ---------------------------------------------------------------------------
+
+const HOST_CHECKS_FINDINGS_LIMIT: usize = 50;
+const HOST_CHECKS_SKIPPED_LIMIT: usize = 20;
+
+fn host_checks_source_of_tool(tool: &str) -> &'static str {
+    match tool {
+        "diagnose-sh" => "cluster",
+        _ => "host",
+    }
+}
+
+fn read_backup_restore_seconds(value: Option<&Value>) -> Option<u64> {
+    value.and_then(Value::as_u64)
+}
+
+fn read_backup_restore_outcome(value: Option<&Value>) -> Option<&'static str> {
+    match value.and_then(Value::as_str) {
+        Some("ok") => Some("ok"),
+        Some("failed") => Some("failed"),
+        Some("unchecked") => Some("unchecked"),
+        _ => None,
+    }
+}
+
+fn read_iso_timestamp(value: Option<&Value>) -> Option<String> {
+    let raw = value.and_then(Value::as_str)?;
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc).to_rfc3339())
+}
+
+fn merge_backup_restore_checks(
+    previous_checks: Option<&Value>,
+    outcome: Option<&str>,
+    restore_seconds: Option<u64>,
+    is_scheduled: bool,
+    now_iso: &str,
+) -> Option<Value> {
+    let prev = previous_checks
+        .and_then(Value::as_object)
+        .filter(|obj| obj.get("isScheduled").and_then(Value::as_bool).is_some());
+
+    if prev.is_none() && outcome.is_none() && !is_scheduled {
+        return None;
+    }
+
+    let mut first_at = prev.and_then(|p| read_iso_timestamp(p.get("firstAt")));
+    let mut passed = prev.and_then(|p| {
+        let obj = p.get("passed")?.as_object()?;
+        let at = read_iso_timestamp(obj.get("at"))?;
+        Some(json!({
+            "at": at,
+            "restoreSeconds": read_backup_restore_seconds(obj.get("restoreSeconds")),
+        }))
+    });
+    let mut not_passed = prev.and_then(|p| {
+        let obj = p.get("notPassed")?.as_object()?;
+        let at = read_iso_timestamp(obj.get("at"))?;
+        Some(json!({
+            "at": at,
+            "couldNotRun": obj.get("couldNotRun").and_then(Value::as_bool).unwrap_or(false),
+        }))
+    });
+
+    if let Some(outcome) = outcome {
+        if first_at.is_none() {
+            first_at = Some(now_iso.to_string());
+        }
+        if outcome == "ok" {
+            passed = Some(json!({
+                "at": now_iso,
+                "restoreSeconds": restore_seconds,
+            }));
+            not_passed = None;
+        } else {
+            not_passed = Some(json!({
+                "at": now_iso,
+                "couldNotRun": outcome == "unchecked",
+            }));
+        }
+    }
+
+    Some(json!({
+        "isScheduled": is_scheduled,
+        "firstAt": first_at,
+        "passed": passed,
+        "notPassed": not_passed,
+    }))
+}
+
+fn is_kept_backup_run_newer(
+    previous: Option<&Value>,
+    run_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some(kept_at_str) = previous
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get("at"))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    let Ok(kept_at) = DateTime::parse_from_rfc3339(kept_at_str) else {
+        return false;
+    };
+    let kept_at_utc = kept_at.with_timezone(&Utc);
+    kept_at_utc <= now && kept_at_utc > run_at
+}
+
+fn build_backup_script_run_record(
+    parsed: &Value,
+    succeeded: bool,
+    size_in_bytes: Option<u64>,
+    finished_at: Option<DateTime<Utc>>,
+    source: Option<String>,
+    previous: Option<&Value>,
+    now: DateTime<Utc>,
+) -> (DateTime<Utc>, Value) {
+    let at_dt = match finished_at {
+        Some(dt) if dt <= now => dt,
+        _ => now,
+    };
+    let at = at_dt.to_rfc3339();
+    let now_iso = now.to_rfc3339();
+
+    let verified = if succeeded {
+        read_backup_restore_outcome(parsed.get("verified"))
+    } else {
+        None
+    };
+    let verify_seconds = if verified.is_some_and(|v| v != "unchecked") {
+        read_backup_restore_seconds(parsed.get("verifySeconds"))
+    } else {
+        None
+    };
+    let verify_weekly = parsed.get("verifyWeekly").and_then(Value::as_bool) == Some(true);
+
+    let restore_checks = if source.as_deref() == Some("kubernetes") {
+        None
+    } else {
+        merge_backup_restore_checks(
+            previous.and_then(|p| p.get("restoreChecks")),
+            verified,
+            verify_seconds,
+            verify_weekly,
+            &now_iso,
+        )
+    };
+
+    let clickhouse = match parsed.get("clickhouse").and_then(Value::as_str) {
+        Some(v @ ("ok" | "failed" | "skipped")) => Some(v),
+        _ => None,
+    };
+    let refused = if !succeeded {
+        match parsed.get("refused").and_then(Value::as_str) {
+            Some("no-room") => Some("no-room"),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let offsite = match parsed.get("offsite").and_then(Value::as_str) {
+        Some(v @ ("ok" | "failed" | "skipped" | "clickhouse-not-copied")) => Some(v),
+        _ => None,
+    };
+
+    let mut obj = serde_json::Map::new();
+    obj.insert("at".to_string(), json!(at));
+    obj.insert("succeeded".to_string(), json!(succeeded));
+    obj.insert(
+        "sizeInBytes".to_string(),
+        json!(if succeeded { size_in_bytes } else { None }),
+    );
+    if let Some(v) = clickhouse {
+        obj.insert("clickhouse".to_string(), json!(v));
+    } else if parsed.get("clickhouse").is_some() {
+        obj.insert(
+            "clickhouse".to_string(),
+            parsed.get("clickhouse").cloned().unwrap_or(Value::Null),
+        );
+    }
+    if let Some(v) = refused {
+        obj.insert("refused".to_string(), json!(v));
+    }
+    if let Some(v) = offsite {
+        obj.insert("offsite".to_string(), json!(v));
+    }
+    if let Some(v) = verified {
+        obj.insert("verified".to_string(), json!(v));
+    }
+    if let Some(v) = verify_seconds {
+        obj.insert("verifySeconds".to_string(), json!(v));
+    }
+    if verify_weekly {
+        obj.insert("verifyWeekly".to_string(), json!(true));
+    }
+    if let Some(checks) = restore_checks {
+        obj.insert("restoreChecks".to_string(), checks);
+    }
+    if let Some(src) = source {
+        obj.insert("source".to_string(), json!(src));
+    }
+
+    (at_dt, Value::Object(obj))
+}
+
+fn merge_host_checks_state(existing: Option<Value>, source: &str, mut report: Value) -> Value {
+    let mut map = existing
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if report.get("everyMinutes").is_none_or(Value::is_null) {
+        if let Some(prev_every) = map
+            .get(source)
+            .and_then(Value::as_object)
+            .and_then(|p| p.get("everyMinutes"))
+            .cloned()
+        {
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("everyMinutes".to_string(), prev_every);
+            }
+        }
+    }
+    map.insert(source.to_string(), report);
+    Value::Object(map)
+}
+
+fn remove_host_checks_source(existing: Option<Value>, source: &str, tool: &str) -> (Value, bool) {
+    let mut map = existing
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let removed_source = map.remove(source).is_some();
+    let removed_tool = map.remove(tool).is_some();
+    (Value::Object(map), removed_source || removed_tool)
+}
 
 pub(crate) async fn handle_post_backup_run(
     State(state): State<AdminState>,
@@ -1980,9 +2306,9 @@ pub(crate) async fn handle_post_backup_run(
         }
     };
 
-    let at = match parsed.get("finishedAt") {
+    let finished_at = match parsed.get("finishedAt") {
         Some(Value::String(raw)) => match DateTime::parse_from_rfc3339(raw) {
-            Ok(dt) => dt.with_timezone(&Utc).to_rfc3339(),
+            Ok(dt) => Some(dt.with_timezone(&Utc)),
             Err(_) => {
                 return bad_data(
                     &headers,
@@ -1990,7 +2316,7 @@ pub(crate) async fn handle_post_backup_run(
                 );
             }
         },
-        Some(Value::Null) | None => Utc::now().to_rfc3339(),
+        Some(Value::Null) | None => None,
         _ => {
             return bad_data(
                 &headers,
@@ -2010,30 +2336,70 @@ pub(crate) async fn handle_post_backup_run(
         }
     };
 
-    let record = json!({
-        "at": at,
-        "succeeded": succeeded,
-        "sizeInBytes": size_in_bytes,
-        "clickhouse": parsed.get("clickhouse").cloned().unwrap_or(Value::Null),
-        "refused": parsed.get("refused").cloned().unwrap_or(Value::Null),
-        "offsite": parsed.get("offsite").cloned().unwrap_or(Value::Null),
-        "source": source,
-    });
+    let now = Utc::now();
+    let previous = match state.postgres_pool() {
+        Some(pool) => match sqlx::query_scalar::<_, Option<Value>>(
+            r#"SELECT "backupScriptLastRun" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(opt) => opt.flatten().or_else(|| state.last_backup_run()),
+            Err(err) => {
+                tracing::warn!(error = %err, "Backups: could not read previous backupScriptLastRun; restore checks start again.");
+                state.last_backup_run()
+            }
+        },
+        None => state.last_backup_run(),
+    };
 
-    state.set_last_backup_run(record.clone());
+    let (run_at, record) = build_backup_script_run_record(
+        &parsed,
+        succeeded,
+        size_in_bytes,
+        finished_at,
+        source,
+        previous.as_ref(),
+        now,
+    );
+
+    if is_kept_backup_run_newer(previous.as_ref(), run_at, now) {
+        if let Some(prev) = previous {
+            let prev_at = prev
+                .get("at")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let prev_succeeded = prev
+                .get("succeeded")
+                .and_then(Value::as_bool)
+                .unwrap_or(succeeded);
+            return json_ok(json!({
+                "recorded": true,
+                "at": prev_at,
+                "succeeded": prev_succeeded,
+            }));
+        }
+    }
 
     if let Some(pool) = state.postgres_pool() {
-        let _ = sqlx::query(
+        if let Err(err) = sqlx::query(
             r#"UPDATE "GlobalConfig" SET "backupScriptLastRun" = $1, "updatedAt" = NOW() WHERE "deletedAt" IS NULL"#,
         )
         .bind(&record)
         .execute(pool)
-        .await;
+        .await
+        {
+            tracing::error!(error = %err, "failed to persist backupScriptLastRun to GlobalConfig");
+            return server_error(&headers, "Failed to save backup check-in.");
+        }
     }
+
+    state.set_last_backup_run(record.clone());
 
     json_ok(json!({
         "recorded": true,
-        "at": at,
+        "at": record["at"],
         "succeeded": succeeded,
     }))
 }
@@ -2064,7 +2430,36 @@ pub(crate) async fn handle_post_host_checks(
                 "When stopped is true, tool must be npm-run-doctor, diagnose-sh, or quickstart-doctor.",
             );
         };
-        let forgotten = state.forget_host_check(tool);
+        let source_key = host_checks_source_of_tool(tool);
+        let mut forgotten = state.forget_host_check(tool) | state.forget_host_check(source_key);
+        if let Some(pool) = state.postgres_pool() {
+            let existing: Option<Value> = match sqlx::query_scalar::<_, Option<Value>>(
+                r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+            )
+            .fetch_optional(pool)
+            .await
+            {
+                Ok(opt) => opt.flatten(),
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to read hostChecks from GlobalConfig");
+                    return server_error(&headers, "Failed to update host checks.");
+                }
+            };
+            let (updated, removed_db) = remove_host_checks_source(existing, source_key, tool);
+            if removed_db {
+                if let Err(err) = sqlx::query(
+                    r#"UPDATE "GlobalConfig" SET "hostChecks" = $1, "updatedAt" = NOW() WHERE "deletedAt" IS NULL"#,
+                )
+                .bind(&updated)
+                .execute(pool)
+                .await
+                {
+                    tracing::error!(error = %err, "failed to persist hostChecks removal to GlobalConfig");
+                    return server_error(&headers, "Failed to update host checks.");
+                }
+                forgotten = true;
+            }
+        }
         return json_ok(json!({
             "source": tool,
             "forgotten": forgotten,
@@ -2101,11 +2496,12 @@ pub(crate) async fn handle_post_host_checks(
         return bad_data(&headers, "report.schemaVersion must be 1.");
     }
 
-    let source = report
+    let tool = report
         .get("tool")
         .and_then(Value::as_str)
         .filter(|t| ALLOWED_HOST_CHECK_TOOLS.contains(t))
         .unwrap_or("npm-run-doctor");
+    let source_key = host_checks_source_of_tool(tool);
 
     // Strip details (which can hold log lines) when keeping host-check findings.
     let kept_findings: Vec<Value> = report
@@ -2113,6 +2509,11 @@ pub(crate) async fn handle_post_host_checks(
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
+                .filter(|item| {
+                    item.get("source")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s == "host")
+                })
                 .filter_map(|item| {
                     let level = item.get("level").and_then(Value::as_str)?;
                     if level != "fix" && level != "warn" {
@@ -2126,25 +2527,79 @@ pub(crate) async fn handle_post_host_checks(
                         "fix": item.get("fix").and_then(Value::as_str),
                     }))
                 })
+                .take(HOST_CHECKS_FINDINGS_LIMIT)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let kept_skipped: Vec<Value> = report
+        .get("skipped")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| {
+                    item.get("source")
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s == "host")
+                })
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(Value::as_str)?;
+                    let title = item.get("title").and_then(Value::as_str)?;
+                    Some(json!({
+                        "id": id,
+                        "component": item.get("component").and_then(Value::as_str),
+                        "title": title,
+                    }))
+                })
+                .take(HOST_CHECKS_SKIPPED_LIMIT)
                 .collect()
         })
         .unwrap_or_default();
 
     let received_at = Utc::now().to_rfc3339();
+    let checked_at =
+        read_iso_timestamp(report.get("checkedAt")).unwrap_or_else(|| received_at.clone());
     let findings_count = kept_findings.len();
-    state.record_host_check(
-        source,
-        json!({
-            "source": source,
-            "receivedAt": received_at,
-            "everyMinutes": every_minutes,
-            "findings": kept_findings,
-        }),
-    );
+    let report_entry = json!({
+        "source": source_key,
+        "receivedAt": received_at,
+        "checkedAt": checked_at,
+        "everyMinutes": every_minutes,
+        "findings": kept_findings,
+        "skipped": kept_skipped,
+    });
+
+    if let Some(pool) = state.postgres_pool() {
+        let existing: Option<Value> = match sqlx::query_scalar::<_, Option<Value>>(
+            r#"SELECT "hostChecks" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(opt) => opt.flatten(),
+            Err(err) => {
+                tracing::error!(error = %err, "failed to read hostChecks from GlobalConfig");
+                return server_error(&headers, "Failed to save host checks.");
+            }
+        };
+        let merged = merge_host_checks_state(existing, source_key, report_entry.clone());
+        if let Err(err) = sqlx::query(
+            r#"UPDATE "GlobalConfig" SET "hostChecks" = $1, "updatedAt" = NOW() WHERE "deletedAt" IS NULL"#,
+        )
+        .bind(&merged)
+        .execute(pool)
+        .await
+        {
+            tracing::error!(error = %err, "failed to persist hostChecks to GlobalConfig");
+            return server_error(&headers, "Failed to save host checks.");
+        }
+    }
+
+    state.record_host_check(source_key, report_entry);
 
     json_ok(json!({
         "received": true,
-        "source": source,
+        "source": tool,
         "receivedAt": received_at,
         "findings": findings_count,
     }))
@@ -2205,12 +2660,23 @@ pub(crate) async fn handle_post_health_action(
 
     match kind.as_str() {
         "enable-clickhouse-pruning" => {
-            if let Some(pool) = state.postgres_pool() {
-                let _ = sqlx::query(
-                    r#"UPDATE "GlobalConfig" SET "clickhouseDataPruningEnabled" = true, "updatedAt" = NOW() WHERE "deletedAt" IS NULL"#,
-                )
-                .execute(pool)
-                .await;
+            let Some(pool) = state.postgres_pool() else {
+                return server_error(
+                    &headers,
+                    "PostgreSQL is not attached; cannot enable automatic ClickHouse data pruning.",
+                );
+            };
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "GlobalConfig" SET "clickhouseDataPruningEnabled" = true, "updatedAt" = NOW() WHERE "deletedAt" IS NULL"#,
+            )
+            .execute(pool)
+            .await
+            {
+                tracing::error!(error = %err, "failed to enable automatic ClickHouse data pruning");
+                return server_error(
+                    &headers,
+                    "Failed to enable automatic ClickHouse data pruning.",
+                );
             }
             json_ok(json!({
                 "ok": true,
@@ -2225,7 +2691,13 @@ pub(crate) async fn handle_post_health_action(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let affected = match state.postgres_pool() {
-                Some(pool) => retry_queue_dead_letters(pool, queue_name).await,
+                Some(pool) => match retry_queue_dead_letters(pool, queue_name).await {
+                    Ok(n) => n,
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to retry dead-letter jobs");
+                        return server_error(&headers, "Failed to re-queue failed jobs.");
+                    }
+                },
                 None => 0,
             };
             json_ok(json!({
@@ -2333,5 +2805,122 @@ pub(crate) async fn handle_post_health_action(
             &headers,
             &format!("Unknown installation health action \"{other}\"."),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_run_preserves_verification_and_merges_restore_checks() {
+        let t1 = DateTime::parse_from_rfc3339("2026-12-10T03:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let check1 = json!({
+            "succeeded": true,
+            "sizeInBytes": 4096,
+            "verified": "ok",
+            "verifySeconds": 42,
+            "verifyWeekly": true,
+            "source": "docker-compose"
+        });
+        let (_, run1) = build_backup_script_run_record(
+            &check1,
+            true,
+            Some(4096),
+            None,
+            Some("docker-compose".to_string()),
+            None,
+            t1,
+        );
+        assert_eq!(run1["verified"], "ok");
+        assert_eq!(run1["verifySeconds"], 42);
+        assert_eq!(run1["verifyWeekly"], true);
+        assert_eq!(run1["restoreChecks"]["isScheduled"], true);
+        assert_eq!(run1["restoreChecks"]["passed"]["restoreSeconds"], 42);
+        assert!(run1["restoreChecks"]["notPassed"].is_null());
+
+        // Subsequent nightly run without verification carries forward passed check.
+        let t2 = t1 + ChronoDuration::days(1);
+        let check2 = json!({
+            "succeeded": true,
+            "sizeInBytes": 8192,
+            "verifyWeekly": true,
+            "source": "docker-compose"
+        });
+        let (_, run2) = build_backup_script_run_record(
+            &check2,
+            true,
+            Some(8192),
+            None,
+            Some("docker-compose".to_string()),
+            Some(&run1),
+            t2,
+        );
+        assert_eq!(run2["restoreChecks"]["isScheduled"], true);
+        assert_eq!(run2["restoreChecks"]["passed"]["restoreSeconds"], 42);
+        assert_eq!(run2["restoreChecks"]["firstAt"], t1.to_rfc3339());
+
+        // A failed restore check is recorded beside the last pass.
+        let t3 = t2 + ChronoDuration::days(1);
+        let check3 = json!({
+            "succeeded": true,
+            "sizeInBytes": 8192,
+            "verified": "failed",
+            "verifyWeekly": true
+        });
+        let (_, run3) =
+            build_backup_script_run_record(&check3, true, Some(8192), None, None, Some(&run2), t3);
+        assert_eq!(run3["verified"], "failed");
+        assert_eq!(run3["restoreChecks"]["notPassed"]["couldNotRun"], false);
+        assert_eq!(run3["restoreChecks"]["passed"]["restoreSeconds"], 42);
+
+        // Older check-in is not allowed to overwrite a newer kept run.
+        assert!(is_kept_backup_run_newer(Some(&run3), t1, t3));
+        assert!(!is_kept_backup_run_newer(Some(&run1), t3, t3));
+    }
+
+    #[test]
+    fn host_checks_merge_keeps_other_sources_and_prior_schedule() {
+        let initial = merge_host_checks_state(
+            None,
+            "host",
+            json!({
+                "source": "host",
+                "everyMinutes": 15,
+                "findings": []
+            }),
+        );
+        let with_cluster = merge_host_checks_state(
+            Some(initial),
+            "cluster",
+            json!({
+                "source": "cluster",
+                "everyMinutes": 30,
+                "findings": []
+            }),
+        );
+        assert_eq!(with_cluster["host"]["everyMinutes"], 15);
+        assert_eq!(with_cluster["cluster"]["everyMinutes"], 30);
+
+        // Manual run (everyMinutes: null) preserves existing schedule.
+        let manual = merge_host_checks_state(
+            Some(with_cluster),
+            "host",
+            json!({
+                "source": "host",
+                "everyMinutes": null,
+                "findings": [{"id": "disk-low"}]
+            }),
+        );
+        assert_eq!(manual["host"]["everyMinutes"], 15);
+        assert_eq!(manual["cluster"]["everyMinutes"], 30);
+
+        let (after_remove, removed) =
+            remove_host_checks_source(Some(manual), "host", "npm-run-doctor");
+        assert!(removed);
+        assert!(after_remove.get("host").is_none());
+        assert!(after_remove.get("cluster").is_some());
     }
 }

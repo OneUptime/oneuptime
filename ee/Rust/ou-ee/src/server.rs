@@ -56,6 +56,9 @@ use crate::governance::validate_branding_image_data_url;
 use crate::license::{
     LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, TrustedLicenseKeyRing,
 };
+use crate::license_hooks::{
+    register_model_hooks_with_marketing, LicenseMarketingSinkCell, PgMarketingEventSink,
+};
 use crate::pg_billing::{
     build_pg_billing_router, subscription_plans_from_env, BillingMailer, EnterpriseBillingProvider,
     NotificationBillingMailer, PgBillingApiState, PgBillingStore,
@@ -359,6 +362,8 @@ pub struct OneUptimeEnterprise {
     audit_recorder_cell: Arc<PgAuditRecorderCell>,
     /// Runtime cell shared with registered billing `ModelHooks`.
     billing_hook_runtime: Arc<BillingHookRuntimeCell>,
+    /// Marketing conversion sink cell shared with `EnterpriseLicense` `ModelHooks` (`#14478`).
+    license_marketing: Arc<LicenseMarketingSinkCell>,
     /// Active `ENCRYPTION_SECRET` cell shared with registered SCIM bearer-token `ModelHooks`.
     scim_encryption_secret: Arc<RwLock<String>>,
     /// Optional custom trusted Ed25519 license key ring (defaults to production ring).
@@ -533,7 +538,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
     }
 
     fn register_model_hooks(&self, registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-        crate::license_hooks::register_model_hooks(registry)?;
+        register_model_hooks_with_marketing(registry, Arc::clone(&self.license_marketing))?;
         register_billing_model_hooks(registry, Arc::clone(&self.billing_hook_runtime))?;
         register_governance_model_hooks(registry, Arc::clone(&self.audit_recorder_cell))?;
         register_scim_model_hooks(registry, Arc::clone(&self.scim_encryption_secret))
@@ -547,6 +552,10 @@ impl EnterpriseModule for OneUptimeEnterprise {
     async fn init(&self, context: &EnterpriseContext<'_>) -> Result<(), EnterpriseError> {
         let billing = is_billing_enabled(context.env);
         self.billing_enabled.store(billing, Ordering::Relaxed);
+        self.license_marketing
+            .set(Arc::new(PgMarketingEventSink::new(
+                context.datastores.postgres.clone(),
+            )));
         self.update_billing_hook_runtime(context.env, context.datastores);
         let _ = self.update_scim_encryption_secret(context.env);
         let (_, license) = self.license_parts_for(context.datastores, Some(context.env));
@@ -577,6 +586,10 @@ impl EnterpriseModule for OneUptimeEnterprise {
     fn routers(&self, context: &EnterpriseContext<'_>) -> Vec<EnterpriseRouter> {
         let billing = is_billing_enabled(context.env);
         self.billing_enabled.store(billing, Ordering::Relaxed);
+        self.license_marketing
+            .set(Arc::new(PgMarketingEventSink::new(
+                context.datastores.postgres.clone(),
+            )));
         self.update_billing_hook_runtime(context.env, context.datastores);
         let auth = resolve_ee_auth(context);
         let (license_store, license_provider) =
@@ -585,6 +598,20 @@ impl EnterpriseModule for OneUptimeEnterprise {
         governance_store.set_backup_env(context.env.clone());
 
         let public_url = public_url_from_env(context.env);
+        let shared_cache = context
+            .datastores
+            .cache
+            .as_ref()
+            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let shared_mailer: Arc<dyn BillingMailer> = Arc::new(NotificationBillingMailer::from_env(
+            context.datastores.postgres.clone(),
+            context.env,
+            shared_cache,
+            &public_url,
+        ));
+        license_store.set_mailer(Some(Arc::clone(&shared_mailer)), &public_url);
+        governance_store.set_mailer(Some(shared_mailer));
+
         let (scim_secret, scim_prev_secret) = self.update_scim_encryption_secret(context.env);
         let scim_state = Arc::new(PgScimApiState {
             license: Arc::clone(license_provider),
@@ -597,11 +624,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         });
 
         let rate_limiter = Arc::new(build_rate_limiter(context.datastores, context.env));
-        let license_signing_key = context
-            .env
-            .get_non_empty("ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY")
-            .and_then(|pem| parse_ed25519_signing_key_pem(&pem))
-            .map(Arc::new);
+        let license_signing_key = parse_license_signing_key_logged(context.env, billing);
         let license_state = Arc::new(PgLicenseApiState {
             is_billing_enabled: billing,
             store: Arc::clone(license_store),
@@ -906,16 +929,57 @@ fn or_logged<T, E: fmt::Display>(result: Result<T, E>, what: &str) -> Option<T> 
 const STRIPE_NOT_BUILT: &str =
     "Stripe's client was not built: billing calls fail until the next restart";
 
+const INVALID_LICENSE_SIGNING_KEY: &str = "ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY could not be parsed as an Ed25519 PKCS#8 private key; license token signing will fail until fixed";
+const UNSET_LICENSE_SIGNING_KEY: &str = "ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY is unset in billing mode; Enterprise license token signing will fail until configured";
+
+fn parse_license_signing_key_logged(
+    env: &EnvSource,
+    billing: bool,
+) -> Option<Arc<aws_lc_rs::signature::Ed25519KeyPair>> {
+    match env.get_non_empty("ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY") {
+        Some(raw) => match parse_ed25519_signing_key_pem(&raw) {
+            Some(kp) => Some(Arc::new(kp)),
+            None => {
+                tracing::error!("{INVALID_LICENSE_SIGNING_KEY}");
+                None
+            }
+        },
+        None => {
+            if billing {
+                tracing::error!("{UNSET_LICENSE_SIGNING_KEY}");
+            }
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::engine::general_purpose::STANDARD as BASE64_STD;
+    use base64::Engine as _;
 
     #[test]
-    fn what_cannot_be_built_is_nothing_and_said_in_the_log() {
+    fn what_cannot_be_built_is_nothing_and_said_in_the_log(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             or_logged::<u8, _>(Err("no TLS backend"), STRIPE_NOT_BUILT),
             None
         );
         assert_eq!(or_logged::<u8, &str>(Ok(7), STRIPE_NOT_BUILT), Some(7));
+        let empty = EnvSource::new();
+        assert!(parse_license_signing_key_logged(&empty, false).is_none());
+        assert!(parse_license_signing_key_logged(&empty, true).is_none());
+        let bad = EnvSource::from_pairs([("ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY", "not-a-pem")]);
+        assert!(parse_license_signing_key_logged(&bad, true).is_none());
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let pkcs8 = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&rng)?;
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            BASE64_STD.encode(pkcs8.as_ref())
+        );
+        let good = EnvSource::from_pairs([("ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY", pem)]);
+        assert!(parse_license_signing_key_logged(&good, true).is_some());
+        Ok(())
     }
 }

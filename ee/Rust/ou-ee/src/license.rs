@@ -898,6 +898,9 @@ pub struct LicenseSnapshot {
     pub grace_ends_at: Option<DateTime<Utc>>,
     /// Custom branding entitlement flag from verified token claims.
     pub can_be_white_labelled: bool,
+    /// Optional deployment environment tag (`"production"` | `"non-production"`).
+    #[serde(default)]
+    pub environment: Option<LicenseEnvironment>,
     /// Snapshot validity ceiling (`min(now + 1000ms, expires_at, grace_ends_at + 1ms)`).
     pub valid_until_ms: i64,
 }
@@ -1036,6 +1039,7 @@ fn invalid_snapshot(
         expires_at: None,
         grace_ends_at: None,
         can_be_white_labelled: false,
+        environment: None,
         valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
     }
 }
@@ -1102,6 +1106,7 @@ pub fn classify_license(
                 expires_at,
                 grace_ends_at,
                 can_be_white_labelled: claims.can_be_white_labelled == Some(true),
+                environment: claims.environment,
                 valid_until_ms,
             }
         }
@@ -1185,6 +1190,7 @@ fn classify_unverified(
         expires_at: Some(legacy_exp),
         grace_ends_at,
         can_be_white_labelled: false,
+        environment: None,
         valid_until_ms,
     }
 }
@@ -1213,6 +1219,7 @@ fn classify_trial_or_missing(
                 expires_at: None,
                 grace_ends_at: Some(trial_ends),
                 can_be_white_labelled: false,
+                environment: None,
                 valid_until_ms: compute_snapshot_valid_until_ms(now, None, Some(trial_ends)),
             };
         }
@@ -1228,6 +1235,7 @@ fn classify_trial_or_missing(
             expires_at: None,
             grace_ends_at: Some(trial_ends),
             can_be_white_labelled: false,
+            environment: None,
             valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
         };
     }
@@ -1244,6 +1252,7 @@ fn classify_trial_or_missing(
         expires_at: None,
         grace_ends_at: None,
         can_be_white_labelled: false,
+        environment: None,
         valid_until_ms: now.timestamp_millis() + LICENSE_SNAPSHOT_REUSE_MS,
     }
 }
@@ -1420,6 +1429,7 @@ impl LicenseProvider {
                 expires_at: None,
                 grace_ends_at: None,
                 can_be_white_labelled: false,
+                environment: None,
                 valid_until_ms: now_ms + LICENSE_SNAPSHOT_REUSE_MS,
             },
         };
@@ -1617,18 +1627,19 @@ pub fn format_seat_limit_reached_message(seats_in_use: u64, user_limit: u64) -> 
 }
 
 /// Ranks `candidate` against `current` for the never-downgrade rule (`LicenseRanking.mayReplace`).
-/// Returns `true` when `candidate` is at least as good as `current`, or when `same_token` is true.
+///
+/// Mirrors Node's `ee/Server/License/LicenseRanking.ts`:
+/// - Status rank first: `Valid (4) > Grace|Trial (3) > Expired (2) > Missing (1) > Invalid (0)`.
+/// - Verification rank second: `Verified (2) > UnverifiedLegacy (1) > None (0)`.
+/// - Effective end date is compared ONLY when BOTH sides are usable AND
+///   `(same_token || candidate.status == LicenseStatus::Trial)` (i.e. same license restated
+///   or falling back to the installation's own unlicensed trial). A different license token
+///   that legitimately ends sooner (e.g. a plan change or corrected term) is accepted!
 pub fn license_may_replace(
     current: &LicenseSnapshot,
     candidate: &LicenseSnapshot,
     same_token: bool,
 ) -> bool {
-    if same_token {
-        return true;
-    }
-    if candidate.status == LicenseStatus::Invalid {
-        return false;
-    }
     let rank_status = |s: LicenseStatus| -> u8 {
         match s {
             LicenseStatus::Valid => 4,
@@ -1653,15 +1664,420 @@ pub fn license_may_replace(
                 std::cmp::Ordering::Greater => true,
                 std::cmp::Ordering::Less => false,
                 std::cmp::Ordering::Equal => {
+                    let compare_effective_end =
+                        same_token || candidate.status == LicenseStatus::Trial;
+                    if !compare_effective_end
+                        || !candidate.status.is_usable()
+                        || !current.status.is_usable()
+                    {
+                        return true;
+                    }
                     match (effective_end(candidate), effective_end(current)) {
                         (Some(cand_end), Some(curr_end)) => cand_end >= curr_end,
-                        (Some(_), None) | (None, None) => true,
-                        (None, Some(_)) => false,
+                        _ => true,
                     }
                 }
             }
         }
     }
+}
+
+/// Computes the full 64-hex-character SHA-256 digest of `secret`
+/// (Node's `LicensePageLinks.hashToken`).
+pub fn sha256_hex(secret: &str) -> String {
+    hex::encode(Sha256::digest(secret.as_bytes()))
+}
+
+/// Converts a diagnostic reason code from [`LicenseSnapshot`] into Node's human-readable
+/// administrator sentence.
+pub fn license_reason_message(reason: Option<&str>, status: LicenseStatus) -> Option<String> {
+    let text = match reason {
+        Some("declarative-read-error") => {
+            "The declared Enterprise license token could not be read from ENTERPRISE_LICENSE_TOKEN_FILE."
+        }
+        Some("instance-mismatch") => {
+            "This Enterprise license token is bound to a different OneUptime installation."
+        }
+        Some("bad-signature") => "The Enterprise license token signature is invalid.",
+        Some("bad-claims") => "The Enterprise license token claims are invalid.",
+        Some("unsupported-algorithm") => {
+            "The Enterprise license token uses an unsupported signing algorithm."
+        }
+        Some("malformed") => "The Enterprise license token is malformed.",
+        Some("unverified-not-accepted") => {
+            "This Enterprise license token cannot be verified by this release. Refresh the license or enable ACCEPT_UNVERIFIED_LEGACY_LICENSES."
+        }
+        Some("unverified") => {
+            "This installation is using an unverified legacy Enterprise license. Refresh the license to upgrade to a signed token."
+        }
+        Some("unverified-without-expiry-unlicensed") => {
+            "This installation's legacy Enterprise license has no recorded expiry date."
+        }
+        Some("marketplace") => "Licensed through a cloud marketplace subscription.",
+        Some("marketplace-refused") => {
+            "The cloud marketplace refused usage reporting for this subscription."
+        }
+        Some(other) => other,
+        None => match status {
+            LicenseStatus::Valid => return None,
+            LicenseStatus::Grace => {
+                "Your OneUptime Enterprise license has expired and is currently in its 30-day grace period."
+            }
+            LicenseStatus::Trial => {
+                "No OneUptime Enterprise license is installed. Your 14-day evaluation period is active."
+            }
+            LicenseStatus::Expired => {
+                "Your OneUptime Enterprise license and grace period have expired."
+            }
+            LicenseStatus::Missing => "No OneUptime Enterprise license is installed.",
+            LicenseStatus::Invalid => "The installed OneUptime Enterprise license is not valid.",
+        },
+    };
+    Some(text.to_string())
+}
+
+// ============================================================================
+// EnterpriseLicenseUsageUtil (exact port of Common/Utils/EnterpriseLicense/EnterpriseLicenseUsage.ts)
+// ============================================================================
+
+/// Number of complete days without communication before an instance stops counting toward seats.
+pub const INSTANCE_USAGE_FRESHNESS_DAYS: i64 = 7;
+
+/// Maximum email hashes accepted from a single installation (`maxEmailHashesPerInstance`).
+pub const MAX_EMAIL_HASHES_PER_INSTANCE: usize = 200_000;
+
+/// Maximum master-admin emails accepted from a single installation (`maxMasterAdminEmailsPerInstance`).
+pub const MAX_MASTER_ADMIN_EMAILS_PER_INSTANCE: usize = 50;
+
+/// Default days before expiry to begin sending expiry reminders (`defaultExpiryReminderDays`).
+pub const DEFAULT_EXPIRY_REMINDER_DAYS: i64 = 45;
+
+/// How long after a reminder stage falls due it is still eligible to send (`STAGE_CATCH_UP_HOURS`).
+pub const STAGE_CATCH_UP_HOURS: i64 = 36;
+
+/// Source of the effective user count (`EnterpriseLicenseUserCountSource`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LicenseUserCountSource {
+    /// Count aggregated from per-instance reports (`"Instance"`).
+    Instance,
+    /// Count from legacy license-wide heartbeat (`"Legacy"`).
+    Legacy,
+}
+
+impl LicenseUserCountSource {
+    /// Canonical database string stored in `"EnterpriseLicense"."userCountSource"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Instance => "Instance",
+            Self::Legacy => "Legacy",
+        }
+    }
+
+    /// Parses a stored `"userCountSource"` string.
+    pub fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw.map(str::trim) {
+            Some("Instance") => Some(Self::Instance),
+            Some("Legacy") => Some(Self::Legacy),
+            _ => None,
+        }
+    }
+}
+
+/// Pure usage record for one `EnterpriseLicenseInstance` (`EnterpriseLicenseInstanceUsage`).
+#[derive(Debug, Clone, Default)]
+pub struct LicenseInstanceUsageRecord {
+    /// Row creation timestamp (registration fallback when `last_reported_at` is `None`).
+    pub created_at: Option<DateTime<Utc>>,
+    /// Reported total user count for this instance.
+    pub user_count: Option<u64>,
+    /// Reported SHA-256 user email hashes.
+    pub user_email_hashes: Vec<String>,
+    /// Last usage report timestamp.
+    pub last_reported_at: Option<DateTime<Utc>>,
+}
+
+/// Inputs to [`compute_effective_user_count`] (`EffectiveEnterpriseLicenseUserCountOptions`).
+#[derive(Debug, Clone)]
+pub struct EffectiveLicenseUsageInput<'a> {
+    /// All non-deleted instances of the license.
+    pub instances: &'a [LicenseInstanceUsageRecord],
+    /// `"EnterpriseLicense"."currentUserCount"`.
+    pub stored_user_count: Option<u64>,
+    /// `"EnterpriseLicense"."userCountUpdatedAt"`.
+    pub stored_user_count_updated_at: Option<DateTime<Utc>>,
+    /// `"EnterpriseLicense"."userCountSource"`.
+    pub stored_user_count_source: Option<LicenseUserCountSource>,
+    /// `"EnterpriseLicense"."legacyUserCount"`.
+    pub legacy_user_count: Option<u64>,
+    /// `"EnterpriseLicense"."legacyUserCountUpdatedAt"`.
+    pub legacy_user_count_updated_at: Option<DateTime<Utc>>,
+    /// Reference timestamp.
+    pub now: DateTime<Utc>,
+}
+
+/// Normalizes a client-provided list of SHA-256 user email hashes (`sanitizeUserEmailHashes`).
+pub fn sanitize_user_email_hashes(raw: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        if out.len() >= MAX_EMAIL_HASHES_PER_INSTANCE {
+            break;
+        }
+        let normalized = item.trim().to_ascii_lowercase();
+        if normalized.len() == 64
+            && normalized
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && seen.insert(normalized.clone())
+        {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+/// Normalizes a client-provided list of master-admin emails (`sanitizeMasterAdminEmails`).
+pub fn sanitize_master_admin_emails(raw: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        if out.len() >= MAX_MASTER_ADMIN_EMAILS_PER_INSTANCE {
+            break;
+        }
+        let normalized = item.trim().to_ascii_lowercase();
+        let valid_shape = !normalized.is_empty()
+            && normalized.len() <= 320
+            && !normalized.chars().any(char::is_whitespace)
+            && normalized.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty()
+                    && !domain.contains('@')
+                    && domain
+                        .split_once('.')
+                        .is_some_and(|(h, tld)| !h.is_empty() && !tld.is_empty())
+            });
+        if valid_shape && seen.insert(normalized.clone()) {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+/// Returns the instance's last communication time (`lastReportedAt || createdAt`).
+pub fn instance_last_communicated_at(inst: &LicenseInstanceUsageRecord) -> Option<DateTime<Utc>> {
+    inst.last_reported_at.or(inst.created_at)
+}
+
+/// Returns `true` iff `ts` is strictly within the 7-day freshness window (`ts > now - 7d`).
+pub fn is_timestamp_within_usage_window(ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    let Some(t) = ts else {
+        return false;
+    };
+    let stale_before = now - ChronoDuration::days(INSTANCE_USAGE_FRESHNESS_DAYS);
+    t > stale_before
+}
+
+/// Returns `true` iff `inst` counts toward license usage at `now` (`isInstanceCountedTowardsUsage`).
+pub fn is_instance_counted_towards_usage(
+    inst: &LicenseInstanceUsageRecord,
+    now: DateTime<Utc>,
+) -> bool {
+    is_timestamp_within_usage_window(instance_last_communicated_at(inst), now)
+}
+
+/// Computes deduplicated active user count across active instances (`getUniqueUserCount`):
+/// - Deduplicates `user_email_hashes` across active instances that reported them.
+/// - Adds overflow (`user_count - hashes.len()`) when an instance capped its hash list.
+/// - Adds `user_count` directly for active instances that reported no hashes.
+pub fn compute_unique_active_users(
+    instances: &[LicenseInstanceUsageRecord],
+    now: DateTime<Utc>,
+) -> u64 {
+    let mut unique_hashes: BTreeSet<&str> = BTreeSet::new();
+    let mut users_without_hashes = 0u64;
+    for inst in instances {
+        if !is_instance_counted_towards_usage(inst, now) {
+            continue;
+        }
+        if !inst.user_email_hashes.is_empty() {
+            for h in &inst.user_email_hashes {
+                unique_hashes.insert(h.as_str());
+            }
+            if let Some(count) = inst.user_count {
+                let hash_len = inst.user_email_hashes.len() as u64;
+                users_without_hashes =
+                    users_without_hashes.saturating_add(count.saturating_sub(hash_len));
+            }
+        } else if let Some(count) = inst.user_count {
+            users_without_hashes = users_without_hashes.saturating_add(count);
+        }
+    }
+    (unique_hashes.len() as u64).saturating_add(users_without_hashes)
+}
+
+/// Computes `(effective_user_count, source)` matching `EnterpriseLicenseUsageUtil.getEffectiveUserCountAndSource`.
+pub fn compute_effective_user_count(
+    input: &EffectiveLicenseUsageInput<'_>,
+) -> (Option<u64>, Option<LicenseUserCountSource>) {
+    let has_active_reported = input
+        .instances
+        .iter()
+        .any(|i| i.last_reported_at.is_some() && is_instance_counted_towards_usage(i, input.now));
+    if has_active_reported {
+        return (
+            Some(compute_unique_active_users(input.instances, input.now)),
+            Some(LicenseUserCountSource::Instance),
+        );
+    }
+
+    if is_timestamp_within_usage_window(input.legacy_user_count_updated_at, input.now) {
+        return (
+            input.legacy_user_count,
+            Some(LicenseUserCountSource::Legacy),
+        );
+    }
+
+    let has_reported_ever = input.instances.iter().any(|i| i.last_reported_at.is_some());
+    let has_recent_registration = input
+        .instances
+        .iter()
+        .any(|i| i.last_reported_at.is_none() && is_instance_counted_towards_usage(i, input.now));
+    let has_recent_legacy_report =
+        is_timestamp_within_usage_window(input.stored_user_count_updated_at, input.now);
+    let is_explicit_legacy_fallback = input.stored_user_count_source
+        == Some(LicenseUserCountSource::Legacy)
+        && input.legacy_user_count_updated_at.is_none()
+        && has_recent_legacy_report;
+    let can_use_compat_fallback = input.stored_user_count_source
+        != Some(LicenseUserCountSource::Instance)
+        && input.legacy_user_count_updated_at.is_none()
+        && !has_reported_ever;
+
+    if is_explicit_legacy_fallback
+        || (can_use_compat_fallback && (has_recent_registration || has_recent_legacy_report))
+    {
+        return (
+            input.stored_user_count,
+            Some(LicenseUserCountSource::Legacy),
+        );
+    }
+
+    if input.instances.is_empty()
+        && input.stored_user_count.is_none()
+        && input.stored_user_count_updated_at.is_none()
+        && input.legacy_user_count.is_none()
+        && input.legacy_user_count_updated_at.is_none()
+        && input.stored_user_count_source.is_none()
+    {
+        return (None, None);
+    }
+
+    let inactive_source = input.stored_user_count_source.or_else(|| {
+        if has_reported_ever {
+            Some(LicenseUserCountSource::Instance)
+        } else if input.legacy_user_count_updated_at.is_some() {
+            Some(LicenseUserCountSource::Legacy)
+        } else {
+            None
+        }
+    });
+    (Some(0), inactive_source)
+}
+
+// ============================================================================
+// ExpiryReminderSchedule (exact port of ExpiryReminderSchedule.ts)
+// ============================================================================
+
+/// Expiry reminder lifecycle stages (`EnterpriseLicenseReminderStage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EnterpriseLicenseReminderStage {
+    /// Start of the reminder period (45 days by default).
+    FirstNotice,
+    /// 14 days before expiry.
+    TwoWeeks,
+    /// 7 days before expiry.
+    OneWeek,
+    /// 1 day before expiry.
+    OneDay,
+    /// On expiry (grace period begins).
+    Expired,
+    /// 7 days before the 30-day grace period ends.
+    GraceEnding,
+    /// When the 30-day grace period ends.
+    GraceEnded,
+}
+
+impl EnterpriseLicenseReminderStage {
+    /// Canonical string stored in `"EnterpriseLicenseActivity"."reminderStage"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstNotice => "FirstNotice",
+            Self::TwoWeeks => "TwoWeeks",
+            Self::OneWeek => "OneWeek",
+            Self::OneDay => "OneDay",
+            Self::Expired => "Expired",
+            Self::GraceEnding => "GraceEnding",
+            Self::GraceEnded => "GraceEnded",
+        }
+    }
+}
+
+/// Computes every reminder stage and its due timestamp for `expires_at` (`getReminderStages`).
+pub fn get_reminder_stages(
+    expires_at: DateTime<Utc>,
+    reminder_days: i64,
+) -> Vec<(EnterpriseLicenseReminderStage, DateTime<Utc>)> {
+    let reminder_days = reminder_days.max(0);
+    let grace_ends_at = expires_at + ChronoDuration::days(GRACE_PERIOD_DAYS);
+    let before = [
+        (EnterpriseLicenseReminderStage::FirstNotice, reminder_days),
+        (EnterpriseLicenseReminderStage::TwoWeeks, 14),
+        (EnterpriseLicenseReminderStage::OneWeek, 7),
+        (EnterpriseLicenseReminderStage::OneDay, 1),
+    ];
+    let mut stages = Vec::with_capacity(7);
+    for (stage, days) in before {
+        if days <= 0 || days > reminder_days {
+            continue;
+        }
+        if stage == EnterpriseLicenseReminderStage::FirstNotice && matches!(days, 14 | 7 | 1) {
+            continue;
+        }
+        stages.push((stage, expires_at - ChronoDuration::days(days)));
+    }
+    stages.push((EnterpriseLicenseReminderStage::Expired, expires_at));
+    stages.push((
+        EnterpriseLicenseReminderStage::GraceEnding,
+        grace_ends_at - ChronoDuration::days(7),
+    ));
+    stages.push((EnterpriseLicenseReminderStage::GraceEnded, grace_ends_at));
+    stages
+}
+
+/// Returns the latest reminder stage due at `now` within the 36-hour catch-up window (`getDueReminder`).
+pub fn get_due_reminder(
+    expires_at: DateTime<Utc>,
+    reminder_days: i64,
+    now: DateTime<Utc>,
+) -> Option<(EnterpriseLicenseReminderStage, DateTime<Utc>)> {
+    let latest = get_reminder_stages(expires_at, reminder_days)
+        .into_iter()
+        .rfind(|(_, due_at)| *due_at <= now)?;
+    if (now - latest.1) >= ChronoDuration::hours(STAGE_CATCH_UP_HOURS) {
+        return None;
+    }
+    Some(latest)
+}
+
+/// Computes the idempotent dedup key claiming one reminder stage for one expiry date (`getReminderDedupKey`).
+pub fn reminder_dedup_key(
+    stage: EnterpriseLicenseReminderStage,
+    expires_at: DateTime<Utc>,
+) -> String {
+    format!(
+        "{}:{}",
+        stage.as_str(),
+        expires_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    )
 }
 
 // ============================================================================
@@ -2822,5 +3238,449 @@ fn record_claims(
         } else {
             None
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_snap(
+        status: LicenseStatus,
+        verification: LicenseVerification,
+        expires_at: Option<DateTime<Utc>>,
+        grace_ends_at: Option<DateTime<Utc>>,
+    ) -> LicenseSnapshot {
+        LicenseSnapshot {
+            status,
+            verification,
+            source: LicenseTokenSource::Database,
+            reason: None,
+            company_name: None,
+            user_limit: None,
+            is_evaluation: false,
+            features: BTreeSet::from([EnterpriseFeature::All]),
+            expires_at,
+            grace_ends_at,
+            can_be_white_labelled: false,
+            environment: None,
+            valid_until_ms: 0,
+        }
+    }
+
+    #[test]
+    fn license_may_replace_matches_node_ranking_rules() {
+        let now = Utc::now();
+        let sooner = now + ChronoDuration::days(30);
+        let later = now + ChronoDuration::days(365);
+
+        let valid_later = mk_snap(
+            LicenseStatus::Valid,
+            LicenseVerification::Verified,
+            Some(later),
+            None,
+        );
+        let valid_sooner = mk_snap(
+            LicenseStatus::Valid,
+            LicenseVerification::Verified,
+            Some(sooner),
+            None,
+        );
+        let valid_no_date = mk_snap(
+            LicenseStatus::Valid,
+            LicenseVerification::Verified,
+            None,
+            None,
+        );
+        let expired = mk_snap(
+            LicenseStatus::Expired,
+            LicenseVerification::Verified,
+            Some(now - ChronoDuration::days(40)),
+            None,
+        );
+        let expired_older = mk_snap(
+            LicenseStatus::Expired,
+            LicenseVerification::Verified,
+            Some(now - ChronoDuration::days(80)),
+            None,
+        );
+        let unverified_valid = mk_snap(
+            LicenseStatus::Valid,
+            LicenseVerification::UnverifiedLegacy,
+            Some(later),
+            None,
+        );
+        let grace_later = mk_snap(
+            LicenseStatus::Grace,
+            LicenseVerification::UnverifiedLegacy,
+            Some(now - ChronoDuration::days(1)),
+            Some(now + ChronoDuration::days(29)),
+        );
+        let trial_sooner = mk_snap(
+            LicenseStatus::Trial,
+            LicenseVerification::UnverifiedLegacy,
+            None,
+            Some(now + ChronoDuration::days(5)),
+        );
+        let invalid = mk_snap(
+            LicenseStatus::Invalid,
+            LicenseVerification::None,
+            None,
+            None,
+        );
+        let missing = mk_snap(
+            LicenseStatus::Missing,
+            LicenseVerification::None,
+            None,
+            None,
+        );
+
+        // Different token with shorter valid term IS allowed (plan change / corrected license).
+        assert!(license_may_replace(&valid_later, &valid_sooner, false));
+        // Same token with shorter term is REFUSED (sync glitch / accidental shortening).
+        assert!(!license_may_replace(&valid_later, &valid_sooner, true));
+        assert!(license_may_replace(&valid_sooner, &valid_later, true));
+        // Same token missing a date stays equal (accepted).
+        assert!(license_may_replace(&valid_later, &valid_no_date, true));
+        // Fallback to installation trial (status=Trial) ALWAYS compares effective end even with different token.
+        assert!(!license_may_replace(&grace_later, &trial_sooner, false));
+        // Status & verification ordering always hold regardless of same_token.
+        assert!(!license_may_replace(&valid_later, &expired, true));
+        assert!(license_may_replace(&expired, &valid_sooner, false));
+        assert!(license_may_replace(&unverified_valid, &valid_sooner, false));
+        assert!(!license_may_replace(
+            &valid_sooner,
+            &unverified_valid,
+            false
+        ));
+        // Two unusable (expired) licenses don't compare dates.
+        assert!(license_may_replace(&expired, &expired_older, true));
+        assert!(!license_may_replace(&missing, &invalid, false));
+        assert!(license_may_replace(&invalid, &missing, false));
+    }
+
+    #[test]
+    fn usage_util_and_reminders_match_node_rules() {
+        let now = Utc::now();
+        let h1 = sha256_hex("alice@example.com");
+        let h2 = sha256_hex("bob@example.com");
+        assert_eq!(h1.len(), 64);
+
+        let sanitized_hashes = sanitize_user_email_hashes(&[
+            h1.to_uppercase(),
+            h1.clone(),
+            "not-a-hash".to_string(),
+            h2.clone(),
+        ]);
+        assert_eq!(sanitized_hashes, vec![h1.clone(), h2.clone()]);
+
+        let sanitized_admins = sanitize_master_admin_emails(&[
+            " Admin@Example.COM ".to_string(),
+            "admin@example.com".to_string(),
+            "not-an-email".to_string(),
+            "a@b".to_string(),
+            "x y@z.com".to_string(),
+        ]);
+        assert_eq!(sanitized_admins, vec!["admin@example.com".to_string()]);
+
+        // Active hashed + overflow + active unhashed + stale (exactly 7 days old -> inactive!)
+        let instances = vec![
+            LicenseInstanceUsageRecord {
+                created_at: Some(now - ChronoDuration::days(2)),
+                user_count: Some(5), // 2 hashes + 3 overflow
+                user_email_hashes: vec![h1.clone(), h2.clone()],
+                last_reported_at: Some(now - ChronoDuration::hours(2)),
+            },
+            LicenseInstanceUsageRecord {
+                created_at: Some(now - ChronoDuration::days(1)),
+                user_count: Some(4), // unhashed instance counts 4
+                user_email_hashes: vec![],
+                last_reported_at: Some(now - ChronoDuration::hours(1)),
+            },
+            LicenseInstanceUsageRecord {
+                created_at: Some(now - ChronoDuration::days(10)),
+                user_count: Some(99),
+                user_email_hashes: vec![sha256_hex("stale@example.com")],
+                last_reported_at: Some(now - ChronoDuration::days(7)), // exact boundary = inactive
+            },
+            LicenseInstanceUsageRecord {
+                created_at: None,
+                user_count: Some(50),
+                user_email_hashes: vec![],
+                last_reported_at: None,
+            },
+        ];
+        // 2 unique hashes + 3 overflow + 4 unhashed = 9
+        assert_eq!(compute_unique_active_users(&instances, now), 9);
+
+        let (eff, src) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+            instances: &instances,
+            stored_user_count: Some(1),
+            stored_user_count_updated_at: None,
+            stored_user_count_source: None,
+            legacy_user_count: None,
+            legacy_user_count_updated_at: None,
+            now,
+        });
+        assert_eq!(
+            (eff, src),
+            (Some(9), Some(LicenseUserCountSource::Instance))
+        );
+        assert_eq!(LicenseUserCountSource::Instance.as_str(), "Instance");
+        assert_eq!(LicenseUserCountSource::Legacy.as_str(), "Legacy");
+        assert_eq!(
+            LicenseUserCountSource::parse(Some("Instance")),
+            Some(LicenseUserCountSource::Instance)
+        );
+        assert_eq!(
+            LicenseUserCountSource::parse(Some("Legacy")),
+            Some(LicenseUserCountSource::Legacy)
+        );
+        assert_eq!(LicenseUserCountSource::parse(Some("other")), None);
+
+        // Legacy fallback when no active modern instances.
+        let (eff_legacy, src_legacy) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+            instances: &[],
+            stored_user_count: None,
+            stored_user_count_updated_at: None,
+            stored_user_count_source: None,
+            legacy_user_count: Some(12),
+            legacy_user_count_updated_at: Some(now - ChronoDuration::days(2)),
+            now,
+        });
+        assert_eq!(
+            (eff_legacy, src_legacy),
+            (Some(12), Some(LicenseUserCountSource::Legacy))
+        );
+
+        // Compatibility fallback from storedUserCount when registered recently.
+        let recent_reg = vec![LicenseInstanceUsageRecord {
+            created_at: Some(now - ChronoDuration::hours(1)),
+            user_count: None,
+            user_email_hashes: vec![],
+            last_reported_at: None,
+        }];
+        let (eff_compat, src_compat) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+            instances: &recent_reg,
+            stored_user_count: Some(7),
+            stored_user_count_updated_at: Some(now - ChronoDuration::days(10)),
+            stored_user_count_source: None,
+            legacy_user_count: None,
+            legacy_user_count_updated_at: None,
+            now,
+        });
+        assert_eq!(
+            (eff_compat, src_compat),
+            (Some(7), Some(LicenseUserCountSource::Legacy))
+        );
+
+        // Never reported -> (None, None).
+        let (eff_none, src_none) = compute_effective_user_count(&EffectiveLicenseUsageInput {
+            instances: &[],
+            stored_user_count: None,
+            stored_user_count_updated_at: None,
+            stored_user_count_source: None,
+            legacy_user_count: None,
+            legacy_user_count_updated_at: None,
+            now,
+        });
+        assert_eq!((eff_none, src_none), (None, None));
+
+        // Stale modern report -> (Some(0), Some(Instance)); stale legacy -> (Some(0), Some(Legacy)); stale reg -> (Some(0), None).
+        let stale_inst = vec![LicenseInstanceUsageRecord {
+            created_at: Some(now - ChronoDuration::days(20)),
+            user_count: Some(5),
+            user_email_hashes: vec![],
+            last_reported_at: Some(now - ChronoDuration::days(15)),
+        }];
+        assert_eq!(
+            compute_effective_user_count(&EffectiveLicenseUsageInput {
+                instances: &stale_inst,
+                stored_user_count: Some(5),
+                stored_user_count_updated_at: Some(now - ChronoDuration::days(15)),
+                stored_user_count_source: None,
+                legacy_user_count: None,
+                legacy_user_count_updated_at: None,
+                now,
+            }),
+            (Some(0), Some(LicenseUserCountSource::Instance))
+        );
+        assert_eq!(
+            compute_effective_user_count(&EffectiveLicenseUsageInput {
+                instances: &[],
+                stored_user_count: None,
+                stored_user_count_updated_at: None,
+                stored_user_count_source: None,
+                legacy_user_count: Some(5),
+                legacy_user_count_updated_at: Some(now - ChronoDuration::days(15)),
+                now,
+            }),
+            (Some(0), Some(LicenseUserCountSource::Legacy))
+        );
+        assert_eq!(
+            compute_effective_user_count(&EffectiveLicenseUsageInput {
+                instances: &[],
+                stored_user_count: Some(5),
+                stored_user_count_updated_at: Some(now - ChronoDuration::days(15)),
+                stored_user_count_source: None,
+                legacy_user_count: None,
+                legacy_user_count_updated_at: None,
+                now,
+            }),
+            (Some(0), None)
+        );
+
+        // Reminder stages & catch-up window.
+        let exp = now + ChronoDuration::days(45);
+        let stages = get_reminder_stages(exp, 45);
+        assert_eq!(stages.len(), 7);
+        assert_eq!(stages[0].0, EnterpriseLicenseReminderStage::FirstNotice);
+        assert_eq!(
+            get_due_reminder(
+                exp,
+                45,
+                exp - ChronoDuration::days(45) + ChronoDuration::hours(1)
+            )
+            .map(|(s, _)| s),
+            Some(EnterpriseLicenseReminderStage::FirstNotice)
+        );
+        // Outside 36h catch-up window -> None.
+        assert_eq!(
+            get_due_reminder(
+                exp,
+                45,
+                exp - ChronoDuration::days(45) + ChronoDuration::hours(36)
+            ),
+            None
+        );
+        // Before any stage -> None.
+        assert_eq!(
+            get_due_reminder(exp, 45, exp - ChronoDuration::days(60)),
+            None
+        );
+        // reminder_days == 14 skips FirstNotice (same day as TwoWeeks).
+        let stages_14 = get_reminder_stages(exp, 14);
+        assert_eq!(stages_14[0].0, EnterpriseLicenseReminderStage::TwoWeeks);
+        // reminder_days == 0 has only Expired, GraceEnding, GraceEnded.
+        let stages_0 = get_reminder_stages(exp, 0);
+        assert_eq!(stages_0.len(), 3);
+        for (stage, _) in &stages {
+            assert!(!reminder_dedup_key(*stage, exp).is_empty());
+        }
+
+        // Human-readable messages for all reason codes and statuses.
+        for code in [
+            "declarative-read-error",
+            "instance-mismatch",
+            "bad-signature",
+            "bad-claims",
+            "unsupported-algorithm",
+            "malformed",
+            "unverified-not-accepted",
+            "unverified",
+            "unverified-without-expiry-unlicensed",
+            "marketplace",
+            "marketplace-refused",
+            "custom-code",
+        ] {
+            assert!(license_reason_message(Some(code), LicenseStatus::Invalid).is_some());
+        }
+        assert!(license_reason_message(None, LicenseStatus::Valid).is_none());
+        for st in [
+            LicenseStatus::Grace,
+            LicenseStatus::Trial,
+            LicenseStatus::Expired,
+            LicenseStatus::Missing,
+            LicenseStatus::Invalid,
+        ] {
+            assert!(license_reason_message(None, st).is_some());
+        }
+
+        // Seat limit reached formatting + comma grouping.
+        let seat_msg = format_seat_limit_reached_message(1234, 1000);
+        assert!(seat_msg.contains("1,000-user limit"));
+        assert!(seat_msg.contains("1,234 in use"));
+
+        // LicenseVerification::None branch in license_may_replace.
+        let none_ver = mk_snap(LicenseStatus::Valid, LicenseVerification::None, None, None);
+        let verified_ver = mk_snap(
+            LicenseStatus::Valid,
+            LicenseVerification::Verified,
+            None,
+            None,
+        );
+        assert!(license_may_replace(&none_ver, &verified_ver, false));
+        assert!(!license_may_replace(&verified_ver, &none_ver, false));
+
+        // Capping loops on sanitize_user_email_hashes & sanitize_master_admin_emails.
+        let many_hashes: Vec<String> = (0..=MAX_EMAIL_HASHES_PER_INSTANCE)
+            .map(|i| sha256_hex(&format!("user-{i}@example.com")))
+            .collect();
+        assert_eq!(
+            sanitize_user_email_hashes(&many_hashes).len(),
+            MAX_EMAIL_HASHES_PER_INSTANCE
+        );
+        let many_admins: Vec<String> = (0..=MAX_MASTER_ADMIN_EMAILS_PER_INSTANCE)
+            .map(|i| format!("admin-{i}@example.com"))
+            .collect();
+        assert_eq!(
+            sanitize_master_admin_emails(&many_admins).len(),
+            MAX_MASTER_ADMIN_EMAILS_PER_INSTANCE
+        );
+
+        // Overflow (user_count > hashes.len()) + hashless instance in compute_unique_active_users.
+        let overflow_inst = LicenseInstanceUsageRecord {
+            last_reported_at: Some(now - ChronoDuration::hours(1)),
+            created_at: Some(now - ChronoDuration::days(1)),
+            user_count: Some(5),
+            user_email_hashes: vec![sha256_hex("one@example.com")],
+        };
+        let hashless_inst = LicenseInstanceUsageRecord {
+            last_reported_at: Some(now - ChronoDuration::hours(1)),
+            created_at: Some(now - ChronoDuration::days(1)),
+            user_count: Some(4),
+            user_email_hashes: Vec::new(),
+        };
+        let hashes_no_count = LicenseInstanceUsageRecord {
+            last_reported_at: Some(now - ChronoDuration::hours(1)),
+            created_at: Some(now - ChronoDuration::days(1)),
+            user_count: None,
+            user_email_hashes: vec![sha256_hex("two@example.com")],
+        };
+        let empty_inst = LicenseInstanceUsageRecord {
+            last_reported_at: Some(now - ChronoDuration::hours(1)),
+            created_at: Some(now - ChronoDuration::days(1)),
+            user_count: None,
+            user_email_hashes: Vec::new(),
+        };
+        assert_eq!(
+            compute_unique_active_users(
+                &[overflow_inst, hashless_inst, hashes_no_count, empty_inst],
+                now
+            ),
+            10
+        );
+
+        // Explicit legacy fallback (stored_user_count_source == Legacy, no legacy_user_count_updated_at).
+        assert_eq!(
+            compute_effective_user_count(&EffectiveLicenseUsageInput {
+                instances: &[],
+                stored_user_count: Some(11),
+                stored_user_count_updated_at: Some(now - ChronoDuration::days(1)),
+                stored_user_count_source: Some(LicenseUserCountSource::Legacy),
+                legacy_user_count: None,
+                legacy_user_count_updated_at: None,
+                now,
+            }),
+            (Some(11), Some(LicenseUserCountSource::Legacy))
+        );
+
+        // LicenseProvider::key_ring & cached_snapshot accessors.
+        let provider = LicenseProvider::new(
+            Arc::new(InMemoryLicenseInputsLoader::new(LicenseInputs::default())),
+            TrustedLicenseKeyRing::default(),
+        );
+        assert!(provider.key_ring().keys.is_empty());
+        assert!(provider.cached_snapshot().is_none());
     }
 }

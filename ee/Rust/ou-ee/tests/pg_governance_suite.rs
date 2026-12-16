@@ -9,14 +9,17 @@ mod clickhouse;
 #[path = "support/identity.rs"]
 mod identity;
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, Request, StatusCode};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::Router;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
@@ -27,7 +30,8 @@ use ou_auth::session_length::{SessionLengthRule, SessionLengths};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{EnvSource, PostgresSettings};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
-use ou_db_pg::{AuditEmitter, AuditEvent};
+use ou_db_pg::{find_table, AuditEmitter, AuditEvent};
+use ou_ee::audit_export::SessionAuditDetails;
 use ou_ee::governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
     build_pg_custom_channel_router, build_pg_help_and_support_router,
@@ -45,10 +49,16 @@ use ou_ee::license::{
     LicenseInputs, LicenseProvider, LicenseTokenClaims, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
 };
+use ou_ee::pg_billing::BillingMailer;
+use ou_ee::pg_governance::{
+    build_redacted_audit_changes, resolve_audit_resource_metadata,
+    resolve_safe_backup_artifact_path,
+};
 use ou_http_kit::{
     encode_cluster_key_header_value, AllowlistEntry, SsrfPolicy, CLUSTER_KEY_HEADER,
 };
-use serde_json::{json, Value};
+use parking_lot::{Mutex, RwLock};
+use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -327,41 +337,67 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
         .await?;
     }
 
-    // Test AuditLog:EndSessionsThatRanOut (refresh-expired, max-length-expired, idle-expired, active kept).
+    // Test AuditLog:EndSessionsThatRanOut:
+    // - refresh-expired within 24h -> revoked
+    // - max-length-expired within 24h -> revoked
+    // - idle-expired WITH reportsActivityWhileInUse=true (> idle + 5m) -> revoked
+    // - idle-expired WITHOUT reportsActivityWhileInUse (mobile app!) -> KEPT
+    // - refresh-expired > 24h ago (pre-upgrade old session!) -> KEPT
+    // - active session -> KEPT
     let s_refresh = Uuid::new_v4();
     let s_length = Uuid::new_v4();
     let s_idle = Uuid::new_v4();
+    let s_mobile_idle = Uuid::new_v4();
+    let s_old_expired = Uuid::new_v4();
     let s_active = Uuid::new_v4();
-    for (sid, created, refresh_exp, last_active) in [
+    for (sid, created, refresh_exp, last_active, info) in [
         (
             s_refresh,
             now - ChronoDuration::minutes(5),
             now - ChronoDuration::minutes(1),
             Some(now),
+            None,
         ),
         (
             s_length,
             now - ChronoDuration::minutes(120),
             now + ChronoDuration::hours(2),
             Some(now),
+            None,
         ),
         (
             s_idle,
             now - ChronoDuration::minutes(30),
             now + ChronoDuration::hours(2),
             Some(now - ChronoDuration::minutes(25)),
+            Some(json!({"reportsActivityWhileInUse": true})),
+        ),
+        (
+            s_mobile_idle,
+            now - ChronoDuration::minutes(30),
+            now + ChronoDuration::hours(2),
+            Some(now - ChronoDuration::minutes(25)),
+            None,
+        ),
+        (
+            s_old_expired,
+            now - ChronoDuration::days(5),
+            now - ChronoDuration::days(3),
+            Some(now - ChronoDuration::days(4)),
+            None,
         ),
         (
             s_active,
             now - ChronoDuration::minutes(5),
             now + ChronoDuration::hours(2),
             Some(now - ChronoDuration::minutes(1)),
+            Some(json!({"reportsActivityWhileInUse": true})),
         ),
     ] {
         sqlx::query(
             r#"INSERT INTO "UserSession"
-               (_id, version, "createdAt", "userId", "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "deviceName")
-               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Chrome')"#,
+               (_id, version, "createdAt", "userId", "refreshToken", "refreshTokenExpiresAt", "lastActiveAt", "deviceName", "additionalInfo")
+               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Chrome', $7)"#,
         )
         .bind(sid)
         .bind(created)
@@ -369,6 +405,7 @@ async fn pg_audit_log_recorder_clickhouse_and_session_timeout_job() -> TestResul
         .bind(format!("rt-{sid}"))
         .bind(refresh_exp)
         .bind(last_active)
+        .bind(info)
         .execute(&pool)
         .await?;
     }
@@ -774,9 +811,27 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
         StatusCode::NOT_FOUND
     );
 
-    // ---- 2. AuditLogExport Router + job sweep ----
-    // Insert a settled ClickHouse AuditLogV2 row so run_pending_audit_exports processes real rows,
-    // plus both a project-scoped export and an instance-scoped export with cursorCreatedAt.
+    // ---- 2. AuditLogExport Router + Real Destination Delivery & Failure Honesty ----
+    let audit_hook_router = Router::new()
+        .route("/audit-ok", post(|| async { StatusCode::OK }))
+        .route("/audit-fail", post(|| async { StatusCode::BAD_GATEWAY }));
+    let audit_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let audit_addr = audit_listener.local_addr()?;
+    let audit_srv = tokio::spawn(async move {
+        let _ = axum::serve(audit_listener, audit_hook_router).await;
+    });
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: [AllowlistEntry::parse(&audit_addr.ip().to_string())]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ..SsrfPolicy::default()
+    });
+    let audit_ok_url = format!("http://{audit_addr}/audit-ok");
+    let audit_fail_url = format!("http://{audit_addr}/audit-fail");
+
+    // Insert a settled ClickHouse AuditLogV2 row so run_pending_audit_exports delivers real rows,
+    // plus a failing export whose cursor MUST NOT advance (#14481 Finding 1).
     let settled_time = Utc::now() - ChronoDuration::minutes(10);
     let ch_line = format!(
         "{}\n",
@@ -793,18 +848,36 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     );
     ch.insert_json_each_row_bytes(AUDIT_LOG_CH_TABLE, ch_line.as_bytes())
         .await?;
+    let export_ok_id = Uuid::new_v4();
+    let export_inst_id = Uuid::new_v4();
+    let export_fail_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "AuditLogExport" (_id, version, "projectId", name, "destinationType", "isEnabled", "cursorCreatedAt")
-           VALUES ($1, 1, $2, 'SIEM Export', 'webhook', true, NULL),
-                  ($3, 1, NULL, 'Instance Export', 'webhook', true, $4)"#,
+        r#"INSERT INTO "AuditLogExport" (_id, version, "projectId", name, "destinationType", config, "isEnabled", "cursorCreatedAt")
+           VALUES ($1, 1, $2, 'SIEM Export', 'webhook', $3, true, NULL),
+                  ($4, 1, NULL, 'Instance Export', 'webhook', $3, true, $5),
+                  ($6, 1, $2, 'Failing Export', 'webhook', $7, true, NULL)"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(export_ok_id)
     .bind(project_id)
-    .bind(Uuid::new_v4())
+    .bind(json!({"url": audit_ok_url}))
+    .bind(export_inst_id)
     .bind(Utc::now() - ChronoDuration::hours(2))
+    .bind(export_fail_id)
+    .bind(json!({"url": audit_fail_url}))
     .execute(&pool)
     .await?;
     assert_eq!(store.run_pending_audit_exports(Utc::now()).await?, 2);
+    let (fail_cursor, fail_cnt, fail_err): (Option<chrono::DateTime<Utc>>, i32, Option<String>) =
+        sqlx::query_as(
+            r#"SELECT "cursorCreatedAt", "consecutiveFailureCount", "lastError"
+               FROM "AuditLogExport" WHERE _id = $1"#,
+        )
+        .bind(export_fail_id)
+        .fetch_one(&pool)
+        .await?;
+    assert!(fail_cursor.is_none());
+    assert_eq!(fail_cnt, 1);
+    assert!(fail_err.is_some());
 
     // Unreachable ClickHouse returns None from oldest_audit_retention_date.
     let bad_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
@@ -815,6 +888,7 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
         .is_none());
 
     let ae = build_pg_audit_export_router(state.clone(), ids.auth());
+    // Empty body fails honestly (400) instead of faking {"ok": true}!
     assert_eq!(
         send(
             &ae,
@@ -822,6 +896,18 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
             "/audit-log-export/test",
             &[member1, tenant(p1)],
             Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[member1, tenant(p1)],
+            Some(json!({"destinationType": "webhook", "config": {"url": audit_ok_url}}))
         )
         .await?
         .0,
@@ -857,7 +943,7 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
             "POST",
             "/audit-log-export/instance/test",
             &[admin],
-            Some(json!({}))
+            Some(json!({"exportId": export_inst_id.to_string()}))
         )
         .await?
         .0,
@@ -887,6 +973,8 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
         .0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
+    store.set_webhook_ssrf_policy(SsrfPolicy::default());
+    audit_srv.abort();
 
     // ---- 3. TeamCompliance Router (cross-tenant isolation!) ----
     let tc = build_pg_team_compliance_router(state.clone(), ids.auth());
@@ -1251,9 +1339,15 @@ if [ "$1" = "--list" ]; then
   echo "2; 1259 16385 TABLE public User postgres"
   exit 0
 fi
+has_db=0
 for arg in "$@"; do
+  case "$arg" in --dbname=*) has_db=1 ;; esac
   last="$arg"
 done
+if [ "$has_db" -ne 1 ]; then
+  echo "pg_restore: error: one of -d/--dbname and -f/--file must be specified" >&2
+  exit 1
+fi
 if [ ! -f "$last" ]; then
   echo "pg_restore: error: input file missing" >&2
   exit 1
@@ -1364,7 +1458,7 @@ exit 0
     )
     .await?;
     assert_eq!(st_rest, StatusCode::OK);
-    assert_eq!(rest_res["status"], "completed");
+    assert_eq!(rest_res["status"], "succeeded");
     let restore_run_id = rest_res["backupRunId"]
         .as_str()
         .ok_or("missing restore run id")?
@@ -1404,7 +1498,7 @@ exit 0
     sqlx::query(
         r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "restoredBackupRunId", "startedAt")
            VALUES ($1, 1, 'restore', 'manual', 'queued', NULL, NOW()),
-                  ($2, 1, 'backup', 'manual', 'completed', NULL, NOW()),
+                  ($2, 1, 'backup', 'manual', 'succeeded', NULL, NOW()),
                   ($3, 1, 'restore', 'manual', 'queued', $2, NOW()),
                   ($4, 1, 'restore', 'manual', 'queued', $5, NOW())"#,
     )
@@ -1475,7 +1569,7 @@ exit 0
     let missing_artifact_run = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, location, "startedAt")
-           VALUES ($1, 1, 'backup', 'manual', 'completed', $2, NOW())"#,
+           VALUES ($1, 1, 'backup', 'manual', 'succeeded', $2, NOW())"#,
     )
     .bind(missing_artifact_run)
     .bind(&artifact_path)
@@ -2060,7 +2154,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
     assert_eq!(
         send(
@@ -2072,7 +2166,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
     assert_eq!(
         send(
@@ -2084,7 +2178,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
     assert_eq!(
         send(
@@ -2096,7 +2190,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
     assert_eq!(
         send(
@@ -2120,7 +2214,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
     assert_eq!(
         send(
@@ -2132,7 +2226,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
     assert_eq!(
         send(
@@ -2144,7 +2238,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
     assert_eq!(
         send(
@@ -2156,7 +2250,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
 
     // Closed-pool DB errors & degraded overview & cache=None redis snapshot.
@@ -2222,7 +2316,7 @@ exit 0
             "vacuumProgress": [],
         })
     );
-    // Unlicensed /postgres-activity returns 403 Forbidden.
+    // Unlicensed /postgres-activity returns 402 Payment Required (#14478 Finding 5).
     assert_eq!(
         send(
             &build_pg_admin_health_router(unlic_state.clone(), ids.auth()),
@@ -2233,7 +2327,7 @@ exit 0
         )
         .await?
         .0,
-        StatusCode::FORBIDDEN
+        StatusCode::PAYMENT_REQUIRED
     );
 
     // Empty GlobalConfig fallback in load_branding().
@@ -2241,5 +2335,940 @@ exit 0
         .execute(&pool)
         .await?;
     assert!(store.load_branding().await?.product_name.is_none());
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct TestGovernanceMailer {
+    sent: Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait]
+impl BillingMailer for TestGovernanceMailer {
+    async fn send_template(
+        &self,
+        recipient: &str,
+        subject: &str,
+        _template: &str,
+        _vars: Map<String, Value>,
+        _project_id: Option<Uuid>,
+    ) -> Result<(), String> {
+        self.sent
+            .lock()
+            .push((recipient.to_string(), subject.to_string()));
+        Ok(())
+    }
+}
+
+async fn send_raw(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[Header],
+    body: Vec<u8>,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = builder.body(Body::from(body))?;
+    let resp = app.clone().oneshot(req).await?;
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await?.to_bytes();
+    let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok((status, val))
+}
+
+#[tokio::test]
+async fn pg_governance_audit_fallback_and_export_edge_paths() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+
+    // 1. Pure helper edge paths: custom resource name column, reported column redaction, and safe artifact path.
+    let mut ex_row = Map::new();
+    ex_row.insert("message".to_string(), json!("NullPointerException"));
+    let (_, res_name, _, _) = resolve_audit_resource_metadata(
+        find_table("TelemetryException"),
+        "TelemetryException",
+        "ex-1",
+        Some(&ex_row),
+    );
+    assert_eq!(res_name.as_deref(), Some("NullPointerException"));
+
+    let mut host_before = Map::new();
+    host_before.insert("cpuCores".to_string(), json!(4));
+    let mut host_after = Map::new();
+    host_after.insert("cpuCores".to_string(), json!(8));
+    let changes = build_redacted_audit_changes(
+        "Update",
+        find_table("Host"),
+        Some(&host_before),
+        Some(&host_after),
+    );
+    assert_eq!(changes.len(), 0);
+    assert!(
+        resolve_safe_backup_artifact_path(Path::new("/tmp"), Uuid::nil())
+            .to_string_lossy()
+            .contains("backup-")
+    );
+
+    // 2. Seed two projects (one audit-enabled, one audit-disabled) + a user belonging to the disabled project.
+    let pid = Uuid::new_v4();
+    let disabled_pid = Uuid::new_v4();
+    let mon_id = Uuid::new_v4();
+    let uid = Uuid::new_v4();
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "enableAuditLogs")
+           VALUES ($1, 1, 'AudProj', 'aud-proj', true),
+                  ($2, 1, 'DisProj', 'dis-proj', false)"#,
+    )
+    .bind(pid)
+    .bind(disabled_pid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin")
+           VALUES ($1, 1, 'dis-member@acme.test', 'dis-member', false)"#,
+    )
+    .bind(uid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug, "isPermissionsEditable", "isTeamDeleteable", "shouldHaveAtLeastOneMember", "isTeamEditable")
+           VALUES ($1, 1, $2, 'T', 'team-dis-proj', true, true, true, true)"#,
+    )
+    .bind(team_id)
+    .bind(disabled_pid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(disabled_pid)
+    .bind(team_id)
+    .bind(uid)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Label" (_id, version, "projectId", name, slug, color)
+           VALUES ($1, 1, $2, 'Same', 'same-label', '#ff0000')"#,
+    )
+    .bind(mon_id)
+    .bind(pid)
+    .execute(&pool)
+    .await?;
+
+    // 3. PgAuditLogRecorder edge paths:
+    //    - record_user_session_event with 0 eligible projects -> hits write_audit_rows(&[]) (829)!
+    //    - exempt table (881), excluded op (885), empty update changes (916)
+    //    - dead ClickHouse -> durable PgJobQueue AuditLogWrite fallback (845-856)
+    let license = make_license_provider(true, false)?;
+    let recorder = PgAuditLogRecorder::new(pool.clone(), ch.clone(), license.clone(), false);
+    assert_eq!(
+        recorder
+            .record_user_session_event(
+                uid,
+                None,
+                "SignIn",
+                Some("Chrome"),
+                &SessionAuditDetails::default(),
+                now,
+            )
+            .await?,
+        0
+    );
+
+    assert!(
+        !recorder
+            .record_event(
+                &AuditEvent {
+                    table_name: "EmailLog".to_string(),
+                    operation: "create".to_string(),
+                    record_id: Uuid::new_v4().to_string(),
+                    tenant_id: Some(pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                now,
+            )
+            .await?
+    );
+    assert!(
+        !recorder
+            .record_event(
+                &AuditEvent {
+                    table_name: "InventoryItem".to_string(),
+                    operation: "create".to_string(),
+                    record_id: Uuid::new_v4().to_string(),
+                    tenant_id: Some(pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                now,
+            )
+            .await?
+    );
+    let label_json: Value =
+        sqlx::query_scalar(r#"SELECT to_jsonb(l) FROM "Label" l WHERE _id = $1"#)
+            .bind(mon_id)
+            .fetch_one(&pool)
+            .await?;
+    let same_before = label_json.as_object().cloned().unwrap_or_default();
+    assert!(
+        !recorder
+            .record_event_with_before(
+                &AuditEvent {
+                    table_name: "Label".to_string(),
+                    operation: "update".to_string(),
+                    record_id: mon_id.to_string(),
+                    tenant_id: Some(pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                Some(&same_before),
+                now,
+            )
+            .await?
+    );
+
+    // Seed ClickHouse with 1 settled-but-recent audit row (60s old: > settle window, < 5m object flush window).
+    assert!(
+        recorder
+            .record_event(
+                &AuditEvent {
+                    table_name: "Label".to_string(),
+                    operation: "create".to_string(),
+                    record_id: mon_id.to_string(),
+                    tenant_id: Some(pid.to_string()),
+                    user_id: None,
+                    actor_type: "User".to_string(),
+                    actor_id: None,
+                    api_key_name: None,
+                    mcp_client_name: None,
+                    workflow_name: None,
+                },
+                now - ChronoDuration::seconds(60),
+            )
+            .await?
+    );
+
+    // Dead ClickHouse fallback into durable PgJobQueue AuditLogWrite (845-856):
+    // first BEFORE ou_jobs table exists -> hits fallback enqueue Err (853-855),
+    // then AFTER ensure_schema() -> hits durable enqueue Ok (845-856)!
+    let dead_ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let fallback_recorder =
+        PgAuditLogRecorder::new(pool.clone(), dead_ch.clone(), license.clone(), false);
+    let ev_fallback = AuditEvent {
+        table_name: "Label".to_string(),
+        operation: "create".to_string(),
+        record_id: mon_id.to_string(),
+        tenant_id: Some(pid.to_string()),
+        user_id: None,
+        actor_type: "User".to_string(),
+        actor_id: None,
+        api_key_name: None,
+        mcp_client_name: None,
+        workflow_name: None,
+    };
+    assert!(fallback_recorder
+        .record_event(&ev_fallback, now)
+        .await
+        .is_err());
+    ou_jobs::PgJobQueue::new(pool.clone())
+        .ensure_schema()
+        .await?;
+    assert!(fallback_recorder.record_event(&ev_fallback, now).await?);
+
+    // 4. Local mock webhook & S3 server for /audit-log-export/test overrides and S3 flush test.
+    let hook_app = Router::new()
+        .route("/hook", post(|| async { StatusCode::OK }))
+        .route(
+            "/s3/{bucket}/{*key}",
+            axum::routing::put(|| async { StatusCode::OK }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let hook_addr = listener.local_addr()?;
+    let hook_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, hook_app).await;
+    });
+
+    let cache = Arc::new(LocalCacheBackend::new(64));
+    let store = Arc::new(PgGovernanceStore::new(
+        pool.clone(),
+        ch.clone(),
+        Some(cache.clone()),
+    ));
+    store.set_webhook_ssrf_policy(SsrfPolicy {
+        allowlist: [AllowlistEntry::parse(&hook_addr.ip().to_string())]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ..SsrfPolicy::default()
+    });
+
+    // Seed AuditLogExport rows covering:
+    //  a) undecryptable secrets (1902-1904)
+    //  b) keyset cursor (lastExportedCreatedAt + lastExportedAuditLogId) with 0 newer rows (1917-1919, 1947-1956)
+    //  c) startAt in future -> 0 rows (1924, 1947-1956)
+    //  d) s3 object storage destination with fresh (< 5m) row -> waits for flush window (1961-1968)
+    let exp_bad_sec = Uuid::new_v4();
+    let exp_cursor = Uuid::new_v4();
+    let exp_future = Uuid::new_v4();
+    let exp_s3_wait = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AuditLogExport"
+           (_id, version, "projectId", name, "destinationType", config, secrets, "isEnabled",
+            "schemaVersion", "cursorCreatedAt", "cursorEntryId", "startsAt")
+           VALUES
+           ($1, 1, NULL, 'BadSec', 'webhook', $5, 'not-valid-json', true, 3, NULL, NULL, NULL),
+           ($2, 1, NULL, 'CursorExp', 'webhook', $5, '{}', true, 3, $6, $7, NULL),
+           ($3, 1, NULL, 'FutureStart', 'webhook', $5, '{}', true, 3, NULL, NULL, $8),
+           ($4, 1, NULL, 'S3Wait', 's3-compatible', $10, '{"secretAccessKey":"b"}', true, 3, NULL, NULL, $9)"#,
+    )
+    .bind(exp_bad_sec)
+    .bind(exp_cursor)
+    .bind(exp_future)
+    .bind(exp_s3_wait)
+    .bind(json!({ "url": format!("http://{hook_addr}/hook") }))
+    .bind(now + ChronoDuration::minutes(5))
+    .bind(Uuid::nil())
+    .bind(now + ChronoDuration::minutes(5))
+    .bind(now - ChronoDuration::minutes(5))
+    .bind(json!({
+        "bucket": "b",
+        "region": "us-east-1",
+        "endpoint": format!("http://{hook_addr}/s3"),
+        "accessKeyId": "a",
+    }))
+    .execute(&pool)
+    .await?;
+
+    let _ = store.run_pending_audit_exports(now).await?;
+    // Advance clock past 5m flush window so S3 export enters oldest_ready == true branch (1968).
+    let _ = store
+        .run_pending_audit_exports(now + ChronoDuration::minutes(10))
+        .await?;
+
+    // Dead ClickHouse read error during run_pending_audit_exports (1939-1942).
+    let dead_store = PgGovernanceStore::new(pool.clone(), dead_ch, Some(cache));
+    let _ = dead_store.run_pending_audit_exports(now).await?;
+
+    // 5. /audit-log-export/test and /audit-log-export/instance/test edge branches.
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let proj_str = ids.known_project(&pid.to_string());
+    let proj_owner = ids.member(proj_str, &["ProjectOwner"])?;
+    let bad_proj_str = ids.known_project("not-a-uuid");
+    let bad_proj_member = ids.member(bad_proj_str, &["ProjectOwner"])?;
+
+    let api_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license,
+        internal_service_secret: "sec".to_string(),
+        store: store.clone(),
+    });
+    let ae = build_pg_audit_export_router(api_state, ids.auth());
+
+    // Empty body (3431) & invalid JSON (3434).
+    assert_eq!(
+        send_raw(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            Vec::new()
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send_raw(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            b"{invalid".to_vec()
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Nonexistent exportId (3452-3455).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/instance/test",
+            &[admin],
+            Some(json!({ "exportId": Uuid::new_v4().to_string() }))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // Project-scoped test pointing at an instance-scoped export -> 422 (3458-3461).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[proj_owner, tenant(proj_str)],
+            Some(json!({ "exportId": exp_cursor.to_string() }))
+        )
+        .await?
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    // Valid exportId with config patch & schemaVersion override (3467-3468, 3477).
+    let (st_ok, ok_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/test",
+        &[admin],
+        Some(json!({
+            "exportId": exp_cursor.to_string(),
+            "config": { "url": format!("http://{hook_addr}/hook") },
+            "schemaVersion": 2,
+        })),
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK);
+    assert_eq!(ok_body["ok"], json!(true));
+    // Inline destinationType with schemaVersion override + unreachable target -> 400 ok=false (3495, 3525-3534).
+    let (st_fail, fail_body) = send(
+        &ae,
+        "POST",
+        "/audit-log-export/instance/test",
+        &[admin],
+        Some(json!({
+            "destinationType": "webhook",
+            "config": { "url": "http://127.0.0.1:1/unreachable" },
+            "schemaVersion": 2,
+        })),
+    )
+    .await?;
+    assert_eq!(st_fail, StatusCode::BAD_REQUEST);
+    assert_eq!(fail_body["ok"], json!(false));
+    // Invalid non-UUID project header on /audit-log-export/test -> 400 (3553).
+    assert_eq!(
+        send(
+            &ae,
+            "POST",
+            "/audit-log-export/test",
+            &[bad_proj_member, tenant(bad_proj_str)],
+            Some(json!({}))
+        )
+        .await?
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    hook_handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_governance_offsite_s3_clickhouse_backup_drill_restore_and_retention() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = Utc::now();
+
+    // 1. Mock HTTP server implementing both S3-compatible object storage and ClickHouse SQL endpoint.
+    type MockObjects = Arc<RwLock<BTreeMap<String, Vec<u8>>>>;
+    let objects: MockObjects = Arc::new(RwLock::new(BTreeMap::new()));
+    let s3_ch_app = Router::new()
+        .route("/", post(|| async { (StatusCode::OK, "OK") }))
+        .route(
+            "/s3/{bucket}",
+            get(
+                |State(objs): State<MockObjects>,
+                 AxumPath(bucket): AxumPath<String>,
+                 Query(q): Query<BTreeMap<String, String>>| async move {
+                    if bucket == "fail-list" {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, String::new());
+                    }
+                    let prefix = q.get("prefix").cloned().unwrap_or_default();
+                    let mut xml = String::from("<ListBucketResult>");
+                    for k in objs.read().keys().filter(|k| k.starts_with(&prefix)) {
+                        xml.push_str(&format!("<Contents><Key>{k}</Key></Contents>"));
+                    }
+                    // Include a phantom manifest key so discover_offsite_backups exercises get_bytes Err!
+                    if prefix == "backups/" {
+                        xml.push_str(
+                            "<Contents><Key>backups/2026-06-03T00-00-00Z-missing/manifest.json</Key></Contents>",
+                        );
+                    }
+                    xml.push_str("</ListBucketResult>");
+                    (StatusCode::OK, xml)
+                },
+            ),
+        )
+        .route(
+            "/s3/{bucket}/{*key}",
+            get(
+                |State(objs): State<MockObjects>,
+                 AxumPath((_b, key)): AxumPath<(String, String)>| async move {
+                    match objs.read().get(&key).cloned() {
+                        Some(b) => (StatusCode::OK, b),
+                        None => (StatusCode::NOT_FOUND, Vec::new()),
+                    }
+                },
+            )
+            .put(
+                |State(objs): State<MockObjects>,
+                 AxumPath((_b, key)): AxumPath<(String, String)>,
+                 body: Bytes| async move {
+                    objs.write().insert(key, body.to_vec());
+                    StatusCode::OK
+                },
+            )
+            .delete(
+                |State(objs): State<MockObjects>,
+                 AxumPath((_b, key)): AxumPath<(String, String)>| async move {
+                    objs.write().remove(&key);
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .with_state(objects.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let srv_addr = listener.local_addr()?;
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, s3_ch_app).await;
+    });
+
+    // 2. Realistic pg_dump & pg_restore executable scripts in a TempDir.
+    let bk_dir = tempfile::TempDir::new()?;
+    let local_storage_dir = tempfile::TempDir::new()?;
+    let bk_dump = bk_dir.path().join("pg_dump");
+    let bk_rest = bk_dir.path().join("pg_restore");
+    std::fs::write(
+        &bk_dump,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"pg_dump (PostgreSQL) 18.1\"; exit 0; fi\nprintf \"PGDMP\\x01\\x0e\\x00s3-backup-bytes\\n\"\n",
+    )?;
+    std::fs::write(
+        &bk_rest,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"pg_restore (PostgreSQL) 18.1\"; exit 0; fi\nif [ \"$1\" = \"--list\" ]; then echo \"1; TABLE public Project\"; exit 0; fi\nexit 0\n",
+    )?;
+    std::fs::set_permissions(&bk_dump, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::set_permissions(&bk_rest, std::fs::Permissions::from_mode(0o755))?;
+
+    let mock_ch = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{srv_addr}")))?;
+    let store = Arc::new(PgGovernanceStore::new(
+        pool.clone(),
+        mock_ch,
+        Some(Arc::new(LocalCacheBackend::new(64))),
+    ));
+    let mailer = Arc::new(TestGovernanceMailer::default());
+    store.set_mailer(Some(mailer.clone()));
+    let bk_env = EnvSource::from_pairs([
+        (
+            BACKUP_POSTGRES_BIN_DIR_ENV,
+            bk_dir.path().to_str().ok_or("bad bin dir")?,
+        ),
+        (
+            BACKUP_STORAGE_DIR_ENV,
+            local_storage_dir.path().to_str().ok_or("bad storage dir")?,
+        ),
+    ]);
+    store.set_backup_env(bk_env.clone());
+
+    // Seed a master admin user so notify_backup_failure sends email (2216-2241).
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug, "isMasterAdmin")
+           VALUES ($1, 1, 'master-backup@acme.test', 'master-backup', true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    // Seed BackupSetting pointing at Mock S3 + ClickHouse enabled + 1-day retention.
+    let s3_endpoint = format!("http://{srv_addr}/s3");
+    let setting_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupSetting"
+           (_id, version, "isEnabled", "destinationType", config, secrets, "retentionInDays",
+            "includesClickhouse", frequency, "timeOfDay", "dayOfWeek", "isDrillEnabled")
+           VALUES ($1, 1, true, 's3-compatible', $2, $3, 1, true, 'daily', '02:00', 0, true)"#,
+    )
+    .bind(setting_id)
+    .bind(json!({
+        "bucket": "bk",
+        "region": "us-east-1",
+        "endpoint": s3_endpoint,
+        "accessKeyId": "ak",
+        "folder": "backups/",
+    }))
+    .bind(r#"{"secretAccessKey":"sk"}"#)
+    .execute(&pool)
+    .await?;
+
+    // Pre-seed Mock S3 objects:
+    // - expired backup folder (retention pruning)
+    // - non-backup folder + top-level file (retention filter edges)
+    // - untracked valid manifest + corrupt JSON manifest (/backup/find discovery)
+    let dr_id = Uuid::new_v4();
+    {
+        let mut w = objects.write();
+        w.insert(
+            "backups/20200101T000000Z-a1b2c3d4/postgres.dump".to_string(),
+            b"expired".to_vec(),
+        );
+        w.insert(
+            "backups/not-a-backup/readme.txt".to_string(),
+            b"ignore".to_vec(),
+        );
+        w.insert("backups/top-level.txt".to_string(), b"ignore".to_vec());
+        w.insert(
+            "backups/2026-06-01T00-00-00Z-dr/manifest.json".to_string(),
+            serde_json::to_vec(&json!({
+                "backupId": dr_id.to_string(),
+                "name": "2026-06-01T00-00-00Z-dr",
+                "startedAt": now.to_rfc3339(),
+                "finishedAt": now.to_rfc3339(),
+                "postgres": { "sizeInBytes": 128 },
+            }))?,
+        );
+        w.insert(
+            "backups/2026-06-02T00-00-00Z-bad/manifest.json".to_string(),
+            b"{bad-json".to_vec(),
+        );
+    }
+
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let license = make_license_provider(true, false)?;
+    let api_state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license,
+        internal_service_secret: "sec".to_string(),
+        store: store.clone(),
+    });
+    let bk = build_pg_backup_router(api_state, ids.auth());
+
+    // 3. POST /backup/test with explicit destinationType (3797).
+    let (st_test, test_body) = send(
+        &bk,
+        "POST",
+        "/backup/test",
+        &[admin],
+        Some(json!({ "destinationType": "s3-compatible" })),
+    )
+    .await?;
+    assert_eq!(st_test, StatusCode::OK);
+    assert_eq!(test_body["ok"], json!(true));
+
+    // 4. Drill when NO succeeded backup exists fails & notifies master admin via mailer (2216-2241, 2499).
+    store
+        .create_backup_run("drill", "manual", None, now)
+        .await?;
+    let _ = store.process_scheduled_backups(&bk_env, now).await?;
+    assert!(!mailer.sent.lock().is_empty());
+
+    // 5. Execute S3 + ClickHouse backup -> uploads dump & manifest, runs ClickHouse BACKUP, prunes expired folder!
+    let backup_created = store
+        .create_backup_run("backup", "manual", None, now)
+        .await?;
+    let backup_run_id = Uuid::parse_str(backup_created["id"].as_str().ok_or("no run id")?)?;
+    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    assert!(!objects
+        .read()
+        .contains_key("backups/20200101T000000Z-a1b2c3d4/postgres.dump"));
+
+    // 6. Execute S3 restore drill -> downloads from S3, verifies SHA-256, runs pg_restore --list (2399-2417, 2483-2522, 2555-2556).
+    let drill_created = store
+        .create_backup_run("drill", "manual", None, now)
+        .await?;
+    let drill_id = Uuid::parse_str(drill_created["id"].as_str().ok_or("no drill id")?)?;
+    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    let drill_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
+            .bind(drill_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(drill_status, "succeeded");
+
+    // 7. Execute S3 + ClickHouse restore -> downloads from S3, runs pg_restore + ClickHouse RESTORE (2440-2469).
+    let restore_created = store
+        .create_backup_run("restore", "manual", None, now)
+        .await?;
+    let restore_id = Uuid::parse_str(restore_created["id"].as_str().ok_or("no restore id")?)?;
+    sqlx::query(r#"UPDATE "BackupRun" SET "restoredBackupRunId" = $2 WHERE _id = $1"#)
+        .bind(restore_id)
+        .bind(backup_run_id)
+        .execute(&pool)
+        .await?;
+    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    let restore_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
+            .bind(restore_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(restore_status, "succeeded");
+
+    // 7b. ClickHouse backup & restore error paths (2307, 2466) + S3 restore with NULL manifest (2414).
+    let dead_ch_store = PgGovernanceStore::new(
+        pool.clone(),
+        ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?,
+        Some(Arc::new(LocalCacheBackend::new(64))),
+    );
+    dead_ch_store.set_backup_env(bk_env.clone());
+    dead_ch_store
+        .create_backup_run("backup", "manual", None, now)
+        .await?;
+    let _ = dead_ch_store
+        .process_scheduled_backups(&bk_env, now)
+        .await?;
+    let ch_rest_fail = dead_ch_store
+        .create_backup_run("restore", "manual", None, now)
+        .await?;
+    let ch_rest_fail_id = Uuid::parse_str(ch_rest_fail["id"].as_str().ok_or("no id")?)?;
+    sqlx::query(r#"UPDATE "BackupRun" SET "restoredBackupRunId" = $2 WHERE _id = $1"#)
+        .bind(ch_rest_fail_id)
+        .bind(backup_run_id)
+        .execute(&pool)
+        .await?;
+    let _ = dead_ch_store
+        .process_scheduled_backups(&bk_env, now)
+        .await?;
+
+    // S3 restore when source backup has manifest = NULL (covers 2414: no sha256 to verify).
+    let s3_loc: String = sqlx::query_scalar(r#"SELECT location FROM "BackupRun" WHERE _id = $1"#)
+        .bind(backup_run_id)
+        .fetch_one(&pool)
+        .await?;
+    let no_manifest_src = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, location, manifest)
+           VALUES ($1, 1, 'backup', 'manual', 'succeeded', $2, NULL)"#,
+    )
+    .bind(no_manifest_src)
+    .bind(&s3_loc)
+    .execute(&pool)
+    .await?;
+    let no_m_rest = store
+        .create_backup_run("restore", "manual", None, now)
+        .await?;
+    let no_m_rest_id = Uuid::parse_str(no_m_rest["id"].as_str().ok_or("no id")?)?;
+    sqlx::query(r#"UPDATE "BackupRun" SET "restoredBackupRunId" = $2 WHERE _id = $1"#)
+        .bind(no_m_rest_id)
+        .bind(no_manifest_src)
+        .execute(&pool)
+        .await?;
+    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+
+    // 8. Corrupt 1 byte of the S3 dump -> drill fails with SHA-256 mismatch (2413-2414).
+    let dump_key = objects
+        .read()
+        .keys()
+        .find(|k| k.ends_with("/postgres.dump"))
+        .cloned()
+        .ok_or("missing s3 dump key")?;
+    let original_bytes = objects
+        .read()
+        .get(&dump_key)
+        .cloned()
+        .ok_or("missing bytes")?;
+    objects
+        .write()
+        .insert(dump_key.clone(), b"corrupted-dump-bytes".to_vec());
+    let bad_drill = store
+        .create_backup_run("drill", "manual", None, now)
+        .await?;
+    let bad_drill_id = Uuid::parse_str(bad_drill["id"].as_str().ok_or("no bad drill id")?)?;
+    let _ = store.process_scheduled_backups(&bk_env, now).await?;
+    let bad_err: Option<String> =
+        sqlx::query_scalar(r#"SELECT error FROM "BackupRun" WHERE _id = $1"#)
+            .bind(bad_drill_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(bad_err
+        .as_deref()
+        .is_some_and(|e| e.contains("SHA-256 checksum mismatch")));
+    objects.write().insert(dump_key, original_bytes);
+
+    // 9. POST /backup/find discovers untracked DR manifest and skips tracked/corrupt/phantom ones (4142-4177).
+    let (st_find, find_body) = send(&bk, "POST", "/backup/find", &[admin], None).await?;
+    assert_eq!(st_find, StatusCode::OK);
+    let found_runs = find_body["backups"].as_array().ok_or("backups array")?;
+    assert!(found_runs
+        .iter()
+        .any(|r| r["id"] == json!(dr_id.to_string())
+            && r["trigger"] == json!("found-at-destination")));
+
+    // Error branches of discover_offsite_backups + list_prefix Err during backup retention (2361):
+    // a) list_prefix returns 500 on bucket "fail-list"
+    sqlx::query(r#"UPDATE "BackupSetting" SET config = $2 WHERE _id = $1"#)
+        .bind(setting_id)
+        .bind(json!({
+            "bucket": "fail-list",
+            "region": "us-east-1",
+            "endpoint": s3_endpoint,
+            "accessKeyId": "ak",
+            "folder": "backups/",
+        }))
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        send(&bk, "POST", "/backup/find", &[admin], None).await?.0,
+        StatusCode::OK
+    );
+    store
+        .create_backup_run("backup", "manual", None, now)
+        .await?;
+    let _ = store.process_scheduled_backups(&bk_env, now).await?;
+    // b) build_storage_for_setting fails when secrets are unreadable
+    sqlx::query(r#"UPDATE "BackupSetting" SET secrets = 'not-json' WHERE _id = $1"#)
+        .bind(setting_id)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        send(&bk, "POST", "/backup/find", &[admin], None).await?.0,
+        StatusCode::OK
+    );
+    // Restore valid S3 setting.
+    sqlx::query(r#"UPDATE "BackupSetting" SET config = $2, secrets = $3 WHERE _id = $1"#)
+        .bind(setting_id)
+        .bind(json!({
+            "bucket": "bk",
+            "region": "us-east-1",
+            "endpoint": s3_endpoint,
+            "accessKeyId": "ak",
+            "folder": "backups/",
+        }))
+        .bind(r#"{"secretAccessKey":"sk"}"#)
+        .execute(&pool)
+        .await?;
+
+    // 10. POST /backup/delete removes off-site S3 prefix (4097-4110), AND local delete without sibling manifest.
+    let (st_del, del_body) = send(
+        &bk,
+        "POST",
+        "/backup/delete",
+        &[admin],
+        Some(json!({ "backupRunId": backup_run_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_del, StatusCode::OK);
+    assert_eq!(del_body["artifactDeleted"], json!(true));
+
+    let standalone_local = local_storage_dir.path().join("standalone.dump");
+    std::fs::write(&standalone_local, b"dump-no-manifest")?;
+    let local_run_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, location, manifest)
+           VALUES ($1, 1, 'backup', 'manual', 'succeeded', $2, '{"clickhouse":{"database":"oneuptime"}}'::jsonb)"#,
+    )
+    .bind(local_run_id)
+    .bind(standalone_local.to_string_lossy().as_ref())
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"UPDATE "BackupSetting" SET "destinationType" = 'local' WHERE _id = $1"#)
+        .bind(setting_id)
+        .execute(&pool)
+        .await?;
+    // Local restore of a manifest containing a clickhouse section skips off-site ClickHouse restore (2467).
+    let local_ch_rest = store
+        .create_backup_run("restore", "manual", None, now)
+        .await?;
+    let local_ch_rest_id = Uuid::parse_str(local_ch_rest["id"].as_str().ok_or("no id")?)?;
+    sqlx::query(r#"UPDATE "BackupRun" SET "restoredBackupRunId" = $2 WHERE _id = $1"#)
+        .bind(local_ch_rest_id)
+        .bind(local_run_id)
+        .execute(&pool)
+        .await?;
+    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+    let (st_ldel, ldel_body) = send(
+        &bk,
+        "POST",
+        "/backup/delete",
+        &[admin],
+        Some(json!({ "backupRunId": local_run_id.to_string() })),
+    )
+    .await?;
+    assert_eq!(st_ldel, StatusCode::OK);
+    assert_eq!(ldel_body["artifactDeleted"], json!(true));
+
+    // 11. Stale-run sweeper (2585-2613), scheduled retry with NULL nextBackupAt (2660-2684),
+    //     and weekly drill-only scheduling (2696, 2698-2710).
+    sqlx::query(
+        r#"UPDATE "BackupSetting"
+           SET "destinationType" = 's3-compatible', "nextBackupAt" = NULL, "retryBackupAt" = NULL,
+               "isDrillEnabled" = false, "nextDrillAt" = NULL
+           WHERE _id = $1"#,
+    )
+    .bind(setting_id)
+    .execute(&pool)
+    .await?;
+    let stale_1 = Uuid::new_v4();
+    let stale_2 = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "BackupRun" (_id, version, kind, trigger, status, "heartbeatAt", "runnerState")
+           VALUES
+           ($1, 1, 'backup', 'scheduled', 'running', $3, NULL),
+           ($2, 1, 'backup', 'scheduled', 'running', $3, '{"isScheduledRetry":true}'::jsonb)"#,
+    )
+    .bind(stale_1)
+    .bind(stale_2)
+    .bind(now - ChronoDuration::minutes(10))
+    .execute(&pool)
+    .await?;
+    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 2);
+    let s1_status: String = sqlx::query_scalar(r#"SELECT status FROM "BackupRun" WHERE _id = $1"#)
+        .bind(stale_1)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(s1_status, "failed");
+
+    // Due retryBackupAt with nextBackupAt = NULL queues scheduled retry & computes fallback nextBackupAt.
+    sqlx::query(
+        r#"UPDATE "BackupSetting"
+           SET "retryBackupAt" = $2, "nextBackupAt" = NULL, "isDrillEnabled" = false
+           WHERE _id = $1"#,
+    )
+    .bind(setting_id)
+    .bind(now - ChronoDuration::seconds(10))
+    .execute(&pool)
+    .await?;
+    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+
+    // Due weekly drill ONLY (backup_due = false, retry_due = false -> covers 2696 & 2698-2710).
+    sqlx::query(
+        r#"UPDATE "BackupSetting"
+           SET "nextBackupAt" = $2, "retryBackupAt" = NULL,
+               "isDrillEnabled" = true, "nextDrillAt" = $3
+           WHERE _id = $1"#,
+    )
+    .bind(setting_id)
+    .bind(now + ChronoDuration::days(1))
+    .bind(now - ChronoDuration::seconds(10))
+    .execute(&pool)
+    .await?;
+    assert!(store.process_scheduled_backups(&bk_env, now).await? >= 1);
+
+    srv_handle.abort();
     Ok(())
 }

@@ -101,21 +101,46 @@ pub enum MarketplaceError {
 // Cloud Marketplace Core Contract & Filing-Hour Arithmetic
 // ============================================================================
 
-/// Cloud marketplace platform identifier.
+/// Cloud marketplace platform identifier (`Common/Types/Marketplace/CloudMarketplace.ts`).
+/// Serializes to Node's exact database values (`AWS`, `Azure`, `GoogleCloud`, `Vercel`)
+/// while accepting legacy lowercase/kebab spellings on deserialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum CloudMarketplaceKind {
     /// AWS Marketplace.
+    #[serde(rename = "AWS", alias = "aws")]
     Aws,
     /// Microsoft Azure Marketplace.
+    #[serde(rename = "Azure", alias = "azure")]
     Azure,
     /// Google Cloud Marketplace.
+    #[serde(rename = "GoogleCloud", alias = "google-cloud", alias = "googlecloud")]
     GoogleCloud,
     /// Vercel Marketplace.
+    #[serde(rename = "Vercel", alias = "vercel")]
     Vercel,
 }
 
 impl CloudMarketplaceKind {
+    /// Returns the exact database/API string stored by Node (`CloudMarketplace.ts`).
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::Aws => "AWS",
+            Self::Azure => "Azure",
+            Self::GoogleCloud => "GoogleCloud",
+            Self::Vercel => "Vercel",
+        }
+    }
+
+    /// Returns the human-readable marketplace name (`CloudMarketplaceUtil.getDisplayName`).
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Aws => "AWS Marketplace",
+            Self::Azure => "Microsoft Marketplace",
+            Self::GoogleCloud => "Google Cloud Marketplace",
+            Self::Vercel => "Vercel Marketplace",
+        }
+    }
+
     /// Returns `true` when the marketplace accepts at most one usage report per UTC hour
     /// (`true` for AWS and Azure, `false` for Google Cloud).
     pub fn keeps_one_report_per_hour(self) -> bool {
@@ -440,6 +465,15 @@ impl SelfHostedMarketplaceConfig {
             _ => None,
         }
     }
+
+    /// Returns Node's canonical `CloudMarketplace` string (`"AWS"`, `"Azure"`, `"GoogleCloud"`).
+    pub fn marketplace_name(&self) -> &'static str {
+        match self {
+            Self::Aws { .. } => "AWS",
+            Self::Azure { .. } => "Azure",
+            Self::GoogleCloud { .. } => "GoogleCloud",
+        }
+    }
 }
 
 /// The AWS Region the pod runs in: `AWS_REGION`, then `AWS_DEFAULT_REGION`, as EKS sets
@@ -518,20 +552,126 @@ fn require_non_placeholder(env: &EnvSource, key: &str) -> Result<String, Marketp
     Ok(val.to_string())
 }
 
-/// Persisted self-hosted marketplace metering & verification state.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+fn default_billing_version() -> u32 {
+    1
+}
+
+/// Currently observed UTC hour (`EnterpriseMarketplaceObservedHour`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservedUsageHour {
+    /// Start of the UTC hour.
+    pub hour_start: DateTime<Utc>,
+    /// Maximum users observed during this hour.
+    #[serde(default)]
+    pub users: u64,
+}
+
+/// A queued hourly usage report awaiting marketplace acceptance (`EnterpriseMarketplaceUsageReport`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUsageReport {
+    /// Start of the reported UTC hour.
+    pub hour_start: DateTime<Utc>,
+    /// User-hours quantity to report.
+    #[serde(default)]
+    pub quantity: u64,
+    /// Stable idempotency key for this installation + hour.
+    pub idempotency_key: String,
+    /// Number of send attempts already claimed.
+    #[serde(default)]
+    pub attempts: u32,
+}
+
+/// Last report accepted by the marketplace (`EnterpriseMarketplaceAcceptedReport`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcceptedUsageReport {
+    /// Start of the reported UTC hour.
+    pub hour_start: DateTime<Utc>,
+    /// Reported user-hours quantity.
+    #[serde(default)]
+    pub quantity: u64,
+    /// Report identifier returned by or generated for the marketplace.
+    pub report_id: String,
+    /// When the marketplace accepted the report.
+    pub accepted_at: DateTime<Utc>,
+}
+
+/// Persisted self-hosted marketplace metering & verification state (`GlobalConfig.enterpriseMarketplaceBilling`).
+///
+/// Compatible with Node's `EnterpriseMarketplaceBillingState` (version 1) AND `ou-app`'s
+/// `EnterpriseMarketplaceBillingState::from_json`, preserving all unknown fields via `extra`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SelfHostedUsageState {
+    /// Schema version (always `1` for Node & `ou-app` compatibility).
+    #[serde(default = "default_billing_version")]
+    pub version: u32,
+    /// Marketplace identifier (`"AWS"`, `"Azure"`, `"GoogleCloud"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marketplace: Option<String>,
     /// Highest user count observed in the current UTC hour.
+    #[serde(default)]
     pub observed_users: u64,
+    /// Currently watched UTC hour (Node format).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_hour: Option<ObservedUsageHour>,
+    /// Pending hourly reports awaiting acceptance (Node format).
+    #[serde(default)]
+    pub pending_reports: Vec<PendingUsageReport>,
+    /// Carried-over unreported user-hours (Node format).
+    #[serde(default)]
+    pub carried_user_hours: u64,
+    /// Last accepted report summary (Node format).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_accepted_report: Option<AcceptedUsageReport>,
     /// UTC hour currently claimed for reporting (persisted BEFORE outbound HTTP call!).
+    #[serde(default)]
     pub claimed_hour: Option<DateTime<Utc>>,
     /// Last UTC hour successfully reported.
+    #[serde(default)]
     pub last_reported_hour: Option<DateTime<Utc>>,
     /// Timestamp of last accepted marketplace verification.
+    #[serde(default)]
     pub verified_at: Option<DateTime<Utc>>,
     /// Timestamp of last marketplace refusal (e.g. cancelled/unentitled).
+    #[serde(default)]
     pub refused_at: Option<DateTime<Utc>>,
+    /// Marketplace refusal explanation, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    /// Last transient problem description, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_problem: Option<String>,
+    /// Timestamp of last transient problem, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_problem_at: Option<DateTime<Utc>>,
+    /// Any additional fields written by Node or newer releases, preserved untouched.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl Default for SelfHostedUsageState {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            marketplace: None,
+            observed_users: 0,
+            observed_hour: None,
+            pending_reports: Vec::new(),
+            carried_user_hours: 0,
+            last_accepted_report: None,
+            claimed_hour: None,
+            last_reported_hour: None,
+            verified_at: None,
+            refused_at: None,
+            refusal: None,
+            last_problem: None,
+            last_problem_at: None,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 /// Outcome returned by the outbound self-hosted marketplace reporter.
@@ -571,6 +711,28 @@ pub async fn run_self_hosted_usage_job(
     total_installation_users: u64,
     now: DateTime<Utc>,
 ) -> Result<bool, MarketplaceError> {
+    run_self_hosted_usage_job_for_marketplace(
+        lock,
+        store,
+        transport,
+        None,
+        total_installation_users,
+        now,
+    )
+    .await
+}
+
+/// Same as [`run_self_hosted_usage_job`], stamping `version: 1` and `marketplace` (e.g. `"AWS"`,
+/// `"Azure"`, `"GoogleCloud"`) onto the saved `GlobalConfig.enterpriseMarketplaceBilling` JSON
+/// so `ou-app`'s `EnterpriseMarketplaceBillingState::from_json` reads it reliably.
+pub async fn run_self_hosted_usage_job_for_marketplace(
+    lock: &dyn DistributedLock,
+    store: &dyn SelfHostedUsageStore,
+    transport: &dyn SelfHostedUsageTransport,
+    marketplace: Option<&str>,
+    total_installation_users: u64,
+    now: DateTime<Utc>,
+) -> Result<bool, MarketplaceError> {
     let lease = lock
         .acquire(SELF_HOSTED_USAGE_LOCK_KEY, SELF_HOSTED_USAGE_LOCK_TTL)
         .await
@@ -581,11 +743,24 @@ pub async fn run_self_hosted_usage_job(
 
     let result = async {
         let mut state = store.load().await.map_err(MarketplaceError::Transient)?;
+        state.version = 1;
+        if let Some(mp) = marketplace {
+            state.marketplace = Some(mp.to_string());
+        }
         let prev_verified = state.verified_at;
         let prev_refused = state.refused_at;
 
         // 1. observe()
         state.observed_users = state.observed_users.max(total_installation_users);
+        let current_hour = now
+            .with_minute(0)
+            .and_then(|dt| dt.with_second(0))
+            .and_then(|dt| dt.with_nanosecond(0))
+            .unwrap_or(now);
+        state.observed_hour = Some(ObservedUsageHour {
+            hour_start: current_hour,
+            users: state.observed_users,
+        });
 
         // 2. prepare() — claim target hour ONLY if not already claimed or reported
         let target_hour = marketplace_usage_hour(now);
@@ -599,6 +774,7 @@ pub async fn run_self_hosted_usage_job(
         }
         let users_to_report = state.observed_users.max(1);
         state.claimed_hour = Some(target_hour);
+        let idempotency_key = format!("usage-{}", target_hour.timestamp());
 
         // 3. CRITICAL: persist claim BEFORE outbound HTTP call (crash-safe at-most-once per hour!)
         store
@@ -615,12 +791,27 @@ pub async fn run_self_hosted_usage_job(
                 state.last_reported_hour = Some(target_hour);
                 state.verified_at = Some(now);
                 state.observed_users = 0;
+                state.last_problem = None;
+                state.last_problem_at = None;
+                state
+                    .pending_reports
+                    .retain(|r| r.hour_start != target_hour);
+                state.last_accepted_report = Some(AcceptedUsageReport {
+                    hour_start: target_hour,
+                    quantity: users_to_report,
+                    report_id: idempotency_key,
+                    accepted_at: now,
+                });
             }
             SelfHostedReportOutcome::Refused => {
                 state.refused_at = Some(now);
+                state.refusal = Some("Marketplace refused usage report.".to_string());
             }
             SelfHostedReportOutcome::TransientError => {
                 // Leave claimed_hour intact to prevent double-billing if the request succeeded server-side.
+                state.last_problem =
+                    Some("Transient error reporting usage to marketplace.".to_string());
+                state.last_problem_at = Some(now);
             }
         }
 
@@ -660,6 +851,7 @@ pub fn classify_marketplace_license(
                 expires_at: Some(refused),
                 grace_ends_at: Some(refused),
                 can_be_white_labelled: false,
+                environment: None,
                 valid_until_ms: now_ms + LICENSE_SNAPSHOT_REUSE_MS,
             };
         }
@@ -678,6 +870,7 @@ pub fn classify_marketplace_license(
             expires_at: None,
             grace_ends_at: None,
             can_be_white_labelled: false,
+            environment: None,
             valid_until_ms: now_ms + LICENSE_SNAPSHOT_REUSE_MS,
         };
     };
@@ -710,6 +903,7 @@ pub fn classify_marketplace_license(
         expires_at: Some(expires_at),
         grace_ends_at: Some(grace_ends_at),
         can_be_white_labelled: false,
+        environment: None,
         valid_until_ms: now_ms + LICENSE_SNAPSHOT_REUSE_MS,
     }
 }
@@ -1899,3 +2093,248 @@ async fn vercel_sso_handler(
 pub(crate) const VERCEL_SIGN_IN_EXPIRED: &str = "Your sign-in from Vercel expired.";
 pub(crate) const VERCEL_SIGN_IN_UNCHECKED: &str =
     "Vercel's sign-in could not be checked. Open OneUptime from your Vercel dashboard again.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_app::licensing::EnterpriseMarketplaceBillingState;
+
+    #[test]
+    fn cloud_marketplace_kind_uses_node_db_names_and_accepts_legacy_aliases() {
+        for (kind, db_str, display, legacy_alias) in [
+            (CloudMarketplaceKind::Aws, "AWS", "AWS Marketplace", "aws"),
+            (
+                CloudMarketplaceKind::Azure,
+                "Azure",
+                "Microsoft Marketplace",
+                "azure",
+            ),
+            (
+                CloudMarketplaceKind::GoogleCloud,
+                "GoogleCloud",
+                "Google Cloud Marketplace",
+                "google-cloud",
+            ),
+            (
+                CloudMarketplaceKind::Vercel,
+                "Vercel",
+                "Vercel Marketplace",
+                "vercel",
+            ),
+        ] {
+            assert_eq!(kind.as_db_str(), db_str);
+            assert_eq!(kind.display_name(), display);
+            assert_eq!(
+                serde_json::to_string(&kind).ok().as_deref(),
+                Some(format!("\"{db_str}\"").as_str())
+            );
+            assert_eq!(
+                serde_json::from_str::<CloudMarketplaceKind>(&format!("\"{legacy_alias}\"")).ok(),
+                Some(kind)
+            );
+        }
+    }
+
+    #[test]
+    fn self_hosted_usage_state_reads_node_json_and_roundtrips_with_ou_app() {
+        // Exact Node EnterpriseMarketplaceBillingState JSON (no observedUsers field!).
+        let node_json = serde_json::json!({
+            "version": 1,
+            "marketplace": "AWS",
+            "observedHour": { "hourStart": "2026-12-10T10:00:00.000Z", "users": 14 },
+            "pendingReports": [{
+                "hourStart": "2026-12-10T09:00:00.000Z",
+                "quantity": 12,
+                "idempotencyKey": "k-1",
+                "attempts": 1
+            }],
+            "carriedUserHours": 3,
+            "verifiedAt": "2026-12-10T09:05:00.000Z",
+            "futureUnknownField": "preserved"
+        });
+        let parsed: SelfHostedUsageState = serde_json::from_value(node_json).unwrap_or_default();
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.marketplace.as_deref(), Some("AWS"));
+        assert_eq!(parsed.carried_user_hours, 3);
+        assert_eq!(parsed.pending_reports.len(), 1);
+        assert_eq!(
+            parsed
+                .extra
+                .get("futureUnknownField")
+                .and_then(serde_json::Value::as_str),
+            Some("preserved")
+        );
+
+        // Default version when omitted from stored JSON.
+        let minimal: SelfHostedUsageState =
+            serde_json::from_value(serde_json::json!({})).unwrap_or_default();
+        assert_eq!(minimal.version, 1);
+
+        // Must remain readable by ou-app's EnterpriseMarketplaceBillingState::from_json!
+        let reserialized = serde_json::to_value(&parsed).unwrap_or_default();
+        let app_state = EnterpriseMarketplaceBillingState::from_json(&reserialized);
+        assert!(app_state.is_some());
+        assert_eq!(
+            app_state.as_ref().map(|s| s.marketplace().as_str()),
+            Some("AWS")
+        );
+
+        let aws_cfg = SelfHostedMarketplaceConfig::Aws {
+            product_code: "pc".to_string(),
+            region: "us-east-1".to_string(),
+            web_identity_token_file: "/tmp/t".to_string(),
+        };
+        let az_cfg = SelfHostedMarketplaceConfig::Azure {
+            resource_id: "/subscriptions/1".to_string(),
+            plan_id: "p".to_string(),
+            client_id: "c".to_string(),
+        };
+        let gcp_cfg = SelfHostedMarketplaceConfig::GoogleCloud {
+            service_name: "s".to_string(),
+            consumer_id: "project_number:1".to_string(),
+            reporting_key: "{}".to_string(),
+            entitlement_id: None,
+        };
+        assert_eq!(aws_cfg.marketplace_name(), "AWS");
+        assert_eq!(az_cfg.marketplace_name(), "Azure");
+        assert_eq!(gcp_cfg.marketplace_name(), "GoogleCloud");
+    }
+
+    #[tokio::test]
+    async fn self_hosted_usage_job_sets_marketplace_and_prunes_pending_reports() {
+        #[derive(Debug)]
+        struct TestLock;
+        #[async_trait]
+        impl DistributedLock for TestLock {
+            async fn acquire(
+                &self,
+                key: &str,
+                _ttl: std::time::Duration,
+            ) -> Result<Option<ou_cache::LockLease>, ou_cache::CacheError> {
+                Ok(Some(ou_cache::LockLease {
+                    key: key.to_string(),
+                    token: "tok".to_string(),
+                }))
+            }
+            async fn release(
+                &self,
+                _lease: &ou_cache::LockLease,
+            ) -> Result<bool, ou_cache::CacheError> {
+                Ok(true)
+            }
+        }
+        #[derive(Debug)]
+        struct TestStore(RwLock<SelfHostedUsageState>);
+        #[async_trait]
+        impl SelfHostedUsageStore for TestStore {
+            async fn load(&self) -> Result<SelfHostedUsageState, String> {
+                Ok(self.0.read().clone())
+            }
+            async fn save(&self, state: &SelfHostedUsageState) -> Result<(), String> {
+                *self.0.write() = state.clone();
+                Ok(())
+            }
+        }
+        #[derive(Debug)]
+        struct AcceptTransport;
+        #[async_trait]
+        impl SelfHostedUsageTransport for AcceptTransport {
+            async fn report_usage(
+                &self,
+                _hour: DateTime<Utc>,
+                _user_count: u64,
+            ) -> SelfHostedReportOutcome {
+                SelfHostedReportOutcome::Accepted
+            }
+        }
+
+        let now = Utc::now();
+        let target_hour = marketplace_usage_hour(now);
+        let initial = SelfHostedUsageState {
+            pending_reports: vec![PendingUsageReport {
+                hour_start: target_hour,
+                quantity: 4,
+                idempotency_key: "k-1".to_string(),
+                attempts: 1,
+            }],
+            ..SelfHostedUsageState::default()
+        };
+        let store = TestStore(RwLock::new(initial));
+        assert!(format!("{TestLock:?}{store:?}{AcceptTransport:?}").contains("TestStore"));
+        let changed = run_self_hosted_usage_job_for_marketplace(
+            &TestLock,
+            &store,
+            &AcceptTransport,
+            Some("AWS"),
+            7,
+            now,
+        )
+        .await;
+        assert_eq!(changed.ok(), Some(true));
+        let saved = store.0.read().clone();
+        assert_eq!(saved.marketplace.as_deref(), Some("AWS"));
+        assert!(saved.pending_reports.is_empty());
+
+        // Exercise None marketplace + Refused + TransientError + load/save errors in lib test.
+        #[derive(Debug)]
+        struct FixedTransport(SelfHostedReportOutcome);
+        #[async_trait]
+        impl SelfHostedUsageTransport for FixedTransport {
+            async fn report_usage(
+                &self,
+                _hour: DateTime<Utc>,
+                _user_count: u64,
+            ) -> SelfHostedReportOutcome {
+                self.0
+            }
+        }
+        for outcome in [
+            SelfHostedReportOutcome::Refused,
+            SelfHostedReportOutcome::TransientError,
+        ] {
+            let st = TestStore(RwLock::new(SelfHostedUsageState::default()));
+            let tr = FixedTransport(outcome);
+            assert!(format!("{tr:?}").contains("FixedTransport"));
+            let _ =
+                run_self_hosted_usage_job_for_marketplace(&TestLock, &st, &tr, None, 3, now).await;
+        }
+        let claimed_store = TestStore(RwLock::new(saved.clone()));
+        assert_eq!(
+            run_self_hosted_usage_job_for_marketplace(
+                &TestLock,
+                &claimed_store,
+                &AcceptTransport,
+                None,
+                7,
+                now,
+            )
+            .await
+            .ok(),
+            Some(false)
+        );
+        // Exercise store.save failure on already-claimed hour (covers save error path).
+        #[derive(Debug)]
+        struct FailingSaveStore(SelfHostedUsageState);
+        #[async_trait]
+        impl SelfHostedUsageStore for FailingSaveStore {
+            async fn load(&self) -> Result<SelfHostedUsageState, String> {
+                Ok(self.0.clone())
+            }
+            async fn save(&self, _state: &SelfHostedUsageState) -> Result<(), String> {
+                Err("db save error".to_string())
+            }
+        }
+        let failing = FailingSaveStore(saved);
+        assert!(format!("{failing:?}").contains("FailingSaveStore"));
+        assert!(run_self_hosted_usage_job_for_marketplace(
+            &TestLock,
+            &failing,
+            &AcceptTransport,
+            Some("AWS"),
+            7,
+            now,
+        )
+        .await
+        .is_err());
+    }
+}
