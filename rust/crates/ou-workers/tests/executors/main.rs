@@ -5,6 +5,7 @@
 mod audit_regression_fixes;
 mod domains;
 mod fixtures;
+mod llm_connections;
 mod registry;
 mod scheduled_maintenance;
 mod support;

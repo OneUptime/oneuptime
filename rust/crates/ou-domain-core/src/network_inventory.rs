@@ -12,6 +12,7 @@ use crate::cloud_parity::{
     AZURE_ONLY_STREAMING_MESSAGE, CLOUD_RESOURCE_NOT_FOUND_MESSAGE,
     HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
 };
+use crate::infra_inventory::{self, HostRetry, InventoryPlatform, KubernetesView};
 use crate::live_clients::{enqueue_device_management_read_now, test_device_management_connection};
 use crate::network_parity::{
     auto_import_rule_row_matches_host, discovery_import_row_to_view,
@@ -508,10 +509,10 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
 }
 
 /// An authenticated request's project, props and body.
-type ProjectRequest = (String, InteractionProps, Map<String, Value>);
+pub(crate) type ProjectRequest = (String, InteractionProps, Map<String, Value>);
 
 /// Helper authenticating a project-scoped request and optionally asserting write capability.
-async fn auth_project_request(
+pub(crate) async fn auth_project_request(
     state: &CoreDomainState,
     headers: &HeaderMap,
     qp: HashMap<String, String>,
@@ -4690,14 +4691,10 @@ async fn host_try_collector_config_again(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let hid = parse_uuid(&id, "Invalid host ID.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let host = state
-        .store
-        .get_host(&project_id, &hid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Host not found.".to_string()))?;
-    Ok(Json(json!({ "hostId": host.id, "retried": true })))
+    let retry = HostRetry::CollectorConfig;
+    Ok(Json(
+        infra_inventory::retry_host(&state, retry, &id, &headers, qp, &body).await?,
+    ))
 }
 
 async fn host_retry_probe_collection(
@@ -4707,15 +4704,9 @@ async fn host_retry_probe_collection(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let hid = parse_uuid(&id, "Invalid host ID.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let host = state
-        .store
-        .get_host(&project_id, &hid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Host not found.".to_string()))?;
+    let retry = HostRetry::ProbeCollection;
     Ok(Json(
-        json!({ "hostId": host.id, "probeCollectionRetried": true }),
+        infra_inventory::retry_host(&state, retry, &id, &headers, qp, &body).await?,
     ))
 }
 
@@ -4795,24 +4786,6 @@ async fn host_log_session_lines(
 // KubernetesResourceAPI & KubernetesClusterAiAccessAPI
 // ============================================================================
 
-async fn k8s_cluster_action(
-    state: Arc<CoreDomainState>,
-    action: &str,
-    cluster_id: String,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&cluster_id, "Invalid clusterId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "clusterId": cid,
-        "action": action,
-        "items": [],
-    })))
-}
-
 async fn k8s_inventory_summary(
     State(st): State<Arc<CoreDomainState>>,
     Path(cid): Path<String>,
@@ -4820,7 +4793,22 @@ async fn k8s_inventory_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    k8s_cluster_action(st, "inventory-summary", cid, headers, qp, body).await
+    Ok(Json(
+        infra_inventory::kubernetes_inventory_summary(&st, &cid, &headers, qp, &body).await?,
+    ))
+}
+
+async fn k8s_view_not_served(
+    st: &CoreDomainState,
+    view: KubernetesView,
+    cid: &str,
+    headers: &HeaderMap,
+    qp: HashMap<String, String>,
+    body: &Bytes,
+) -> Result<Json<Value>, DomainError> {
+    Ok(Json(
+        infra_inventory::kubernetes_view_not_served(st, view, cid, headers, qp, body).await?,
+    ))
 }
 
 async fn k8s_needs_attention(
@@ -4830,7 +4818,8 @@ async fn k8s_needs_attention(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    k8s_cluster_action(st, "needs-attention", cid, headers, qp, body).await
+    let view = KubernetesView::NeedsAttention;
+    k8s_view_not_served(&st, view, &cid, &headers, qp, &body).await
 }
 
 async fn k8s_part(
@@ -4840,7 +4829,7 @@ async fn k8s_part(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    k8s_cluster_action(st, "part", cid, headers, qp, body).await
+    k8s_view_not_served(&st, KubernetesView::Part, &cid, &headers, qp, &body).await
 }
 
 async fn k8s_compliance(
@@ -4850,7 +4839,8 @@ async fn k8s_compliance(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    k8s_cluster_action(st, "compliance", cid, headers, qp, body).await
+    let view = KubernetesView::Compliance;
+    k8s_view_not_served(&st, view, &cid, &headers, qp, &body).await
 }
 
 async fn k8s_latest_pod_metrics_by_namespace(
@@ -4860,15 +4850,10 @@ async fn k8s_latest_pod_metrics_by_namespace(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    k8s_cluster_action(
-        st,
-        "latest-pod-metrics-by-namespace",
-        cid,
-        headers,
-        qp,
-        body,
-    )
-    .await
+    Ok(Json(
+        infra_inventory::kubernetes_latest_pod_metrics(&st, &cid, None, &headers, qp, &body)
+            .await?,
+    ))
 }
 
 async fn k8s_latest_pod_metrics_by_owner(
@@ -4878,14 +4863,18 @@ async fn k8s_latest_pod_metrics_by_owner(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&cluster_id, "Invalid clusterId.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "clusterId": cid,
-        "ownerKind": owner_kind,
-        "metrics": [],
-    })))
+    let kind = Some(owner_kind.as_str());
+    Ok(Json(
+        infra_inventory::kubernetes_latest_pod_metrics(
+            &state,
+            &cluster_id,
+            kind,
+            &headers,
+            qp,
+            &body,
+        )
+        .await?,
+    ))
 }
 
 const AI_AGENT_ONLINE_WINDOW_MINUTES: i64 = 5;
@@ -8021,20 +8010,16 @@ async fn handle_openstack_notice_cloud_action(
 
 async fn infra_inventory_summary(
     state: Arc<CoreDomainState>,
-    kind: &str,
+    platform: InventoryPlatform,
     scope_id: String,
     headers: HeaderMap,
     qp: HashMap<String, String>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let sid = parse_uuid(&scope_id, "Invalid resource scope ID.")?;
-    let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "kind": kind,
-        "scopeId": sid,
-        "totalResources": 0,
-    })))
+    Ok(Json(
+        infra_inventory::inventory_summary(&state, platform, &scope_id, &headers, qp, &body)
+            .await?,
+    ))
 }
 
 async fn docker_swarm_summary(
@@ -8044,7 +8029,7 @@ async fn docker_swarm_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    infra_inventory_summary(st, "docker-swarm", id, headers, qp, body).await
+    infra_inventory_summary(st, InventoryPlatform::DockerSwarm, id, headers, qp, body).await
 }
 
 async fn proxmox_summary(
@@ -8054,7 +8039,7 @@ async fn proxmox_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    infra_inventory_summary(st, "proxmox", id, headers, qp, body).await
+    infra_inventory_summary(st, InventoryPlatform::Proxmox, id, headers, qp, body).await
 }
 
 async fn proxmox_remove_node(
@@ -8064,19 +8049,9 @@ async fn proxmox_remove_node(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&cluster_id, "Invalid clusterId.")?;
-    let (project_id, _, payload) = auth_project_request(&state, &headers, qp, &body, true).await?;
-    let node_name = payload
-        .get("nodeName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DomainError::BadData("nodeName is required.".to_string()))?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "clusterId": cid,
-        "nodeName": node_name,
-        "removed": true,
-    })))
+    Ok(Json(
+        infra_inventory::remove_proxmox_node(&state, &cluster_id, &headers, qp, &body).await?,
+    ))
 }
 
 async fn vmware_summary(
@@ -8086,7 +8061,7 @@ async fn vmware_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    infra_inventory_summary(st, "vmware", id, headers, qp, body).await
+    infra_inventory_summary(st, InventoryPlatform::VMware, id, headers, qp, body).await
 }
 
 async fn ceph_summary(
@@ -8096,7 +8071,7 @@ async fn ceph_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    infra_inventory_summary(st, "ceph", id, headers, qp, body).await
+    infra_inventory_summary(st, InventoryPlatform::Ceph, id, headers, qp, body).await
 }
 
 async fn storage_array_summary(
@@ -8181,7 +8156,7 @@ async fn xcp_ng_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    infra_inventory_summary(st, "xcp-ng", id, headers, qp, body).await
+    infra_inventory_summary(st, InventoryPlatform::XcpNg, id, headers, qp, body).await
 }
 
 async fn iot_device_summary(
@@ -8191,7 +8166,7 @@ async fn iot_device_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    infra_inventory_summary(st, "iot-device", id, headers, qp, body).await
+    infra_inventory_summary(st, InventoryPlatform::IoT, id, headers, qp, body).await
 }
 
 // ============================================================================
