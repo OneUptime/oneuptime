@@ -33,9 +33,10 @@ use crate::resources::{
     COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::telemetry::{
-    build_change_event, dsym_upload_retry_wait_seconds, evaluate_server_health_verdict,
-    generate_completion_script, normalize_log_severity, parse_key_value_attributes, parse_since,
-    trim_dbt_manifest, trim_dbt_run_results, DSYM_UPLOAD_MAX_ATTEMPTS,
+    build_change_event, describe_recorded, dsym_upload_retry_wait_seconds,
+    evaluate_server_health_verdict, generate_completion_script, normalize_log_severity,
+    parse_key_value_attributes, parse_since, trim_dbt_manifest, trim_dbt_run_results,
+    DSYM_UPLOAD_MAX_ATTEMPTS,
 };
 use crate::v8_json::json_parse_error;
 use chrono::Utc;
@@ -2296,6 +2297,13 @@ async fn cmd_deploy(
     display: DisplayOptions,
     runtime: &CliRuntime,
 ) -> Result<(String, CliExitCode), CliError> {
+    // In `DeployCommands.ts`'s order: where to send it, the key, then the event.
+    let base_url = runtime
+        .config
+        .resolve_instance_url(cred_flags, &runtime.env)
+        .map_err(CliError::new)?;
+    let key = ConfigManager::resolve_ingestion_key(args.ingestion_key.as_deref(), &runtime.env)
+        .map_err(CliError::new)?;
     let attrs = parse_key_value_attributes(&args.attributes)?;
     let event = build_change_event(
         &args.event_type,
@@ -2312,12 +2320,6 @@ async fn cmd_deploy(
         args.time.as_deref(),
         &attrs,
     )?;
-    let base_url = runtime
-        .config
-        .resolve_instance_url(cred_flags, &runtime.env)
-        .map_err(CliError::new)?;
-    let key = ConfigManager::resolve_ingestion_key(args.ingestion_key.as_deref(), &runtime.env)
-        .map_err(CliError::new)?;
 
     let resp = runtime
         .api_client(&base_url, "")?
@@ -2327,41 +2329,25 @@ async fn cmd_deploy(
             json!({ "events": [event] }),
         )
         .await?;
+    // `Number(result["ingested"] || 0)`.
     let ingested = resp
         .body
         .get("ingested")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if ingested < 1 {
-        return Err(CliError::new("Server did not ingest the change event."));
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    if ingested < 1.0 {
+        return Err(CliError::new("OneUptime did not record the change."));
     }
     if display.is_json_requested() {
         return Ok((
-            format_json(&json!({ "ingested": ingested, "event": event })),
+            format_json(&json!({ "ingested": resp.body.get("ingested"), "event": event })),
             CliExitCode::Success,
         ));
     }
-    let msg = if args.event_type.eq_ignore_ascii_case("deployment") {
-        let mut s = "Recorded the deploy".to_string();
-        if let Some(ref svc) = args.service {
-            s.push_str(&format!(" of {svc}"));
-        }
-        if let Some(ref ver) = args.service_version {
-            s.push_str(&format!(" {ver}"));
-        }
-        s.push('.');
-        s
-    } else {
-        let title = event.get("title").and_then(Value::as_str).unwrap_or("");
-        match args.service {
-            Some(ref svc) => format!(
-                "Recorded the {} change \"{title}\" of {svc}.",
-                args.event_type
-            ),
-            None => format!("Recorded the {} change \"{title}\".", args.event_type),
-        }
-    };
-    Ok((msg, CliExitCode::Success))
+    Ok((
+        crate::color::success(&describe_recorded(&event), display.use_color),
+        CliExitCode::Success,
+    ))
 }
 
 /// `oneuptime dbt upload`, as `DbtCommands.ts` runs it: the instance and the ingestion key
@@ -6973,8 +6959,8 @@ mod tests {
             fake.bodies(Method::POST, "/telemetry/change-events/v1/ingest")
                 .await,
             [
-                json!({ "events": [{ "type": "deployment", "title": "Deploy" }] }),
-                json!({ "events": [{ "type": "config", "title": "Flip" }] }),
+                json!({ "events": [{ "title": "Deploy", "eventType": "deployment" }] }),
+                json!({ "events": [{ "title": "Flip", "eventType": "config" }] }),
             ]
         );
         assert_eq!(

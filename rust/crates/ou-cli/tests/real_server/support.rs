@@ -9,13 +9,26 @@
 //! Without `OU_TEST_PG_URL` [`RealServer::start`] returns `None` and the test skips, unless
 //! `OU_TEST_REQUIRE_SERVICES=1`.
 
+use async_trait::async_trait;
 use axum::extract::Request;
 use ou_base_api::router::{BaseApiConfig, BaseApiRouter};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_cache::LocalCacheBackend;
 use ou_cli::prompt::{ScriptedPrompter, SharedPrompter};
 use ou_cli::{run_cli, CliOutput, CliRuntime};
 use ou_config::EnvSource;
+use ou_db_ch::{ClickHouseClient, ClickHouseError, IngestBuffer, WalConfig, WalRecord};
 use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
+use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
+use ou_telemetry::auth::{
+    InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
+    TelemetryIngestionSwitch,
+};
+use ou_telemetry::otlp_http::{InMemoryPipelineConfigProvider, OtlpIngestService};
+use ou_telemetry::pipelines::InMemoryScrubRuleStore;
+use ou_telemetry::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
+use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
+use ou_testkit::TestClickHouseDatabase;
 use ou_testkit::TestPgDatabase;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -36,6 +49,9 @@ const SIGNING_KEY: &str = concat!("cli-", "real-", "server-", "signing");
 pub const PROJECT_ID: &str = "b0000000-0000-4000-8000-0000000000c1";
 /// The API key the CLI is given, as a person would paste it.
 pub const API_KEY: &str = "5e000000-0000-4000-8000-0000000000c1";
+/// The project's telemetry ingestion key, as a pipeline is given it.
+pub const INGESTION_KEY: &str = "6e000000-0000-4000-8000-0000000000c1";
+const INGESTION_KEY_ID: &str = "6f000000-0000-4000-8000-0000000000c1";
 const API_KEY_ID: &str = "90000000-0000-4000-8000-0000000000c1";
 
 /// The project's incident states, top of the list first.
@@ -143,6 +159,40 @@ fn without_trailing_slash(mut request: Request) -> Request {
     request
 }
 
+/// Inserts each batch into ClickHouse as it comes, as the app's `ClickHouseInserts` does.
+#[derive(Debug)]
+struct ClickHouseInserts(ClickHouseClient);
+
+#[async_trait]
+impl IngestBuffer for ClickHouseInserts {
+    async fn append(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        self.0
+            .insert_json_each_row_bytes(&record.table, &record.payload)
+            .await
+    }
+
+    async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError> {
+        Ok(Vec::new())
+    }
+
+    fn buffered_bytes(&self) -> u64 {
+        0
+    }
+}
+
+/// The telemetry ingest (`/telemetry/...`) over the server's database and a ClickHouse
+/// database of the test's own, as the app serves it: the services an upload names are found
+/// or created in Postgres, and its rows are inserted into ClickHouse.
+pub struct RealIngest {
+    /// Where the ingest answers: `http://127.0.0.1:<port>`, `/telemetry` under it.
+    pub url: String,
+    /// The ClickHouse database the rows are written to, for the test to read back.
+    pub clickhouse: ClickHouseClient,
+    _clickhouse_db: TestClickHouseDatabase,
+    _wal: TempDir,
+    _server: JoinHandle<()>,
+}
+
 /// The server's CRUD API over a database of the test's own, on a local port.
 pub struct RealServer {
     /// The database the server reads and writes, for the test to look into.
@@ -209,6 +259,56 @@ impl RealServer {
             url,
             home: tempfile::tempdir()?,
             _db: db,
+            _server: server,
+        }))
+    }
+
+    /// The telemetry ingest over this server's database, the project's ingestion key
+    /// [`INGESTION_KEY`] accepted; `None` to skip without `OU_TEST_CLICKHOUSE_URL`.
+    pub async fn start_ingest(&self) -> TestResult<Option<RealIngest>> {
+        let Some((clickhouse_db, clickhouse)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+            return Ok(None);
+        };
+        let wal = tempfile::tempdir()?;
+        let resolver = Arc::new(TelemetryServiceResolver::new(
+            Arc::new(PgTelemetryServiceStore::new(self.pool.clone())),
+            Arc::new(LocalCacheBackend::new(1_000)),
+        ));
+        let otlp = Arc::new(OtlpIngestService {
+            switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+            key_lookup: Arc::new(InMemoryKeyStore::new()),
+            rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
+            shedder: Arc::new(InMemoryQueueShedder::new()),
+            budget_gate: Arc::new(InMemoryBudgetGate::new()),
+            scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
+            pipeline_config: Arc::new(InMemoryPipelineConfigProvider::new()),
+            wal_writer: Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
+                WalConfig::new(wal.path().join("wal")),
+            ))?),
+            encryption_secret: SECRET.to_string(),
+            max_wire_bytes: 1024 * 1024,
+            max_decompressed_bytes: 2 * 1024 * 1024,
+            service_resolver: resolver,
+        });
+        let (state, keys, _, _, _) = TelemetryState::in_memory();
+        let mut state = state.with_otlp_service(otlp);
+        state.ingest_buffer = Arc::new(ClickHouseInserts(clickhouse.clone()));
+        keys.upsert_key(TelemetryKeyPolicy::server(
+            INGESTION_KEY_ID,
+            PROJECT_ID,
+            INGESTION_KEY,
+        ));
+        let app = axum::Router::new().nest("/telemetry", ou_ingest::secondary::router(state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(Some(RealIngest {
+            url,
+            clickhouse,
+            _clickhouse_db: clickhouse_db,
+            _wal: wal,
             _server: server,
         }))
     }

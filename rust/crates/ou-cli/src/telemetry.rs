@@ -523,32 +523,34 @@ pub fn build_change_event(
     time: Option<&str>,
     attributes: &BTreeMap<String, String>,
 ) -> Result<Value, CliError> {
-    let resolved_title = match title.map(str::trim).filter(|s| !s.is_empty()) {
+    // `(options.type || "deployment").trim() || "deployment"`.
+    let event_type = match ou_config::js::trim(event_type) {
+        "" => "deployment",
+        given => given,
+    };
+    let version = service_version
+        .map(ou_config::js::trim)
+        .filter(|v| !v.is_empty());
+    let resolved_title = match title.map(ou_config::js::trim).filter(|s| !s.is_empty()) {
         Some(t) => t.to_string(),
-        None if event_type.eq_ignore_ascii_case("deployment") => match service_version {
-            Some(v) if !v.trim().is_empty() => format!("Deploy {}", v.trim()),
-            _ => "Deploy".to_string(),
-        },
-        None => {
+        None if event_type != "deployment" => {
             return Err(CliError::new(format!(
-                "--title is required when --type is \"{event_type}\"."
+                "A {event_type} change needs a --title."
             )));
         }
+        None => version.map_or_else(|| "Deploy".to_string(), |v| format!("Deploy {v}")),
     };
 
+    // `{ title, eventType }`, then the fields given, in `buildDeployEvent`'s order.
     let mut event = Map::new();
-    event.insert("type".to_string(), Value::String(event_type.to_string()));
     event.insert("title".to_string(), Value::String(resolved_title));
-    if let Some(t) = time {
-        let dt = DateTime::parse_from_rfc3339(t.trim())
-            .map_err(|_| CliError::new(format!("Invalid --time ISO-8601 timestamp \"{t}\".")))?;
-        event.insert(
-            "time".to_string(),
-            Value::String(dt.with_timezone(&Utc).to_rfc3339()),
-        );
-    }
+    event.insert(
+        "eventType".to_string(),
+        Value::String(event_type.to_string()),
+    );
     for (k, v) in [
-        ("service", service),
+        ("serviceName", service),
+        ("description", description),
         ("version", service_version),
         ("previousVersion", previous_version),
         ("commit", commit),
@@ -556,16 +558,47 @@ pub fn build_change_event(
         ("branch", branch),
         ("pullRequest", pull_request),
         ("environment", environment),
-        ("description", description),
     ] {
-        if let Some(val) = v.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(val) = v.map(ou_config::js::trim).filter(|s| !s.is_empty()) {
             event.insert(k.to_string(), Value::String(val.to_string()));
         }
+    }
+    if let Some(t) = time.filter(|t| !t.is_empty()) {
+        let instant = crate::js_date::parse(t).ok_or_else(|| {
+            CliError::new(format!(
+                "--time takes a date and time, such as 2026-10-19T10:00:00Z, and \"{t}\" is not one."
+            ))
+        })?;
+        event.insert(
+            "time".to_string(),
+            Value::String(crate::js_date::to_iso_string(&instant)),
+        );
     }
     if !attributes.is_empty() {
         event.insert("attributes".to_string(), json!(attributes));
     }
     Ok(Value::Object(event))
+}
+
+/// `describeRecorded`: what was recorded, in one line.
+pub fn describe_recorded(event: &Value) -> String {
+    let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or_default();
+    let service = match text("serviceName") {
+        "" => String::new(),
+        name => format!(" of {name}"),
+    };
+    if text("eventType") == "deployment" {
+        let version = match text("version") {
+            "" => String::new(),
+            version => format!(" {version}"),
+        };
+        return format!("Recorded the deploy{service}{version}.");
+    }
+    format!(
+        "Recorded the {} change \"{}\"{service}.",
+        text("eventType"),
+        text("title")
+    )
 }
 
 #[cfg(test)]
@@ -774,7 +807,7 @@ mod tests {
         .ok_or("an invalid time must be refused")?;
         assert_eq!(
             err.message,
-            "Invalid --time ISO-8601 timestamp \"yesterday\"."
+            "--time takes a date and time, such as 2026-10-19T10:00:00Z, and \"yesterday\" is not one."
         );
         Ok(())
     }

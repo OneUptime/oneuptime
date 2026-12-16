@@ -2346,17 +2346,22 @@ dependencies = [
 name = "ou-cli"
 version = "18.7.0"
 dependencies = [
+ "async-trait",
  "axum",
  "chrono",
  "clap",
  "flate2",
  "http",
  "ou-base-api",
+ "ou-cache",
  "ou-config",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-ingest",
  "ou-ops",
  "ou-schema-ir",
+ "ou-telemetry",
  "ou-testkit",
  "reqwest",
  "rustix",

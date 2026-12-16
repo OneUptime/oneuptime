@@ -31,8 +31,9 @@ use crate::secondary_stores::{
 use crate::wire::{
     capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
     header_str, is_gzip_magic, json_error, json_refusal, map_wire_codec_error,
-    parse_multipart_form, verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows,
-    write_rows_http, ProtoReader, ProtoWriter, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    parse_multipart_form, unexplained_refusal_response, verify_hmac_sha1_hex,
+    verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader, ProtoWriter,
+    WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -49,6 +50,7 @@ use ou_config::EnvSource;
 use ou_db_ch::change_events::{
     build_change_event_db_row, extract_change_event_entries, parse_change_event_entry,
     resolve_change_event_service_name, ChangeEventEntityRef,
+    DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS, MAX_CHANGE_EVENTS_PER_REQUEST,
 };
 use ou_db_ch::IngestBuffer;
 use ou_monitor::probe_flow_syslog::{
@@ -67,6 +69,7 @@ use ou_telemetry::otlp_codec::{
     ScopeLogs, ScopeMetrics,
 };
 use ou_telemetry::otlp_http::OtlpIngestService;
+use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -4227,14 +4230,25 @@ async fn change_events_ingest(
         }
     };
 
+    // `ChangeEventsIngestService.ingestChangeEvents`: at most 100 events, none is refused.
+    let candidates: Vec<_> = candidates
+        .into_iter()
+        .take(MAX_CHANGE_EVENTS_PER_REQUEST)
+        .collect();
+    if candidates.is_empty() {
+        return Err(json_refusal(
+            StatusCode::BAD_REQUEST,
+            "No change events found in request body. Send { \"events\": [ { \"title\": \"...\" } ] }.",
+        ));
+    }
+
     let header_service = header_str(&headers, "x-oneuptime-service-name");
     let now = Utc::now();
     let mut rows = Vec::new();
     let mut skipped = 0usize;
-    let entity_ref = ChangeEventEntityRef {
-        primary_entity_id: policy.project_id.clone(),
-        primary_entity_type: "Service".to_string(),
-    };
+    // Each service a batch names is found (or created) once, as Node's
+    // `telemetryServiceFromName`: the event is filed under it, kept as long as its metrics.
+    let mut services: HashMap<String, (ChangeEventEntityRef, i64)> = HashMap::new();
 
     for ev in candidates {
         let Some(parsed) = parse_change_event_entry(ev) else {
@@ -4246,20 +4260,39 @@ async fn change_events_ingest(
             header_service,
             policy.pinned_service_name.as_deref(),
         );
+        let (entity, retention_days) = if service_name.is_empty() {
+            // A serviceless event is a project-wide marker, with the flat default retention.
+            (None, DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS)
+        } else {
+            let filed = match services.get(&service_name) {
+                Some(filed) => filed.clone(),
+                None => {
+                    let filed =
+                        change_event_service(&state, &policy.project_id, &service_name).await?;
+                    services.insert(service_name.clone(), filed.clone());
+                    filed
+                }
+            };
+            (Some(filed.0), filed.1)
+        };
         let mut sys_attrs = BTreeMap::new();
         sys_attrs.insert("oneuptime.change.source".to_string(), "api".to_string());
-        if !service_name.is_empty() {
-            sys_attrs.insert("service.name".to_string(), service_name);
-        }
         let db_row = build_change_event_db_row(
             &parsed,
             &policy.project_id,
-            Some(&entity_ref),
-            DEFAULT_SECONDARY_RETENTION_DAYS,
+            entity.as_ref(),
+            retention_days,
             Some(&sys_attrs),
             now,
         );
         rows.push(db_row);
+    }
+
+    if rows.is_empty() {
+        return Err(json_refusal(
+            StatusCode::BAD_REQUEST,
+            "No valid change events in request body \u{2014} every entry needs a non-empty title.",
+        ));
     }
 
     write_rows_http(state.ingest_buffer.as_ref(), "ChangeEventV1", &rows).await?;
@@ -4269,6 +4302,50 @@ async fn change_events_ingest(
         Json(json!({ "ingested": rows.len(), "skipped": skipped })),
     )
         .into_response())
+}
+
+/// The service `service_name` names in `project_id`, found or created as the OTLP ingest
+/// files telemetry, and how many days its change events are kept: its metrics' retention
+/// (`resolveTelemetryRetentionInDays` with the `metrics` pillar). An ingest wired without the
+/// OTLP service cannot file the event under a service, and refuses it rather than store it
+/// on none.
+async fn change_event_service(
+    state: &TelemetryState,
+    project_id: &str,
+    service_name: &str,
+) -> Result<(ChangeEventEntityRef, i64), Response> {
+    let Some(otlp) = state.otlp_service.as_deref() else {
+        tracing::error!("change events name a service, but this ingest has no service resolver");
+        return Err(unexplained_refusal_response(None));
+    };
+    let resolution = otlp
+        .service_resolver
+        .resolve_service(project_id, service_name)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "could not file a change event under its service");
+            unexplained_refusal_response(None)
+        })?;
+    let config = otlp
+        .pipeline_config
+        .get_project_config(project_id, BudgetSignal::Metrics)
+        .await;
+    let retention_days = resolve_telemetry_retention_days(
+        TelemetryPillar::Metrics,
+        None,
+        resolution.telemetry_retention_config.as_ref(),
+        resolution.retain_telemetry_data_for_days,
+        config.project_retention_config.as_ref(),
+        (config.retention_days > 0).then_some(config.retention_days),
+        config.max_retention_days,
+    );
+    Ok((
+        ChangeEventEntityRef {
+            primary_entity_id: resolution.service_id,
+            primary_entity_type: "Service".to_string(),
+        },
+        retention_days,
+    ))
 }
 
 #[derive(Debug, Deserialize, Default)]

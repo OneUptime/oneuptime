@@ -3,5 +3,6 @@
 //! the server holds afterwards.
 
 mod actions;
+mod deploy;
 mod prompts;
 mod support;
