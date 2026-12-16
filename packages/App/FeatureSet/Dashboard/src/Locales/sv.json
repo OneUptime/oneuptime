@@ -70257,5 +70257,11 @@
   "Reminder": "Påminnelse",
   "Sent Once Key": "Nyckel för engångsutskick",
   "Sent To": "Skickat till",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postmeddelandena som kunden för en Enterprise-licens fick och vad kunden gjorde på licenssidan."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "E-postmeddelandena som kunden för en Enterprise-licens fick och vad kunden gjorde på licenssidan.",
+  "So far this server looks only for new and rising exceptions and error log spikes. It does not look for slowdowns, deploy or feature flag regressions, LLM problems, web vitals, frustration, funnel drops or drift yet.": "Hittills letar den här servern bara efter nya och ökande undantag och toppar i felloggar. Den letar ännu inte efter fördröjningar, regressioner från driftsättningar eller funktionsflaggor, LLM-problem, Web Vitals, frustration, tapp i trattar eller avvikelser.",
+  "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "Den här servern kontrollerar ännu inte loggar efter upprepade fel, misslyckanden som inte loggas eller brusiga rader.",
+  "This server does not look for exceptions with no stack trace yet.": "Den här servern letar ännu inte efter undantag utan stack trace.",
+  "This server does not look for metrics to improve or missing metrics yet.": "Den här servern letar ännu inte efter mätvärden att förbättra eller mätvärden som saknas.",
+  "This server does not look through profiles for slow code yet.": "Den här servern går ännu inte igenom profiler efter långsam kod.",
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "Den här servern går ännu inte igenom spår efter långsamma och felande operationer eller saknad spårning."
 }

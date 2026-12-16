@@ -70257,5 +70257,11 @@
   "Reminder": "提醒",
   "Sent Once Key": "防重複寄送鍵",
   "Sent To": "寄送至",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。"
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Enterprise 授權的客戶收到的郵件，以及客戶在授權頁面上的操作。",
+  "So far this server looks only for new and rising exceptions and error log spikes. It does not look for slowdowns, deploy or feature flag regressions, LLM problems, web vitals, frustration, funnel drops or drift yet.": "目前此伺服器只尋找新出現和激增的例外以及錯誤日誌峰值。它尚不尋找變慢、部署或功能旗標造成的回歸、LLM 問題、Web Vitals、使用者受挫、漏斗下滑或漂移。",
+  "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "此伺服器尚不檢查日誌中反覆出現的錯誤、未記錄的失敗或雜訊日誌行。",
+  "This server does not look for exceptions with no stack trace yet.": "此伺服器尚不尋找沒有堆疊追蹤的例外。",
+  "This server does not look for metrics to improve or missing metrics yet.": "此伺服器尚不尋找需要改進的指標或缺少的指標。",
+  "This server does not look through profiles for slow code yet.": "此伺服器尚不在效能剖析中尋找慢速程式碼。",
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "此伺服器尚不在追蹤中尋找慢速操作、失敗的操作或缺少的追蹤檢測。"
 }

@@ -70257,5 +70257,11 @@
   "Reminder": "Erinnerung",
   "Sent Once Key": "Schlüssel für einmaligen Versand",
   "Sent To": "Gesendet an",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Die E-Mails, die der Kunde einer Enterprise-Lizenz erhalten hat, und was er auf seiner Lizenzseite getan hat."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "Die E-Mails, die der Kunde einer Enterprise-Lizenz erhalten hat, und was er auf seiner Lizenzseite getan hat.",
+  "So far this server looks only for new and rising exceptions and error log spikes. It does not look for slowdowns, deploy or feature flag regressions, LLM problems, web vitals, frustration, funnel drops or drift yet.": "Bisher sucht dieser Server nur nach neuen und zunehmenden Ausnahmen und nach Spitzen bei Fehlerprotokollen. Nach Verlangsamungen, Regressionen durch Deployments oder Feature-Flags, LLM-Problemen, Web Vitals, Frustration, Einbrüchen im Funnel oder Abweichungen sucht er noch nicht.",
+  "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "Dieser Server prüft Protokolle noch nicht auf wiederholte Fehler, nicht protokollierte Fehlschläge oder übermäßige Zeilen.",
+  "This server does not look for exceptions with no stack trace yet.": "Dieser Server sucht noch nicht nach Ausnahmen ohne Stack-Trace.",
+  "This server does not look for metrics to improve or missing metrics yet.": "Dieser Server sucht noch nicht nach Metriken, die sich verbessern lassen, oder nach fehlenden Metriken.",
+  "This server does not look through profiles for slow code yet.": "Dieser Server durchsucht Profile noch nicht nach langsamem Code.",
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "Dieser Server durchsucht Traces noch nicht nach langsamen und fehlschlagenden Vorgängen oder fehlendem Tracing."
 }

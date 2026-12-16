@@ -70257,5 +70257,11 @@
   "Reminder": "Reminder",
   "Sent Once Key": "Sent Once Key",
   "Sent To": "Sent To",
-  "The emails an enterprise license's customer was sent, and what they did on their license page.": "The emails an enterprise license's customer was sent, and what they did on their license page."
+  "The emails an enterprise license's customer was sent, and what they did on their license page.": "The emails an enterprise license's customer was sent, and what they did on their license page.",
+  "So far this server looks only for new and rising exceptions and error log spikes. It does not look for slowdowns, deploy or feature flag regressions, LLM problems, web vitals, frustration, funnel drops or drift yet.": "So far this server looks only for new and rising exceptions and error log spikes. It does not look for slowdowns, deploy or feature flag regressions, LLM problems, web vitals, frustration, funnel drops or drift yet.",
+  "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.": "This server does not check logs for repeated errors, unlogged failures or noisy lines yet.",
+  "This server does not look for exceptions with no stack trace yet.": "This server does not look for exceptions with no stack trace yet.",
+  "This server does not look for metrics to improve or missing metrics yet.": "This server does not look for metrics to improve or missing metrics yet.",
+  "This server does not look through profiles for slow code yet.": "This server does not look through profiles for slow code yet.",
+  "This server does not look through traces for slow and failing operations or missing tracing yet.": "This server does not look through traces for slow and failing operations or missing tracing yet."
 }
