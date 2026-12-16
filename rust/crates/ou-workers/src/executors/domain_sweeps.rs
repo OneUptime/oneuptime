@@ -131,7 +131,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     spec.name
                 )));
             }
-            // The savings jobs stop and start machines in customers' clouds: they are
+            // The savings jobs make changes in customers' clouds: they are
             // `ou_domain_core::cloud_savings`'s, which the server registers over this one.
             "CloudSavings:RunOffHoursSchedules" | "CloudSavings:StepActions" => {
                 return Err(HandlerError::Failed(format!(

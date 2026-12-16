@@ -711,7 +711,6 @@ SQL Server의 `sqlserver.*.rate` 메트릭(일괄 처리 요청, 컴파일, 잠�
 
 | 변수 | 기본값 | 제어하는 항목 |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | 10분마다 실행되는 각 작업이 살펴보는 15분 창 안에서 트레이스가 엔드포인트의 데이터베이스를 만들기 전에 필요한 쿼리 수(`pg.connect` 같은 연결 스팬은 세지 않음) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | 트레이스, Kubernetes, Docker, Podman, Collector가 새 데이터베이스 만들기를 멈추기 전까지 프로젝트가 가질 수 있는 보관되지 않은 활성 감지 데이터베이스 수. 예외는 직접 만든 데이터베이스뿐이며, `0`은 자동 생성을 끕니다 |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | 손대지 않은 감지된 데이터베이스가 확인되지 않은 채 보관되기까지의 일수(최소 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Collector가 조용해진 뒤 Engine metrics가 연결 끊김으로 표시되기까지의 분(최소 10). 마지막 데이터 이후 최소 이 시간이 지나야 하며, 최대 약 12분이 더 걸립니다([수명 주기](#수명-주기-보관-보존) 참조) |
