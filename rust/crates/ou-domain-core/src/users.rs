@@ -753,9 +753,7 @@ fn build_live_mail_service(
 
 fn build_live_channel_dispatcher(state: &CoreDomainState, pool: &PgPool) -> ChannelDispatcher {
     let mut env = EnvSource::from_process_env().unwrap_or_default();
-    if !state.config.encryption_secret.is_empty()
-        && env.encryption_secret().is_none()
-    {
+    if !state.config.encryption_secret.is_empty() && env.encryption_secret().is_none() {
         env.set("ENCRYPTION_SECRET", state.config.encryption_secret.clone());
     }
     if let Some(prev) = state.config.previous_encryption_secret.as_ref() {

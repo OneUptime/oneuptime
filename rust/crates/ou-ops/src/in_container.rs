@@ -568,7 +568,10 @@ mod tests {
 
         // Not an address at all.
         let mut out = Vec::new();
-        assert_eq!(run_fetch("not a url", Duration::from_secs(5), &mut out).await, 1);
+        assert_eq!(
+            run_fetch("not a url", Duration::from_secs(5), &mut out).await,
+            1
+        );
         assert!(!String::from_utf8(out)?.trim().is_empty());
         Ok(())
     }

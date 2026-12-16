@@ -1146,7 +1146,8 @@ mod tests {
         // Unset or empty is no key; white space alone is a key, as in Node.
         assert_eq!(EnvSource::new().encryption_secret(), None);
         assert_eq!(EnvSource::new().previous_encryption_secret(), None);
-        let empty = EnvSource::from_pairs([(ENCRYPTION_SECRET, ""), (PREVIOUS_ENCRYPTION_SECRET, "")]);
+        let empty =
+            EnvSource::from_pairs([(ENCRYPTION_SECRET, ""), (PREVIOUS_ENCRYPTION_SECRET, "")]);
         assert_eq!(empty.encryption_secret(), None);
         assert_eq!(empty.previous_encryption_secret(), None);
         let blank = EnvSource::from_pairs([(ENCRYPTION_SECRET, " ")]);

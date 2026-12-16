@@ -2171,10 +2171,7 @@ async fn query_subscribers_batch(
     after_id: Option<Uuid>,
 ) -> Result<SubscriberBatch, sqlx::Error> {
     let pool = &deps.pool;
-    let encryption_secret = deps
-        .env
-        .encryption_secret()
-        .unwrap_or_default();
+    let encryption_secret = deps.env.encryption_secret().unwrap_or_default();
     let previous_encryption_secret = deps.env.previous_encryption_secret();
     let private_clause = if page.limit_to_private_users {
         r#"AND "subscriberEmail" IS NOT NULL AND TRIM("subscriberEmail") <> ''
