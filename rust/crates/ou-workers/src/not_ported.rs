@@ -910,7 +910,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:RefreshHandoffTime",
         14513,
-        "Refreshes rosters and time logs, but tells people of their shifts by a plain email filed under event names Node does not have, so their notification settings are never read: no text, call, push or WhatsApp, not once per policy that pages the schedule, and nothing in the policy's feed or channels.",
+        "Tells each person of their shifts through their notification settings, once per policy that pages the schedule, and keeps each rule's time logs; writes nothing in the policy's feed or channels, and the Slack user groups that follow the schedule wait for their own job's next round.",
     ),
     partial(
         "OnCallDutySchedule:SendShiftReminders",
@@ -920,7 +920,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "OnCallDutySchedule:TellLayerChanges",
         14513,
-        "Refreshes the roster only; Node also bumped the shift version, cleared the calendar feed cache and sent catch-up and reassigned-shift notices.",
+        "Refreshes the roster and tells its people as a hand-off does; Node also bumped the shift version, cleared the calendar feed cache and sent catch-up and reassigned-shift notices.",
     ),
     partial(
         "OpenStack:RefreshCapacity",
