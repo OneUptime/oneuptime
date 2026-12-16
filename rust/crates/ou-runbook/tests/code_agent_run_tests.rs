@@ -44,6 +44,7 @@ impl CodeAgentServer for ScriptedServer {
         self.sent.lock().push(messages.to_vec());
         let next = self.replies.lock().pop_front();
         Ok(next.unwrap_or(LlmCompletionResponse {
+            limits: None,
             content: "Done.".to_string(),
             tool_calls: Vec::new(),
         }))
@@ -120,6 +121,7 @@ async fn build_verification_runs_with_the_runners_environment() -> TestResult {
 #[tokio::test]
 async fn a_telemetry_tool_answers_through_the_server() -> TestResult {
     let server = ScriptedServer::replying([LlmCompletionResponse {
+        limits: None,
         content: "Looking at production.".to_string(),
         tool_calls: vec![
             LlmToolCall {

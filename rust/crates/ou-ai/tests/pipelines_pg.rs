@@ -1940,7 +1940,8 @@ async fn pg_pipelines_http_router_end_to_end() -> TestResult {
         .await?
         .ok_or("missing insight")?;
     assert_eq!(final_insight.status, "ActionRequired");
-    assert!(final_insight.triage_summary_markdown.is_some());
+    // Reading the triage panel runs no triage, so no summary is claimed.
+    assert!(final_insight.triage_summary_markdown.is_none());
 
     // 5. Code-Fix Tasks, Heartbeat, and PR Cap persisted to PostgreSQL.
     let exc_id = Uuid::new_v4().to_string();
