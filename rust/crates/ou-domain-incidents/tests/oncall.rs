@@ -4277,14 +4277,21 @@ async fn a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over(
     w.readiness(MEMBER).await?;
     let (status, body) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // The claim is kept in the cache every replica shares, under Node's key.
+    let cache = w.state.cache_backend().ok_or("the state has the shared cache")?;
+    let claim = format!("oncall-setup-reminder-{PROJ}:{MEMBER}");
+    assert!(cache.get(&claim).await?.is_some(), "{claim} is claimed");
     let (status, _) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     // Still throttled after 1h (Node uses a 24-hour quiet window).
     w.clock.advance(Duration::hours(1));
     let (status, _) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    // Allowed again once 24 hours have passed.
+    // Allowed again once 24 hours have passed, when the shared cache has let the claim
+    // expire. Its expiry runs on real time, not on this test's clock, so the test lets
+    // it go.
     w.clock.advance(Duration::hours(23));
+    cache.delete(&claim).await?;
     let (status, body) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
