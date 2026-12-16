@@ -560,18 +560,6 @@ Klik op **Abonnement bevestigen** in de kaart **Monitorsamenvatting** op het **O
 Het verzoek zegt `Content-Type: application/json`, maar de body is geen JSON-object of -array. Stuur geldige JSON, of een ander contenttype.
 :::
 
-## Opmerkingen voor zelfhosting
-
-Een monitor die groepeert op een veld van de payload houdt elk verzoek in Valkey tot het aan de beurt is. Op een zelf gehoste installatie begrenzen drie instellingen dat. Met Docker Compose zet u ze in `config.env`; met Helm onder `incomingRequests` in de waarden van de chart, die de app- en workerpods dezelfde geeft:
-
-| Instelling | Helm-waarde | Standaard | Bereik | Wat het begrenst |
-| --- | --- | --- | --- | --- |
-| `INCOMING_REQUEST_MAX_PENDING_REQUESTS_PER_MONITOR` | `incomingRequests.maxPendingRequestsPerMonitor` | `1000` | `10` tot `100000` | De verzoeken die één monitor laat wachten. Daarboven worden de oudste wachtende overgeslagen. |
-| `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` tot `512` | De megabytes aan verzoeken die één monitor laat wachten. Daarboven worden de oudste wachtende overgeslagen. |
-| `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` tot `1000` | De verzoeken die één job toetst voordat de job van de monitor opnieuw in de wachtrij komt, achter elke job die al wacht. |
-
-Verhoog de eerste twee voor afzenders die in hardere vlagen sturen, zoals een core-switch die uitvalt en in één keer duizenden waarschuwingen afvuurt, en verlaag de tweede voor een kleine Valkey. Als verzoeken worden overgeslagen, zegt de kaart **Monitorsamenvatting** welke grens werd bereikt. Een waarde die geen geheel getal binnen het bereik is, wordt niet gebruikt: de standaard wel, en de app schrijft een waarschuwing in het log die de instelling noemt.
-
 ## Volgende stappen
 
 :::cards
