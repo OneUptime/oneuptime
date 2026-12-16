@@ -553,11 +553,8 @@ fn decrypt_calendar_url(raw: &str, deps: &ExecutorDeps) -> String {
     if !trimmed.starts_with(ENCRYPTED_VALUE_PREFIX) {
         return trimmed.to_string();
     }
-    let secret = deps
-        .env
-        .get_non_empty("ENCRYPTION_SECRET")
-        .unwrap_or_default();
-    let prev = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let secret = deps.env.encryption_secret().unwrap_or_default();
+    let prev = deps.env.previous_encryption_secret();
     decrypt_with_rotation(trimmed, &secret, prev.as_deref()).unwrap_or_default()
 }
 

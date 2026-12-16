@@ -212,14 +212,10 @@ async fn from_database(env: Env, stop: Wait) -> i32 {
         .max_connections(POSTGRES_POOL_SIZE)
         .acquire_timeout(connect_timeout)
         .connect_lazy_with(options.clone());
-    let current = env
-        .get("ENCRYPTION_SECRET")
-        .filter(|secret| !secret.is_empty())
-        .map_or(DEFAULT_ENCRYPTION_SECRET, String::as_str);
-    let previous = env
-        .get("ENCRYPTION_SECRET_PREVIOUS")
-        .filter(|secret| !secret.is_empty())
-        .cloned();
+    let current = source
+        .encryption_secret()
+        .unwrap_or_else(|| DEFAULT_ENCRYPTION_SECRET.to_string());
+    let previous = source.previous_encryption_secret();
     let rows = Arc::new(PgCertificateRows::new(
         pool.clone(),
         EncryptionSecrets::new(current, previous),

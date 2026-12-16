@@ -26,7 +26,7 @@ pub const MALFORMED_STORED_KEY: &str = "The InstanceTokenSigningKey table holds 
 
 /// Node's `EncryptionSecret`: `ENCRYPTION_SECRET`, or `"secret"`.
 pub fn encryption_secret(env: &EnvSource) -> String {
-    env.get_non_empty("ENCRYPTION_SECRET")
+    env.encryption_secret()
         .unwrap_or_else(|| DEFAULT_ENCRYPTION_SECRET.to_string())
 }
 

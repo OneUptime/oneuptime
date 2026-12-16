@@ -562,6 +562,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         &pool,
         None,
         ai_service_on(&pool, Arc::new(ToolCallingLlm::calling("query_monitors"))),
+        Arc::new(ou_ai::PgAiRunLimitsReader::new(pool.clone())),
         Some(no_prov_run),
         None,
         None,

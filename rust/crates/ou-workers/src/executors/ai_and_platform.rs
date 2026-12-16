@@ -2,11 +2,15 @@
 //! InstanceHealth, ServerAlerts, Maintenance (HardDelete), Platform, Workflow,
 //! Runbook, Runner, Certificates, and Integrations (13 domains, 68 core jobs).
 //!
-//! All `run_on_startup` jobs in these domains (`CoreSSL:EnsurePrimaryHostCertificate`,
-//! `CredentialsAtRest:EncryptInPlace`, `InstanceUpdate:CheckForNewVersion`,
-//! `PresentedKeys:ProtectAtRest`, `ShownImages:RecordMissedDuringUpgrade`) execute
-//! purely against local Postgres/env with zero outbound internet calls and finish in
-//! milliseconds on an empty baseline database.
+//! The `run_on_startup` jobs in these domains (`CoreSSL:EnsurePrimaryHostCertificate`,
+//! `CredentialsAtRest:EncryptInPlace`, `PresentedKeys:ProtectAtRest`,
+//! `ShownImages:RecordMissedDuringUpgrade`) execute purely against local
+//! Postgres/env with zero outbound internet calls and finish in milliseconds on
+//! an empty baseline database. `InstanceUpdate:CheckForNewVersion` also runs on
+//! startup, as Node's did: it asks GitHub (`LATEST_RELEASE_CHECK_URL`,
+//! `SECURITY_ADVISORIES_CHECK_URL`) at most once in 12 hours, and not within 60
+//! minutes of any try, unless `DISABLE_UPDATE_CHECK` is set (see
+//! [`crate::update_check`]).
 
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
@@ -234,12 +238,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::record_missed_shown_images(&self.deps, &ctx.deadline).await?
             }
             "InstanceUpdate:CheckForNewVersion" => {
-                platform_jobs::check_instance_update_or_checkin(&self.deps, false, &ctx.deadline)
-                    .await?
+                crate::update_check::check_for_updates(&self.deps, &ctx.deadline).await?
             }
             "InstanceCheckIn:CheckIn" => {
-                platform_jobs::check_instance_update_or_checkin(&self.deps, true, &ctx.deadline)
-                    .await?
+                platform_jobs::instance_check_in(&self.deps, &ctx.deadline).await?
             }
             "ServerSending:CheckServerCredentials" => {
                 platform_jobs::check_server_sending_credentials(&self.deps, &ctx.deadline).await?
@@ -3549,11 +3551,11 @@ async fn protect_presented_keys_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let Some(secret) = deps.env.get_non_empty("ENCRYPTION_SECRET") else {
+    let Some(secret) = deps.env.encryption_secret() else {
         tracing::warn!("PresentedKeys:ProtectAtRest skipped because ENCRYPTION_SECRET is not set");
         return Ok(0);
     };
-    let previous_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let previous_secret = deps.env.previous_encryption_secret();
 
     let already_protected = has_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;
     let hashes_repaired =
