@@ -15,6 +15,7 @@ mod disk;
 mod failure_detail;
 mod ingest;
 mod rules;
+mod serialized;
 mod why_it_failed;
 
 const MINUTE: i64 = 60 * 1000;
