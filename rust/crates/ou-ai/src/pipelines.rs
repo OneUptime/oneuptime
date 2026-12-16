@@ -69,6 +69,7 @@ use crate::toolbox::{
     build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
     ProjectScopedToolExecutor, ToolCallerContext,
 };
+use crate::ask_ai;
 use crate::AiError;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -82,6 +83,7 @@ use ou_cache::{DistributedLock, LocalCacheBackend};
 use ou_code_host::github::app::{GitHubApp, PullRequestReview};
 use ou_code_host::kind::CodeRepositoryType;
 use ou_code_host::task_type::CodeFixTaskType;
+use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{InteractionProps, UserType};
 use ou_http_kit::{is_forbidden_hostname, PinnedDnsResolver};
 use ou_telemetry::exception::sha256_hex;
@@ -724,6 +726,9 @@ pub struct AiState {
     /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
+    /// The products the server has switched off (Node's `ServerProducts`): Ask AI's routes are
+    /// refused while Ask AI is; without it, every product is on.
+    server_products: Option<ServerProducts>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -741,6 +746,7 @@ impl std::fmt::Debug for AiState {
                 &self.closed_loop_publisher.is_some(),
             )
             .field("has_clickhouse_client", &self.clickhouse_client.is_some())
+            .field("server_products", &self.server_products)
             .finish()
     }
 }
@@ -826,6 +832,7 @@ impl AiState {
             project_llm: None,
             llm_provider_store: None,
             github_app: None,
+            server_products: None,
         }
     }
 
@@ -951,6 +958,40 @@ impl AiState {
     pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
         self.github_app = Some(app);
         self
+    }
+
+    /// Refuses Ask AI's routes while the server has switched Ask AI off, in Node's words
+    /// (`ServerProductRoutes.refuseWhileOff(ProductKey.AIChat)`).
+    pub fn with_server_products(mut self, products: ServerProducts) -> Self {
+        self.server_products = Some(products);
+        self
+    }
+
+    /// The products the server has switched off, when it says.
+    pub(crate) fn server_products(&self) -> Option<&ServerProducts> {
+        self.server_products.as_ref()
+    }
+
+    /// The project's AI service, every model call's way to the project's provider.
+    pub(crate) fn project_llm_service(&self) -> Option<Arc<dyn ProjectLlm>> {
+        self.project_llm.clone()
+    }
+
+    /// Whether this server bills for OneUptime (`IsBillingEnabled`).
+    pub(crate) fn is_billing_enabled(&self) -> bool {
+        self.live_billing
+            .as_ref()
+            .is_some_and(AiBilling::is_billing_enabled)
+    }
+
+    /// The Dashboard's address, when the server knows it.
+    pub(crate) fn dashboard_url_text(&self) -> Option<&str> {
+        self.dashboard_url.as_deref()
+    }
+
+    /// Whether the tools read the project's telemetry (ClickHouse).
+    pub(crate) fn reads_telemetry(&self) -> bool {
+        self.clickhouse_client.is_some()
     }
 
     /// Resolves the project's configured `LLMProviderConfig` from PostgreSQL (decrypting
@@ -1332,7 +1373,7 @@ pub(crate) fn opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a
 // ============================================================================
 
 /// Spoofable internal identity/permission headers stripped before invoking `AuthResolver`.
-const SPOOFABLE_HEADERS: &[&str] = &[
+pub(crate) const SPOOFABLE_HEADERS: &[&str] = &[
     "x-user-id",
     "x-permissions",
     "x-ou-user-id",
@@ -1848,18 +1889,24 @@ async fn validate_ssrf_url(
 pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
     Router::new()
         // Ask AI Chat
-        .route("/ai-chat/send-message", post(chat_send_message))
+        .route("/ai-chat/send-message", post(ask_ai::routes::send_message))
         .route("/ai-chat/providers", post(chat_providers))
         .route(
             "/ai-chat/respond-to-approval",
-            post(chat_respond_to_approval),
+            post(ask_ai::routes::respond_to_approval),
         )
-        .route("/ai-chat/cancel-run", post(chat_cancel_run))
-        .route("/ai-chat/message-feedback", post(chat_message_feedback))
-        .route("/ai-chat/message-test-page", post(chat_message_test_page))
+        .route("/ai-chat/cancel-run", post(ask_ai::routes::cancel_run))
+        .route(
+            "/ai-chat/message-feedback",
+            post(ask_ai::routes::message_feedback),
+        )
+        .route(
+            "/ai-chat/message-test-page",
+            post(ask_ai::routes::message_test_page),
+        )
         .route(
             "/ai-chat/rename-conversation",
-            post(chat_rename_conversation),
+            post(ask_ai::routes::rename_conversation),
         )
         // SRE Investigations
         .route(
@@ -2154,17 +2201,23 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
     let state = Arc::new(enforced);
     let nested_api = Router::new()
         // Ask AI Chat (except /ai-chat/providers, owned by api::build_ai_api_router)
-        .route("/ai-chat/send-message", post(chat_send_message))
+        .route("/ai-chat/send-message", post(ask_ai::routes::send_message))
         .route(
             "/ai-chat/respond-to-approval",
-            post(chat_respond_to_approval),
+            post(ask_ai::routes::respond_to_approval),
         )
-        .route("/ai-chat/cancel-run", post(chat_cancel_run))
-        .route("/ai-chat/message-feedback", post(chat_message_feedback))
-        .route("/ai-chat/message-test-page", post(chat_message_test_page))
+        .route("/ai-chat/cancel-run", post(ask_ai::routes::cancel_run))
+        .route(
+            "/ai-chat/message-feedback",
+            post(ask_ai::routes::message_feedback),
+        )
+        .route(
+            "/ai-chat/message-test-page",
+            post(ask_ai::routes::message_test_page),
+        )
         .route(
             "/ai-chat/rename-conversation",
-            post(chat_rename_conversation),
+            post(ask_ai::routes::rename_conversation),
         )
         // SRE Investigations
         .route(
@@ -2606,88 +2659,6 @@ async fn chat_cancel_run(
     }
     state.pipeline_store.cancel_run(run_id).await?;
     Ok(Json(json!({ "runId": run_id, "cancelled": true })))
-}
-
-async fn chat_message_feedback(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let message_id = opt_str(&body, "messageId")
-        .ok_or_else(|| AiError::BadData("messageId is required".to_string()))?;
-    if let Some(msg) = state
-        .pipeline_store
-        .get_conversation_message(message_id)
-        .await?
-    {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &msg.project_id,
-            PipelineAccess::Write,
-        )?;
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!(
-            "message '{message_id}' not found"
-        )));
-    }
-    let rating = opt_str(&body, "rating").unwrap_or("up");
-    state
-        .pipeline_store
-        .record_message_feedback(message_id, rating)
-        .await?;
-    Ok(Json(json!({
-        "messageId": message_id,
-        "rating": rating,
-        "saved": true
-    })))
-}
-
-async fn chat_message_test_page(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Read)?;
-    Ok(Json(
-        json!({ "ok": true, "path": opt_str(&body, "path").unwrap_or("/") }),
-    ))
-}
-
-async fn chat_rename_conversation(
-    State(state): State<Arc<AiState>>,
-    headers: HeaderMap,
-    Json(body): Json<Map<String, Value>>,
-) -> Result<Json<Value>, AiError> {
-    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let conv_id = opt_str(&body, "conversationId")
-        .ok_or_else(|| AiError::BadData("conversationId is required".to_string()))?;
-    let title =
-        opt_str(&body, "title").ok_or_else(|| AiError::BadData("title is required".to_string()))?;
-    if let Some(conv) = state.pipeline_store.get_conversation(conv_id).await? {
-        authorize_resource_project(
-            Some(&body),
-            caller.as_ref(),
-            &conv.project_id,
-            PipelineAccess::Write,
-        )?;
-    } else if caller.is_some() {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-        return Err(AiError::NotFound(format!(
-            "conversation '{conv_id}' not found"
-        )));
-    }
-    let safe_title = untrusted_line(title, 100);
-    state
-        .pipeline_store
-        .rename_conversation(conv_id, &safe_title)
-        .await?;
-    Ok(Json(
-        json!({ "conversationId": conv_id, "title": safe_title }),
-    ))
 }
 
 // --- SRE Investigation handlers ---

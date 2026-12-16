@@ -13,7 +13,7 @@ use crate::agentic::LlmCompletionBackend;
 use crate::llm::{
     LLMCompletionRequest, LLMCompletionResponse, LLMProviderConfig, LLMUsage, LlmError, LlmType,
 };
-use crate::service::{AiLogRequest, ProjectLlm};
+use crate::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use async_trait::async_trait;
 use ou_db_pg::DbError;
 use std::sync::Arc;
@@ -139,6 +139,32 @@ pub fn llm_error_of(error: DbError) -> LlmError {
     }
 }
 
+/// What `AiService` answered, as the LLM layer reads an answer: its words, the tools it
+/// called, why it stopped, its reasoning, and the tokens and model its AI Log counted.
+pub fn completion_response_of(answer: AiLogResponse) -> LLMCompletionResponse {
+    let log = &answer.llm_log;
+    let whole = |tokens: i64| u64::try_from(tokens).unwrap_or(0);
+    let total_tokens = whole(log.total_tokens);
+    let completion_tokens = whole(log.completion_tokens);
+    let usage = LLMUsage {
+        prompt_tokens: total_tokens.saturating_sub(completion_tokens),
+        completion_tokens,
+        total_tokens,
+        cached_input_tokens: (log.cached_input_tokens > 0).then(|| whole(log.cached_input_tokens)),
+        cache_creation_tokens: (log.cache_creation_tokens > 0)
+            .then(|| whole(log.cache_creation_tokens)),
+    };
+    let model_name = log.model_name.clone();
+    LLMCompletionResponse {
+        content: answer.content,
+        tool_calls: answer.tool_calls,
+        stop_reason: answer.stop_reason,
+        usage: Some(usage),
+        model_name,
+        reasoning: answer.reasoning,
+    }
+}
+
 #[async_trait]
 impl LlmCompletionBackend for ProjectLlmBackend {
     async fn complete(
@@ -150,27 +176,7 @@ impl LlmCompletionBackend for ProjectLlmBackend {
             .execute_with_logging(self.context.log_request(request))
             .await
             .map_err(llm_error_of)?;
-        let log = &answer.llm_log;
-        let whole = |tokens: i64| u64::try_from(tokens).unwrap_or(0);
-        let total_tokens = whole(log.total_tokens);
-        let completion_tokens = whole(log.completion_tokens);
-        let usage = LLMUsage {
-            prompt_tokens: total_tokens.saturating_sub(completion_tokens),
-            completion_tokens,
-            total_tokens,
-            cached_input_tokens: (log.cached_input_tokens > 0)
-                .then(|| whole(log.cached_input_tokens)),
-            cache_creation_tokens: (log.cache_creation_tokens > 0)
-                .then(|| whole(log.cache_creation_tokens)),
-        };
-        Ok(LLMCompletionResponse {
-            content: answer.content,
-            tool_calls: answer.tool_calls,
-            stop_reason: answer.stop_reason,
-            usage: Some(usage),
-            model_name: log.model_name.clone(),
-            reasoning: answer.reasoning,
-        })
+        Ok(completion_response_of(answer))
     }
 }
 
