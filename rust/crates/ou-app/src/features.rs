@@ -947,8 +947,7 @@ pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
 
 /// The app's version, as Node's `AppVersion` reads it.
 fn app_version(env: &EnvSource) -> String {
-    env.get_non_empty("APP_VERSION")
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    env.app_version()
 }
 
 /// What `packages/App/Index.ts` and `StartServer` mount whatever the role.
@@ -1042,6 +1041,7 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
         },
     )
     .with_auth_resolver(context.auth.clone())
+    .with_app_version(app_version(env))
     .with_clickhouse(Arc::new(context.datastores.clickhouse.clone()))
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))

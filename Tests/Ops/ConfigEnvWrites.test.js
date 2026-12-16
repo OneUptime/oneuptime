@@ -93,8 +93,8 @@ const WRITES = {
   },
   "SupportBundle.js": { count: 1, what: "the support bundle" },
   "SyncPackageVersions.js": {
-    count: 2,
-    what: "the package.json and package-lock.json files",
+    count: 4,
+    what: "the package.json and package-lock.json files, and the Rust workspaces' Cargo.toml and Cargo.lock files",
   },
   "UpgradePostgres.js": { count: 1, what: "the dump of PostgreSQL's data" },
   "WriteConfig.js": {
