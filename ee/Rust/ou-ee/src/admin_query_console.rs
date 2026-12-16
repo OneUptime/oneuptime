@@ -545,8 +545,10 @@ pub async fn run_clickhouse_query(
             "message": "Statement executed successfully.",
         }));
     }
-    let statement = sql.trim();
-    let statement = statement.strip_suffix(';').unwrap_or(statement).trim_end();
+    // As Node's ClickHouse client (`formatQuery`) sends a read: without its
+    // trailing semicolons, and `FORMAT` on a line of its own, so a statement
+    // that ends in a `--` comment does not comment out the format it is read in.
+    let statement = sql.trim().trim_end_matches(';');
     let max_rows = (row_limit + 1).to_string();
     let mut settings = vec![
         ("max_execution_time", timeout.as_str()),
@@ -558,7 +560,7 @@ pub async fn run_clickhouse_query(
         settings.push(("readonly", "2"));
     }
     let body = client
-        .query_with_settings(&format!("{statement} FORMAT JSON"), &settings)
+        .query_with_settings(&format!("{statement} \nFORMAT JSON"), &settings)
         .await
         .map_err(|err| clickhouse_error_message(&err))?;
     let answer: Value = serde_json::from_str(&body).map_err(|err| err.to_string())?;
@@ -807,12 +809,16 @@ pub fn valkey_reply_json(reply: &fred::types::Value) -> Value {
     }
 }
 
+/// The console's own connection to the instance's Valkey, made in at most
+/// `within`: in Node the console's first command waited for it, under the same
+/// timeout as the command.
 async fn valkey_console_client(
     valkey: &ValkeyCacheBackend,
+    within: Duration,
 ) -> Result<fred::clients::Client, String> {
     let client = valkey.client().clone_new();
     let late = "Valkey did not accept a connection for the query console in time.";
-    let connected = tokio::time::timeout(QUERY_REDIS_TIMEOUT, client.init()).await;
+    let connected = tokio::time::timeout(within, client.init()).await;
     let initialized = connected.map_err(|_| late.to_string())?;
     initialized.map_err(|err| err.to_string())?;
     Ok(client)
@@ -829,9 +835,10 @@ pub async fn run_valkey_commands(
     run_valkey_commands_within(valkey, input, read_only, QUERY_REDIS_TIMEOUT).await
 }
 
-/// [`run_valkey_commands`] with each command given at most `command_timeout`;
-/// a command that takes longer is answered as timed out and the console's
-/// connection replaced, so its late reply reaches no later command.
+/// [`run_valkey_commands`] with each command, and each connection the console
+/// makes, given at most `command_timeout`; a command that takes longer is
+/// answered as timed out and the console's connection replaced, so its late
+/// reply reaches no later command.
 pub async fn run_valkey_commands_within(
     valkey: Option<&ValkeyCacheBackend>,
     input: &str,
@@ -855,7 +862,7 @@ pub async fn run_valkey_commands_within(
         ));
     }
     let started = Instant::now();
-    let mut client = valkey_console_client(valkey).await?;
+    let mut client = valkey_console_client(valkey, command_timeout).await?;
     let mut results = Vec::new();
     for line in lines {
         let tokens = parse_valkey_command_line(line)?;
@@ -890,7 +897,7 @@ pub async fn run_valkey_commands_within(
                     "error": format!("Valkey command timed out after {}ms", command_timeout.as_millis()),
                 }));
                 let _ = client.quit().await;
-                client = valkey_console_client(valkey).await?;
+                client = valkey_console_client(valkey, command_timeout).await?;
             }
         }
     }

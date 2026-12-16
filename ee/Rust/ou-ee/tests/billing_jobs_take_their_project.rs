@@ -1,0 +1,506 @@
+//! `TeamMember:SyncSubscriptionSeats` and `ActiveMonitoring:ReportUsage` (#14512): each run is
+//! for the one project whose change queued it - read from the job the billing hooks queue, as
+//! Node's jobs read `job.data.projectId` - and tells Stripe about that project only. A run whose
+//! Stripe call fails fails, so the queue tries it again; a job that does not say which project
+//! it is for is dropped, as Node dropped it, never run for every project.
+
+#[allow(dead_code)]
+#[path = "support/stripe.rs"]
+mod stripe;
+
+use ou_billing::{BillingProvider, BillingService, BillingSettings, ProductType};
+use ou_cache::redis_semaphore::Semaphore;
+use ou_config::EnvSource;
+use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UpdateBy,
+};
+use ou_ee::billing::StripeBillingProvider;
+use ou_ee::billing_hooks::{
+    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
+    ACTIVE_MONITOR_USAGE_REPORT_JOB, MONITOR_TABLE, TEAM_MEMBER_SEAT_SYNC_JOB, TEAM_MEMBER_TABLE,
+};
+use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
+use ou_ee::pg_governance::{PgAuditLogRecorder, PgGovernanceStore};
+use ou_ee::pg_license::PgLicenseStore;
+use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
+use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
+use ou_jobs::PgJobQueue;
+use ou_workers::catalog::DomainJobExecutor;
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use stripe::{reply, MockStripe};
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const PLANS: [(&str, &str); 2] = [
+    (
+        "SUBSCRIPTION_PLAN_FREE",
+        "Free,price_free_m,price_free_y,0,0,1,0",
+    ),
+    (
+        "SUBSCRIPTION_PLAN_GROWTH",
+        "Growth,price_growth_m,price_growth_y,22,220,2,14",
+    ),
+];
+
+/// A project on the Growth plan with a seat subscription and a metered one.
+async fn insert_paid_project(pool: &PgPool, name: &str) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    let short = &id.simple().to_string()[..8];
+    sqlx::query(
+        r#"INSERT INTO "Project"
+           (_id, version, name, slug, "paymentProviderCustomerId", "paymentProviderPlanId",
+            "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
+            "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
+            "paymentProviderSubscriptionSeats")
+           VALUES ($1, 1, $2, $3, $4, 'price_growth_m', $5, $6, 'active', 'active', 1)"#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(format!("slug-{}", id.simple()))
+    .bind(format!("cus_{short}"))
+    .bind(format!("sub_{short}"))
+    .bind(format!("sub_{short}_metered"))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insert_member(
+    pool: &PgPool,
+    project_id: Uuid,
+    team_id: Uuid,
+    user_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn insert_user(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "User" (_id, version, email, slug) VALUES ($1, 1, $2, $3)"#)
+        .bind(id)
+        .bind(format!("{}@seats.test", id.simple()))
+        .bind(format!("u-{}", id.simple()))
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+async fn insert_team(pool: &PgPool, project_id: Uuid) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" (_id, version, "projectId", name, slug) VALUES ($1, 1, $2, 'Team', $3)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(format!("t-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn insert_monitor(pool: &PgPool, project_id: Uuid) -> Result<Uuid, sqlx::Error> {
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" (_id, version, "projectId", name, slug, color, "isOperationalState", priority)
+           VALUES ($1, 1, $2, 'Operational', $3, '#00ff00', true, 1)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .bind(format!("op-{}", status_id.simple()))
+    .execute(pool)
+    .await?;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" (_id, version, "projectId", name, slug, "monitorType", "currentMonitorStatusId")
+           VALUES ($1, 1, $2, 'API monitor', $3, 'API', $4)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(format!("m-{}", id.simple()))
+    .bind(status_id)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// The service the API writes through, with the billing hooks on, as the server registers them.
+fn billing_service(pool: &PgPool, stripe: Arc<dyn BillingProvider>) -> PgService {
+    let runtime = Arc::new(BillingHookRuntimeCell::new(BillingHookRuntime {
+        is_billing_enabled: true,
+        pool: Some(pool.clone()),
+        provider: Some(stripe),
+        cache: None,
+        semaphore: Arc::new(Semaphore::in_process()),
+        plans: ou_billing::SubscriptionPlans::from_env(PLANS),
+    }));
+    let mut hooks = PgHookRegistry::new();
+    let _ = register_billing_model_hooks(&mut hooks, runtime);
+    PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    )
+}
+
+/// The Enterprise worker's executor, with billing on and `stripe` as its payment provider.
+fn executor(
+    pool: &PgPool,
+    stripe: Option<Arc<dyn BillingProvider>>,
+) -> Result<EnterpriseJobExecutor, Box<dyn std::error::Error>> {
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let license = Arc::new(LicenseProvider::new(
+        Arc::new(PgLicenseStore::new(pool.clone())),
+        TrustedLicenseKeyRing::default(),
+    ));
+    let mut env: Vec<(&str, &str)> = vec![
+        ("BILLING_ENABLED", "true"),
+        ("BILLING_PRIVATE_KEY", "sk_test_seats"),
+    ];
+    env.extend(PLANS);
+    let ctx = EnterpriseJobContext::new(
+        pool.clone(),
+        None,
+        EnvSource::from_pairs(env),
+        Arc::clone(&license),
+        Arc::new(SessionLengthProvider::new(Arc::new(
+            PgSessionLengthStore::new(pool.clone()),
+        ))),
+        Arc::new(PgAuditLogRecorder::new(
+            pool.clone(),
+            ch.clone(),
+            license,
+            false,
+        )),
+        Arc::new(PgGovernanceStore::new(pool.clone(), ch, None)),
+        stripe,
+    );
+    Ok(EnterpriseJobExecutor::new(Arc::new(ctx)))
+}
+
+/// What the hooks queued for `job_name`, as the worker claims it.
+async fn queued_payloads(pool: &PgPool, job_name: &str) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT payload FROM ou_jobs WHERE payload->>'jobName' = $1 ORDER BY id"#)
+        .bind(job_name)
+        .fetch_all(pool)
+        .await
+}
+
+async fn run(
+    executor: &EnterpriseJobExecutor,
+    job_name: &str,
+    payload: Value,
+) -> Result<ou_workers::catalog::JobExecutionResult, ou_workers::cron::HandlerError> {
+    let spec = enterprise_job_catalog()
+        .iter()
+        .find(|spec| spec.name == job_name)
+        .ok_or_else(|| ou_workers::cron::HandlerError::Failed(format!("no job {job_name}")))?;
+    let ctx = WorkerJobContext::new(job_name, spec.queue, payload, JobDeadline::none());
+    executor.execute(spec, &ctx).await
+}
+
+async fn seats_of(pool: &PgPool, project_id: Uuid) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "paymentProviderSubscriptionSeats" FROM "Project" WHERE _id = $1"#)
+        .bind(project_id)
+        .fetch_one(pool)
+        .await
+}
+
+fn subscription(id: &str, item: &str, price: &str, quantity: u64) -> Value {
+    json!({
+        "id": id,
+        "customer": format!("cus_{}", id.trim_start_matches("sub_")),
+        "status": "active",
+        "items": { "data": [{ "id": item, "price": { "id": price }, "quantity": quantity }] }
+    })
+}
+
+#[tokio::test]
+async fn a_membership_change_syncs_the_seats_of_its_own_project_and_no_other() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    // Two paid projects, each with its owner: one seat each, as Stripe holds them.
+    let joined = insert_paid_project(&pool, "Joined").await?;
+    let other = insert_paid_project(&pool, "Other").await?;
+    let joined_team = insert_team(&pool, joined).await?;
+    let other_team = insert_team(&pool, other).await?;
+    let owner = insert_user(&pool).await?;
+    let other_owner = insert_user(&pool).await?;
+    insert_member(&pool, joined, joined_team, owner).await?;
+    insert_member(&pool, other, other_team, other_owner).await?;
+    let joined_sub = format!("sub_{}", &joined.simple().to_string()[..8]);
+
+    let mock = MockStripe::default();
+    let base = mock.serve().await?;
+    let stripe: Arc<dyn BillingProvider> =
+        Arc::new(StripeBillingProvider::new("sk_test_seats", Some(base))?.with_retry_scale_ms(1));
+
+    // A second person of the project, whom Stripe does not bill yet, is added to another of
+    // its teams through the API: the membership hook queues the project's seat sync.
+    let second = insert_user(&pool).await?;
+    insert_member(&pool, joined, joined_team, second).await?;
+    let second_team = insert_team(&pool, joined).await?;
+    let svc = billing_service(&pool, Arc::clone(&stripe));
+    let tm_table = find_table(TEAM_MEMBER_TABLE).ok_or("no TeamMember table")?;
+    let mut data = Map::new();
+    data.insert("projectId".into(), json!(joined.to_string()));
+    data.insert("teamId".into(), json!(second_team.to_string()));
+    data.insert("userId".into(), json!(second.to_string()));
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(joined.to_string());
+    svc.create(tm_table, data, &props, Vec::new()).await?;
+    let queued = queued_payloads(&pool, TEAM_MEMBER_SEAT_SYNC_JOB).await?;
+    assert_eq!(queued.len(), 1, "one seat sync is queued: {queued:?}");
+    let payload = queued[0].clone();
+    assert_eq!(payload["data"]["projectId"], json!(joined.to_string()));
+
+    // The worker runs it: Stripe is told the project's two people, and nothing of the other.
+    mock.on(
+        &format!("GET /subscriptions/{joined_sub}"),
+        vec![reply(
+            200,
+            subscription(&joined_sub, "si_joined", "price_growth_m", 1),
+        )],
+    );
+    mock.on(
+        &format!("POST /subscriptions/{joined_sub}"),
+        vec![reply(
+            200,
+            subscription(&joined_sub, "si_joined", "price_growth_m", 2),
+        )],
+    );
+    let exec = executor(&pool, Some(Arc::clone(&stripe)))?;
+    let done = run(&exec, TEAM_MEMBER_SEAT_SYNC_JOB, payload.clone()).await?;
+    assert_eq!(done.records_processed, 1);
+    let calls = mock.take_calls();
+    assert_eq!(
+        calls.iter().map(|call| call.route()).collect::<Vec<_>>(),
+        vec![
+            format!("GET /subscriptions/{joined_sub}"),
+            format!("POST /subscriptions/{joined_sub}"),
+        ]
+    );
+    let form = calls[1].form();
+    assert!(form.contains(&("items[0][id]".to_string(), "si_joined".to_string())));
+    assert!(form.contains(&("items[0][quantity]".to_string(), "2".to_string())));
+    assert_eq!(seats_of(&pool, joined).await?, Some(2));
+    assert_eq!(seats_of(&pool, other).await?, Some(1));
+
+    // Stripe refuses: the run fails, so the queue tries it again, and the seats are not taken
+    // for synced (the fifteen-minute reconciliation finds them too).
+    insert_member(&pool, joined, joined_team, insert_user(&pool).await?).await?;
+    mock.on(
+        &format!("GET /subscriptions/{joined_sub}"),
+        vec![reply(
+            200,
+            subscription(&joined_sub, "si_joined", "price_growth_m", 2),
+        )],
+    );
+    mock.on(
+        &format!("POST /subscriptions/{joined_sub}"),
+        vec![stripe::refusal(
+            400,
+            "invalid_request_error",
+            None,
+            "This subscription cannot be updated.",
+        )],
+    );
+    let failed = run(&exec, TEAM_MEMBER_SEAT_SYNC_JOB, payload.clone()).await;
+    assert!(failed.is_err(), "a refused sync fails its run: {failed:?}");
+    assert_eq!(seats_of(&pool, joined).await?, None);
+    assert_eq!(seats_of(&pool, other).await?, Some(1));
+    mock.take_calls();
+
+    // A job that names no project is dropped: no project is synced, Stripe is not called.
+    for nameless in [
+        json!({ "jobName": TEAM_MEMBER_SEAT_SYNC_JOB, "data": {} }),
+        json!({ "jobName": TEAM_MEMBER_SEAT_SYNC_JOB, "data": { "projectId": "not-a-uuid" } }),
+        // Where the run used to look for it: not where the hooks put it.
+        json!({ "projectId": other.to_string() }),
+    ] {
+        let dropped = run(&exec, TEAM_MEMBER_SEAT_SYNC_JOB, nameless).await?;
+        assert_eq!(dropped.records_processed, 0);
+        assert!(dropped.summary.contains("dropped"), "{}", dropped.summary);
+    }
+    assert!(mock.calls().is_empty(), "{:?}", mock.routes());
+    assert_eq!(seats_of(&pool, other).await?, Some(1));
+
+    // With billing off the sync does nothing.
+    let off = executor(&pool, None)?;
+    let nothing = run(&off, TEAM_MEMBER_SEAT_SYNC_JOB, payload).await?;
+    assert_eq!(nothing.records_processed, 0);
+    assert!(nothing.summary.contains("billing is not enabled"));
+    assert!(mock.calls().is_empty());
+    assert_eq!(seats_of(&pool, joined).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_seat_sync_whose_lock_another_holds_fails_its_run() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project = insert_paid_project(&pool, "Locked").await?;
+    let semaphore = Semaphore::in_process();
+    let held = semaphore
+        .lock(ou_cache::redis_semaphore::LockRequest::new(
+            ou_ee::pg_billing::TEAM_MEMBER_SEAT_SYNC_LOCK_NAMESPACE,
+            project.to_string(),
+        ))
+        .await?;
+    let mock = MockStripe::default();
+    let stripe = StripeBillingProvider::new("sk_test_seats", Some(mock.serve().await?))?
+        .with_retry_scale_ms(1);
+    let store = ou_ee::pg_billing::PgBillingStore::new(pool.clone());
+    let refused = store
+        .sync_project_seats_locked(project, Some(&stripe), &semaphore)
+        .await;
+    let message = refused.err().ok_or("a held lock fails the sync")?;
+    assert!(message.contains("their lock was not taken"), "{message}");
+    assert!(mock.calls().is_empty());
+    assert_eq!(seats_of(&pool, project).await?, Some(1));
+    semaphore.release(&held).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_monitor_change_reports_the_active_monitors_of_its_own_project_and_no_other() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+
+    let changed = insert_paid_project(&pool, "Changed").await?;
+    let other = insert_paid_project(&pool, "Untouched").await?;
+    let first = insert_monitor(&pool, changed).await?;
+    insert_monitor(&pool, changed).await?;
+    insert_monitor(&pool, other).await?;
+    let metered_sub = format!("sub_{}_metered", &changed.simple().to_string()[..8]);
+
+    let mock = MockStripe::default();
+    let base = mock.serve().await?;
+    let stripe: Arc<dyn BillingProvider> =
+        Arc::new(StripeBillingProvider::new("sk_test_seats", Some(base))?.with_retry_scale_ms(1));
+
+    // A monitor of the project is unarchived through the API: the monitor hook queues the
+    // project's usage report.
+    let svc = billing_service(&pool, Arc::clone(&stripe));
+    let mon_table = find_table(MONITOR_TABLE).ok_or("no Monitor table")?;
+    let mut query = Map::new();
+    query.insert("_id".into(), json!(first.to_string()));
+    let mut data = Map::new();
+    data.insert("isArchived".into(), json!(false));
+    let mut props = InteractionProps::root();
+    props.tenant_id = Some(changed.to_string());
+    let mut update = UpdateBy::new(query, data, props);
+    update.limit = 1;
+    svc.update_by(mon_table, update).await?;
+    let queued = queued_payloads(&pool, ACTIVE_MONITOR_USAGE_REPORT_JOB).await?;
+    assert_eq!(queued.len(), 1, "one usage report is queued: {queued:?}");
+    let payload = queued[0].clone();
+
+    // The worker runs it: Stripe gets the project's two active monitors, and nothing of the other.
+    let monitor_price = BillingService::new(BillingSettings::new(true, "sk_test_seats", ""), None)
+        .metered_plan_price_id(ProductType::ActiveMonitoring)?;
+    mock.on(
+        &format!("GET /subscriptions/{metered_sub}"),
+        vec![reply(
+            200,
+            json!({
+                "id": metered_sub,
+                "customer": format!("cus_{}", &changed.simple().to_string()[..8]),
+                "status": "active",
+                "items": { "data": [{ "id": "si_monitors", "price": { "id": monitor_price } }] }
+            }),
+        )],
+    );
+    mock.on(
+        "POST /subscription_items/si_monitors/usage_records",
+        vec![reply(200, json!({ "id": "ur_monitors" }))],
+    );
+    let exec = executor(&pool, Some(Arc::clone(&stripe)))?;
+    let done = run(&exec, ACTIVE_MONITOR_USAGE_REPORT_JOB, payload.clone()).await?;
+    assert_eq!(done.records_processed, 1);
+    let calls = mock.take_calls();
+    let usage: Vec<_> = calls
+        .iter()
+        .filter(|call| call.route() == "POST /subscription_items/si_monitors/usage_records")
+        .collect();
+    assert_eq!(
+        usage.len(),
+        1,
+        "{:?}",
+        calls.iter().map(|c| c.route()).collect::<Vec<_>>()
+    );
+    assert!(usage[0]
+        .form()
+        .contains(&("quantity".to_string(), "2".to_string())));
+    assert!(
+        calls
+            .iter()
+            .all(|call| !call.path.contains(&other.simple().to_string()[..8])),
+        "nothing of the other project: {:?}",
+        calls.iter().map(|c| c.route()).collect::<Vec<_>>()
+    );
+    let counts = |project: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
+                r#"SELECT "currentActiveMonitorsCount", "paymentProviderActiveMonitorsCount"
+                   FROM "Project" WHERE _id = $1"#,
+            )
+            .bind(project)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    assert_eq!(counts(changed).await?, (Some(2), Some(2)));
+    let (other_current, other_reported) = counts(other).await?;
+    assert_ne!(other_current, Some(1), "the other project is not counted");
+    assert_ne!(other_reported, Some(1), "nor reported");
+
+    // Stripe fails: the run fails, so the queue tries it again.
+    mock.on(
+        &format!("GET /subscriptions/{metered_sub}"),
+        vec![stripe::refusal(500, "api_error", None, "Stripe is down.")],
+    );
+    let failed = run(&exec, ACTIVE_MONITOR_USAGE_REPORT_JOB, payload).await;
+    assert!(failed.is_err(), "a failed report fails its run: {failed:?}");
+    mock.take_calls();
+
+    // A job that names no project is dropped, never run for every project.
+    let dropped = run(
+        &exec,
+        ACTIVE_MONITOR_USAGE_REPORT_JOB,
+        json!({ "jobName": ACTIVE_MONITOR_USAGE_REPORT_JOB, "data": {} }),
+    )
+    .await?;
+    assert_eq!(dropped.records_processed, 0);
+    assert!(dropped.summary.contains("dropped"));
+    assert!(mock.calls().is_empty(), "{:?}", mock.routes());
+    let (other_current, _) = counts(other).await?;
+    assert_ne!(other_current, Some(1));
+    Ok(())
+}

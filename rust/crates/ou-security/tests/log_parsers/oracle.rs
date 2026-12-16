@@ -1,18 +1,70 @@
 //! The Rust parsers make what Node's make, line for line.
 //!
-//! `fixtures/log_parsers/node_oracle.jsonl` holds lines of every shape the Node suites read -
-//! each fixture, its edges, scrubbed addresses and users, every attribute an event takes from
-//! its row - with the events Node's own parsers made of each: Node's dispatcher with the
-//! parsers ported here, in Node's order, after its database-server check. Each line must
-//! become exactly those events here, field for field.
+//! `fixtures/log_parsers/node_oracle.jsonl.gz` holds every line Node's own log parser suites
+//! give the parsers (recorded while they ran) and the fixtures' edges - scrubbed addresses and
+//! users, every attribute an event takes from its row, trusted proxies and access log formats -
+//! with the events Node's own parsers made of each: Node's dispatcher with the parsers ported
+//! here, in Node's order, after its database-server check. Each line must become exactly
+//! those events here, field for field.
 //!
 //! A bigger corpus made the same way (the generator's 20,000 texts, say) is read from
 //! `OU_SECURITY_LOG_PARSER_ORACLE` when it is set.
 
+use std::io::Read;
+
+use flate2::read::GzDecoder;
 use ou_security::log_parsers::{matches_security_log_prefilter, parse_security_log_line};
 use serde_json::Value;
 
 use super::common::{line_of_spec, node_json};
+
+/// Node writes half of an astral character (a cut between its two UTF-16 halves) as a lone
+/// `\uD83D` escape, which UTF-8 - and so whatever stores the event - holds as U+FFFD: the
+/// corpus is read that way.
+fn lone_surrogates_as_replacement(raw: &str) -> String {
+    let surrogate = |at: usize| -> Option<u16> {
+        let escape = raw.get(at..at + 6)?;
+        let hex = escape.strip_prefix("\\u")?;
+        let unit = u16::from_str_radix(hex, 16).ok()?;
+
+        (0xd800..=0xdfff).contains(&unit).then_some(unit)
+    };
+    let mut out = String::with_capacity(raw.len());
+    let mut index = 0;
+
+    while index < raw.len() {
+        // An escaped backslash is no escape's start.
+        if raw[index..].starts_with("\\\\") {
+            out.push_str("\\\\");
+            index += 2;
+            continue;
+        }
+
+        if let Some(unit) = surrogate(index) {
+            let paired = (0xd800..=0xdbff).contains(&unit)
+                && surrogate(index + 6).is_some_and(|low| (0xdc00..=0xdfff).contains(&low));
+
+            if paired {
+                out.push_str(&raw[index..index + 12]);
+                index += 12;
+            } else {
+                out.push_str("\\ufffd");
+                index += 6;
+            }
+
+            continue;
+        }
+
+        let Some(character) = raw[index..].chars().next() else {
+            break;
+        };
+
+        out.push(character);
+        index += character.len_utf8();
+    }
+
+    out
+}
 
 fn check_corpus(text: &str) -> (usize, Vec<String>) {
     let mut checked = 0;
@@ -23,7 +75,8 @@ fn check_corpus(text: &str) -> (usize, Vec<String>) {
             continue;
         }
 
-        let case: Value = match serde_json::from_str(raw) {
+        let raw = lone_surrogates_as_replacement(raw);
+        let case: Value = match serde_json::from_str(&raw) {
             Ok(case) => case,
             Err(error) => {
                 failures.push(format!("line {index}: not JSON: {error}"));
@@ -73,10 +126,15 @@ fn check_corpus(text: &str) -> (usize, Vec<String>) {
 
 #[test]
 fn every_line_of_the_node_corpus_becomes_the_events_node_made() {
-    let (checked, failures) =
-        check_corpus(include_str!("../fixtures/log_parsers/node_oracle.jsonl"));
+    let mut corpus = String::new();
+    let read = GzDecoder::new(&include_bytes!("../fixtures/log_parsers/node_oracle.jsonl.gz")[..])
+        .read_to_string(&mut corpus);
 
-    assert!(checked > 100, "only {checked} cases read");
+    assert!(read.is_ok(), "the corpus is no gzip of text");
+
+    let (checked, failures) = check_corpus(&corpus);
+
+    assert!(checked > 4000, "only {checked} cases read");
     assert!(
         failures.is_empty(),
         "{} of {checked} cases differ:\n{}",

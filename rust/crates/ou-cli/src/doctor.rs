@@ -23,10 +23,11 @@ use ou_ops::doctor::finding::{quiet_lines_of, report_finding_of, Finding, Report
 use ou_ops::doctor::kubernetes::options_of;
 use ou_ops::runner::{Command, Finished, Runner, SystemRunner};
 use ou_ops::GUIDES_ORIGIN;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use crate::commands::{CliRuntime, DoctorArgs};
 use crate::error::CliExitCode;
+use crate::js_value::{js, JsValue};
 
 /// A finding whose check could not run is "unchecked-" and the check (#12759).
 const UNCHECKED_FINDING_PREFIX: &str = "unchecked-";
@@ -76,9 +77,10 @@ pub struct ServerHealthVerdict {
 }
 
 impl ServerHealthVerdict {
-    /// The doctor's `server-health` check, with each finding by its id.
-    pub fn check(&self) -> Value {
-        json!({
+    /// The doctor's `server-health` check, with each finding by its id, its keys in the order
+    /// `oneuptime doctor --json` of Node's CLI wrote them.
+    pub fn check(&self) -> JsValue {
+        js!({
             "name": "server-health",
             "status": self.status,
             "detail": self.detail,
@@ -86,7 +88,7 @@ impl ServerHealthVerdict {
                 .findings
                 .iter()
                 .map(|finding| {
-                    json!({
+                    js!({
                         "id": finding.id,
                         "level": finding.level,
                         "title": finding.title,
@@ -100,7 +102,7 @@ impl ServerHealthVerdict {
                 .unchecked
                 .iter()
                 .map(|entry| {
-                    json!({
+                    js!({
                         "check": entry.check,
                         "title": entry.title,
                         "sentence": entry.sentence,
@@ -291,17 +293,17 @@ pub fn server_health_verdict_of(data: &Value, api_url: &str) -> ServerHealthVerd
 /// `serverHealthLinesOf`: the lines the doctor prints under a check: each
 /// of the server's findings and its fix, and each check that could not
 /// run. None for a check that lists neither.
-pub fn server_health_lines_of(check: &Value) -> Vec<String> {
+pub fn server_health_lines_of(check: &JsValue) -> Vec<String> {
     let entries = |key: &str| {
         check
             .get(key)
-            .and_then(Value::as_array)
+            .and_then(JsValue::as_array)
             .map_or(&[][..], Vec::as_slice)
     };
-    let text = |entry: &Value, key: &str| {
+    let text = |entry: &JsValue, key: &str| {
         entry
             .get(key)
-            .and_then(Value::as_str)
+            .and_then(JsValue::as_str)
             .unwrap_or_default()
             .to_string()
     };
@@ -696,6 +698,7 @@ pub async fn kubernetes_doctor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_verdict_passes_only_when_the_server_found_nothing_wrong() {
