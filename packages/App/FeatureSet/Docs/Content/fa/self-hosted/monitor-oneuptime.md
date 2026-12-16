@@ -494,6 +494,8 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 پراب‌ها این‌ها را ثبت می‌کنند، به‌جز متریک‌های `probe.scheduling.*`، `probe.dispatch.lag` و `probe.monitor_test.wait`، که سرورهای `app`، همان‌هایی که کار پراب‌ها را به آن‌ها می‌سپارند، ثبتشان می‌کنند.
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | شمارنده | `1` | `monitor.type`، `outcome` | بررسی‌های مانیتور که اجرا شدند، بر اساس `monitor.type` و `outcome` |
