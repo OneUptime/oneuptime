@@ -27,4 +27,5 @@ mod public_pages;
 mod realtime;
 mod support;
 mod tool_import;
+mod wiring;
 mod workers;

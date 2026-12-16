@@ -67,7 +67,7 @@ use ou_runtime::{build_runtime_router, RuntimeState};
 pub use boot::{BootPolicy, BootStep};
 pub use datastores::Datastores;
 pub use edition::{Edition, EnterpriseModule};
-pub use features::{FeatureMounts, Mounted, NotMounted, Routes};
+pub use features::{FeatureMounts, Mounted, NotMounted, Routes, Wired};
 
 /// Why a server role could not be composed.
 #[derive(Debug, thiserror::Error)]

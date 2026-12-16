@@ -26,11 +26,12 @@ use ou_domain_incidents::state::{
     is_acknowledged_among, is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of,
     AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, CallSummaryStatus, DomainClock,
     DomainError, EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState,
-    ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
-    PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
-    RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
-    TranscriptProvider, AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    IncidentsSharedParts, ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord,
+    OnCallScheduleRecord, PagingLadderStep, PostmortemActionItemRecord, ProjectRecord,
+    ProviderTranscriptResult, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
+    ReferenceTranscriptProvider, StateTimelineRecordKind as Kind, StateTimelineRow,
+    StoredUserOverride, SystemClock, TeamRecord, TranscriptProvider,
+    AUTHENTICATION_REQUIRED_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
     SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use ou_domain_incidents::twilio::{InMemoryTwilioAccounts, TwilioAccount};
@@ -1453,6 +1454,7 @@ fn the_domain_state_debug_names_its_clock_and_no_secret() -> TestResult {
         dispatcher,
         "a-very-secret-key",
         Arc::new(ManualClock::new(t0)),
+        IncidentsSharedParts::in_process(),
     );
     let accounts = InMemoryTwilioAccounts::new();
     let account = TwilioAccount {
@@ -1466,7 +1468,12 @@ fn the_domain_state_debug_names_its_clock_and_no_secret() -> TestResult {
     let debug = format!("{domain:?}");
     assert!(debug.starts_with("IncidentsDomainState { clock: ManualClock"));
     assert!(debug.contains("Twilio account AC…cdef"));
-    assert!(debug.ends_with("public_base_url: Some(\"https://oneuptime.example.com\"), .. }"));
+    // It also says which shared parts it was built with: here neither the server's
+    // audit log nor Valkey.
+    assert!(debug.ends_with(
+        "public_base_url: Some(\"https://oneuptime.example.com\"), \
+         has_audit_emitter: false, cache_in_valkey: false, .. }"
+    ));
     assert!(!debug.contains("a-very-secret-key"));
     assert!(!debug.contains("a-very-secret-auth-token"));
     assert!(!debug.contains("0123456789abcdef0123456789abcdef"));
