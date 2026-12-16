@@ -2110,7 +2110,11 @@ const DEVELOPMENT_VERSION: &str = "1.0.0";
 /// nothing when the server did not say, or either is a development build.
 fn versions_match(cli_version: &str, server_version: Option<&str>) -> Option<bool> {
     match server_version {
-        Some(sv) if !sv.is_empty() && cli_version != DEVELOPMENT_VERSION && sv != DEVELOPMENT_VERSION => {
+        Some(sv)
+            if !sv.is_empty()
+                && cli_version != DEVELOPMENT_VERSION
+                && sv != DEVELOPMENT_VERSION =>
+        {
             Some(cli_version == sv)
         }
         _ => None,
@@ -2399,7 +2403,8 @@ async fn cmd_doctor(
                     Some((id, name)) => format!("Authenticated for project \"{name}\" ({id})"),
                     None => "API key accepted by server (limited project read scope)".to_string(),
                 };
-                checks.push(json!({ "name": "authentication", "status": "pass", "detail": detail }));
+                checks
+                    .push(json!({ "name": "authentication", "status": "pass", "detail": detail }));
             }
             Err(e) => {
                 checks.push(json!({
@@ -2418,9 +2423,8 @@ async fn cmd_doctor(
         match client.get_admin_doctor_health().await {
             Ok(AdminDoctorHealthResponse::Ok(report)) => {
                 // What OneUptime Health lists: fail on a finding to fix (#12810).
-                checks.push(
-                    crate::doctor::server_health_verdict_of(&report, &creds.api_url).check(),
-                );
+                checks
+                    .push(crate::doctor::server_health_verdict_of(&report, &creds.api_url).check());
             }
             Ok(AdminDoctorHealthResponse::Skipped(_)) => {
                 checks.push(json!({
