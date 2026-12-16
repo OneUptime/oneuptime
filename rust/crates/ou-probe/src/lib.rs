@@ -7,6 +7,7 @@
 
 pub mod agentless;
 pub mod batcher;
+pub mod check_slots;
 pub mod client;
 pub mod config;
 pub mod daemon;
