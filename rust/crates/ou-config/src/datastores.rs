@@ -233,6 +233,23 @@ impl DatastoreConfig {
     }
 }
 
+/// How many connections a server process's PostgreSQL pool opens at most:
+/// `DATABASE_MAX_OPEN_CONNECTIONS`, a whole number of 1 or more, as Node's
+/// pool read it, else `default` (#14400). Docker Compose and the Helm chart
+/// set it per service, lower for the ingress, and an operator lowers it to
+/// keep every pool within what a pooler or a managed PostgreSQL allows. A
+/// value that is not such a number is a warning, and `default`.
+pub fn postgres_pool_size(env: &EnvSource, default: u32, warnings: &mut Vec<ConfigWarning>) -> u32 {
+    let size = env.parse_int(
+        "DATABASE_MAX_OPEN_CONNECTIONS",
+        i64::from(default),
+        Some(1),
+        Some(i64::from(u32::MAX)),
+        warnings,
+    );
+    u32::try_from(size).unwrap_or(default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +432,29 @@ mod tests {
         assert_eq!(read.postgres.password, "");
         assert_eq!(read.postgres.tls.and_then(|tls| tls.key_pem), None);
         Ok(())
+    }
+
+    #[test]
+    fn database_max_open_connections_sizes_the_pool() {
+        let size = |pairs: &[(&str, &str)]| {
+            let mut warnings = Vec::new();
+            let size = postgres_pool_size(&env(pairs), 20, &mut warnings);
+            (size, warnings.len())
+        };
+        let set = |value| [("DATABASE_MAX_OPEN_CONNECTIONS", value)];
+        // Unset or empty: the process's own default.
+        assert_eq!(size(&[]), (20, 0));
+        assert_eq!(size(&set("")), (20, 0));
+        // Lower, for a pooler or a managed PostgreSQL, or higher.
+        assert_eq!(size(&set("5")), (5, 0));
+        assert_eq!(size(&set(" 64 ")), (64, 0));
+        // Not a whole number of 1 or more: a warning, and the default.
+        assert_eq!(size(&set("0")), (20, 1));
+        assert_eq!(size(&set("-3")), (20, 1));
+        assert_eq!(size(&set("25 connections")), (20, 1));
+        assert_eq!(size(&set("99999999999")), (20, 1));
+        let mut warnings = Vec::new();
+        assert_eq!(postgres_pool_size(&env(&set("abc")), 4, &mut warnings), 4);
+        assert_eq!(warnings[0].key, "DATABASE_MAX_OPEN_CONNECTIONS");
     }
 }
