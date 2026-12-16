@@ -12,13 +12,13 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_runbook::{
     build_router, clamp_claim_timeout_ms, generate_webhook_secret_key, AiCommandQuotaKind,
-    DatabaseAgentWorkItem, DefaultWorkerStepExecutor, EngineError, ExternalMcpServerConfig,
-    InMemoryRunbookQueue, ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob,
-    RegisteredKubernetesAiAgent, RegisteredResourceAiAgent, RegisteredRunner, Runbook,
-    RunbookExecutionEngine, RunbookExecutionStatus, RunbookServerState, RunbookStep,
-    RunbookStepExecutionStatus, RunbookStepType, RunbookTriggerType, RunnerCapabilitySet,
-    RunnerConnectionStatus, RunnerJobOrigin, RunnerJobResult, RunnerJobStatus,
-    ServerSecurityConfig, StartRunbookRequest, WorkerStepExecutor as _, DEFAULT_CLAIM_TIMEOUT_MS,
+    DefaultWorkerStepExecutor, EngineError, ExternalMcpServerConfig, InMemoryRunbookQueue,
+    ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, RegisteredKubernetesAiAgent,
+    RegisteredResourceAiAgent, RegisteredRunner, Runbook, RunbookExecutionEngine,
+    RunbookExecutionStatus, RunbookServerState, RunbookStep, RunbookStepExecutionStatus,
+    RunbookStepType, RunbookTriggerType, RunnerCapabilitySet, RunnerConnectionStatus,
+    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, ServerSecurityConfig, StartRunbookRequest,
+    WorkerStepExecutor as _, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, DEFAULT_CLAIM_TIMEOUT_MS,
     MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS, RUNBOOK_INPUTS_MAX_BYTES,
 };
 use ou_runtime::log_level::RaisedLogLevel;
@@ -1417,37 +1417,36 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert_eq!(st_rres, StatusCode::OK);
     assert_eq!(rres["accepted"], true);
 
-    // DB-agent data-observability work & result endpoints
-    state.set_db_agent_work(
-        rai_id,
-        vec![DatabaseAgentWorkItem {
-            store_id: Uuid::new_v4(),
-            store_name: "orders-pg".to_string(),
-            engine: "postgres".to_string(),
-        }],
-    );
-    let (st_dbw, _, dbw) = send_req(
-        &app,
-        Method::POST,
+    // A Database Agent's Data Observability work and results: refused once the agent is
+    // who it says it is, as Data Observability is not ported (#14516), and never answered
+    // with work or "accepted" it would take for collected.
+    for route in [
         "/resource-ai-agent-ingest/data-observability/work",
-        &[("content-type", "application/json")],
-        serde_json::to_vec(&json!({ "agentId": rai_id, "agentKey": rai_key }))?,
-    )
-    .await?;
-    assert_eq!(st_dbw, StatusCode::OK);
-    assert_eq!(dbw["stores"].as_array().map(Vec::len), Some(1));
-
-    let (st_dbr, _, dbr) = send_req(
-        &app,
-        Method::POST,
         "/resource-ai-agent-ingest/data-observability/result",
-        &[("content-type", "application/json")],
-        serde_json::to_vec(&json!({ "agentId": rai_id, "agentKey": rai_key, "tables": 12 }))?,
-    )
-    .await?;
-    assert_eq!(st_dbr, StatusCode::OK);
-    assert_eq!(dbr["accepted"], true);
-    assert_eq!(state.db_agent_results().len(), 1);
+    ] {
+        let (status, _, answer) = send_req(
+            &app,
+            Method::POST,
+            route,
+            &[("content-type", "application/json")],
+            serde_json::to_vec(&json!({ "agentId": rai_id, "agentKey": rai_key, "tables": 12 }))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{route}");
+        assert_eq!(
+            answer,
+            json!({ "message": DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, "code": "api_missing" })
+        );
+        let (status, _, _) = send_req(
+            &app,
+            Method::POST,
+            route,
+            &[("content-type", "application/json")],
+            serde_json::to_vec(&json!({ "agentId": rai_id, "agentKey": "not-its-key" }))?,
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{route}");
+    }
 
     let (st_rdisc, _, _) = send_req(
         &app,

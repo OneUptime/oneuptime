@@ -5,12 +5,9 @@
 //! and private incident/alert/episode refusal.
 
 use crate::components::{
-    pascal_case_to_dashes, workflow_private_record_refusal, BaseModelStore, InMemoryBaseModelStore,
-    PRIVATE_RECORD_TABLES,
+    pascal_case_to_dashes, workflow_private_record_refusal, BaseModelStore, PRIVATE_RECORD_TABLES,
 };
-use crate::engine::{
-    InMemoryWorkflowQueue, InMemoryWorkflowStore, WorkflowEngine, WorkflowQueue, WorkflowStore,
-};
+use crate::engine::{WorkflowEngine, WorkflowQueue, WorkflowStore};
 use crate::huntress::ParsedWebhook;
 use crate::principal::RunPrincipal;
 use crate::record_events::is_update_watched;
@@ -27,7 +24,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
-use ou_cache::{DistributedLock, LocalCacheBackend};
+use ou_cache::DistributedLock;
 use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_http_kit::{encode_cluster_key_header_value, is_shipped_secret_value, CLUSTER_KEY_HEADER};
 use ou_schema_ir::{find_pg_table, pg_tables, PgColumnDescriptor, PgTableDescriptor};
@@ -139,9 +136,9 @@ impl WorkflowState {
     #[cfg(any(test, feature = "testing"))]
     pub fn in_memory(
         cluster_key: impl Into<String>,
-        store: Arc<InMemoryWorkflowStore>,
-        queue: Arc<InMemoryWorkflowQueue>,
-        model_store: Arc<InMemoryBaseModelStore>,
+        store: Arc<crate::engine::InMemoryWorkflowStore>,
+        queue: Arc<crate::engine::InMemoryWorkflowQueue>,
+        model_store: Arc<crate::components::InMemoryBaseModelStore>,
     ) -> Self {
         let store_dyn: Arc<dyn WorkflowStore> = store;
         let queue_dyn: Arc<dyn WorkflowQueue> = queue;
@@ -156,7 +153,7 @@ impl WorkflowState {
             model_store: model_dyn,
             engine: Arc::new(engine),
             schedule_reconciler: Mutex::new(BTreeMap::new()),
-            huntress_deliveries: Arc::new(LocalCacheBackend::new(1)),
+            huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(1)),
             member_tokens: Mutex::new(BTreeMap::new()),
             auth_resolver: None,
         }

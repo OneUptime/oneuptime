@@ -19,7 +19,7 @@ use crate::child_workflow::{assert_run_may_start, EngineChildInvoker};
 use crate::components::{
     default_dns_lookup, ApprovalDecision, ApprovalRecord, ApprovalStatus, ApprovalStore,
     BaseModelStore, ChildWorkflowInvoker, ComponentDescriptor, ComponentRegistry,
-    ComponentRunContext, InMemoryBaseModelStore, IntegrationBackend, RecordingIntegrationBackend,
+    ComponentRunContext, IntegrationBackend,
 };
 use crate::principal::{RunAsGrant, RunPrincipal};
 use crate::redaction::{
@@ -889,9 +889,9 @@ impl WorkflowEngine {
             registry: Arc::new(ComponentRegistry::new()),
             store,
             queue,
-            model_store: Arc::new(InMemoryBaseModelStore::default()),
+            model_store: Arc::new(crate::components::InMemoryBaseModelStore::default()),
             approval_store: Arc::new(ApprovalStore::default()),
-            integration_backend: Arc::new(RecordingIntegrationBackend::default()),
+            integration_backend: Arc::new(crate::components::RecordingIntegrationBackend::default()),
             sandbox_runner: SandboxRunner::new(),
             sandbox_http_bridge: None,
             dns_lookup: default_dns_lookup(),

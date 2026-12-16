@@ -360,7 +360,8 @@ fn the_registers_are_in_order_and_name_their_issues() {
             "{entry:?}: its routes are sorted, once each"
         );
         for route in entry.routes {
-            let (verbs, path) = route.split_once(" /api/").unwrap_or(("", ""));
+            // Under /api, or where an agent's ingest routes are served.
+            let (verbs, path) = route.split_once(" /").unwrap_or(("", ""));
             assert!(
                 !path.is_empty() && verbs.split(", ").all(|verb| methods.contains(&verb)),
                 "{route:?}: a route is its methods, then its path as served"
