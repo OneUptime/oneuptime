@@ -1850,10 +1850,152 @@ pub struct ScheduleRosterSnapshot {
     pub roster_next_start_at: Option<DateTime<Utc>>,
     /// End / handoff timestamp of the next upcoming shift (if any).
     pub roster_next_handoff_at: Option<DateTime<Utc>>,
-    /// Stable turn key identifying the current shift (`layerId:turnIndex:periodStartMs` or override).
+    /// The rotation turn of the shift on call now ([`TimelineShift::turn_key`]), if anyone is.
+    /// The roster stores the turn it is in through the hours between a turn's windows
+    /// ([`roster_turn_key`]), which a refresh works out from this and the turn it stored.
     pub roster_turn_key: Option<String>,
     /// When `covers_only_active_hours` is true and nobody is on call now, when active hours next resume.
     pub roster_off_hours_until: Option<DateTime<Utc>>,
+    /// The rotation turn of the next shift, if there is one.
+    pub next_turn_key: Option<String>,
+    /// When the turn of the shift on call now ends, when more windows of it follow that
+    /// shift ([`RosterShift::turn_ends_at`]).
+    pub current_turn_ends_at: Option<DateTime<Utc>>,
+    /// When the turn of the next shift ends, when more windows of it follow that shift.
+    pub next_turn_ends_at: Option<DateTime<Utc>>,
+}
+
+/// One shift of a schedule's roster, as Node's `ScheduleRoster.RosterShift` states it: who,
+/// since and until when, the rotation turn it is part of, and when that turn's last window
+/// ends when more windows of it follow this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RosterShift {
+    /// Who is on call in the shift.
+    pub user_id: String,
+    /// When the shift starts.
+    pub start: DateTime<Utc>,
+    /// When the shift ends: its hand-off.
+    pub end: DateTime<Utc>,
+    /// The rotation turn the shift is part of ([`TimelineShift::turn_key`]).
+    pub turn_key: String,
+    /// When the turn's last window ends, when more windows of it follow this shift with
+    /// nobody else on call between them; `None` when this shift is the turn's last, or the
+    /// windows run past what was resolved.
+    pub turn_ends_at: Option<DateTime<Utc>>,
+}
+
+/// Who is on call now and next in a schedule (Node's `ScheduleRosterState`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RosterState {
+    /// The shift on call at `now`, if anyone is.
+    pub current: Option<RosterShift>,
+    /// The next shift after it, or after `now` when nobody is on call.
+    pub next: Option<RosterShift>,
+}
+
+/// The roster at `now`, from the shifts of a window that holds it (Node's
+/// `ScheduleRoster.getRoster`): the shift on call at `now`, and the first after it that
+/// starts at or after its end - or, with nobody on call, the first that starts after `now`.
+/// A shift that reaches `window_end` may go on past it: the turn it is part of is not said
+/// to end.
+pub fn roster_state(
+    shifts: &[TimelineShift],
+    now: DateTime<Utc>,
+    window_end: Option<DateTime<Utc>>,
+) -> RosterState {
+    let current_index = shifts
+        .iter()
+        .position(|shift| shift.start <= now && shift.end > now);
+    let from = current_index
+        .and_then(|index| shifts.get(index))
+        .map_or(now, |shift| shift.end);
+    let next_index = shifts
+        .iter()
+        .enumerate()
+        .position(|(index, shift)| match current_index {
+            Some(current) => index > current && shift.start >= from,
+            None => shift.start > from,
+        });
+    RosterState {
+        current: current_index.map(|index| to_roster_shift(shifts, index, window_end)),
+        next: next_index.map(|index| to_roster_shift(shifts, index, window_end)),
+    }
+}
+
+/// `shifts[index]` as the roster states it, with when its turn ends (Node's
+/// `ScheduleRoster.toRosterShift`).
+fn to_roster_shift(
+    shifts: &[TimelineShift],
+    index: usize,
+    window_end: Option<DateTime<Utc>>,
+) -> RosterShift {
+    let shift = &shifts[index];
+    // The shifts after it of the same turn, with nobody else's between.
+    let mut last = index;
+    while shifts
+        .get(last + 1)
+        .is_some_and(|following| following.turn_key == shift.turn_key)
+    {
+        last += 1;
+    }
+    let turn_end = shifts[last].end;
+    let runs_past_window = window_end.is_some_and(|end| turn_end >= end);
+    RosterShift {
+        user_id: shift.user_id.clone(),
+        start: shift.start,
+        end: shift.end,
+        turn_key: shift.turn_key.clone(),
+        turn_ends_at: (last > index && !runs_past_window).then_some(turn_end),
+    }
+}
+
+/// The turn the roster is in, as it stores it (Node's `ScheduleRoster.getRosterTurnKey`):
+/// somebody on call - the turn of their shift; nobody on call between two windows of the
+/// turn it was in - the next shift is of that turn - still that turn; nobody on call
+/// otherwise - none. A turn never stored is none: everyone is told as at any start of a turn.
+pub fn roster_turn_key(
+    previous_turn_key: Option<&str>,
+    current_turn_key: Option<&str>,
+    next_turn_key: Option<&str>,
+) -> Option<String> {
+    if let Some(current) = current_turn_key {
+        return (!current.is_empty()).then(|| current.to_string());
+    }
+    match (previous_turn_key, next_turn_key) {
+        (Some(previous), Some(next)) if !previous.is_empty() && next == previous => {
+            Some(previous.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Whether the person on call now is resuming the turn they were on call for before a
+/// window of its active hours closed (Node's `ScheduleRoster.isTurnResuming`): nobody was on
+/// call since, and the turn kept between its windows is theirs. Then they are not told
+/// "You are now on-call" again.
+pub fn is_turn_resuming(
+    previous_user_id: Option<&str>,
+    previous_turn_key: Option<&str>,
+    current_turn_key: Option<&str>,
+) -> bool {
+    previous_user_id.is_none_or(str::is_empty)
+        && previous_turn_key
+            .is_some_and(|previous| !previous.is_empty() && current_turn_key == Some(previous))
+}
+
+/// Whether the person who was on call is only between two windows of their turn (Node's
+/// `ScheduleRoster.isTurnPausing`): nobody is on call now, and the next shift is of the turn
+/// theirs was. Then they are not told "You are no longer on-call".
+pub fn is_turn_pausing(
+    previous_user_id: Option<&str>,
+    previous_turn_key: Option<&str>,
+    current_turn_key: Option<&str>,
+    next_turn_key: Option<&str>,
+) -> bool {
+    previous_user_id.is_some_and(|user| !user.is_empty())
+        && current_turn_key.is_none()
+        && previous_turn_key
+            .is_some_and(|previous| !previous.is_empty() && next_turn_key == Some(previous))
 }
 
 /// Complete 4-step on-call schedule resolution pipeline (`ScheduleResolution`).
@@ -1906,36 +2048,11 @@ impl ScheduleResolution {
             SimulationCaps::calendar_feed(),
         );
         let shifts = group_events_into_timeline_shifts(&resolved.events);
-        let current_idx = shifts.iter().position(|s| s.start <= now && now < s.end);
-        let current_shift = current_idx.and_then(|idx| shifts.get(idx));
-        let next_shift = match current_idx {
-            Some(idx) => shifts.iter().skip(idx + 1).find(|s| s.end > now),
-            None => shifts.iter().find(|s| s.start >= now && s.end > s.start),
-        };
-        let current_event = resolved
-            .events
-            .iter()
-            .find(|ev| ev.starts_at <= now && now < ev.ends_at);
-        let roster_turn_key = current_event.map(|ev| {
-            let period_ms = ev.rotation_period_starts_at_ms;
-            if let Some(ref ov) = ev.override_meta {
-                format!(
-                    "override:{}:{}:{}:{}",
-                    ev.layer_id,
-                    ov.original_user_id.to_lowercase(),
-                    ev.user_id.to_lowercase(),
-                    period_ms
-                )
-            } else {
-                format!(
-                    "turn:{}:{}:{}:{}",
-                    ev.layer_id,
-                    ev.user_id.to_lowercase(),
-                    ev.rotation_turn_index,
-                    period_ms
-                )
-            }
-        });
+        // Who is on call now and next, read from the shifts the timeline shows (Node's
+        // `ScheduleRoster.getRoster`), each with the rotation turn it is part of.
+        let roster = roster_state(&shifts, now, Some(window_end));
+        let current_shift = roster.current.as_ref();
+        let next_shift = roster.next.as_ref();
         let roster_off_hours_until = if current_shift.is_none() && covers_only_active_hours {
             next_shift
                 .map(|s| s.start)
@@ -1959,8 +2076,11 @@ impl ScheduleResolution {
             roster_handoff_at: current_shift.map(|s| s.end),
             roster_next_start_at: next_shift.map(|s| s.start),
             roster_next_handoff_at: next_shift.map(|s| s.end),
-            roster_turn_key,
+            roster_turn_key: current_shift.map(|s| s.turn_key.clone()),
             roster_off_hours_until,
+            next_turn_key: next_shift.map(|s| s.turn_key.clone()),
+            current_turn_ends_at: current_shift.and_then(|s| s.turn_ends_at),
+            next_turn_ends_at: next_shift.and_then(|s| s.turn_ends_at),
         }
     }
     /// Resolves `layers` + `overrides` over `[window_start, window_end)`.
@@ -2173,6 +2293,11 @@ pub struct TimelineShift {
     pub layer_id: Option<String>,
     /// Override provenance inherited from the shift's segments, if any.
     pub override_meta: Option<OverrideMeta>,
+    /// The rotation turn the shift is part of: its group key (the person, the override that
+    /// put them there, the layer and the rotation period), as Node's
+    /// `ScheduleShiftUtil.getTimelineShifts` keeps it as `turnKey`. Two shifts of one turn
+    /// are one person's windows of active hours in it.
+    pub turn_key: String,
 }
 
 /// Snaps a start timestamp on second `:01` down to the start of its minute
@@ -2299,6 +2424,7 @@ pub fn group_events_into_timeline_shifts(events: &[ScheduleEvent]) -> Vec<Timeli
             end: ev.ends_at,
             layer_id: (!ev.layer_id.is_empty()).then(|| ev.layer_id.clone()),
             override_meta: ev.override_meta.clone(),
+            turn_key: key.clone(),
         });
         last_key = Some(key);
     }

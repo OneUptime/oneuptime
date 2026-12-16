@@ -1,6 +1,7 @@
 //! Configuration file (`~/.oneuptime/config.json`) and credential resolution
 //! matching `packages/CLI/Core/ConfigManager.ts` (`#13728`).
 
+use crate::js_value::array_index;
 use ou_config::EnvSource;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize};
@@ -114,12 +115,6 @@ impl Contexts {
     pub fn values(&self) -> impl Iterator<Item = &CliContext> {
         self.iter().map(|(_, context)| context)
     }
-}
-
-/// `key` as an array index (`0` to `2^32 - 2`, written as JavaScript writes the number).
-fn array_index(key: &str) -> Option<u64> {
-    let index: u64 = key.parse().ok()?;
-    (index < u64::from(u32::MAX) && index.to_string() == key).then_some(index)
 }
 
 impl Serialize for Contexts {

@@ -2270,14 +2270,6 @@ the button when it is set; the secret is in oneuptime.env.runtime.
   value: {{ include "oneuptime.envValue" $.Values.dashboard.cnameRecord }}
 - name: ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN
   value: {{ $.Values.billing.allowedActiveMonitorCountInFreePlan | quote }}
-- name: WATCHED_TABLES_INCLUDED_PER_PROJECT
-  value: {{ $.Values.billing.watchedTables.includedPerProject | quote }}
-- name: WATCHED_TABLE_PRICE_IN_USD
-  value: {{ $.Values.billing.watchedTables.pricePerTableInUSD | quote }}
-- name: WATCHED_TABLE_VOLUME_THRESHOLD
-  value: {{ $.Values.billing.watchedTables.volumeThreshold | quote }}
-- name: WATCHED_TABLE_VOLUME_PRICE_IN_USD
-  value: {{ $.Values.billing.watchedTables.volumePricePerTableInUSD | quote }}
 - name: WATCHED_TABLE_STRIPE_PRICE_ID
   value: {{ $.Values.billing.watchedTables.stripePriceId | default "" | quote }}
 {{- /*
@@ -2345,18 +2337,6 @@ notes and OneUptime Health say so where it hides the level these values give
 {{- $googleTagManagerEnabled := ((($.Values.analytics).googleTagManager).enabled) }}
 - name: GOOGLE_TAG_MANAGER_ENABLED
   value: {{ if kindIs "invalid" $googleTagManagerEnabled }}"true"{{ else }}{{ ternary "true" "false" $googleTagManagerEnabled | quote }}{{ end }}
-{{- if not $.WithoutIntegrations }}
-- name: GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET
-  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" (($.Values.analytics).googleAnalytics).existingSecret "KeyOf" "measurementProtocolApiSecretKey" "Key" "measurementProtocolApiSecret") }}
-  {{- . | nindent 2 }}
-  {{- else }}
-  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_ANALYTICS_MEASUREMENT_PROTOCOL_API_SECRET" "Optional" $.IntegrationsOptional) }}
-  {{- . | nindent 2 }}
-  {{- else }}
-  value: {{ default "" ((($.Values.analytics).googleAnalytics).measurementProtocolApiSecret) | quote }}
-  {{- end }}
-  {{- end }}
-{{- end }}
 - name: CAPTCHA_ENABLED
   value: {{ ternary "true" "false" (default false $.Values.captcha.enabled) | quote }}
 - name: CAPTCHA_SITE_KEY
@@ -3698,23 +3678,6 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
 - name: GOOGLE_CLOUD_MARKETPLACE_PROVIDER_ID
   value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).providerId) | quote }}
-- name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY
-  {{- if ((($.Values.cloudMarketplace).googleCloud).existingSecret) }}
-  valueFrom:
-    secretKeyRef:
-      name: {{ $.Values.cloudMarketplace.googleCloud.existingSecret.name | quote }}
-      key: {{ $.Values.cloudMarketplace.googleCloud.existingSecret.serviceAccountKeyKey | quote }}
-  {{- else }}
-  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "GOOGLE_CLOUD_MARKETPLACE_SERVICE_ACCOUNT_KEY" "Optional" $.IntegrationsOptional) }}
-  {{- . | nindent 2 }}
-  {{- else }}
-  value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).serviceAccountKey) | quote }}
-  {{- end }}
-  {{- end }}
-- name: GOOGLE_CLOUD_MARKETPLACE_SERVICE_NAME
-  value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).serviceName) | quote }}
-- name: GOOGLE_CLOUD_MARKETPLACE_USAGE_METRIC
-  value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).usageMetric) | quote }}
 - name: GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL
   value: {{ default "" ((($.Values.cloudMarketplace).googleCloud).pubSubServiceAccountEmail) | quote }}
 - name: GOOGLE_CLOUD_MARKETPLACE_SIGNUP_AUDIENCE
@@ -3753,23 +3716,8 @@ values are set. Secrets can come from an existing Kubernetes secret.
   {{- end }}
 {{- end }}
 
-- name: OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL
-  value: {{ default "" $.Values.openSourceDeployment.webhookUrl | quote }}
-
-- name: NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER
-  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onCreateUser }}
-
-- name: NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT
-  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onCreateProject }}
-
-- name: NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT
-  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onDeleteProject }}
-
 - name: NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE
   value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onSubscriptionUpdate }}
-
-- name: NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK
-  value: {{ include "oneuptime.envValue" $.Values.notifications.webhooks.slack.onAiFeedback }}
 
 - name: LETS_ENCRYPT_NOTIFICATION_EMAIL
   value: {{ include "oneuptime.envValue" $.Values.letsEncrypt.email }}
@@ -4111,7 +4059,6 @@ project's owners about its custom domains' certificates (#12983).
 {{- $valkeyPort := ternary (include "oneuptime.valkey.port" .) (toString ($externalValkey.port | default "")) $valkey.enabled }}
 {{- $valkeyDb := ternary "0" (toString ($externalValkey.database | default "")) $valkey.enabled }}
 {{- $valkeyUsername := ternary "default" (toString ($externalValkey.username | default "")) $valkey.enabled }}
-{{- $valkeyIpFamily := ternary (toString ($valkey.ipFamily | default "")) (toString ($externalValkey.ipFamily | default "")) $valkey.enabled }}
 
 {{- range $name := (list "VALKEY" "REDIS") }}
 - name: {{ $name }}_HOST
@@ -4136,8 +4083,6 @@ project's owners about its custom domains' certificates (#12983).
         {{- . | nindent 8 }}
   {{- end }}
   {{- end }}
-- name: {{ $name }}_IP_FAMILY
-  value: {{ $valkeyIpFamily | quote }}
 - name: {{ $name }}_DB
   value: {{ $valkeyDb | quote }}
 - name: {{ $name }}_USERNAME
@@ -4764,23 +4709,6 @@ project's owners about its custom domains' certificates (#12983).
 
 - name: WORKFLOW_TIMEOUT_IN_MS
   value: {{ $.Values.script.workflowTimeoutInMs | squote }}
-
-- name: AVERAGE_SPAN_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageSpanRowSizeInBytes | quote }}
-
-- name: AVERAGE_LOG_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageLogRowSizeInBytes | quote }}
-
-- name: AVERAGE_METRIC_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageMetricRowSizeInBytes | quote }}
-- name: AVERAGE_EXCEPTION_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageExceptionRowSizeInBytes | quote }}
-
-- name: AVERAGE_PROFILE_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageProfileRowSizeInBytes | quote }}
-
-- name: AVERAGE_PROFILE_SAMPLE_ROW_SIZE_IN_BYTES
-  value: {{ $.Values.billing.telemetry.averageProfileSampleRowSizeInBytes | quote }}
 
 - name: ENABLE_QUEUE_DASHBOARD
   value: {{ ternary "true" "false" (default false $.Values.queueDashboard.enabled) | squote }}
