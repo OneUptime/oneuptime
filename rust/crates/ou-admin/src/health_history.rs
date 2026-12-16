@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr as _;
 
 use chrono::{DateTime, Duration, LocalResult, NaiveDate, SecondsFormat, TimeZone as _, Utc};
-use chrono_tz::Tz;
+use ou_tz::Tz;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row as _};
@@ -1091,7 +1091,7 @@ async fn read_actor_names(pool: &PgPool, ids: &[Uuid]) -> HashMap<Uuid, String> 
 pub fn history_timezone(value: Option<&str>) -> (String, Tz) {
     if let Some(name) = value.filter(|name| !name.is_empty()) {
         let zone = Tz::from_str(name).ok().or_else(|| {
-            chrono_tz::TZ_VARIANTS
+            ou_tz::TZ_VARIANTS
                 .iter()
                 .copied()
                 .find(|zone| zone.name().eq_ignore_ascii_case(name))
@@ -1582,8 +1582,8 @@ mod tests {
     fn a_zone_is_the_readers_when_it_is_one() {
         assert_eq!(history_timezone(Some("Europe/Berlin")).0, "Europe/Berlin");
         assert_eq!(
-            history_timezone(Some("europe/berlin")).1,
-            Tz::Europe__Berlin
+            history_timezone(Some("europe/berlin")).1.name(),
+            "Europe/Berlin"
         );
         assert_eq!(history_timezone(Some("Mars/Olympus")).0, "UTC");
         assert_eq!(history_timezone(Some("")).0, "UTC");
@@ -1592,6 +1592,7 @@ mod tests {
 
     #[test]
     fn the_window_starts_at_the_first_days_midnight_in_the_zone() -> TestResult {
+        let berlin: Tz = "Europe/Berlin".parse()?;
         let now = at("2026-12-16T10:30:00Z")?;
         assert_eq!(
             history_window(now, 1, Tz::UTC),
@@ -1603,14 +1604,14 @@ mod tests {
         );
         // Berlin is an hour ahead in December.
         assert_eq!(
-            history_window(now, 2, Tz::Europe__Berlin).0,
+            history_window(now, 2, berlin).0,
             at("2026-12-14T23:00:00Z")?
         );
         // Across a change of the clocks, each day starts at its own midnight.
         let summer = at("2026-03-30T12:00:00Z")?;
-        let (from, _) = history_window(summer, 3, Tz::Europe__Berlin);
+        let (from, _) = history_window(summer, 3, berlin);
         assert_eq!(from, at("2026-03-27T23:00:00Z")?);
-        let days = day_scores(&[], from, summer, Tz::Europe__Berlin);
+        let days = day_scores(&[], from, summer, berlin);
         let starts: Vec<String> = days.iter().map(|day| iso(day.starts_at)).collect();
         assert_eq!(
             starts,
