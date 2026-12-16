@@ -20,6 +20,7 @@ pub mod node_dates;
 pub mod oncall_api;
 pub mod owner_reminders;
 pub mod page_links;
+pub mod paging_feed;
 pub mod pg;
 pub mod policy_runs;
 pub mod postmortem;

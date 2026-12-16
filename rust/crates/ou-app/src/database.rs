@@ -1205,7 +1205,7 @@ pub fn register_model_hooks(
         deps,
         workflow,
         ProjectBillingConfig::default(),
-        keys::DEFAULT_ENCRYPTION_SECRET,
+        (keys::DEFAULT_ENCRYPTION_SECRET, None),
     )
 }
 
@@ -1214,11 +1214,13 @@ fn register_model_hooks_inner(
     deps: &ModelHookDeps,
     workflow: &WorkflowHookDeps,
     project_billing: ProjectBillingConfig,
-    encryption_secret: &str,
+    (encryption_secret, previous_encryption_secret): (&str, Option<String>),
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
-        .with_encryption_secret(encryption_secret);
+        .with_encryption_secret(encryption_secret)
+        .with_previous_encryption_secret(previous_encryption_secret)
+        .with_dashboard_url(deps.dashboard_url.clone());
     if let Some(pool) = &deps.postgres {
         incidents = incidents.with_postgres(pool.clone());
     }
@@ -1374,7 +1376,7 @@ impl AppDatabase {
             &deps,
             &workflow,
             project_billing,
-            &encryption_secret,
+            (&encryption_secret, previous_encryption_secret.clone()),
         )?;
         if billing_enabled {
             let billing_service = Arc::new(BillingService::new(
