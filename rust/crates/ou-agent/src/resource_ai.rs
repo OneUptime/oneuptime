@@ -5,6 +5,10 @@
 //! Replaces `agents/ResourceAIAgent` and `agents/HostAIAgent`.
 
 use crate::config::{resolve_ingestion_key, resolved_agent_version, ConfigError};
+use crate::data_observability::{
+    data_observability_posture, report_target, resolve_data_observability_settings,
+    DataObservabilitySettings,
+};
 use crate::framework::{
     build_http_client_with_proxy, parse_retry_after, AgentError, Collector, CollectorContext,
     MAX_RETRY_AFTER_SECS, MIN_RETRY_AFTER_SECS,
@@ -17,6 +21,11 @@ use chrono::{DateTime, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use ou_config::EnvSource;
+use ou_database_agent::reader::collect_database;
+use ou_database_agent::work::{
+    read_database_agent_work_list, DatabaseAgentReport, DatabaseAgentWork,
+    DATABASE_AGENT_RESULT_ROUTE, DATABASE_AGENT_WORK_ROUTE,
+};
 use parking_lot::RwLock;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_ENCODING, CONTENT_TYPE};
@@ -68,6 +77,9 @@ pub const PROXMOX_TASK_CONCURRENCY: usize = 4;
 
 /// Default Data Observability backoff when server reports `api_missing`.
 pub const DATA_OBS_API_MISSING_BACKOFF: Duration = Duration::from_secs(300);
+
+/// How long a report of thousands of tables may take to send.
+pub const DATA_OBSERVABILITY_REPORT_TIMEOUT: Duration = Duration::from_secs(120);
 
 const PRIVILEGE_ESCALATION_PROGRAMS: &[&str] = &["sudo", "doas", "su", "pkexec"];
 
@@ -1395,7 +1407,9 @@ pub struct ResourceAiConfig {
     pub command_timeout: Duration,
     pub proxmox_guest_tasks_enabled: bool,
     pub proxmox_guest_tasks_interval: Duration,
-    pub data_observability_enabled: bool,
+    /// Whether, and with which logins, a Database Agent reads its databases for Data
+    /// Observability (`ONEUPTIME_DATA_OBSERVABILITY`).
+    pub data_observability: DataObservabilitySettings,
     pub ai_settings: Option<Value>,
 }
 
@@ -1533,10 +1547,12 @@ impl ResourceAiConfig {
                 }),
         );
 
-        let data_observability_enabled = env
-            .get_non_empty("ONEUPTIME_DATA_OBSERVABILITY")
-            .or_else(|| env.get_non_empty("DATA_OBSERVABILITY_ENABLED"))
-            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+        // Only a Database Agent reads databases for Data Observability.
+        let data_observability = if resource_type == Some(AiResourceType::DatabaseServer) {
+            resolve_data_observability_settings(env)
+        } else {
+            resolve_data_observability_settings(&EnvSource::default())
+        };
 
         let ai_settings = {
             let inv = env.get_non_empty("ONEUPTIME_AI_INVESTIGATION");
@@ -1577,7 +1593,7 @@ impl ResourceAiConfig {
             ),
             proxmox_guest_tasks_enabled,
             proxmox_guest_tasks_interval,
-            data_observability_enabled,
+            data_observability,
             ai_settings,
         }
     }
@@ -1594,6 +1610,12 @@ impl ResourceAiConfig {
         });
         if let Some(ai_settings) = &self.ai_settings {
             posture["aiSettings"] = ai_settings.clone();
+        }
+        // What a Database Agent says of Data Observability: never a login, never an endpoint.
+        if self.resource_type == Some(AiResourceType::DatabaseServer) {
+            posture["dataObservability"] =
+                serde_json::to_value(data_observability_posture(&self.data_observability))
+                    .unwrap_or(Value::Null);
         }
         posture
     }
@@ -1979,41 +2001,40 @@ pub struct ResourceRegisterResponse {
     pub resource_id: Option<String>,
 }
 
-/// Data Observability work unit returned by `/resource-ai-agent-ingest/data-observability/work`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DataObservabilityWork {
-    pub work_id: String,
-    pub database_type: String,
-    #[serde(default)]
-    pub database_name: Option<String>,
-    #[serde(default)]
-    pub checks: Vec<String>,
-}
-
-/// Outcome of polling `/resource-ai-agent-ingest/data-observability/work`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DataObsPollOutcome {
-    Work(Vec<String>),
-    Empty,
-    ApiMissing,
-}
-
-/// Result payload submitted to `/resource-ai-agent-ingest/data-observability/result`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DataObservabilityReport {
-    pub work_id: String,
-    pub success: bool,
-    pub metrics: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-/// Pluggable runner for database observability checks.
+/// Reads one work item for Data Observability: the agent's own reading of its database
+/// ([`ou_database_agent::reader::collect_database`]), or a test's.
 #[async_trait]
-pub trait DataObservabilityRunner: Send + Sync + std::fmt::Debug {
-    async fn run_work(&self, work: &DataObservabilityWork) -> DataObservabilityReport;
+pub trait DataObservabilityCollect: Send + Sync + std::fmt::Debug {
+    /// What the work item's database holds, or why it could not be read; never fails.
+    async fn collect(&self, work: &DatabaseAgentWork) -> DatabaseAgentReport;
+}
+
+/// The agent's own reading, with the logins and endpoint of its environment.
+#[derive(Debug, Clone)]
+pub struct DatabaseAgentCollect {
+    settings: DataObservabilitySettings,
+    target: (Option<String>, Option<u16>),
+}
+
+impl DatabaseAgentCollect {
+    /// Reads with `settings`, reporting the database as `env` names it.
+    pub fn new(settings: DataObservabilitySettings, env: &EnvSource) -> Self {
+        let target = report_target(env, &settings);
+        Self { settings, target }
+    }
+}
+
+#[async_trait]
+impl DataObservabilityCollect for DatabaseAgentCollect {
+    async fn collect(&self, work: &DatabaseAgentWork) -> DatabaseAgentReport {
+        collect_database(
+            work,
+            self.settings.reader.as_ref(),
+            self.target.0.clone(),
+            self.target.1,
+        )
+        .await
+    }
 }
 
 /// HTTP client for `/resource-ai-agent-ingest/*`.
@@ -2364,16 +2385,18 @@ impl ResourceAiIngestClient {
         Ok(())
     }
 
-    /// Poll `/resource-ai-agent-ingest/data-observability/work`.
+    /// Asks `/data-observability/work` for this agent's due databases (`{ agentId, agentKey }`):
+    /// the work items read strictly, and whether the server has no Data Observability (404,
+    /// 501 or `code: api_missing`).
     pub async fn poll_data_observability_work(
         &self,
         agent_id: &str,
-    ) -> Result<(Vec<DataObservabilityWork>, bool), AgentError> {
+    ) -> Result<(Vec<DatabaseAgentWork>, bool), AgentError> {
         let mut body = json!({ "agentId": agent_id });
         self.attach_identity(&mut body, Some(agent_id));
         let resp = self
             .http
-            .post(self.endpoint("/data-observability/work"))
+            .post(self.endpoint(DATABASE_AGENT_WORK_ROUTE))
             .headers(self.auth_headers()?)
             .json(&body)
             .send()
@@ -2393,25 +2416,14 @@ impl ResourceAiIngestClient {
         if val.get("code").and_then(Value::as_str) == Some("api_missing") {
             return Ok((Vec::new(), true));
         }
-        let items = val
-            .get("work")
-            .or_else(|| val.get("stores"))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let mut parsed = Vec::with_capacity(items.len());
-        for item in items {
-            if let Ok(w) = serde_json::from_value::<DataObservabilityWork>(item) {
-                parsed.push(w);
-            }
-        }
-        Ok((parsed, false))
+        Ok((read_database_agent_work_list(&val), false))
     }
 
-    /// Submit a gzipped Data Observability result (with `agentId` & `agentKey` and plain fallback).
+    /// Reports one collection to `/data-observability/result` (`{ agentId, agentKey,
+    /// ...report }`), gzipped, as Node's agent sent it; plain where the server refuses gzip.
     pub async fn submit_data_observability_result(
         &self,
-        report: &DataObservabilityReport,
+        report: &DatabaseAgentReport,
     ) -> Result<(), AgentError> {
         let mut wire = serde_json::to_value(report)?;
         self.attach_identity(&mut wire, None);
@@ -2421,8 +2433,9 @@ impl ResourceAiIngestClient {
         headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         let resp = self
             .http
-            .post(self.endpoint("/data-observability/result"))
+            .post(self.endpoint(DATABASE_AGENT_RESULT_ROUTE))
             .headers(headers)
+            .timeout(DATA_OBSERVABILITY_REPORT_TIMEOUT)
             .body(gz)
             .send()
             .await
@@ -2437,8 +2450,10 @@ impl ResourceAiIngestClient {
         ) {
             let plain = self
                 .http
-                .post(self.endpoint("/data-observability/result"))
+                .post(self.endpoint(DATABASE_AGENT_RESULT_ROUTE))
                 .headers(self.auth_headers()?)
+                .header(CONTENT_TYPE, "application/json")
+                .timeout(DATA_OBSERVABILITY_REPORT_TIMEOUT)
                 .body(json_bytes)
                 .send()
                 .await
@@ -2469,12 +2484,14 @@ fn gzip_bytes(raw: &[u8]) -> Result<Vec<u8>, AgentError> {
     Ok(enc.finish()?)
 }
 
-/// Run a single Data Observability poll -> execute -> submit round.
-/// Returns `Ok(Some(DATA_OBS_API_MISSING_BACKOFF))` when `api_missing` is signaled.
+/// One Data Observability round (`DataObservabilityCollector.round`): ask for work, read each
+/// database handed out, and report each - every database handed out is answered, so its page
+/// says why it was not read. Returns how many were reported, and how long to leave a server
+/// that has no Data Observability ([`DATA_OBS_API_MISSING_BACKOFF`]).
 pub async fn run_data_observability_round(
     client: &ResourceAiIngestClient,
     agent_id: &str,
-    runner: &dyn DataObservabilityRunner,
+    collect: &dyn DataObservabilityCollect,
 ) -> Result<(usize, Option<Duration>), AgentError> {
     let (work_items, api_missing) = client.poll_data_observability_work(agent_id).await?;
     if api_missing {
@@ -2482,8 +2499,15 @@ pub async fn run_data_observability_round(
     }
     let mut submitted = 0usize;
     for item in &work_items {
-        let report = runner.run_work(item).await;
-        client.submit_data_observability_result(&report).await?;
+        let report = collect.collect(item).await;
+        if let Err(err) = client.submit_data_observability_result(&report).await {
+            warn!(
+                data_store_id = %report.data_store_id,
+                error = %err,
+                "OneUptime did not accept the Data Observability collection of a database"
+            );
+            continue;
+        }
         submitted += 1;
     }
     Ok((submitted, None))
@@ -3609,63 +3633,6 @@ pub async fn execute_resource_guarded_command(
     }
 }
 
-/// Built-in Data Observability runner executing database freshness/row-count checks.
-#[derive(Debug, Clone)]
-pub struct NativeDataObservabilityRunner {
-    env: EnvSource,
-}
-
-impl NativeDataObservabilityRunner {
-    /// Creates a new runner backed by the agent's environment snapshot.
-    pub fn new(env: EnvSource) -> Self {
-        Self { env }
-    }
-}
-
-#[async_trait]
-impl DataObservabilityRunner for NativeDataObservabilityRunner {
-    async fn run_work(&self, work: &DataObservabilityWork) -> DataObservabilityReport {
-        let mut env = self.env.clone();
-        if !work.database_type.trim().is_empty() {
-            env.set("ONEUPTIME_AI_DATABASE_ENGINE", work.database_type.trim());
-        }
-        if let Some(db_name) = &work.database_name {
-            if !db_name.trim().is_empty() {
-                env.set("ONEUPTIME_AI_DATABASE_NAME", db_name.trim());
-            }
-        }
-        let dummy_cmd = GuardedCommand {
-            resource_type: AiResourceType::DatabaseServer,
-            program: "db".to_string(),
-            args: vec![work.database_type.clone(), "status".to_string()],
-            argv: vec![
-                "db".to_string(),
-                work.database_type.clone(),
-                "status".to_string(),
-            ],
-            tier: ResourceCommandTier::Read,
-            display_command: format!("db {} status", work.database_type),
-            policy: evaluate_resource_argv(
-                AiResourceType::DatabaseServer,
-                &["db".to_string(), "status".to_string()],
-            ),
-            timeout_in_ms: 15_000,
-        };
-        let res = execute_database_command(&env, &dummy_cmd).await;
-        DataObservabilityReport {
-            work_id: work.work_id.clone(),
-            success: res.success,
-            metrics: json!({
-                "databaseType": work.database_type,
-                "databaseName": work.database_name,
-                "checks": work.checks,
-                "output": res.stdout,
-            }),
-            error: res.error,
-        }
-    }
-}
-
 /// Process a single claimed resource AI command job end-to-end:
 /// `PrepareGuard` -> lease renewal + `stop` cancellation -> execute -> redact/cap -> `submit_job_result`.
 pub async fn handle_resource_command_job(
@@ -3871,9 +3838,14 @@ async fn run_resource_ai_loop(
         None
     };
 
-    let data_obs_runner = config
-        .data_observability_enabled
-        .then(|| NativeDataObservabilityRunner::new((*ctx.env).clone()));
+    // Only while its owner turned it on: an agent that is off asks for nothing.
+    let data_obs_runner = config.data_observability.is_on.then(|| {
+        info!(
+            collector = collector_name,
+            "Reading this database server's databases for Data Observability when OneUptime asks"
+        );
+        DatabaseAgentCollect::new(config.data_observability.clone(), &ctx.env)
+    });
 
     let mut registered_agent_id: Option<String> = None;
     let mut resource_id: Option<String> = None;
@@ -4694,13 +4666,13 @@ mod tests {
     struct FakeDataObsRunner;
 
     #[async_trait]
-    impl DataObservabilityRunner for FakeDataObsRunner {
-        async fn run_work(&self, work: &DataObservabilityWork) -> DataObservabilityReport {
-            DataObservabilityReport {
-                work_id: work.work_id.clone(),
-                success: true,
-                metrics: json!({"tables": 4, "db": work.database_type}),
-                error: None,
+    impl DataObservabilityCollect for FakeDataObsRunner {
+        async fn collect(&self, work: &DatabaseAgentWork) -> DatabaseAgentReport {
+            DatabaseAgentReport {
+                data_store_id: work.data_store_id.clone(),
+                started_at: "2026-01-01T00:00:00.000Z".to_string(),
+                snapshot: None,
+                error: Some(format!("read {}", work.database_name.clone().unwrap_or_default())),
             }
         }
     }
@@ -4794,11 +4766,11 @@ mod tests {
                         return Json(json!({"code": "api_missing"}));
                     }
                     Json(json!({
-                        "work": [{
-                            "workId": "w-1",
-                            "databaseType": "postgres",
+                        "stores": [{
+                            "dataStoreId": "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d",
+                            "engine": "postgresql",
                             "databaseName": "app",
-                            "checks": ["freshness"]
+                            "checks": []
                         }]
                     }))
                 }),
@@ -5137,12 +5109,13 @@ mod tests {
             ("ONEUPTIME_AI_WRITE_TARGETS", "web-*, api-*"),
             ("ONEUPTIME_AI_PROTECTED_TARGETS", "oneuptime-*"),
             ("PROXMOX_GUEST_TASKS_ENABLED", "true"),
-            ("DATA_OBSERVABILITY_ENABLED", "true"),
+            ("ONEUPTIME_DATA_OBSERVABILITY", "true"),
         ]);
         let mut cfg = ResourceAiConfig::from_env(&env, None);
         assert!(cfg.allow_writes);
         assert!(cfg.proxmox_guest_tasks_enabled);
-        assert!(cfg.data_observability_enabled);
+        // Only a Database Agent reads databases for Data Observability.
+        assert!(!cfg.data_observability.is_on);
 
         let dummy_job = ResourceCommandJob {
             job_id: "j".into(),
@@ -5405,11 +5378,11 @@ mod tests {
         assert!(!refused_out.success);
 
         assert!(err_client
-            .submit_data_observability_result(&DataObservabilityReport {
-                work_id: "w".into(),
-                success: true,
-                metrics: json!({}),
-                error: None,
+            .submit_data_observability_result(&DatabaseAgentReport {
+                data_store_id: "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d".into(),
+                started_at: "2026-01-01T00:00:00.000Z".into(),
+                snapshot: None,
+                error: Some("unreachable".into()),
             })
             .await
             .is_err());
@@ -6166,7 +6139,7 @@ mod tests {
         assert_eq!(cfg.claim_wait_seconds, 25);
         assert!(cfg.proxmox_guest_tasks_enabled);
         assert_eq!(cfg.proxmox_guest_tasks_interval, Duration::from_secs(300));
-        assert!(cfg.data_observability_enabled);
+        assert!(!cfg.data_observability.is_on);
 
         // Per-type name fallback (Podman, Ceph, XCP-ng, AWS)
         let ceph_cfg = ResourceAiConfig::from_env(

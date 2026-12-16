@@ -543,6 +543,31 @@ pub struct RunbookServerState {
     rate_limit_store: Option<Arc<dyn RateLimitStore>>,
     /// Key prefix for shared `rate_limit_store` entries.
     rate_limit_prefix: String,
+    /// What a Database Agent's Data Observability conversation is answered with (#11148):
+    /// none answers that this server serves none.
+    data_observability: RwLock<Option<Arc<dyn DatabaseAgentDataObservability>>>,
+}
+
+/// What a Database Agent's Data Observability conversation is answered with (#11148, Node's
+/// `DataObservabilityAgentCollect`): the agent the request authenticated is handed only the
+/// databases of the server it registered as, and heard only about those.
+#[async_trait::async_trait]
+pub trait DatabaseAgentDataObservability: Send + Sync + std::fmt::Debug {
+    /// `POST .../data-observability/work`: the agent's due databases, as `{ stores }`.
+    async fn work(&self, agent_id: Uuid, project_id: Uuid) -> Result<Value, String>;
+
+    /// `POST .../data-observability/result`: one collection's report recorded - its answer, or
+    /// why it was refused (a 400) - or what failed on the server.
+    async fn result(
+        &self,
+        agent_id: Uuid,
+        project_id: Uuid,
+        body: &Value,
+    ) -> Result<Result<Value, String>, String>;
+
+    /// What a Database Agent said of Data Observability in the posture it registered or
+    /// heartbeated with, kept on it for its work to be handed out by.
+    async fn keep_posture(&self, agent_id: Uuid, posture: Option<&Value>);
 }
 
 impl std::fmt::Debug for RunbookServerState {
@@ -586,7 +611,18 @@ impl RunbookServerState {
             auth_resolver: None,
             rate_limit_store: None,
             rate_limit_prefix: "runbook:".to_string(),
+            data_observability: RwLock::new(None),
         }
+    }
+
+    /// Serves a Database Agent's Data Observability conversation with `desk`.
+    pub fn set_data_observability(&self, desk: Arc<dyn DatabaseAgentDataObservability>) {
+        *self.data_observability.write() = Some(desk);
+    }
+
+    /// What serves a Database Agent's Data Observability conversation, if anything does.
+    fn data_observability_desk(&self) -> Option<Arc<dyn DatabaseAgentDataObservability>> {
+        self.data_observability.read().clone()
     }
 
     /// Attaches a PostgreSQL [`PgRunbookStore`] for durable read-through / write-through persistence.
@@ -4313,6 +4349,7 @@ async fn register_resource_ai_agent_inner(
             })
         };
         state.upsert_resource_ai_agent(ex.clone());
+        keep_data_observability_posture(&state, ex.id, resource_type, &body).await;
         return resource_ai_agent_identity(ex.id, &agent_key, resource_id, &resource_name);
     }
 
@@ -4356,6 +4393,7 @@ async fn register_resource_ai_agent_inner(
         })
     };
     state.upsert_resource_ai_agent(created);
+    keep_data_observability_posture(&state, agent_id, resource_type, &body).await;
     resource_ai_agent_identity(agent_id, &agent_key, resource_id, &resource_name)
 }
 
@@ -4409,6 +4447,7 @@ async fn handle_resource_ai_heartbeat(
             );
         }
     }
+    keep_data_observability_posture(&state, agent.id, &agent.resource_type, &body).await;
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
 
@@ -4604,48 +4643,73 @@ async fn handle_resource_ai_disconnect(
 }
 
 /// What a Database Agent asking for its databases' Data Observability work, or reporting
-/// what it read, is answered once it is who it says it is: Data Observability is not ported
-/// (#14516). Node handed out `DatabaseAgentWork` (version 2: the tables, columns, checks and
-/// freshness reads of each due database) and recorded the report into the database's assets
-/// and checks; claiming databases without their checks, and keeping reports nothing reads,
-/// would only say they were collected. 501 with `code: api_missing` is what a Rust agent
+/// what it read, is answered once it is who it says it is, where no desk serves the
+/// conversation (a server built without one): 501 with `code: api_missing` is what an agent
 /// reads as "this server has no Data Observability", and it asks again later.
 pub const DATA_OBSERVABILITY_NOT_SERVED_MESSAGE: &str =
     "Data Observability is not served by this OneUptime server yet.";
 
-/// `POST /resource-ai-agent-ingest/data-observability/work` and the host agent's: see
-/// [`DATA_OBSERVABILITY_NOT_SERVED_MESSAGE`].
+/// `POST /resource-ai-agent-ingest/data-observability/work` and the host agent's: the agent's
+/// due databases, claimed for it (`{ stores: DatabaseAgentWork[] }`).
 async fn handle_db_agent_work(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    refuse_data_observability(&state, &headers, &raw_body).await
+    let body = match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES)
+    {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body).await {
+        Ok((agent, _)) => agent,
+        Err(refused) => return refused,
+    };
+    let Some(desk) = state.data_observability_desk() else {
+        return data_observability_not_served();
+    };
+    match desk.work(agent.id, agent.project_id).await {
+        Ok(answer) => (StatusCode::OK, Json(answer)).into_response(),
+        Err(error) => {
+            tracing::error!(agent_id = %agent.id, error = %error, "Data Observability work could not be handed out");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Data Observability work could not be handed out.")
+        }
+    }
 }
 
-/// `POST /resource-ai-agent-ingest/data-observability/result` and the host agent's: see
-/// [`DATA_OBSERVABILITY_NOT_SERVED_MESSAGE`].
+/// `POST /resource-ai-agent-ingest/data-observability/result` and the host agent's: what one
+/// collection read, recorded for a database of the agent's own server and project.
 async fn handle_db_agent_result(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
     raw_body: Bytes,
 ) -> Response {
-    refuse_data_observability(&state, &headers, &raw_body).await
-}
-
-async fn refuse_data_observability(
-    state: &RunbookServerState,
-    headers: &HeaderMap,
-    raw_body: &Bytes,
-) -> Response {
-    let body = match inflate_ingest_json_body(headers, raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES)
+    let body = match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES)
     {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Err(refused) = authenticate_resource_ai_agent(state, headers, &body).await {
-        return refused;
+    let agent = match authenticate_resource_ai_agent(&state, &headers, &body).await {
+        Ok((agent, _)) => agent,
+        Err(refused) => return refused,
+    };
+    let Some(desk) = state.data_observability_desk() else {
+        return data_observability_not_served();
+    };
+    match desk.result(agent.id, agent.project_id, &body).await {
+        Ok(Ok(answer)) => (StatusCode::OK, Json(answer)).into_response(),
+        Ok(Err(refusal)) => json_error(StatusCode::BAD_REQUEST, &refusal),
+        Err(error) => {
+            tracing::error!(agent_id = %agent.id, error = %error, "a Data Observability collection could not be recorded");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The Data Observability collection could not be recorded.",
+            )
+        }
     }
+}
+
+fn data_observability_not_served() -> Response {
     (
         StatusCode::NOT_IMPLEMENTED,
         Json(json!({
@@ -4654,6 +4718,21 @@ async fn refuse_data_observability(
         })),
     )
         .into_response()
+}
+
+/// Keeps what a Database Agent said of Data Observability in its posture.
+async fn keep_data_observability_posture(
+    state: &RunbookServerState,
+    agent_id: Uuid,
+    resource_type: &str,
+    body: &Value,
+) {
+    if resource_type != "DatabaseServer" {
+        return;
+    }
+    if let Some(desk) = state.data_observability_desk() {
+        desk.keep_posture(agent_id, body.get("posture")).await;
+    }
 }
 
 fn parse_job_result_payload(body: &Value) -> RunnerJobResult {

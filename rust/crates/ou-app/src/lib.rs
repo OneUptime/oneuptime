@@ -26,6 +26,7 @@ pub mod assets;
 pub mod auth;
 pub mod boot;
 pub mod core_domain;
+pub mod data_observability_desk;
 pub mod database;
 pub mod datastores;
 pub mod edition;

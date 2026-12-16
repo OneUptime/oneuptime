@@ -120,7 +120,8 @@ pub use runner_runtime::{
     SHARED_RUNNER_REMOVED_MESSAGE,
 };
 pub use server_api::{
-    build_router, inflate_ingest_json_body, ExternalMcpServerConfig, RegisteredKubernetesAiAgent,
+    build_router, inflate_ingest_json_body, DatabaseAgentDataObservability,
+    ExternalMcpServerConfig, RegisteredKubernetesAiAgent,
     RegisteredResourceAiAgent, RegisteredRunner, RunbookServerState, RunnerCapabilitySet,
     ServerSecurityConfig, TelemetryIngestKeyRecord, WrongComponentKeyLimit,
     DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER,
