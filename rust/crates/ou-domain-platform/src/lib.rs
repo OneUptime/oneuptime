@@ -55,6 +55,7 @@ pub mod slo;
 pub mod slo_evaluator;
 pub mod state;
 pub mod status_page_content;
+pub mod status_page_listing_monitors;
 pub mod status_page_subscribers;
 pub mod status_page_uptime;
 pub mod status_pages_forms;

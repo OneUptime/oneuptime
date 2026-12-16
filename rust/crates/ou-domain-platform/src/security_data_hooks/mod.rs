@@ -10,6 +10,11 @@
 //!   [`security_automatic_response_policy`].
 //! - `SecurityCase` (`SecurityCaseService`): [`security_case`].
 //! - `DataCheck` (`DataCheckService`'s create and update): [`data_check`].
+//! - `DataSource`, `DataObservabilitySetting`, `DataSecuritySetting`, `DataBiConnection`,
+//!   `DataSecurityCheckSetting`, `DataSecurityResidencyRule`: [`data_source`],
+//!   [`data_observability_setting`], [`data_security_setting`], [`data_bi_connection`],
+//!   [`data_security_check_setting`], [`data_security_residency_rule`], queueing Data
+//!   Security's work as Node does ([`data_security_jobs`]).
 //! - `SecurityUserErasureRequest`, `DataStore`, `SecurityBlocklistFeed`,
 //!   `SecurityBlockCloudWaf`, `SecurityHunt`, `SecurityPlaybookRun`:
 //!   [`security_record_hooks`].
@@ -17,7 +22,15 @@
 //!   `ServiceLevelObjectiveErrorBudgetPolicyTier`: [`slo_hooks`].
 
 pub(crate) mod common;
+pub mod data_bi_connection;
 pub mod data_check;
+pub mod data_observability_setting;
+mod data_rows;
+pub mod data_security_check_setting;
+pub mod data_security_jobs;
+pub mod data_security_residency_rule;
+pub mod data_security_setting;
+pub mod data_source;
 pub mod network_address_block;
 pub mod security_automatic_response_policy;
 pub mod security_block;
@@ -34,7 +47,13 @@ pub mod slo_hooks;
 
 pub use common::SecurityDataHookDeps;
 
+use data_bi_connection::DataBiConnectionHooks;
 use data_check::DataCheckHooks;
+use data_observability_setting::DataObservabilitySettingHooks;
+use data_security_check_setting::DataSecurityCheckSettingHooks;
+use data_security_residency_rule::DataSecurityResidencyRuleHooks;
+use data_security_setting::DataSecuritySettingHooks;
+use data_source::DataSourceHooks;
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
 use security_automatic_response_policy::SecurityAutomaticResponsePolicyHooks;
 use security_block::SecurityBlockHooks;
@@ -72,6 +91,24 @@ pub fn register_model_hooks(
     )?;
     registry.register_additional("DataStore", Arc::new(DataStoreHooks))?;
     registry.register_additional("DataCheck", Arc::new(DataCheckHooks::new(deps.clone())))?;
+    registry.register_additional("DataSource", Arc::new(DataSourceHooks))?;
+    registry.register_additional(
+        "DataObservabilitySetting",
+        Arc::new(DataObservabilitySettingHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "DataSecuritySetting",
+        Arc::new(DataSecuritySettingHooks::new(deps.clone())),
+    )?;
+    registry.register_additional("DataBiConnection", Arc::new(DataBiConnectionHooks))?;
+    registry.register_additional(
+        "DataSecurityCheckSetting",
+        Arc::new(DataSecurityCheckSettingHooks::new(deps.clone())),
+    )?;
+    registry.register_additional(
+        "DataSecurityResidencyRule",
+        Arc::new(DataSecurityResidencyRuleHooks::new(deps.clone())),
+    )?;
     registry.register_additional(
         "SecurityBlocklistFeed",
         Arc::new(SecurityBlocklistFeedHooks::new(deps.clone())),
