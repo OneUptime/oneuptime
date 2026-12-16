@@ -60,10 +60,11 @@ use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
     AiPipelineStore, AiRunRecord, AppendRunEventInput, ApprovalDecisionInput,
-    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
-    CodeFixRepositoryRecord, CompleteInvestigationInput, CreateConversationMessageInput,
-    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, LlmProviderStore,
-    ProjectAiStore, PullRequestRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer,
+    CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
+    CreateConversationMessageInput, InMemoryAiPipelinesStore, LlmLogRecord,
+    LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
+    UpsertConversationInput, UpsertExternalMcpServerInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
@@ -725,6 +726,9 @@ pub struct AiState {
     /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
+    /// Whether global Runners stay out of repositories reached with their connection's own
+    /// token (OneUptime Cloud, or `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY`).
+    keeps_connection_tokens_off_global_runners: bool,
     /// Each run's limits per run, read from its project when it starts (Node's
     /// `AIRunLimitsReader`): set whenever the pipelines are on PostgreSQL, and given to the
     /// agentic runner and every investigation (#14466).
@@ -855,6 +859,7 @@ impl AiState {
             project_llm: None,
             llm_provider_store: None,
             github_app: None,
+            keeps_connection_tokens_off_global_runners: false,
             run_limits,
         }
     }
@@ -995,6 +1000,14 @@ impl AiState {
     /// OneUptime GitHub App (`/api/ai-agent-data/open-pull-request`, `/post-github-review`).
     pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
         self.github_app = Some(app);
+        self
+    }
+
+    /// Keeps global Runners out of repositories reached with their connection's own token
+    /// (Forgejo, Gitea, Git, and a GitLab one GitLab makes no token for), as OneUptime
+    /// Cloud and `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY` do: they run every customer's steps.
+    pub fn with_connection_tokens_kept_off_global_runners(mut self, keeps_off: bool) -> Self {
+        self.keeps_connection_tokens_off_global_runners = keeps_off;
         self
     }
 
@@ -3208,7 +3221,7 @@ async fn investigation_create_task(
         task_type: opt_str(&body, "taskType")
             .unwrap_or("FixFromIncident")
             .to_string(),
-        status: "Scheduled".to_string(),
+        status: "Queued".to_string(),
         source_id: opt_str(&body, "incidentId")
             .or_else(|| opt_str(&body, "investigationId"))
             .map(ToString::to_string),
@@ -3665,7 +3678,7 @@ async fn exception_create_task(
         id: Uuid::new_v4().to_string(),
         project_id,
         task_type: "FixException".to_string(),
-        status: "Scheduled".to_string(),
+        status: "Queued".to_string(),
         source_id: Some(id.clone()),
         pull_request_url: None,
     };
@@ -4740,22 +4753,6 @@ async fn detection_rule_draft(
 
 const CODE_AGENT_COMMAND_TOOL_NAME: &str = "run_command";
 
-fn read_supported_task_types(body: &Map<String, Value>) -> Option<Vec<String>> {
-    let arr = body.get("supportedTaskTypes")?.as_array()?;
-    let types: Vec<String> = arr
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect();
-    if types.is_empty() {
-        None
-    } else {
-        Some(types)
-    }
-}
-
 fn sanitize_untrusted_code_fix_text(raw: &str) -> String {
     ToolResultSerializer::redact_and_omit_embedded_data(raw, RedactionOptions::default()).text
 }
@@ -4887,6 +4884,83 @@ async fn code_fix_alive(
     })))
 }
 
+/// Which kind of worker `agent` is (`CodeFixAgentAuth.getCodeWorker`).
+fn code_worker_kind(agent: Option<&AiAgentRecord>) -> CodeWorkerKind {
+    match agent {
+        None => CodeWorkerKind::Unauthenticated,
+        Some(identity) if identity.project_id.is_none() => CodeWorkerKind::GlobalRunner,
+        Some(identity) if identity.source == CodeFixAgentSource::Runner => {
+            CodeWorkerKind::ProjectRunner
+        }
+        Some(_) => CodeWorkerKind::ProjectAgent,
+    }
+}
+
+/// Refuses a worker the repository's Runner setting in Code does not pick
+/// (`CodeRepositoryRunnerChoice.mayWorkInRepository`): the Runner it picks, or - for one
+/// that picks none - the project's default Runner, else a global Runner while the project
+/// uses them; a project's own AI agent wherever no Runner is picked.
+async fn ensure_worker_works_in_repository(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    repository_id: &str,
+) -> Result<(), AiError> {
+    let Some(decision) = state
+        .pipeline_store
+        .repository_runner_decision(repository_id)
+        .await?
+    else {
+        return Ok(());
+    };
+    if decision.lets_work(
+        code_worker_kind(agent),
+        agent.map(|identity| identity.id.as_str()),
+    ) {
+        return Ok(());
+    }
+    Err(AiError::BadData(
+        CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL.to_string(),
+    ))
+}
+
+/// Who asks for queued code fixes, as the claim reads it (`CodeFixAgentAuth.getCodeWorker`
+/// and the request's `supportedTaskTypes` and `codeFixCapabilities`). A Runner that names
+/// no recipes is handed `unnamed_task_types`.
+fn code_fix_claimer(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    scoped_project: Option<String>,
+    body: &Map<String, Value>,
+    unnamed_task_types: Vec<CodeFixTaskType>,
+) -> CodeFixClaimer {
+    let kind = code_worker_kind(agent);
+    let claimable_task_types =
+        CodeFixTaskType::read_supported_task_types(body.get("supportedTaskTypes"))
+            .unwrap_or(unnamed_task_types)
+            .into_iter()
+            .map(|task_type| task_type.as_str().to_string())
+            .collect();
+    let pushes_with_run_tokens = body
+        .get("codeFixCapabilities")
+        .and_then(Value::as_array)
+        .is_some_and(|capabilities| {
+            capabilities
+                .iter()
+                .take(16)
+                .any(|capability| capability.as_str() == Some("serverOpensPullRequests"))
+        });
+    CodeFixClaimer {
+        kind,
+        worker_id: agent
+            .map(|identity| identity.id.clone())
+            .or_else(|| opt_str(body, "aiAgentId").map(ToString::to_string)),
+        project_id: scoped_project,
+        claimable_task_types,
+        keeps_connection_repositories_off: state.keeps_connection_tokens_off_global_runners,
+        pushes_with_run_tokens,
+    }
+}
+
 async fn code_fix_get_pending_count(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
@@ -4894,10 +4968,18 @@ async fn code_fix_get_pending_count(
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
-    let supported_task_types = read_supported_task_types(&body);
+    // The runs this worker may take, by the same rule as the claim: a project's Runner
+    // autoscales on its own queue, never on another tenant's or another Runner's.
+    let claimer = code_fix_claimer(
+        &state,
+        agent.as_ref(),
+        scoped_project,
+        &body,
+        CodeFixTaskType::runner_task_types(),
+    );
     let count = state
         .pipeline_store
-        .count_pending_code_fix_tasks(scoped_project.as_deref(), supported_task_types.as_deref())
+        .count_claimable_code_fix_runs(&claimer)
         .await?;
     Ok(Json(json!({
         "count": {
@@ -4915,18 +4997,18 @@ async fn code_fix_get_pending(
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
-    let supported_task_types = read_supported_task_types(&body);
-    let agent_id = agent
-        .as_ref()
-        .map(|a| a.id.as_str())
-        .or_else(|| opt_str(&body, "aiAgentId"));
+    // Within the worker's project, each repository's Runner setting decides who takes its
+    // runs; a Runner that names no recipes is handed only those every Runner has.
+    let claimer = code_fix_claimer(
+        &state,
+        agent.as_ref(),
+        scoped_project,
+        &body,
+        CodeFixTaskType::task_types_for_runners_that_do_not_say(),
+    );
     let pending = state
         .pipeline_store
-        .claim_next_pending_code_fix_task_filtered(
-            scoped_project.as_deref(),
-            agent_id,
-            supported_task_types.as_deref(),
-        )
+        .claim_next_code_fix_run(&claimer)
         .await?;
     let Some(task) = pending else {
         return Ok(Json(json!({
@@ -5435,6 +5517,9 @@ async fn code_fix_get_repository_token(
                 "Code repository '{code_repository_id}' not found in this project."
             ))
         })?;
+    // Only the worker the repository picks works in it, whatever handed it the run: the
+    // token is the only way into the repository.
+    ensure_worker_works_in_repository(&state, agent.as_ref(), &repo.id).await?;
 
     // Link before checking the PR cap so cap-stopped runs still show on the repo page.
     let _ = state
@@ -5547,6 +5632,7 @@ async fn code_fix_open_pr(
             ASKED_IN_ANOTHER_REPOSITORY_MESSAGE.to_string(),
         ));
     }
+    ensure_worker_works_in_repository(&state, agent.as_ref(), &repository.id).await?;
     if request.head_ref_name == request.base_ref_name
         || !is_branch_of_run(&request.head_ref_name, &run.id)
     {
