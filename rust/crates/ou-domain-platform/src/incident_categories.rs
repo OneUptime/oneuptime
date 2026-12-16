@@ -52,14 +52,14 @@ pub(crate) async fn mappings(
     state: &PlatformDomainState,
     page_id: Uuid,
 ) -> Result<Vec<NodeRow>, PlatformError> {
-    Ok(state
+    state
         .store
         .read_content(&ContentRead::of(
             &CATEGORIES,
             vec![Filter::Is("statusPageId", page_id)],
             &[("publicName", Order::Ascending)],
         ))
-        .await?)
+        .await
 }
 
 pub(crate) async fn public_categories(
