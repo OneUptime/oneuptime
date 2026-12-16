@@ -316,11 +316,8 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/security-case/{}/exposure-assessment/people", "#14516"),
     ("POST", "/api/security-case/{}/exposure-assessment/read-logs", "#14516"),
     // #14518: other routes that refuse (ou_app::not_ported).
-    ("POST", "/api/receiving-gaps", "#14518"),
     ("POST", "/api/scheduled-maintenance-external-calendar/{}/read-now", "#14518"),
     ("POST", "/api/status-page/listing-monitors", "#14518"),
-    ("POST", "/api/telemetry/service-dependency-timeseries", "#14518"),
-    ("POST", "/api/telemetry/service-operational-status", "#14518"),
     ("POST", "/status-page-api/test-email-report", "#14518"),
     // #14399: OneUptime Health.
     ("GET", "/api/global-config/update-status", "#14399"),
