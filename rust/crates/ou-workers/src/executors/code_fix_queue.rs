@@ -145,7 +145,9 @@ fn may_try_again(retries_done: i64) -> bool {
 /// Minutes to wait before the next attempt, after `retries_done` retries.
 fn retry_delay_in_minutes(retries_done: i64) -> i64 {
     let last = CODE_TASK_RETRY_DELAYS_IN_MINUTES.len().saturating_sub(1);
-    let index = usize::try_from(retries_done.max(0)).unwrap_or(last).min(last);
+    let index = usize::try_from(retries_done.max(0))
+        .unwrap_or(last)
+        .min(last);
     CODE_TASK_RETRY_DELAYS_IN_MINUTES
         .get(index)
         .copied()
@@ -274,7 +276,10 @@ impl RunnerFacts {
         {
             return true;
         }
-        let posture = self.host_info.as_ref().and_then(|info| info.get("kubernetes"));
+        let posture = self
+            .host_info
+            .as_ref()
+            .and_then(|info| info.get("kubernetes"));
         posture.is_some_and(|posture| {
             posture.get("inCluster").and_then(Value::as_bool) == Some(true)
                 && posture
@@ -444,11 +449,13 @@ async fn decide_for_repository(
             return Ok(RunnerDecision::ProjectDefault(default_runner));
         }
     }
-    Ok(if does_project_use_global_runners(pool, project_id).await? {
-        RunnerDecision::Global
-    } else {
-        RunnerDecision::NoRunner
-    })
+    Ok(
+        if does_project_use_global_runners(pool, project_id).await? {
+            RunnerDecision::Global
+        } else {
+            RunnerDecision::NoRunner
+        },
+    )
 }
 
 /// Whether anything online can do `repository`'s work now (`getStatusForRepository`).
@@ -1079,13 +1086,15 @@ mod tests {
         sqlx::query(
             r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
                                      "isGlobalRunner", "lastAlive", "agentVersion")
-               VALUES ($1, 1, $2, $3, $4, 'hashed-key', $5,
-                       now() - make_interval(mins => $6::int), '15.0.0')"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6,
+                       now() - make_interval(mins => $7::int), '15.0.0')"#,
         )
         .bind(runner_id)
         .bind(project_id)
         .bind(name)
         .bind(format!("runner-{runner_id}"))
+        // Each Runner's key is unique.
+        .bind(format!("hashed-key-{runner_id}"))
         .bind(project_id.is_none())
         .bind(last_alive_minutes_ago.and_then(|m| i32::try_from(m).ok()))
         .execute(pool)
@@ -1152,8 +1161,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pg_a_queued_fix_fails_only_when_nothing_online_can_take_it_and_says_why(
-    ) -> TestResult {
+    async fn pg_a_queued_fix_fails_only_when_nothing_online_can_take_it_and_says_why() -> TestResult
+    {
         let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         let deps = test_deps(&pool);
         let project_id = insert_project(&pool).await?;
@@ -1164,25 +1173,33 @@ mod tests {
         let global_repository = insert_repository(&pool, project_id, None).await?;
 
         // Waiting behind a busy Runner that is online: it keeps waiting.
-        let behind_busy = insert_fix(&pool, project_id, Some(busy_repository), "Queued", 45).await?;
+        let behind_busy =
+            insert_fix(&pool, project_id, Some(busy_repository), "Queued", 45).await?;
         // Its repository's Runner is offline: it fails, naming the Runner.
         let orphaned = insert_fix(&pool, project_id, Some(dead_repository), "Queued", 45).await?;
         // Queued a moment ago: not yet.
         let fresh = insert_fix(&pool, project_id, Some(dead_repository), "Queued", 5).await?;
         // Waiting for its next attempt: its wait runs from that.
         let retrying = insert_fix(&pool, project_id, Some(dead_repository), "Queued", 45).await?;
-        sqlx::query(r#"UPDATE "AIRun" SET "nextAttemptAt" = now() - interval '2 minutes' WHERE "_id" = $1"#)
-            .bind(retrying)
-            .execute(&pool)
-            .await?;
+        sqlx::query(
+            r#"UPDATE "AIRun" SET "nextAttemptAt" = now() - interval '2 minutes' WHERE "_id" = $1"#,
+        )
+        .bind(retrying)
+        .execute(&pool)
+        .await?;
         // Picks no Runner, and no global Runner is online.
-        let no_global = insert_fix(&pool, project_id, Some(global_repository), "Queued", 45).await?;
+        let no_global =
+            insert_fix(&pool, project_id, Some(global_repository), "Queued", 45).await?;
         // Queued by an earlier build as 'Scheduled': queued as it was meant to be.
-        let scheduled = insert_fix(&pool, project_id, Some(busy_repository), "Scheduled", 45).await?;
+        let scheduled =
+            insert_fix(&pool, project_id, Some(busy_repository), "Scheduled", 45).await?;
 
         let failed_runs = fail_orphaned_queued_runs(&deps, &JobDeadline::none()).await?;
         assert_eq!(failed_runs, 2);
-        assert_eq!(status_and_error(&pool, behind_busy).await?, ("Queued".to_string(), None));
+        assert_eq!(
+            status_and_error(&pool, behind_busy).await?,
+            ("Queued".to_string(), None)
+        );
         assert_eq!(status_and_error(&pool, fresh).await?.0, "Queued");
         assert_eq!(status_and_error(&pool, retrying).await?.0, "Queued");
         assert_eq!(status_and_error(&pool, scheduled).await?.0, "Queued");
@@ -1190,7 +1207,9 @@ mod tests {
             status_and_error(&pool, orphaned).await?,
             (
                 "Error".to_string(),
-                Some(orphaned_run_message(&repository_runner_offline_detail(Some("build-box"))))
+                Some(orphaned_run_message(&repository_runner_offline_detail(
+                    Some("build-box")
+                )))
             )
         );
         assert_eq!(
@@ -1204,7 +1223,10 @@ mod tests {
         // A global Runner online that takes code fixes: the next one that picks none waits.
         insert_runner(&pool, None, "global", Some(1)).await?;
         let waits = insert_fix(&pool, project_id, Some(global_repository), "Queued", 45).await?;
-        assert_eq!(fail_orphaned_queued_runs(&deps, &JobDeadline::none()).await?, 0);
+        assert_eq!(
+            fail_orphaned_queued_runs(&deps, &JobDeadline::none()).await?,
+            0
+        );
         assert_eq!(status_and_error(&pool, waits).await?.0, "Queued");
         Ok(())
     }
@@ -1238,14 +1260,18 @@ mod tests {
 
         assert_eq!(settle_stale_runs(&pool, now, cutoff).await?, 3);
 
-        let (status, retries, next_attempt, reason): (String, i32, Option<DateTime<Utc>>, Option<String>) =
-            sqlx::query_as(
-                r#"SELECT "status", "autoRetryCount", "nextAttemptAt", "retryReason"
+        let (status, retries, next_attempt, reason): (
+            String,
+            i32,
+            Option<DateTime<Utc>>,
+            Option<String>,
+        ) = sqlx::query_as(
+            r#"SELECT "status", "autoRetryCount", "nextAttemptAt", "retryReason"
                    FROM "AIRun" WHERE "_id" = $1"#,
-            )
-            .bind(quiet)
-            .fetch_one(&pool)
-            .await?;
+        )
+        .bind(quiet)
+        .fetch_one(&pool)
+        .await?;
         assert_eq!(status, "Queued");
         assert_eq!(retries, 1);
         assert!(next_attempt.is_some_and(|at| at > now));
@@ -1264,7 +1290,10 @@ mod tests {
         for settled in [pushed, last_attempt] {
             assert_eq!(
                 status_and_error(&pool, settled).await?,
-                ("Error".to_string(), Some(STALE_RUN_ERROR_MESSAGE.to_string()))
+                (
+                    "Error".to_string(),
+                    Some(STALE_RUN_ERROR_MESSAGE.to_string())
+                )
             );
         }
         assert_eq!(status_and_error(&pool, alive).await?.0, "Running");
@@ -1275,7 +1304,9 @@ mod tests {
     fn the_orphaned_message_names_the_wait_and_the_reason() {
         assert_eq!(
             orphaned_run_message(NO_GLOBAL_RUNNER_ONLINE_DETAIL),
-            format!("No Runner picked this task up within 30 minutes. {NO_GLOBAL_RUNNER_ONLINE_DETAIL}")
+            format!(
+                "No Runner picked this task up within 30 minutes. {NO_GLOBAL_RUNNER_ONLINE_DETAIL}"
+            )
         );
         assert_eq!(
             repository_runner_offline_detail(Some("build-box")),

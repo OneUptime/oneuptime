@@ -868,7 +868,10 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
         keeps_connection_repositories_off: false,
         pushes_with_run_tokens: false,
     };
-    assert_eq!(store.count_claimable_code_fix_runs(&agent_claimer).await?, 2);
+    assert_eq!(
+        store.count_claimable_code_fix_runs(&agent_claimer).await?,
+        2
+    );
     let (c1, c2) = tokio::join!(
         store.claim_next_code_fix_run(&agent_claimer),
         store.claim_next_code_fix_run(&agent_claimer),
@@ -878,8 +881,14 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
     assert_ne!(c1.id, c2.id);
     assert_eq!(c1.status, "Running");
     assert_eq!(c2.status, "Running");
-    assert!(store.claim_next_code_fix_run(&agent_claimer).await?.is_none());
-    assert_eq!(store.count_claimable_code_fix_runs(&agent_claimer).await?, 0);
+    assert!(store
+        .claim_next_code_fix_run(&agent_claimer)
+        .await?
+        .is_none());
+    assert_eq!(
+        store.count_claimable_code_fix_runs(&agent_claimer).await?,
+        0
+    );
 
     // Record PR with >100-char title truncation and bigint (>i32::MAX) pullRequestId.
     let mut pr = PullRequestRecord::new_open(
@@ -1038,12 +1047,14 @@ async fn seed_runner(
     sqlx::query(
         r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key",
                                  "isGlobalRunner", "isProjectDefault")
-           VALUES ($1, 1, $2, $3, $4, 'hashed-key', $5, $6)"#,
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
     )
     .bind(runner_id)
     .bind(project_id)
     .bind(name)
     .bind(format!("runner-{runner_id}"))
+    // Each Runner's key is unique.
+    .bind(format!("hashed-key-{runner_id}"))
     .bind(project_id.is_none())
     .bind(is_project_default)
     .execute(pool)
@@ -1128,15 +1139,24 @@ async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due
 
     // Another Runner of the project never takes the fix of a repository that picks one.
     assert_eq!(store.count_claimable_code_fix_runs(&other_runner).await?, 0);
-    assert!(store.claim_next_code_fix_run(&other_runner).await?.is_none());
+    assert!(store
+        .claim_next_code_fix_run(&other_runner)
+        .await?
+        .is_none());
     // A global Runner takes those that pick none - not a Forgejo one where it is kept off
     // connections' tokens - and only while the project uses global Runners.
-    assert_eq!(store.count_claimable_code_fix_runs(&global_runner).await?, 1);
+    assert_eq!(
+        store.count_claimable_code_fix_runs(&global_runner).await?,
+        1
+    );
     sqlx::query(r#"UPDATE "Project" SET "useGlobalRunners" = false WHERE "_id" = $1"#)
         .bind(project_id)
         .execute(&pool)
         .await?;
-    assert_eq!(store.count_claimable_code_fix_runs(&global_runner).await?, 0);
+    assert_eq!(
+        store.count_claimable_code_fix_runs(&global_runner).await?,
+        0
+    );
     sqlx::query(r#"UPDATE "Project" SET "useGlobalRunners" = true WHERE "_id" = $1"#)
         .bind(project_id)
         .execute(&pool)
@@ -1165,7 +1185,10 @@ async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due
             .await?,
         Some(RepositoryRunnerDecision::ProjectDefault(other.to_string()))
     );
-    assert_eq!(store.count_claimable_code_fix_runs(&global_runner).await?, 0);
+    assert_eq!(
+        store.count_claimable_code_fix_runs(&global_runner).await?,
+        0
+    );
     assert_eq!(store.count_claimable_code_fix_runs(&other_runner).await?, 2);
     sqlx::query(r#"UPDATE "Runner" SET "isProjectDefault" = false WHERE "_id" = $1"#)
         .bind(other)
@@ -1197,7 +1220,10 @@ async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due
     .bind(open_fix)
     .execute(&pool)
     .await?;
-    assert!(store.claim_next_code_fix_run(&global_runner).await?.is_none());
+    assert!(store
+        .claim_next_code_fix_run(&global_runner)
+        .await?
+        .is_none());
     sqlx::query(
         r#"UPDATE "AIRun" SET "nextAttemptAt" = now() - interval '1 minute' WHERE "_id" = $1"#,
     )
@@ -1218,8 +1244,14 @@ async fn pg_queued_fixes_go_only_to_a_worker_their_repository_lets_work_once_due
 
     // The Forgejo fix is kept off global Runners that stay out of connections' tokens, and
     // a project Runner it does not pick, with no default Runner, does not take it either.
-    assert!(store.claim_next_code_fix_run(&global_runner).await?.is_none());
-    assert!(store.claim_next_code_fix_run(&other_runner).await?.is_none());
+    assert!(store
+        .claim_next_code_fix_run(&global_runner)
+        .await?
+        .is_none());
+    assert!(store
+        .claim_next_code_fix_run(&other_runner)
+        .await?
+        .is_none());
     let mut uncapped = global_runner.clone();
     uncapped.keeps_connection_repositories_off = false;
     assert_eq!(

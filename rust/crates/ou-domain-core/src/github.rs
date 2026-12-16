@@ -851,7 +851,10 @@ impl GitHubCommandType {
 /// The recipe a run started from a GitHub conversation carries out, for `command_type` asked
 /// on `surface` (`"Issue"` or `"PullRequest"`) - Node's `getTaskTypeForCommand` with its
 /// `assertTaskTypeMatchesContext`. A refusal is said in the thread, in these words.
-pub fn github_task_type_for(command_type: &str, surface: &str) -> Result<&'static str, DomainError> {
+pub fn github_task_type_for(
+    command_type: &str,
+    surface: &str,
+) -> Result<&'static str, DomainError> {
     let on_pull_request = surface == "PullRequest";
     match command_type {
         "Implement" if on_pull_request => Err(DomainError::BadData(

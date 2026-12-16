@@ -982,7 +982,10 @@ impl RepositoryRunnerDecision {
                 is_worker(runner_id) || kind == CodeWorkerKind::ProjectAgent
             }
             (Self::Global, _) => {
-                matches!(kind, CodeWorkerKind::GlobalRunner | CodeWorkerKind::ProjectAgent)
+                matches!(
+                    kind,
+                    CodeWorkerKind::GlobalRunner | CodeWorkerKind::ProjectAgent
+                )
             }
             (Self::NoRunner, _) => kind == CodeWorkerKind::ProjectAgent,
         }
@@ -1690,7 +1693,10 @@ mod tests {
 
     #[test]
     fn a_repository_works_on_the_runner_it_picks_else_the_default_else_a_global_one() {
-        let decide = |runner: Option<&str>, global_picked: Option<bool>, default: Option<&str>, uses_global: bool| {
+        let decide = |runner: Option<&str>,
+                      global_picked: Option<bool>,
+                      default: Option<&str>,
+                      uses_global: bool| {
             RepositoryRunnerDecision::decide(
                 runner.map(ToString::to_string),
                 global_picked,
@@ -1706,8 +1712,14 @@ mod tests {
             decide(None, None, Some(OTHER), true),
             RepositoryRunnerDecision::ProjectDefault(OTHER.to_string())
         );
-        assert_eq!(decide(None, Some(true), Some(OTHER), true), RepositoryRunnerDecision::Global);
-        assert_eq!(decide(None, None, None, false), RepositoryRunnerDecision::NoRunner);
+        assert_eq!(
+            decide(None, Some(true), Some(OTHER), true),
+            RepositoryRunnerDecision::Global
+        );
+        assert_eq!(
+            decide(None, None, None, false),
+            RepositoryRunnerDecision::NoRunner
+        );
     }
 
     #[test]

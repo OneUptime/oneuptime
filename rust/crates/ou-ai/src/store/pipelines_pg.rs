@@ -30,9 +30,9 @@ use crate::store::pipelines::{
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
     CodeFixAgentSource, CodeFixClaimer, CodeFixExceptionDetails, CodeFixRepositoryRecord,
     CodeWorkerKind, CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
-    RepositoryRunnerDecision,
-    CreateConversationMessageInput, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    CreateConversationMessageInput, PullRequestRecord, RepositoryRunnerDecision,
+    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
+    UpsertExternalMcpServerInput,
 };
 use crate::store::pipelines_memory::apply_tool_action_decision;
 
@@ -2763,7 +2763,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
             claim.condition
         );
         let row = claim
-            .bind(sqlx::query(&sql))
+            .bind(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())))
             .fetch_one(&self.pool)
             .await
             .map_err(failed("AIRun"))?;
@@ -2778,7 +2778,8 @@ impl AiPipelineStore for PgAiPipelinesStore {
         let Some(repository_id) = parse_lookup_uuid(repository_id) else {
             return Ok(None);
         };
-        let row = sqlx::query(&format!(
+        // Built from this file's constants and a placeholder; the values are bound.
+        let sql = format!(
             r#"SELECT "repository"."runnerId",
                       "repository"."isGlobalRunnerPicked",
                       (SELECT "defaultRunner"."_id" FROM "Runner" AS "defaultRunner"
@@ -2792,12 +2793,13 @@ impl AiPipelineStore for PgAiPipelinesStore {
                  ON "project"."_id" = "repository"."projectId" AND "project"."deletedAt" IS NULL
                WHERE "repository"."_id" = $1 AND "repository"."deletedAt" IS NULL"#,
             project_default_runner_is("$2")
-        ))
-        .bind(repository_id)
-        .bind(KUBERNETES_AGENT_RUNNER_NAME_PATTERN)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed("CodeRepository"))?;
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(repository_id)
+            .bind(KUBERNETES_AGENT_RUNNER_NAME_PATTERN)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("CodeRepository"))?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -2826,10 +2828,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
         let Some(claim) = ClaimCondition::of(claimer) else {
             return Ok(None);
         };
-        let worker = claimer
-            .worker_id
-            .as_deref()
-            .and_then(parse_lookup_uuid);
+        let worker = claimer.worker_id.as_deref().and_then(parse_lookup_uuid);
         // The oldest run the worker may take, locked so a worker asking at the same moment
         // passes over it: each run starts once.
         let worker_parameter = claim.parameters.len() + 1;
@@ -2859,7 +2858,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
             claim.condition, worker_parameter
         );
         let row = claim
-            .bind(sqlx::query(&sql))
+            .bind(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())))
             .bind(worker)
             .fetch_optional(&self.pool)
             .await
