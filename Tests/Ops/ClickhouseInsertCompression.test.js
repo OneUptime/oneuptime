@@ -2,28 +2,25 @@
 
 /**
  * A compose install sends telemetry inserts to ClickHouse as they are, and
- * the Helm chart sends them as zstd (#12228).
+ * the Helm chart sends them as gzip (#12228, #14400).
  *
- * Insert bodies used to be gzipped at level 6 by @clickhouse/client, on
- * every install. They are now compressed by OneUptime itself, as
- * packages/Common/Server/Utils/AnalyticsDatabase/InsertBodyCompression.ts
- * reads the environment:
+ * OneUptime compresses insert bodies itself, as
+ * rust/crates/ou-db-ch/src/settings.rs (InsertCompression) reads the
+ * environment:
  *
- *   - CLICKHOUSE_COMPRESSION_REQUEST=false turns compression off for every
- *     request, inserts included. Both compose files default it to false for
- *     every container that talks to ClickHouse, because their ClickHouse
- *     runs on the same host and the bytes never leave the machine.
- *     config.example.env lists it empty, so the compose default applies,
- *     and an install whose CLICKHOUSE_HOST is another machine can set it to
- *     true.
- *   - Otherwise inserts go as zstd at level 1, or as
- *     CLICKHOUSE_INSERT_COMPRESSION says (gzip or none). The compose files
+ *   - CLICKHOUSE_COMPRESSION_REQUEST=false sends every insert as it is.
+ *     Both compose files default it to false for every container that talks
+ *     to ClickHouse, because their ClickHouse runs on the same host and the
+ *     bytes never leave the machine. config.example.env lists it empty, so
+ *     the compose default applies, and an install whose CLICKHOUSE_HOST is
+ *     another machine can set it to true.
+ *   - Otherwise inserts go as gzip at level 1, or as
+ *     CLICKHOUSE_INSERT_COMPRESSION says (zstd or none). The compose files
  *     pass that through, empty unless config.env sets it. The Helm chart
- *     sets neither variable, so its inserts go as zstd.
+ *     sets neither variable, so its inserts go as gzip.
  *
- * Packages/Common's InsertBodyCompression.test.ts holds what each
- * environment reads as; this suite holds the environments the shipped files
- * give.
+ * ou-db-ch's tests/settings_from_env.rs holds what each environment reads
+ * as and sends; this suite holds the environments the shipped files give.
  */
 
 const fs = require("fs");
@@ -155,23 +152,23 @@ describe("config.example.env", () => {
       .join(" ");
 
     expect(comment).toContain("CLICKHOUSE_HOST");
-    expect(comment).toContain("zstd");
+    expect(comment).toContain("gzip");
   });
 });
 
 describe("the Helm chart", () => {
   /*
    * files/setting-names.txt names every setting OneUptime reads, for the
-   * chart's warning about an extraEnv name it does not (#12879): it sets
-   * none of them.
+   * chart's warning about an extraEnv name it does not (#12879), and
+   * files/settings-not-read.txt every setting nothing reads, for its warning
+   * about one the values set (#14400): they set none of them.
    */
-  const settingNames = path.join(
-    "HelmChart/Public/oneuptime",
-    "files",
-    "setting-names.txt",
-  );
+  const settingNames = [
+    path.join("HelmChart/Public/oneuptime", "files", "setting-names.txt"),
+    path.join("HelmChart/Public/oneuptime", "files", "settings-not-read.txt"),
+  ];
   const files = filesUnder("HelmChart/Public/oneuptime").filter((file) => {
-    return /\.(ya?ml|tpl|txt)$/.test(file) && file !== settingNames;
+    return /\.(ya?ml|tpl|txt)$/.test(file) && !settingNames.includes(file);
   });
 
   test("is read: its values and templates", () => {
@@ -189,7 +186,7 @@ describe("the Helm chart", () => {
     );
   });
 
-  test(`sets neither ${VARIABLE} nor ${CODEC_VARIABLE}, so its inserts go as zstd`, () => {
+  test(`sets neither ${VARIABLE} nor ${CODEC_VARIABLE}, so its inserts go as gzip`, () => {
     for (const file of files) {
       const text = read(file);
       expect({ file, sets: text.includes(VARIABLE) }).toEqual({
@@ -206,11 +203,14 @@ describe("the Helm chart", () => {
 
 describe("the code and registry that keep them", () => {
   const clientSource = read("rust/crates/ou-db-ch/src/client.rs");
+  const settingsSource = read("rust/crates/ou-db-ch/src/settings.rs");
   const registry = read("Scripts/Install/SettingRegistry.json");
 
-  test(`registers ${VARIABLE} and ${CODEC_VARIABLE}, and the Rust ClickHouse client compresses inserts`, () => {
+  test(`registers ${VARIABLE} and ${CODEC_VARIABLE}, and the Rust ClickHouse client reads them for its inserts`, () => {
     expect(registry).toContain(`"${VARIABLE}"`);
     expect(registry).toContain(`"${CODEC_VARIABLE}"`);
-    expect(clientSource).toContain('.header("Content-Encoding", "gzip")');
+    expect(settingsSource).toContain(`"${VARIABLE}"`);
+    expect(settingsSource).toContain(`"${CODEC_VARIABLE}"`);
+    expect(clientSource).toContain('header("Content-Encoding", encoding)');
   });
 });
