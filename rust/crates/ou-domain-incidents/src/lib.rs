@@ -16,7 +16,6 @@ pub mod live_notifications;
 pub mod live_transcripts;
 pub mod maintenance_schedule;
 pub mod monitor_pause;
-pub mod node_dates;
 pub mod oncall_api;
 pub mod owner_reminders;
 pub mod page_links;
@@ -41,6 +40,9 @@ pub mod twilio;
 pub use live_ai::LiveAiDraftProvider;
 pub use live_notifications::LiveNotificationDispatcher;
 pub use live_transcripts::PgTranscriptProvider;
+/// Dates as Node's `OneUptimeDate` writes them in what the server sends (moved to
+/// `ou-notifications`, which every crate that sends messages reads).
+pub use ou_notifications::node_dates;
 
 use axum::Router;
 use ou_workers::catalog::DomainExecutorRegistry;
