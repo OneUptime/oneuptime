@@ -295,7 +295,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14468,
-        "Signs in to AWS, Azure or Google Cloud and records the connection's status only; Node read resources, metrics, inventory and costs.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what AWS accounts (Cost Explorer) and Google Cloud projects (the BigQuery billing export) cost; Node also read resources, metrics and inventory, Azure subscriptions' costs from Cost Management and AWS costs per resource.",
     ),
     partial(
         "CloudResourceOwner:SendOwnerAddedNotification",
@@ -525,7 +525,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
-        "Creates cases, detections and risk only, ignoring the rule's flags and exceptions; Node also created alerts, incidents and findings and ran the case hooks.",
+        "Evaluates single Sigma rules as Node did, but not correlation rules, which fail saying so; its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
     ),
     not_run(
         "DetectionRules:EvaluateRealTime",
