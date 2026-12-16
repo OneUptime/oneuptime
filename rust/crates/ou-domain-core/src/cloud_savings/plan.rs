@@ -151,12 +151,6 @@ pub fn undo_of(kind: &str, final_snapshot: bool) -> &'static str {
     }
 }
 
-/// Whether this server makes a change of `kind` in `provider` (and takes it back): an
-/// instance's stop in each cloud, and an RDS database's.
-pub fn is_made_here(provider: &str, kind: &str) -> bool {
-    kind == STOP_INSTANCE || (provider == AWS && kind == STOP_DATABASE)
-}
-
 /// Where a commitment is bought, in its cloud's own console (`CLOUD_COMMITMENT_PURCHASE_URLS`).
 pub fn purchase_url(provider: &str) -> Option<&'static str> {
     match provider {
@@ -729,14 +723,15 @@ mod tests {
     }
 
     #[test]
-    fn undo_and_what_is_made_here() {
+    fn how_each_change_is_undone() {
         assert_eq!(undo_of(DELETE_VOLUME, true), UNDO_FROM_SNAPSHOT);
         assert_eq!(undo_of(DELETE_VOLUME, false), UNDO_NEVER);
         assert_eq!(undo_of(RELEASE_ADDRESS, false), UNDO_NEVER);
+        assert_eq!(undo_of(DELETE_SNAPSHOT, false), UNDO_NEVER);
+        assert_eq!(undo_of(DELETE_IMAGE, false), UNDO_NEVER);
         assert_eq!(undo_of(STOP_INSTANCE, false), UNDO_UNDOABLE);
-        assert!(is_made_here("gcp", STOP_INSTANCE));
-        assert!(is_made_here("aws", STOP_DATABASE));
-        assert!(!is_made_here("aws", RESIZE_INSTANCE));
+        assert_eq!(undo_of(RESIZE_INSTANCE, false), UNDO_UNDOABLE);
+        assert_eq!(undo_of(CHANGE_VOLUME_TYPE, false), UNDO_UNDOABLE);
     }
 
     #[test]

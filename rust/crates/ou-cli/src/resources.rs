@@ -2515,8 +2515,6 @@ mod tests {
     use std::cell::RefCell;
     use std::future::{IntoFuture, Ready};
     use std::rc::Rc;
-    use std::sync::Arc;
-    use tokio::sync::Mutex;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2967,62 +2965,13 @@ mod tests {
         Ok(())
     }
 
-    type Bodies = Arc<Mutex<Vec<Value>>>;
-    type Server = tokio::task::JoinHandle<std::io::Result<()>>;
-
-    /// Answers every `POST /api/team-member/get-list` with `reply`, recording the request bodies.
-    async fn team_member_server(
-        reply: Value,
-    ) -> Result<(ApiClient, Bodies, Server), Box<dyn std::error::Error>> {
-        let bodies = Bodies::default();
-        let seen = Arc::clone(&bodies);
-        let app = axum::Router::new().route(
-            "/api/team-member/get-list",
-            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
-                let seen = Arc::clone(&seen);
-                let reply = reply.clone();
-                async move {
-                    seen.lock().await.push(body);
-                    axum::Json(reply)
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let client = ApiClient::new(format!("http://{}", listener.local_addr()?), "key")?;
-        Ok((
-            client,
-            bodies,
-            tokio::spawn(axum::serve(listener, app).into_future()),
-        ))
-    }
-
-    #[tokio::test]
-    async fn person_lookup_asks_the_server_for_that_address_oldest_first() -> TestResult {
-        let (client, bodies, server) = team_member_server(json!({ "data": [
-            { "_id": "tm1", "userId": "u-1", "user": { "_id": "u-1", "email": "ada@example.com" } }
-        ] }))
-        .await?;
-        assert_eq!(
-            find_person_id_by_email(&client, "  Ada@Example.com ").await?,
-            Some("u-1".to_string())
-        );
-        assert_eq!(
-            *bodies.lock().await,
-            vec![json!({
-                "query": { "user": { "email": "ada@example.com" } },
-                "select": { "_id": true, "userId": true, "user": { "_id": true, "email": true } },
-                "skip": 0,
-                "limit": 100,
-                "sort": { "createdAt": "ASC" }
-            })]
-        );
-        server.abort();
-        Ok(())
-    }
-
+    /// Stand-in: OneUptime answers `{ "data": [...] }` with plain IDs and addresses, so a bare
+    /// list and wrapped values come only from an older server. Only `POST
+    /// /api/team-member/get-list` is answered; any other route is a 404. The lookup against a
+    /// real server is in `tests/real_server/client.rs`.
     #[tokio::test]
     async fn person_lookup_reads_wrapped_addresses_and_ids() -> TestResult {
-        let (client, _, server) = team_member_server(json!([
+        let reply = json!([
             { "_id": "tm0", "user": { "_id": "u-0", "email": "someone@example.com" } },
             // Ada's first membership names no user ID, so the next one answers.
             { "_id": "tm1", "user": { "email": { "_type": "Email", "value": "ada@example.com" } } },
@@ -3031,22 +2980,20 @@ mod tests {
                 "userId": { "_id": "u-2" },
                 "user": { "email": { "_type": "Email", "value": "ADA@example.com" } }
             }
-        ]))
-        .await?;
+        ]);
+        let app = axum::Router::new().route(
+            "/api/team-member/get-list",
+            axum::routing::post(move || {
+                let reply = reply.clone();
+                async move { axum::Json(reply) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let client = ApiClient::new(format!("http://{}", listener.local_addr()?), "key")?;
+        let server = tokio::spawn(axum::serve(listener, app).into_future());
         assert_eq!(
             find_person_id_by_email(&client, "ada@example.com").await?,
             Some("u-2".to_string())
-        );
-        server.abort();
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn person_lookup_without_rows_finds_nobody() -> TestResult {
-        let (client, _, server) = team_member_server(json!({ "count": 0 })).await?;
-        assert_eq!(
-            find_person_id_by_email(&client, "ada@example.com").await?,
-            None
         );
         server.abort();
         Ok(())
