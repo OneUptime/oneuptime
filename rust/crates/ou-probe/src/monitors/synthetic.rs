@@ -13,7 +13,6 @@ use http::{header, HeaderValue, Method, Request, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
-use ou_runtime::app_metrics::probe;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -237,8 +236,6 @@ impl BrowserRunnerKey {
 #[derive(Debug)]
 struct LimiterState {
     active: usize,
-    waiters: usize,
-    rejected: u64,
     runner_concurrency: Option<usize>,
     runner_ready: Option<bool>,
     runner_error: Option<String>,
@@ -246,7 +243,10 @@ struct LimiterState {
 }
 
 /// Dynamic concurrency limiter bounding in-flight synthetic runs to
-/// `min(probe_max_concurrency, runner_concurrency)` (at least 1).
+/// `min(probe_max_concurrency, runner_concurrency)` (at least 1), as the TS probe's synthetic
+/// runtime bounded its executions (`SyntheticRuntime/ConcurrencyLimiter.ts`). A run that waits
+/// all its time for one fails with an error. The probe's synthetic lane
+/// (`crate::check_slots`) holds the checks to their slots and queue before they get here.
 #[derive(Debug)]
 struct ConcurrencyLimiter {
     probe_max_concurrency: usize,
@@ -274,8 +274,6 @@ impl ConcurrencyLimiter {
             probe_max_concurrency: probe_max_concurrency.max(1),
             state: Mutex::new(LimiterState {
                 active: 0,
-                waiters: 0,
-                rejected: 0,
                 runner_concurrency: None,
                 runner_ready: None,
                 runner_error: None,
@@ -330,14 +328,6 @@ impl ConcurrencyLimiter {
         }
     }
 
-    fn waiter_count(&self) -> usize {
-        self.state.lock().waiters
-    }
-
-    fn rejected_count(&self) -> u64 {
-        self.state.lock().rejected
-    }
-
     fn runner_health(&self) -> (Option<bool>, Option<String>) {
         let state = self.state.lock();
         (state.runner_ready, state.runner_error.clone())
@@ -360,53 +350,14 @@ impl ConcurrencyLimiter {
                         limiter: Arc::clone(self),
                     });
                 }
-                state.waiters += 1;
                 self.notify.notified()
             };
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let wait_res = if remaining.is_zero() {
-                Err(())
-            } else {
-                tokio::time::timeout(remaining, notified)
-                    .await
-                    .map_err(|_| ())
-            };
-            {
-                let mut state = self.state.lock();
-                state.waiters = state.waiters.saturating_sub(1);
-                if wait_res.is_err() {
-                    state.rejected = state.rejected.saturating_add(1);
-                }
-            }
-            if wait_res.is_err() {
-                // Turned away after waiting all its time for a slot: this probe has no
-                // bounded queue of synthetic checks to be full, as the TS probe has.
-                probe::SYNTHETIC_REJECTED_COUNT.add(1.0, &[("reason", "waited_too_long")]);
-            }
-            if wait_res.is_err() {
+            if remaining.is_zero() || tokio::time::timeout(remaining, notified).await.is_err() {
                 return None;
             }
         }
     }
-}
-
-/// Reads the synthetic checks running now, and those waiting for a slot, as OneUptime's
-/// own metrics (`probe.synthetic.slots.*`).
-fn observe_synthetic_slots(limiter: &Arc<ConcurrencyLimiter>) {
-    let running = Arc::downgrade(limiter);
-    probe::SYNTHETIC_SLOTS_RUNNING.observe(move || {
-        running
-            .upgrade()
-            .map(|limiter| vec![(limiter.state.lock().active as f64, Vec::new())])
-            .unwrap_or_default()
-    });
-    let waiting = Arc::downgrade(limiter);
-    probe::SYNTHETIC_SLOTS_WAITING.observe(move || {
-        waiting
-            .upgrade()
-            .map(|limiter| vec![(limiter.waiter_count() as f64, Vec::new())])
-            .unwrap_or_default()
-    });
 }
 
 /// Fault-isolated client for dispatching `SyntheticMonitor` checks to `oneuptime-browser-runner`.
@@ -438,7 +389,6 @@ impl BrowserRunnerClient {
             .build()
             .unwrap_or_default();
         let limiter = Arc::new(ConcurrencyLimiter::new(max_concurrency.max(1)));
-        observe_synthetic_slots(&limiter);
         Self {
             endpoint,
             http,
@@ -511,16 +461,6 @@ impl BrowserRunnerClient {
         }
         let (ready, err) = self.limiter.runner_health();
         (ready.unwrap_or(true), err)
-    }
-
-    /// Current number of synthetic checks waiting for a runner slot.
-    pub fn waiter_count(&self) -> usize {
-        self.limiter.waiter_count()
-    }
-
-    /// Total number of synthetic checks rejected after timing out waiting for a slot.
-    pub fn rejected_count(&self) -> u64 {
-        self.limiter.rejected_count()
     }
 
     /// Queries `GET /healthz` on the configured browser runner, updates the effective
@@ -1078,6 +1018,7 @@ mod tests {
         routing::{get, post},
         Json, Router,
     };
+    use ou_runtime::app_metrics::probe;
     use serde_json::json;
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1473,19 +1414,11 @@ mod tests {
             .script_error
             .as_deref()
             .is_some_and(|e| e.contains("concurrency slot")));
-        // OneUptime's own metrics: the check turned away, the one slot running.
-        assert_eq!(
-            probe::SYNTHETIC_REJECTED_COUNT.sum_of(&[("reason", "waited_too_long")]),
-            1.0
-        );
-        assert_eq!(
-            probe::SYNTHETIC_SLOTS_RUNNING.read_now(),
-            vec![(1.0, Vec::new())]
-        );
-        assert_eq!(
-            probe::SYNTHETIC_SLOTS_WAITING.read_now(),
-            vec![(0.0, Vec::new())]
-        );
+        // A run that waited all its time fails; it is no check the lane turned away
+        // (`probe.synthetic.rejected.count`), as the TS probe's runtime never counted one.
+        assert!(probe::SYNTHETIC_REJECTED_COUNT
+            .recorded_attribute_keys()
+            .is_empty());
         drop(held);
 
         // Unix missing socket + Unix HTTP 500 + Unix bad JSON

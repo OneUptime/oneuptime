@@ -457,15 +457,47 @@ struct EventNotificationPayload {
     ends_at: Option<DateTime<Utc>>,
     incident_labels: Vec<String>,
     incident_custom_fields: IncidentCustomFieldsPayload,
+    /// The monitors of a scheduled event or an announcement, whose pages are
+    /// those that list them (or `explicit_page_ids`). An incident or an
+    /// episode reaches its pages through `incident_reaches` instead.
     monitor_ids: Vec<Uuid>,
-    scoped_page_ids: Option<Vec<Uuid>>,
-    is_scoped_incident: bool,
+    /// Where an incident, or each incident of an episode, reaches: its
+    /// monitors and the pages it is limited to (`resolve_pages_for_reaches`).
+    /// `None` for scheduled events and announcements.
+    incident_reaches: Option<Vec<IncidentReach>>,
     explicit_page_ids: Option<Vec<Uuid>>,
     already_notified_pages: HashSet<String>,
     incident_id: Option<Uuid>,
     episode_id: Option<Uuid>,
     scheduled_maintenance_id: Option<Uuid>,
     announcement_id: Option<Uuid>,
+}
+
+/// What decides which status pages one incident reaches (Node's
+/// `IncidentStatusPageReach`): the monitors it is on, and the pages it is
+/// limited to: `None` for an incident that is not limited to any, and an empty
+/// list for a scope whose pages were all deleted, which reaches nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct IncidentReach {
+    monitor_ids: Vec<Uuid>,
+    scoped_page_ids: Option<Vec<Uuid>>,
+}
+
+/// The resources each status page lists, by page: each resource's id and the
+/// name the page shows it under.
+type ResourcesByPage = HashMap<Uuid, Vec<(Uuid, String)>>;
+
+/// The status pages a set of incidents reaches (Node's
+/// `ResolvedIncidentStatusPages`).
+#[derive(Debug, Default)]
+struct ReachedStatusPages {
+    /// The resources each reached page lists that the incidents affect, only
+    /// those their scope lets through: a page reached through one incident of
+    /// an episode lists only that incident's resources.
+    resources_by_page: ResourcesByPage,
+    /// Whether any of the incidents is limited to status pages: email and SMS
+    /// then go once per address across the pages of the send.
+    is_scoped: bool,
 }
 
 /// Computes a contrasting badge text color (`#000000` or `#ffffff`) for a hex
@@ -1455,9 +1487,11 @@ async fn load_event_payload(
                 ends_at: None,
                 incident_labels,
                 incident_custom_fields,
-                monitor_ids: monitors,
-                scoped_page_ids: scoped_pages,
-                is_scoped_incident: is_scoped,
+                monitor_ids: Vec::new(),
+                incident_reaches: Some(vec![IncidentReach {
+                    monitor_ids: monitors,
+                    scoped_page_ids: scoped_pages,
+                }]),
                 explicit_page_ids: None,
                 already_notified_pages: already_notified,
                 incident_id: Some(id),
@@ -1567,18 +1601,8 @@ async fn load_event_payload(
             if !visible || is_private {
                 return Ok(None);
             }
-            let monitors: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT DISTINCT im."monitorId"
-                   FROM "IncidentEpisodeMember" m
-                   JOIN "Incident" i ON i."_id" = m."incidentId" AND i."deletedAt" IS NULL
-                     AND COALESCE(i."isPrivate", FALSE) = FALSE
-                   JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
-                   WHERE m."incidentEpisodeId" = $1 AND m."deletedAt" IS NULL"#,
-            )
-            .bind(id)
-            .fetch_all(pool)
-            .await?;
-            if monitors.is_empty() {
+            let members = load_episode_member_reaches(pool, id).await?;
+            if !members.has_monitors {
                 return Ok(None);
             }
             let title: String = r.try_get("title").unwrap_or_default();
@@ -1609,9 +1633,8 @@ async fn load_event_payload(
                 ends_at: None,
                 incident_labels: Vec::new(),
                 incident_custom_fields: IncidentCustomFieldsPayload::default(),
-                monitor_ids: monitors,
-                scoped_page_ids: None,
-                is_scoped_incident: false,
+                monitor_ids: Vec::new(),
+                incident_reaches: Some(members.reaches),
                 explicit_page_ids: None,
                 already_notified_pages: HashSet::new(),
                 incident_id: None,
@@ -1757,8 +1780,7 @@ async fn load_event_payload(
                 incident_labels: Vec::new(),
                 incident_custom_fields: IncidentCustomFieldsPayload::default(),
                 monitor_ids: monitors,
-                scoped_page_ids: None,
-                is_scoped_incident: false,
+                incident_reaches: None,
                 explicit_page_ids: (!pages.is_empty()).then_some(pages),
                 already_notified_pages: HashSet::new(),
                 incident_id: None,
@@ -1906,8 +1928,7 @@ async fn load_event_payload(
                 incident_labels: Vec::new(),
                 incident_custom_fields: IncidentCustomFieldsPayload::default(),
                 monitor_ids: monitors,
-                scoped_page_ids: None,
-                is_scoped_incident: false,
+                incident_reaches: None,
                 explicit_page_ids: Some(pages),
                 already_notified_pages: HashSet::new(),
                 incident_id: None,
@@ -1931,7 +1952,7 @@ async fn resolve_resources_by_page(
     pool: &PgPool,
     project_id: Uuid,
     monitor_ids: &[Uuid],
-) -> Result<HashMap<Uuid, Vec<(Uuid, String)>>, sqlx::Error> {
+) -> Result<ResourcesByPage, sqlx::Error> {
     if monitor_ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -1955,7 +1976,7 @@ async fn resolve_resources_by_page(
     .fetch_all(pool)
     .await?;
 
-    let mut by_page: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
+    let mut by_page: ResourcesByPage = HashMap::new();
     for (page_id, res_id, display_name) in rows {
         by_page.entry(page_id).or_default().push((
             res_id,
@@ -1965,23 +1986,205 @@ async fn resolve_resources_by_page(
     Ok(by_page)
 }
 
+/// Each id once, in the order first seen.
+fn distinct_ids(ids: impl IntoIterator<Item = Uuid>) -> Vec<Uuid> {
+    let mut seen = HashSet::new();
+    ids.into_iter().filter(|id| seen.insert(*id)).collect()
+}
+
+/// An episode's incidents, as they decide which status pages it reaches.
+#[derive(Debug, Default)]
+struct EpisodeMemberReaches {
+    /// Whether any of its incidents is on a monitor, private ones included:
+    /// an episode on none is not sent (Node's "No monitors are attached to
+    /// the incidents in this episode").
+    has_monitors: bool,
+    /// One reach for each of its incidents that a status page may show: a
+    /// private incident reaches no page, and does not make the episode count
+    /// as limited to pages either.
+    reaches: Vec<IncidentReach>,
+}
+
+/// The incidents of an episode, each with its monitors and the pages it is
+/// limited to (Node's `IncidentStatusPageScope.getEpisodeMemberIncidents` and
+/// `getIncidentScopes`): the episode reaches the union of the pages they
+/// reach, each through its own scope.
+async fn load_episode_member_reaches(
+    pool: &PgPool,
+    episode_id: Uuid,
+) -> Result<EpisodeMemberReaches, sqlx::Error> {
+    let members: Vec<(Uuid, bool, bool)> = sqlx::query_as(
+        r#"SELECT DISTINCT i."_id",
+                  COALESCE(i."isPrivate", FALSE),
+                  i."isScopedToStatusPages"
+           FROM "IncidentEpisodeMember" m
+           JOIN "Incident" i ON i."_id" = m."incidentId" AND i."deletedAt" IS NULL
+           WHERE m."incidentEpisodeId" = $1 AND m."deletedAt" IS NULL"#,
+    )
+    .bind(episode_id)
+    .fetch_all(pool)
+    .await?;
+    if members.is_empty() {
+        return Ok(EpisodeMemberReaches::default());
+    }
+    let incident_ids: Vec<Uuid> = members.iter().map(|(id, _, _)| *id).collect();
+    let monitor_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT "incidentId", "monitorId" FROM "IncidentMonitor"
+           WHERE "incidentId" = ANY($1::uuid[])"#,
+    )
+    .bind(&incident_ids)
+    .fetch_all(pool)
+    .await?;
+    let scope_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT "incidentId", "statusPageId" FROM "IncidentStatusPage"
+           WHERE "incidentId" = ANY($1::uuid[])"#,
+    )
+    .bind(&incident_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut monitors_by_incident: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (incident_id, monitor_id) in monitor_rows {
+        monitors_by_incident
+            .entry(incident_id)
+            .or_default()
+            .push(monitor_id);
+    }
+    let mut pages_by_incident: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (incident_id, page_id) in scope_rows {
+        pages_by_incident
+            .entry(incident_id)
+            .or_default()
+            .push(page_id);
+    }
+
+    let has_monitors = !monitors_by_incident.is_empty();
+    let reaches = members
+        .into_iter()
+        .filter(|(_, is_private, _)| !is_private)
+        .map(|(incident_id, _, is_scoped)| IncidentReach {
+            monitor_ids: monitors_by_incident
+                .remove(&incident_id)
+                .unwrap_or_default(),
+            // The flag decides, not the list: a scoped incident whose pages
+            // were all deleted reaches nothing.
+            scoped_page_ids: is_scoped
+                .then(|| pages_by_incident.remove(&incident_id).unwrap_or_default()),
+        })
+        .collect();
+    Ok(EpisodeMemberReaches {
+        has_monitors,
+        reaches,
+    })
+}
+
+/// The status pages a set of incidents reaches, with the resources each page
+/// lists that they affect (Node's `IncidentStatusPageScope.resolvePagesForReaches`).
+/// Several incidents - an episode's members - reach the union of what each one
+/// reaches, each through its own scope:
+///
+/// - an incident not limited to pages reaches every page that lists one of its
+///   monitors (directly or through a monitor group), except a page that only
+///   shows incidents limited to it (`onlyShowScopedIncidents`);
+/// - an incident limited to pages reaches those of them that list one of its
+///   monitors: a scope never puts it on a page that does not list them, and a
+///   scope with no pages left reaches nothing.
+///
+/// A page whose flag cannot be read counts as showing only scoped incidents,
+/// as Node's `showsOnlyScopedIncidents` fails closed.
+async fn resolve_pages_for_reaches(
+    pool: &PgPool,
+    project_id: Uuid,
+    reaches: &[IncidentReach],
+) -> Result<ReachedStatusPages, sqlx::Error> {
+    let is_scoped = reaches.iter().any(|reach| reach.scoped_page_ids.is_some());
+
+    // Unscoped incidents are looked up together; each scoped one on its own,
+    // since its resources are kept to its own pages.
+    let mut batches: Vec<(ResourcesByPage, Option<&[Uuid]>)> = Vec::new();
+    let unscoped_monitors = distinct_ids(
+        reaches
+            .iter()
+            .filter(|reach| reach.scoped_page_ids.is_none())
+            .flat_map(|reach| reach.monitor_ids.iter().copied()),
+    );
+    if !unscoped_monitors.is_empty() {
+        batches.push((
+            resolve_resources_by_page(pool, project_id, &unscoped_monitors).await?,
+            None,
+        ));
+    }
+    for reach in reaches {
+        let Some(scope) = reach.scoped_page_ids.as_deref() else {
+            continue;
+        };
+        let monitors = distinct_ids(reach.monitor_ids.iter().copied());
+        if scope.is_empty() || monitors.is_empty() {
+            continue;
+        }
+        batches.push((
+            resolve_resources_by_page(pool, project_id, &monitors).await?,
+            Some(scope),
+        ));
+    }
+
+    let candidate_page_ids = distinct_ids(
+        batches
+            .iter()
+            .flat_map(|(by_page, _)| by_page.keys().copied()),
+    );
+    if candidate_page_ids.is_empty() {
+        return Ok(ReachedStatusPages {
+            resources_by_page: HashMap::new(),
+            is_scoped,
+        });
+    }
+    let pages_showing_unscoped: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
+        r#"SELECT "_id" FROM "StatusPage"
+           WHERE "_id" = ANY($1::uuid[])
+             AND "deletedAt" IS NULL
+             AND "onlyShowScopedIncidents" = FALSE"#,
+    )
+    .bind(&candidate_page_ids)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+
+    let mut resources_by_page: ResourcesByPage = HashMap::new();
+    for (by_page, scope) in batches {
+        for (page_id, resources) in by_page {
+            let is_in_scope = match scope {
+                None => pages_showing_unscoped.contains(&page_id),
+                Some(scope) => scope.contains(&page_id),
+            };
+            if !is_in_scope {
+                continue;
+            }
+            let reached = resources_by_page.entry(page_id).or_default();
+            for (resource_id, name) in resources {
+                if !reached.iter().any(|(id, _)| *id == resource_id) {
+                    reached.push((resource_id, name));
+                }
+            }
+        }
+    }
+    Ok(ReachedStatusPages {
+        resources_by_page,
+        is_scoped,
+    })
+}
+
 async fn load_eligible_status_pages(
     pool: &PgPool,
     base_url: &str,
     project_id: Uuid,
     candidate_ids: &[Uuid],
     visibility_col: &str,
-    exclude_only_scoped: bool,
 ) -> Result<Vec<LoadedStatusPage>, sqlx::Error> {
-    let scoped_pred = if exclude_only_scoped {
-        r#"AND COALESCE("onlyShowScopedIncidents", FALSE) = FALSE"#
-    } else {
-        ""
-    };
     let eligibility = format!(
         r#"AND COALESCE("sendSubscriberNotifications", TRUE) = TRUE
-             AND COALESCE("{visibility_col}", TRUE) = TRUE
-             {scoped_pred}"#
+             AND COALESCE("{visibility_col}", TRUE) = TRUE"#
     );
     load_status_pages(pool, base_url, project_id, candidate_ids, &eligibility).await
 }
@@ -3138,39 +3341,29 @@ async fn deliver_event_to_subscribers(
 ) -> Result<DeliveryReport, String> {
     let meta = kind.meta();
     let send_window_deadline = Instant::now() + SUBSCRIBER_SEND_WINDOW;
-    let resources_by_page =
-        resolve_resources_by_page(&deps.pool, payload.project_id, &payload.monitor_ids)
-            .await
-            .map_err(|e| format!("failed to resolve status page resources: {e}"))?;
 
-    // Resolve candidate status page IDs according to event type & scoping rules.
-    let candidate_page_ids: Vec<Uuid> = if let Some(ref explicit) = payload.explicit_page_ids {
-        explicit.clone()
-    } else if let Some(ref scoped) = payload.scoped_page_ids {
-        // Scoped incident: intersection of monitor-reached pages and IncidentStatusPage.
-        scoped
-            .iter()
-            .copied()
-            .filter(|pid| resources_by_page.contains_key(pid))
-            .collect()
-    } else {
-        resources_by_page.keys().copied().collect()
-    };
-
-    let exclude_only_scoped = !payload.is_scoped_incident
-        && payload.explicit_page_ids.is_none()
-        && matches!(
-            kind,
-            SubscriberNotificationJobKind::IncidentCreated
-                | SubscriberNotificationJobKind::IncidentPostmortemPublished
-                | SubscriberNotificationJobKind::IncidentNoteCreated
-                | SubscriberNotificationJobKind::IncidentNoteUpdated
-                | SubscriberNotificationJobKind::IncidentStateChanged
-                | SubscriberNotificationJobKind::EpisodeCreated
-                | SubscriberNotificationJobKind::EpisodeNoteCreated
-                | SubscriberNotificationJobKind::EpisodeNoteUpdated
-                | SubscriberNotificationJobKind::EpisodeStateChanged
-        );
+    // The pages to tell, with the resources each lists that the event affects.
+    // An incident or an episode reaches them through its incidents' monitors,
+    // each narrowed by its status page scope; email and SMS then go once per
+    // address across pages when one of the incidents is scoped.
+    let (resources_by_page, candidate_page_ids, use_dedupe) =
+        if let Some(ref reaches) = payload.incident_reaches {
+            let reached = resolve_pages_for_reaches(&deps.pool, payload.project_id, reaches)
+                .await
+                .map_err(|e| format!("failed to resolve status page resources: {e}"))?;
+            let page_ids: Vec<Uuid> = reached.resources_by_page.keys().copied().collect();
+            (reached.resources_by_page, page_ids, reached.is_scoped)
+        } else {
+            let by_page =
+                resolve_resources_by_page(&deps.pool, payload.project_id, &payload.monitor_ids)
+                    .await
+                    .map_err(|e| format!("failed to resolve status page resources: {e}"))?;
+            let page_ids: Vec<Uuid> = payload
+                .explicit_page_ids
+                .clone()
+                .unwrap_or_else(|| by_page.keys().copied().collect());
+            (by_page, page_ids, false)
+        };
 
     let pages = load_eligible_status_pages(
         &deps.pool,
@@ -3178,7 +3371,6 @@ async fn deliver_event_to_subscribers(
         payload.project_id,
         &candidate_page_ids,
         meta.visibility_col,
-        exclude_only_scoped,
     )
     .await
     .map_err(|e| format!("failed to load eligible status pages: {e}"))?;
@@ -3192,7 +3384,6 @@ async fn deliver_event_to_subscribers(
     let mut report = DeliveryReport::default();
     let dedupe_emails: Arc<TokioMutex<HashSet<String>>> = Arc::new(TokioMutex::new(HashSet::new()));
     let dedupe_phones: Arc<TokioMutex<HashSet<String>>> = Arc::new(TokioMutex::new(HashSet::new()));
-    let use_dedupe = payload.is_scoped_incident;
 
     let concurrency = deps
         .env
@@ -4383,7 +4574,6 @@ pub async fn send_status_page_reports(
             project_id,
             &[page_id],
             "isReportEnabled",
-            false,
         )
         .await
         .map_err(failed)?;
@@ -6715,8 +6905,7 @@ mod tests {
                     incident_labels: vec!["prod".to_string(), "tier-1".to_string()],
                     incident_custom_fields: cf_payload.clone(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: Some(Uuid::new_v4()),
@@ -6753,8 +6942,7 @@ mod tests {
                     incident_labels: vec!["prod".to_string()],
                     incident_custom_fields: cf_payload.clone(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: Some(Uuid::new_v4()),
@@ -6785,8 +6973,7 @@ mod tests {
                     incident_labels: vec!["prod".to_string()],
                     incident_custom_fields: cf_payload.clone(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: Some(Uuid::new_v4()),
@@ -6822,8 +7009,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: cf_payload.clone(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: Some(Uuid::new_v4()),
@@ -6854,8 +7040,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: cf_payload.clone(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: Some(Uuid::new_v4()),
@@ -6890,8 +7075,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -6922,8 +7106,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -6954,8 +7137,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -6986,8 +7168,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -7018,8 +7199,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -7050,8 +7230,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -7082,8 +7261,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -7114,8 +7292,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -7146,8 +7323,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -7178,8 +7354,7 @@ mod tests {
                     incident_labels: Vec::new(),
                     incident_custom_fields: IncidentCustomFieldsPayload::default(),
                     monitor_ids: Vec::new(),
-                    scoped_page_ids: None,
-                    is_scoped_incident: false,
+                    incident_reaches: None,
                     explicit_page_ids: None,
                     already_notified_pages: HashSet::new(),
                     incident_id: None,
@@ -7291,8 +7466,7 @@ mod tests {
             incident_labels: Vec::new(),
             incident_custom_fields: cf,
             monitor_ids: Vec::new(),
-            scoped_page_ids: None,
-            is_scoped_incident: false,
+            incident_reaches: None,
             explicit_page_ids: None,
             already_notified_pages: HashSet::new(),
             incident_id: Some(inc_id),
@@ -7736,7 +7910,6 @@ mod tests {
             project_id,
             &[page_a],
             "isReportEnabled",
-            false,
         )
         .await?;
         let period =
@@ -7784,6 +7957,321 @@ mod tests {
         assert!(rendered.contains("Breakdown by group"), "{rendered}");
         assert!(rendered.contains("Core Infrastructure"), "{rendered}");
         assert!(rendered.contains("Edge Fleet Resource"), "{rendered}");
+        Ok(())
+    }
+
+    /// The addresses emailed since the log was last cleared, sorted, and the log cleared.
+    async fn take_recipients(sent: &SentEmailLog) -> Vec<String> {
+        let mut log = sent.lock().await;
+        let mut to: Vec<String> = log.iter().map(|(to, _)| to.clone()).collect();
+        log.clear();
+        to.sort();
+        to
+    }
+
+    /// An episode reaches the status pages each of its incidents reaches through
+    /// its own scope (Node's `IncidentStatusPageScope.resolvePagesForIncidents`):
+    /// a scoped incident only the pages it is limited to that list its monitors,
+    /// an unscoped one every page of its monitors but those showing only scoped
+    /// incidents, a private one none. One scoped incident sends each address one
+    /// email across the pages. The same holds for the episode's notes, their
+    /// updates and its state changes.
+    #[tokio::test]
+    async fn live_pg_episode_notifications_reach_the_pages_each_member_incidents_scope_allows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let (pg_service, mail_service, sent_emails) = recording_mail_service(&pool);
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(128));
+        let deps =
+            ExecutorDeps::new(pool.clone(), pg_service, cache).with_mail_service(mail_service);
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Episode Scope Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("ep-scope-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        let operational = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus"
+               ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority")
+               VALUES ($1, 1, $2, 'Operational', 'op', '#00ff00', TRUE, 1)"#,
+        )
+        .bind(operational)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let mut monitors = Vec::new();
+        for name in ["Checkout", "Search", "Billing"] {
+            let monitor = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Monitor"
+                   ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+                   VALUES ($1, 1, $2, $3, $4, 'Website', $5)"#,
+            )
+            .bind(monitor)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("m-{}", monitor.simple()))
+            .bind(operational)
+            .execute(&pool)
+            .await?;
+            monitors.push(monitor);
+        }
+        let (checkout, search, billing) = (monitors[0], monitors[1], monitors[2]);
+
+        // Five pages, each listing one monitor: (name, monitor, only shows scoped incidents).
+        let mut pages = HashMap::new();
+        for (name, monitor, only_scoped) in [
+            ("Alpha", checkout, false),
+            ("Bravo", checkout, false),
+            ("Charlie", search, true),
+            ("Delta", search, false),
+            ("Echo", billing, false),
+        ] {
+            let page = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "StatusPage"
+                   ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage",
+                    "enableEmailSubscribers", "sendSubscriberNotifications",
+                    "showIncidentsOnStatusPage", "showEpisodesOnStatusPage",
+                    "onlyShowScopedIncidents")
+                   VALUES ($1, 1, $2, $3, $4, TRUE, TRUE, TRUE, TRUE, TRUE, $5)"#,
+            )
+            .bind(page)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("sp-{}", page.simple()))
+            .bind(only_scoped)
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "StatusPageResource"
+                   ("_id", "version", "projectId", "statusPageId", "monitorId", "displayName", "order")
+                   VALUES ($1, 1, $2, $3, $4, $5, 1)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(page)
+            .bind(monitor)
+            .bind(format!("{name} service"))
+            .execute(&pool)
+            .await?;
+            pages.insert(name, page);
+        }
+        // One address on Alpha and on Delta; one of its own on every page.
+        for (page, email) in [
+            ("Alpha", "shared@episode.test"),
+            ("Alpha", "alpha@episode.test"),
+            ("Bravo", "bravo@episode.test"),
+            ("Charlie", "charlie@episode.test"),
+            ("Delta", "shared@episode.test"),
+            ("Delta", "delta@episode.test"),
+            ("Echo", "echo@episode.test"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageSubscriber"
+                   ("_id", "version", "projectId", "statusPageId", "subscriberEmail",
+                    "isSubscriptionConfirmed", "isUnsubscribed",
+                    "isSubscribedToAllResources", "isSubscribedToAllEventTypes")
+                   VALUES ($1, 1, $2, $3, $4, TRUE, FALSE, TRUE, TRUE)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(pages[page])
+            .bind(email)
+            .execute(&pool)
+            .await?;
+        }
+
+        let state = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentState"
+               ("_id", "version", "projectId", "name", "slug", "color", "isCreatedState", "order")
+               VALUES ($1, 1, $2, 'Investigating', 'inv', '#ff0000', TRUE, 1)"#,
+        )
+        .bind(state)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let severity = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity"
+               ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'Major', 'major', '#ff0000', 1)"#,
+        )
+        .bind(severity)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+
+        // Checkout's incident is limited to Alpha and Echo (Echo lists none of its
+        // monitors); Search's is not limited; Billing's is private.
+        let episode = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentEpisode"
+               ("_id", "version", "projectId", "title", "description", "currentIncidentStateId",
+                "incidentSeverityId", "isVisibleOnStatusPage",
+                "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated",
+                "subscriberNotificationStatusOnEpisodeCreated")
+               VALUES ($1, 1, $2, 'Storefront degraded', 'Several services are slow.', $3, $4,
+                       TRUE, TRUE, 'Pending')"#,
+        )
+        .bind(episode)
+        .bind(project_id)
+        .bind(state)
+        .bind(severity)
+        .execute(&pool)
+        .await?;
+        for (monitor, scoped_to, is_private) in [
+            (checkout, Some(vec![pages["Alpha"], pages["Echo"]]), false),
+            (search, None, false),
+            (billing, None, true),
+        ] {
+            let incident = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "Incident"
+                   ("_id", "version", "projectId", "title", "slug", "currentIncidentStateId",
+                    "incidentSeverityId", "isVisibleOnStatusPage", "isPrivate",
+                    "isScopedToStatusPages", "subscriberNotificationStatusOnIncidentCreated")
+                   VALUES ($1, 1, $2, 'Member incident', $3, $4, $5, TRUE, $6, $7, 'Success')"#,
+            )
+            .bind(incident)
+            .bind(project_id)
+            .bind(format!("inc-{}", incident.simple()))
+            .bind(state)
+            .bind(severity)
+            .bind(is_private)
+            .bind(scoped_to.is_some())
+            .execute(&pool)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#,
+            )
+            .bind(incident)
+            .bind(monitor)
+            .execute(&pool)
+            .await?;
+            for page in scoped_to.unwrap_or_default() {
+                sqlx::query(
+                    r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId") VALUES ($1, $2)"#,
+                )
+                .bind(incident)
+                .bind(page)
+                .execute(&pool)
+                .await?;
+            }
+            sqlx::query(
+                r#"INSERT INTO "IncidentEpisodeMember"
+                   ("_id", "version", "projectId", "incidentEpisodeId", "incidentId")
+                   VALUES ($1, 1, $2, $3, $4)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(episode)
+            .bind(incident)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Alpha (Checkout's scope) and Delta (Search's): never Bravo, which the
+        // scope leaves out, Charlie, which shows only scoped incidents, or Echo,
+        // which lists no monitor of a public incident; shared@ once, from Alpha.
+        let expected = vec![
+            "alpha@episode.test".to_string(),
+            "delta@episode.test".to_string(),
+            "shared@episode.test".to_string(),
+        ];
+
+        run_subscriber_notification_job(
+            &deps,
+            &JobDeadline::none(),
+            SubscriberNotificationJobKind::EpisodeCreated,
+        )
+        .await?;
+        assert_eq!(
+            take_recipients(&sent_emails).await,
+            expected,
+            "episode created"
+        );
+        let status: String = sqlx::query_scalar(
+            r#"SELECT "subscriberNotificationStatusOnEpisodeCreated" FROM "IncidentEpisode" WHERE "_id" = $1"#,
+        )
+        .bind(episode)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(status, "Success");
+
+        let note = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentEpisodePublicNote"
+               ("_id", "version", "projectId", "incidentEpisodeId", "note", "postedAt", "isPublished",
+                "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
+                "subscriberNotificationStatusOnNoteCreated")
+               VALUES ($1, 1, $2, $3, 'Checkout is back; search is still slow.', NOW(), TRUE, TRUE, 'Pending')"#,
+        )
+        .bind(note)
+        .bind(project_id)
+        .bind(episode)
+        .execute(&pool)
+        .await?;
+        run_subscriber_notification_job(
+            &deps,
+            &JobDeadline::none(),
+            SubscriberNotificationJobKind::EpisodeNoteCreated,
+        )
+        .await?;
+        assert_eq!(take_recipients(&sent_emails).await, expected, "note posted");
+
+        sqlx::query(
+            r#"UPDATE "IncidentEpisodePublicNote"
+               SET "subscriberNotificationStatusOnNoteUpdated" = 'Pending'
+               WHERE "_id" = $1"#,
+        )
+        .bind(note)
+        .execute(&pool)
+        .await?;
+        run_subscriber_notification_job(
+            &deps,
+            &JobDeadline::none(),
+            SubscriberNotificationJobKind::EpisodeNoteUpdated,
+        )
+        .await?;
+        assert_eq!(
+            take_recipients(&sent_emails).await,
+            expected,
+            "note updated"
+        );
+
+        sqlx::query(
+            r#"INSERT INTO "IncidentEpisodeStateTimeline"
+               ("_id", "version", "projectId", "incidentEpisodeId", "incidentStateId",
+                "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus")
+               VALUES ($1, 1, $2, $3, $4, TRUE, 'Pending')"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(episode)
+        .bind(state)
+        .execute(&pool)
+        .await?;
+        run_subscriber_notification_job(
+            &deps,
+            &JobDeadline::none(),
+            SubscriberNotificationJobKind::EpisodeStateChanged,
+        )
+        .await?;
+        assert_eq!(
+            take_recipients(&sent_emails).await,
+            expected,
+            "state changed"
+        );
         Ok(())
     }
 }
