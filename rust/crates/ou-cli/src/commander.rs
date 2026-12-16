@@ -26,6 +26,8 @@ pub struct OptionSpec {
     mandatory: bool,
     choices: Vec<String>,
     conflicts: Vec<String>,
+    description: String,
+    default_shown: Option<String>,
 }
 
 impl OptionSpec {
@@ -59,7 +61,47 @@ impl OptionSpec {
             mandatory: false,
             choices: Vec::new(),
             conflicts: Vec::new(),
+            description: String::new(),
+            default_shown: None,
         }
+    }
+
+    /// What its help says it does (`new Option(flags, description)`).
+    pub fn describe(mut self, description: &str) -> Self {
+        self.description = description.to_string();
+        self
+    }
+
+    /// The default its help shows, as commander writes it: `"10"` (its value, quoted as
+    /// `JSON.stringify` quotes it) or the words given for it (`now`).
+    pub fn default_shown(mut self, shown: &str) -> Self {
+        self.default_shown = Some(shown.to_string());
+        self
+    }
+
+    /// What its help says it does.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// The default its help shows, if any.
+    pub fn shown_default(&self) -> Option<&str> {
+        self.default_shown.as_deref()
+    }
+
+    /// The values it takes (`.choices([...])`), for its help.
+    pub fn choice_list(&self) -> &[String] {
+        &self.choices
+    }
+
+    /// Its long flag (`--output`), if it has one.
+    pub fn long(&self) -> Option<&str> {
+        self.long.as_deref()
+    }
+
+    /// Its short flag (`-o`), if it has one.
+    pub fn short(&self) -> Option<&str> {
+        self.short.as_deref()
     }
 
     /// An option a command must be given (`requiredOption`).
@@ -99,6 +141,7 @@ pub struct ArgSpec {
     name: String,
     required: bool,
     variadic: bool,
+    description: String,
 }
 
 impl ArgSpec {
@@ -108,7 +151,29 @@ impl ArgSpec {
             name: inner.trim_end_matches("...").to_string(),
             required: spec.starts_with('<'),
             variadic: inner.ends_with("..."),
+            description: String::new(),
         }
+    }
+
+    /// What its help says it is (`.argument(name, description)`).
+    pub fn describe(mut self, description: &str) -> Self {
+        self.description = description.to_string();
+        self
+    }
+
+    /// Its name: `id`, `paths`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the command must be given it (`<id>`, not `[name]`).
+    pub fn required(&self) -> bool {
+        self.required
+    }
+
+    /// What its help says it is.
+    pub fn description(&self) -> &str {
+        &self.description
     }
 
     /// Whether it takes every operand left (`<paths...>`).
@@ -117,9 +182,10 @@ impl ArgSpec {
     }
 }
 
-/// A command that runs (one without subcommands): its options and arguments.
+/// A command that runs (one without subcommands): what it does, its options and arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandSpec {
+    pub description: String,
     pub options: Vec<OptionSpec>,
     pub args: Vec<ArgSpec>,
 }
@@ -127,8 +193,18 @@ pub struct CommandSpec {
 impl CommandSpec {
     pub fn new(args: &[&str], options: &[&str]) -> Self {
         Self {
+            description: String::new(),
             options: options.iter().map(|flags| OptionSpec::new(flags)).collect(),
             args: args.iter().map(|spec| ArgSpec::new(spec)).collect(),
+        }
+    }
+
+    /// A command of these arguments and options, which `description` says what it does.
+    pub fn described(description: &str, args: Vec<ArgSpec>, options: Vec<OptionSpec>) -> Self {
+        Self {
+            description: description.to_string(),
+            options,
+            args,
         }
     }
 
