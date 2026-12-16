@@ -695,3 +695,56 @@ async fn increment_with_expiry_runs_in_one_atomic_eval() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_hash_is_read_whole_and_the_server_says_its_release() -> TestResult {
+    let Some(scratch) =
+        Scratch::connect("a_hash_is_read_whole_and_the_server_says_its_release").await?
+    else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let client = valkey.client();
+    let key = scratch.name("fleet-processes");
+
+    assert!(valkey.hash_entries(&key).await?.is_empty());
+    let _: i64 = client
+        .custom(
+            fred::types::CustomCommand::new_static(
+                "HSET",
+                fred::types::ClusterHash::FirstKey,
+                false,
+            ),
+            vec![
+                key.as_str(),
+                r#"["app","app-7c9d"]"#,
+                r#"{"role":"app"}"#,
+                r#"["probe","probe-1"]"#,
+                "",
+            ],
+        )
+        .await?;
+    let _: i64 = client.expire(&key, KEY_TTL.as_secs() as i64, None).await?;
+    let entries = valkey.hash_entries(&key).await?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries.get(r#"["app","app-7c9d"]"#).map(String::as_str),
+        Some(r#"{"role":"app"}"#)
+    );
+    assert_eq!(
+        entries.get(r#"["probe","probe-1"]"#).map(String::as_str),
+        Some("")
+    );
+
+    // A key of another kind is no hash.
+    let text = scratch.name("text");
+    valkey.set(&text, "word".to_string(), KEY_TTL).await?;
+    assert!(valkey.hash_entries(&text).await.is_err());
+
+    let info = valkey.server_info().await?;
+    assert!(info.contains("redis_version:"), "{info}");
+
+    valkey.delete(&key).await?;
+    valkey.delete(&text).await?;
+    Ok(())
+}

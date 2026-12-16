@@ -501,6 +501,14 @@ impl PgCoreStore {
 
 #[async_trait]
 impl GlobalConfigStore for PgCoreStore {
+    async fn get_stored_update_check(
+        &self,
+    ) -> Result<Option<ou_workers::update_check::StoredUpdateCheck>, DomainError> {
+        ou_workers::update_check::job::read_stored_update_check(&self.pool)
+            .await
+            .map_err(failed)
+    }
+
     async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError> {
         let row = sqlx::query(
             r#"SELECT "masterApiKey", "masterApiKeyHint", "isMasterApiKeyEnabled",

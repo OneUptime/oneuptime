@@ -28,10 +28,11 @@ use crate::store::pipelines::{
     AiPipelineStore, AiRunEventRecord, AiRunRecord, AiRunUpdate, AppendRunEventInput,
     ApprovalDecisionInput, ApprovalDecisionRecord, AutoRemediationDecisionRecord,
     AutoRemediationSuggestionRecord, AutoRemediationSuggestionUpdate, BeginInvestigationInput,
-    CodeFixAgentSource, CodeFixExceptionDetails, CodeFixRepositoryRecord,
-    CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
-    CreateConversationMessageInput, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    CodeFixAgentSource, CodeFixClaimer, CodeFixExceptionDetails, CodeFixRepositoryRecord,
+    CodeWorkerKind, CompleteInvestigationInput, ConversationMessageRecord, ConversationRecord,
+    CreateConversationMessageInput, PullRequestRecord, RepositoryRunnerDecision,
+    SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord, UpsertConversationInput,
+    UpsertExternalMcpServerInput,
 };
 use crate::store::pipelines_memory::apply_tool_action_decision;
 
@@ -458,6 +459,162 @@ fn map_decision_row(
 }
 
 const PR_COLUMNS: &str = r#""_id", "projectId", "aiAgentId", "codeRepositoryId", "aiRunId", "title", "description", "pullRequestUrl", "pullRequestNumber", "pullRequestId", "pullRequestState", "headRefName", "baseRefName", "repoOrganizationName", "repoName", "createdAt""#;
+
+/// The join every claim statement reads a run's repository through, as it is now - not as
+/// it was when the run was queued (Node's `CodeFixClaimQuery`).
+const CLAIM_REPOSITORY_JOIN: &str = r#"LEFT JOIN "CodeRepository" AS "repository" ON "repository"."_id" = "run"."codeRepositoryId" AND "repository"."deletedAt" IS NULL"#;
+
+/// A repository that follows its project's default Runner: it picks no Runner, and not the
+/// Global Runner.
+const REPOSITORY_FOLLOWS_PROJECT_DEFAULT: &str = r#""repository"."_id" IS NOT NULL AND "repository"."runnerId" IS NULL AND "repository"."isGlobalRunnerPicked" IS NOT TRUE"#;
+
+/// What the in-cluster Runner the Kubernetes agent chart installs is named
+/// (`KUBERNETES_AGENT_RUNNER_NAME_PATTERN`): never a project's default Runner.
+const KUBERNETES_AGENT_RUNNER_NAME_PATTERN: &str = "kubernetes-agent/%";
+
+/// The Runner row `"defaultRunner"` is its project's default Runner
+/// (`PROJECT_DEFAULT_RUNNER_IS`), with `name_pattern` the parameter holding
+/// [`KUBERNETES_AGENT_RUNNER_NAME_PATTERN`].
+fn project_default_runner_is(name_pattern: &str) -> String {
+    format!(
+        r#""defaultRunner"."isProjectDefault" = true AND "defaultRunner"."deletedAt" IS NULL AND "defaultRunner"."isGlobalRunner" IS NOT TRUE AND "defaultRunner"."canRunRunbooks" IS NOT FALSE AND COALESCE(lower(btrim("defaultRunner"."name")), '') NOT LIKE {name_pattern}"#
+    )
+}
+
+/// A value a claim statement is asked with.
+#[derive(Debug, Clone)]
+enum ClaimParameter {
+    Text(String),
+    Texts(Vec<String>),
+    Uuid(Uuid),
+}
+
+/// Which queued code fixes a worker may take, as one SQL condition over `"run"` (the
+/// `"AIRun"`) and `"repository"` (its `"CodeRepository"`, joined by
+/// [`CLAIM_REPOSITORY_JOIN`]): Node's `CodeFixClaimQuery.getCondition`.
+#[derive(Debug, Clone)]
+struct ClaimCondition {
+    condition: String,
+    parameters: Vec<ClaimParameter>,
+}
+
+impl ClaimCondition {
+    /// The condition for `claimer`, or `None` when it may take nothing (a project's Runner
+    /// or agent with no project).
+    fn of(claimer: &CodeFixClaimer) -> Option<Self> {
+        // Never a recipe the server runs itself (a production review): no worker takes one.
+        let task_types: Vec<String> = claimer
+            .claimable_task_types
+            .iter()
+            .filter(|task_type| {
+                !ou_code_host::task_type::CodeFixTaskType::is_run_by_server(Some(task_type))
+            })
+            .cloned()
+            .collect();
+        let mut claim = Self {
+            condition: String::new(),
+            parameters: vec![ClaimParameter::Texts(task_types)],
+        };
+        let mut conditions: Vec<String> = vec![
+            r#""run"."runType" = 'CodeFix'"#.to_string(),
+            r#""run"."status" = 'Queued'"#.to_string(),
+            r#""run"."deletedAt" IS NULL"#.to_string(),
+            // A run with no recipe is FixException (rows made before recipes existed).
+            r#"("run"."codeFixTaskType" IS NULL OR "run"."codeFixTaskType" = ANY($1::text[]))"#
+                .to_string(),
+            // Never a turn queued again by itself before its short wait is over: it would
+            // only fail the same way again.
+            r#"("run"."nextAttemptAt" IS NULL OR "run"."nextAttemptAt" <= now())"#.to_string(),
+        ];
+        let project = claimer.project_id.as_deref().and_then(parse_lookup_uuid);
+        match claimer.kind {
+            CodeWorkerKind::ProjectRunner => {
+                let project = project?;
+                let worker = claimer.worker_id.as_deref().and_then(parse_lookup_uuid)?;
+                let project = claim.add(ClaimParameter::Uuid(project));
+                conditions.push(format!(r#""run"."projectId" = {project}::uuid"#));
+                let worker = claim.add(ClaimParameter::Uuid(worker));
+                let name_pattern = claim.add(ClaimParameter::Text(
+                    KUBERNETES_AGENT_RUNNER_NAME_PATTERN.to_string(),
+                ));
+                // The repositories that pick it, those that follow the project's default
+                // Runner while it is that Runner, and runs whose repository is not known yet.
+                conditions.push(format!(
+                    r#"("repository"."runnerId" = {worker}::uuid OR "repository"."_id" IS NULL OR ({REPOSITORY_FOLLOWS_PROJECT_DEFAULT} AND EXISTS (SELECT 1 FROM "Runner" AS "defaultRunner" WHERE "defaultRunner"."_id" = {worker}::uuid AND "defaultRunner"."projectId" = "run"."projectId" AND {})))"#,
+                    project_default_runner_is(&name_pattern)
+                ));
+            }
+            CodeWorkerKind::ProjectAgent => {
+                let project = claim.add(ClaimParameter::Uuid(project?));
+                conditions.push(format!(r#""run"."projectId" = {project}::uuid"#));
+                conditions.push(r#""repository"."runnerId" IS NULL"#.to_string());
+            }
+            CodeWorkerKind::GlobalRunner => {
+                conditions.push(r#""repository"."runnerId" IS NULL"#.to_string());
+                conditions.push(
+                    r#"EXISTS (SELECT 1 FROM "Project" AS "project" WHERE "project"."_id" = "run"."projectId" AND "project"."useGlobalRunners" = true AND "project"."deletedAt" IS NULL)"#
+                        .to_string(),
+                );
+                // Never a repository that follows its project's default Runner while the
+                // project has one: that Runner takes it.
+                let name_pattern = claim.add(ClaimParameter::Text(
+                    KUBERNETES_AGENT_RUNNER_NAME_PATTERN.to_string(),
+                ));
+                conditions.push(format!(
+                    r#"NOT ({REPOSITORY_FOLLOWS_PROJECT_DEFAULT} AND EXISTS (SELECT 1 FROM "Runner" AS "defaultRunner" WHERE "defaultRunner"."projectId" = "run"."projectId" AND {}))"#,
+                    project_default_runner_is(&name_pattern)
+                ));
+                // Where global Runners stay out of connections' own tokens: only a GitHub
+                // repository (no host is GitHub), one not known yet - and, for a Runner that
+                // pushes with a token made for its run, a GitLab repository GitLab has not
+                // refused to make one for.
+                if claimer.keeps_connection_repositories_off {
+                    let github = claim.add(ClaimParameter::Text("GitHub".to_string()));
+                    let reachable = format!(
+                        r#""repository"."_id" IS NULL OR "repository"."repositoryHostedAt" IS NULL OR "repository"."repositoryHostedAt" = {github}"#
+                    );
+                    conditions.push(if claimer.pushes_with_run_tokens {
+                        let gitlab = claim.add(ClaimParameter::Text("GitLab".to_string()));
+                        format!(
+                            r#"({reachable} OR ("repository"."repositoryHostedAt" = {gitlab} AND "repository"."mintedTokenRefusedAt" IS NULL))"#
+                        )
+                    } else {
+                        format!("({reachable})")
+                    });
+                }
+            }
+            CodeWorkerKind::Unauthenticated => {
+                if let Some(project) = project {
+                    let project = claim.add(ClaimParameter::Uuid(project));
+                    conditions.push(format!(r#""run"."projectId" = {project}::uuid"#));
+                }
+            }
+        }
+        claim.condition = conditions.join(" AND ");
+        Some(claim)
+    }
+
+    /// Adds `parameter`, answering how the statement names it.
+    fn add(&mut self, parameter: ClaimParameter) -> String {
+        self.parameters.push(parameter);
+        format!("${}", self.parameters.len())
+    }
+
+    /// `query`, asked with the condition's values in order.
+    fn bind<'q>(
+        self,
+        mut query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    ) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+        for parameter in self.parameters {
+            query = match parameter {
+                ClaimParameter::Text(value) => query.bind(value),
+                ClaimParameter::Texts(values) => query.bind(values),
+                ClaimParameter::Uuid(value) => query.bind(value),
+            };
+        }
+        query
+    }
+}
 
 fn map_pr_row(row: &sqlx::postgres::PgRow) -> Result<PullRequestRecord, sqlx::Error> {
     Ok(PullRequestRecord {
@@ -2578,7 +2735,7 @@ impl AiPipelineStore for PgAiPipelinesStore {
                       "taskContext", "taskOutcome"
                FROM "AIRun"
                WHERE "runType" = 'CodeFix'
-                 AND "status" IN ('Scheduled', 'Queued')
+                 AND "status" = 'Queued'
                  AND "deletedAt" IS NULL
                  AND ($1::uuid IS NULL OR "projectId" = $1)
                ORDER BY "createdAt" ASC
@@ -2594,85 +2751,118 @@ impl AiPipelineStore for PgAiPipelinesStore {
             .map_err(failed("AIRun"))
     }
 
-    async fn count_pending_code_fix_tasks(
+    async fn count_claimable_code_fix_runs(
         &self,
-        project_id: Option<&str>,
-        supported_task_types: Option<&[String]>,
+        claimer: &CodeFixClaimer,
     ) -> Result<u64, DbError> {
-        let project_uuid = parse_opt_uuid("projectId", project_id)?;
-        let types_filter: Option<Vec<String>> = supported_task_types
-            .filter(|t| !t.is_empty())
-            .map(|t| t.to_vec());
-        let count: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)
-               FROM "AIRun"
-               WHERE "runType" = 'CodeFix'
-                 AND "status" IN ('Scheduled', 'Queued')
-                 AND "deletedAt" IS NULL
-                 AND ($1::uuid IS NULL OR "projectId" = $1)
-                 AND ($2::text[] IS NULL OR "codeFixTaskType" = ANY($2))"#,
-        )
-        .bind(project_uuid)
-        .bind(types_filter)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed("AIRun"))?;
+        let Some(claim) = ClaimCondition::of(claimer) else {
+            return Ok(0);
+        };
+        let sql = format!(
+            r#"SELECT COUNT(*) FROM "AIRun" AS "run" {CLAIM_REPOSITORY_JOIN} WHERE {}"#,
+            claim.condition
+        );
+        let row = claim
+            .bind(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
+        let count: i64 = row.try_get(0).map_err(failed("AIRun"))?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
-    async fn claim_next_pending_code_fix_task(
+    async fn repository_runner_decision(
         &self,
-        project_id: Option<&str>,
-        ai_agent_id: Option<&str>,
-    ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        self.claim_next_pending_code_fix_task_filtered(project_id, ai_agent_id, None)
+        repository_id: &str,
+    ) -> Result<Option<RepositoryRunnerDecision>, DbError> {
+        let Some(repository_id) = parse_lookup_uuid(repository_id) else {
+            return Ok(None);
+        };
+        // Built from this file's constants and a placeholder; the values are bound.
+        let sql = format!(
+            r#"SELECT "repository"."runnerId",
+                      "repository"."isGlobalRunnerPicked",
+                      (SELECT "defaultRunner"."_id" FROM "Runner" AS "defaultRunner"
+                       WHERE "defaultRunner"."projectId" = "repository"."projectId"
+                         AND {}
+                       ORDER BY "defaultRunner"."createdAt" ASC
+                       LIMIT 1) AS "defaultRunnerId",
+                      COALESCE("project"."useGlobalRunners", false) AS "useGlobalRunners"
+               FROM "CodeRepository" AS "repository"
+               LEFT JOIN "Project" AS "project"
+                 ON "project"."_id" = "repository"."projectId" AND "project"."deletedAt" IS NULL
+               WHERE "repository"."_id" = $1 AND "repository"."deletedAt" IS NULL"#,
+            project_default_runner_is("$2")
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(repository_id)
+            .bind(KUBERNETES_AGENT_RUNNER_NAME_PATTERN)
+            .fetch_optional(&self.pool)
             .await
+            .map_err(failed("CodeRepository"))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let runner_id: Option<Uuid> = row.try_get("runnerId").map_err(failed("CodeRepository"))?;
+        let is_global_runner_picked: Option<bool> = row
+            .try_get("isGlobalRunnerPicked")
+            .map_err(failed("CodeRepository"))?;
+        let default_runner_id: Option<Uuid> = row
+            .try_get("defaultRunnerId")
+            .map_err(failed("CodeRepository"))?;
+        let uses_global_runners: bool = row
+            .try_get("useGlobalRunners")
+            .map_err(failed("CodeRepository"))?;
+        Ok(Some(RepositoryRunnerDecision::decide(
+            runner_id.map(|id| id.to_string()),
+            is_global_runner_picked,
+            default_runner_id.map(|id| id.to_string()),
+            uses_global_runners,
+        )))
     }
 
-    async fn claim_next_pending_code_fix_task_filtered(
+    async fn claim_next_code_fix_run(
         &self,
-        project_id: Option<&str>,
-        ai_agent_id: Option<&str>,
-        supported_task_types: Option<&[String]>,
+        claimer: &CodeFixClaimer,
     ) -> Result<Option<CodeFixTaskRecord>, DbError> {
-        let project_uuid = parse_opt_uuid("projectId", project_id)?;
-        let agent_uuid = parse_opt_uuid("aiAgentId", ai_agent_id)?;
-        let types_filter: Option<Vec<String>> = supported_task_types
-            .filter(|t| !t.is_empty())
-            .map(|t| t.to_vec());
-        let row = sqlx::query(
+        let Some(claim) = ClaimCondition::of(claimer) else {
+            return Ok(None);
+        };
+        let worker = claimer.worker_id.as_deref().and_then(parse_lookup_uuid);
+        // The oldest run the worker may take, locked so a worker asking at the same moment
+        // passes over it: each run starts once.
+        let worker_parameter = claim.parameters.len() + 1;
+        let sql = format!(
             r#"WITH candidate AS (
-                   SELECT "_id"
-                   FROM "AIRun"
-                   WHERE "runType" = 'CodeFix'
-                     AND "status" IN ('Scheduled', 'Queued')
-                     AND "deletedAt" IS NULL
-                     AND ($1::uuid IS NULL OR "projectId" = $1)
-                     AND ($3::text[] IS NULL OR "codeFixTaskType" = ANY($3))
-                   ORDER BY "createdAt" ASC
-                   FOR UPDATE SKIP LOCKED
+                   SELECT "run"."_id"
+                   FROM "AIRun" AS "run" {CLAIM_REPOSITORY_JOIN}
+                   WHERE {}
+                   ORDER BY "run"."createdAt" ASC
+                   FOR UPDATE OF "run" SKIP LOCKED
                    LIMIT 1
                )
                UPDATE "AIRun" AS r
                SET "status" = 'Running',
-                   "startedAt" = COALESCE(r."startedAt", CURRENT_TIMESTAMP),
+                   "startedAt" = CURRENT_TIMESTAMP,
                    "lastHeartbeatAt" = CURRENT_TIMESTAMP,
-                   "aiAgentId" = COALESCE($2, r."aiAgentId"),
+                   "aiAgentId" = COALESCE(${}::uuid, r."aiAgentId"),
                    "attemptCount" = r."attemptCount" + 1,
+                   "nextAttemptAt" = NULL,
                    "version" = r."version" + 1,
                    "updatedAt" = CURRENT_TIMESTAMP
                FROM candidate
-               WHERE r."_id" = candidate."_id"
+               WHERE r."_id" = candidate."_id" AND r."status" = 'Queued'
                RETURNING r."_id", r."projectId", r."codeFixTaskType", r."status",
                          r."triggeredByTelemetryExceptionId", r."triggeredByIncidentId",
                          r."taskContext", r."taskOutcome""#,
-        )
-        .bind(project_uuid)
-        .bind(agent_uuid)
-        .bind(types_filter)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed("AIRun"))?;
+            claim.condition, worker_parameter
+        );
+        let row = claim
+            .bind(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())))
+            .bind(worker)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed("AIRun"))?;
         row.as_ref()
             .map(code_fix_task_from_row)
             .transpose()

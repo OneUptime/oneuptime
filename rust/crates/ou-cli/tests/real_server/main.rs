@@ -3,6 +3,7 @@
 //! the server holds afterwards.
 
 mod actions;
+mod data_checks;
 mod deploy;
 mod prompts;
 mod reads;
