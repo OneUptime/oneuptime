@@ -554,13 +554,15 @@ impl std::fmt::Debug for McpCredential {
 }
 
 impl McpCredential {
-    /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw `oumcp_at_`).
+    /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw
+    /// `oumcp_at_`; an API key, which is the caller's own credential, as it came).
     pub fn to_execution_context(&self) -> ToolExecutionContext {
         match self {
             Self::None => ToolExecutionContext::default(),
-            Self::ApiKey { identity, .. } => match identity {
+            Self::ApiKey { raw_key, identity } => match identity {
                 Some(id) => ToolExecutionContext {
                     project_id: id.project_id.clone(),
+                    api_key: Some(raw_key.clone()),
                     mcp_client_name: Some(id.key_name.clone()),
                     permissions: id.permissions.clone(),
                     can_write: id.can_write,
@@ -581,6 +583,7 @@ impl McpCredential {
                 permissions: p.permissions.iter().cloned().collect(),
                 can_write: p.can_write,
                 is_master_admin: false,
+                api_key: None,
             },
         }
     }
@@ -2107,7 +2110,14 @@ async fn call_tool(
         Err(message) => {
             // A write OneUptime asks a person about is never retried (getAsksAPersonSuggestion).
             let asks = message.starts_with(ASKS_IN_EVERY_MODE_REFUSAL_PREFIX);
-            let suggestion = asks.then_some(ASKS_IN_EVERY_MODE_SUGGESTION);
+            let suggestion = if asks {
+                Some(ASKS_IN_EVERY_MODE_SUGGESTION)
+            } else if tool.is_analytics {
+                // A filter to write again, or what the status the API answered with means.
+                crate::telemetry_tools::suggestion_for_failure(&message, ctx.is_oauth)
+            } else {
+                None
+            };
             tool_error_result(name, &message, suggestion)
         }
     })
