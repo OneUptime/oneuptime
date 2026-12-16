@@ -1,0 +1,424 @@
+//! The time zones the server works out times in: every zone of the IANA time zone database,
+//! as the copy `jiff-tzdb` bundles has it ([`tzdb_version`]), read with jiff.
+//!
+//! [`Tz`] names a zone ("America/Vancouver", or an old name such as "Canada/Pacific", which
+//! is a zone of its own) and is chrono's [`TimeZone`], with the answers chrono-tz's `Tz` gave
+//! before it (#14528): `at.with_timezone(&zone)` is `at` on the zone's clock, a wall time the
+//! clocks skip is [`LocalResult::None`] and one they repeat [`LocalResult::Ambiguous`], the
+//! earlier first, and `%Z` writes the abbreviation the database gives ("PDT", "MST", "IST",
+//! or "+0530" for a zone it gives none).
+//!
+//! Why not chrono-tz: it bundles tzdata 2025b and has had no release since July 2025, so
+//! British Columbia's move to permanent UTC-7 (2026b) put every time the server worked out
+//! there an hour off from 2026-11-01. jiff-tzdb is released with each IANA release: to bring
+//! the zones up to date, `cargo update -p jiff-tzdb` in `rust/` and in `ee/Rust/`. The Time
+//! Zone Data workflow (`Scripts/TimeZoneData/CheckTimeZoneData.js`) reads the release the
+//! Cargo lockfiles pin and says when one is due.
+//!
+//! Only the bundled copy is read, never the host's zoneinfo, so every server - an image, a
+//! node of a cluster, a developer's laptop - works out the same times.
+
+use chrono::{
+    FixedOffset, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Utc,
+};
+use jiff::tz::AmbiguousOffset;
+use jiff::Timestamp;
+use std::collections::HashMap;
+use std::fmt;
+use std::str::FromStr;
+use std::sync::LazyLock;
+
+/// IANA's placeholder for a machine whose zone was never set ("-00"): no zone of a place,
+/// and no zone chrono-tz or moment-timezone offered, so not one here either.
+const FACTORY: &str = "Factory";
+
+/// The release of the IANA time zone database the zones come from, such as "2026f".
+pub fn tzdb_version() -> &'static str {
+    jiff_tzdb::VERSION
+}
+
+/// A zone of the IANA time zone database, by the name it was found by.
+///
+/// An old name (a link, such as "US/Eastern" or "Asia/Calcutta") is a zone of its own, with
+/// the rules of the zone it links to and its own [`name`](Tz::name), as it was in chrono-tz.
+/// A `Tz` is a small `Copy` handle; it means a zone in this process only.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Tz(u16);
+
+/// [`Tz::UTC`].
+pub const UTC: Tz = Tz::UTC;
+
+/// Every zone, sorted by name, case aside ("Africa/Abidjan", ..., "UTC", ..., "Zulu"): what
+/// chrono-tz's `TZ_VARIANTS` was.
+pub static TZ_VARIANTS: LazyLock<Vec<Tz>> = LazyLock::new(|| DATABASE.variants.clone());
+
+impl Tz {
+    /// Coordinated Universal Time, the zone named "UTC".
+    pub const UTC: Tz = Tz(0);
+
+    /// The zone's name as the database spells it ("America/Vancouver").
+    pub fn name(self) -> &'static str {
+        DATABASE
+            .zones
+            .get(usize::from(self.0))
+            .map_or("UTC", |zone| zone.name)
+    }
+
+    /// The zone's rules.
+    fn rules(self) -> &'static jiff::tz::TimeZone {
+        static UTC_RULES: jiff::tz::TimeZone = jiff::tz::TimeZone::UTC;
+        DATABASE
+            .zones
+            .get(usize::from(self.0))
+            .map_or(&UTC_RULES, |zone| &zone.rules)
+    }
+
+    /// The offset in force at the instant `utc_seconds` after the Unix epoch.
+    fn offset_at(self, utc_seconds: i64) -> TzOffset {
+        let info = self.rules().to_offset_info(timestamp(utc_seconds));
+        TzOffset {
+            tz: self,
+            offset: fixed_offset(info.offset()),
+            abbreviation: Abbreviation::new(info.abbreviation()),
+        }
+    }
+}
+
+impl Default for Tz {
+    /// [`Tz::UTC`], as chrono-tz's.
+    fn default() -> Tz {
+        Tz::UTC
+    }
+}
+
+impl fmt::Display for Tz {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl fmt::Debug for Tz {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl FromStr for Tz {
+    type Err = ParseError;
+
+    /// The zone named exactly `name`, in the database's case, as chrono-tz's `Tz` parsed it:
+    /// "America/New_York" and "US/Eastern" are zones, "america/new_york" is not.
+    fn from_str(name: &str) -> Result<Tz, ParseError> {
+        DATABASE.by_name.get(name).copied().ok_or(ParseError(()))
+    }
+}
+
+/// A name that is no zone of the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseError(());
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("failed to parse timezone")
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// The offset from UTC a zone is at, at some instant, and the abbreviation it goes by then.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TzOffset {
+    tz: Tz,
+    offset: FixedOffset,
+    abbreviation: Abbreviation,
+}
+
+impl TzOffset {
+    /// The zone.
+    pub fn tz(&self) -> Tz {
+        self.tz
+    }
+
+    /// The abbreviation the database gives the zone then ("PDT", "MST", "+0530"), what `%Z`
+    /// writes.
+    pub fn abbreviation(&self) -> &str {
+        self.abbreviation.as_str()
+    }
+}
+
+impl Offset for TzOffset {
+    fn fix(&self) -> FixedOffset {
+        self.offset
+    }
+}
+
+impl fmt::Display for TzOffset {
+    /// The abbreviation; for an offset the database gives none (never, as of 2026f), the offset
+    /// as chrono-tz wrote it then: "+04", "-0330".
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let abbreviation = self.abbreviation();
+        if !abbreviation.is_empty() {
+            return f.write_str(abbreviation);
+        }
+        let seconds = self.offset.local_minus_utc();
+        let sign = if seconds < 0 { '-' } else { '+' };
+        let minutes = seconds.unsigned_abs() / 60;
+        let (hours, minutes) = (minutes / 60, minutes % 60);
+        if minutes == 0 {
+            write!(f, "{sign}{hours:02}")
+        } else {
+            write!(f, "{sign}{hours:02}{minutes:02}")
+        }
+    }
+}
+
+impl fmt::Debug for TzOffset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl TimeZone for Tz {
+    type Offset = TzOffset;
+
+    fn from_offset(offset: &TzOffset) -> Tz {
+        offset.tz
+    }
+
+    /// One offset the day has, as chrono-tz answers it: the one at its first second, else the
+    /// one at its last; a day that starts in a fold is read with the earlier offset.
+    fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<TzOffset> {
+        let first = self.offset_from_local_datetime(&local.and_time(NaiveTime::MIN));
+        let last_second = local
+            .and_hms_opt(23, 59, 59)
+            .unwrap_or_else(|| local.and_time(NaiveTime::MIN));
+        let last = self.offset_from_local_datetime(&last_second);
+        match (first, last) {
+            (single @ LocalResult::Single(_), _) | (_, single @ LocalResult::Single(_)) => single,
+            (LocalResult::Ambiguous(earlier, _), _) | (_, LocalResult::Ambiguous(earlier, _)) => {
+                LocalResult::Single(earlier)
+            }
+            (LocalResult::None, LocalResult::None) => LocalResult::None,
+        }
+    }
+
+    /// The offsets `local` is read with on the zone's clock: none in a gap the clocks skip,
+    /// two in a fold they repeat (the earlier instant first), else one.
+    fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<TzOffset> {
+        let local_seconds = local.and_utc().timestamp();
+        let wall = jiff::tz::Offset::UTC.to_datetime(timestamp(local_seconds));
+        let at = |offset: jiff::tz::Offset| {
+            self.offset_at(local_seconds.saturating_sub(i64::from(offset.seconds())))
+        };
+        match self.rules().to_ambiguous_timestamp(wall).offset() {
+            AmbiguousOffset::Unambiguous { offset } => LocalResult::Single(at(offset)),
+            AmbiguousOffset::Gap { .. } => LocalResult::None,
+            AmbiguousOffset::Fold { before, after } => {
+                LocalResult::Ambiguous(at(before), at(after))
+            }
+        }
+    }
+
+    fn offset_from_utc_date(&self, utc: &NaiveDate) -> TzOffset {
+        self.offset_from_utc_datetime(&utc.and_time(NaiveTime::MIN))
+    }
+
+    fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> TzOffset {
+        self.offset_at(utc.and_utc().timestamp())
+    }
+}
+
+/// The instant `seconds` after the Unix epoch, or the nearest one jiff holds (years -9999 to
+/// 9999): a zone's rules are the same out there, so its offset is too.
+fn timestamp(seconds: i64) -> Timestamp {
+    let held = seconds.clamp(Timestamp::MIN.as_second(), Timestamp::MAX.as_second());
+    Timestamp::from_second(held).unwrap_or(Timestamp::UNIX_EPOCH)
+}
+
+/// `offset` as chrono holds one. The database's offsets are all within the day chrono takes;
+/// one past it would be read as UTC.
+fn fixed_offset(offset: jiff::tz::Offset) -> FixedOffset {
+    FixedOffset::east_opt(offset.seconds()).unwrap_or_else(|| Utc.fix())
+}
+
+/// The longest abbreviation kept: the database's longest has six characters ("+0530",
+/// "ChST" are among its longer ones).
+const ABBREVIATION_CAPACITY: usize = 15;
+
+/// A zone's abbreviation, kept inline so that a [`TzOffset`], and a `DateTime<Tz>`, is `Copy`
+/// as chrono-tz's were.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Abbreviation {
+    len: u8,
+    bytes: [u8; ABBREVIATION_CAPACITY],
+}
+
+impl Abbreviation {
+    /// `text`, cut to [`ABBREVIATION_CAPACITY`] bytes at a character's edge.
+    fn new(text: &str) -> Abbreviation {
+        let mut end = text.len().min(ABBREVIATION_CAPACITY);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut bytes = [0; ABBREVIATION_CAPACITY];
+        if let (Some(to), Some(from)) = (bytes.get_mut(..end), text.as_bytes().get(..end)) {
+            to.copy_from_slice(from);
+        }
+        Abbreviation {
+            len: u8::try_from(end).unwrap_or(0),
+            bytes,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        let bytes = self.bytes.get(..usize::from(self.len)).unwrap_or_default();
+        std::str::from_utf8(bytes).unwrap_or_default()
+    }
+}
+
+/// One zone: the name it is found by and its rules.
+struct Zone {
+    name: &'static str,
+    rules: jiff::tz::TimeZone,
+}
+
+/// Every zone, [`Tz::UTC`] first, each found by its name.
+struct Database {
+    zones: Vec<Zone>,
+    by_name: HashMap<&'static str, Tz>,
+    variants: Vec<Tz>,
+}
+
+/// The zones, read from the bundled copy the first time one is used.
+static DATABASE: LazyLock<Database> = LazyLock::new(Database::load);
+
+impl Database {
+    /// Every zone of the bundled copy but [`FACTORY`]. A zone whose data jiff could not read
+    /// (none, as a test checks) is left out, so its name is no zone.
+    fn load() -> Database {
+        let mut zones = vec![Zone {
+            name: "UTC",
+            rules: jiff::tz::TimeZone::UTC,
+        }];
+        for name in jiff_tzdb::available() {
+            if name == "UTC" || name == FACTORY {
+                continue;
+            }
+            let Some((name, data)) = jiff_tzdb::get(name) else {
+                continue;
+            };
+            if let Ok(rules) = jiff::tz::TimeZone::tzif(name, data) {
+                zones.push(Zone { name, rules });
+            }
+        }
+        let by_name: HashMap<&'static str, Tz> = zones
+            .iter()
+            .enumerate()
+            .filter_map(|(index, zone)| Some((zone.name, Tz(u16::try_from(index).ok()?))))
+            .collect();
+        let variants = jiff_tzdb::available()
+            .filter_map(|name| by_name.get(name).copied())
+            .collect();
+        Database {
+            zones,
+            by_name,
+            variants,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn every_zone_of_the_bundled_copy_is_read_but_factory() {
+        let bundled: Vec<&str> = jiff_tzdb::available()
+            .filter(|name| *name != FACTORY)
+            .collect();
+        let read: Vec<&str> = TZ_VARIANTS.iter().map(|zone| zone.name()).collect();
+        assert_eq!(read, bundled);
+        assert_eq!(DATABASE.zones.len(), bundled.len());
+        assert_eq!(DATABASE.zones.first().map(|zone| zone.name), Some("UTC"));
+    }
+
+    #[test]
+    fn every_abbreviation_the_database_gives_is_kept_whole() -> TestResult {
+        // Every clock change of every zone, from its first to 2100, then its rules repeat.
+        let end = Timestamp::from_second(4_102_444_800)?;
+        let mut seen = 0;
+        for zone in &DATABASE.zones {
+            for change in zone
+                .rules
+                .following(Timestamp::MIN)
+                .take_while(|change| change.timestamp() < end)
+            {
+                let abbreviation = change.abbreviation();
+                assert!(
+                    !abbreviation.is_empty(),
+                    "{} at {}",
+                    zone.name,
+                    change.timestamp()
+                );
+                assert_eq!(
+                    Abbreviation::new(abbreviation).as_str(),
+                    abbreviation,
+                    "{} at {}",
+                    zone.name,
+                    change.timestamp()
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 50_000, "{seen} clock changes");
+        Ok(())
+    }
+
+    #[test]
+    fn an_abbreviation_too_long_is_cut_at_a_character_s_edge() {
+        assert_eq!(
+            Abbreviation::new("ABCDEFGHIJKLMNOPQRSTUVWXYZ").as_str(),
+            "ABCDEFGHIJKLMNO"
+        );
+        // Two bytes each: the eighth would end past the fifteenth byte.
+        assert_eq!(Abbreviation::new("ÉÉÉÉÉÉÉÉ").as_str(), "ÉÉÉÉÉÉÉ");
+        assert_eq!(Abbreviation::new("").as_str(), "");
+    }
+
+    #[test]
+    fn an_offset_without_an_abbreviation_is_written_as_chrono_tz_wrote_it() -> TestResult {
+        let written = |seconds: i32| -> Result<String, Box<dyn std::error::Error>> {
+            let offset = TzOffset {
+                tz: Tz::UTC,
+                offset: FixedOffset::east_opt(seconds).ok_or("no such offset")?,
+                abbreviation: Abbreviation::new(""),
+            };
+            Ok(offset.to_string())
+        };
+        assert_eq!(written(4 * 3600)?, "+04");
+        assert_eq!(written(5 * 3600 + 1800)?, "+0530");
+        assert_eq!(written(-(3 * 3600 + 1800))?, "-0330");
+        assert_eq!(written(0)?, "+00");
+        Ok(())
+    }
+
+    #[test]
+    fn instants_and_offsets_past_what_jiff_or_chrono_hold_are_kept_to_them() {
+        assert_eq!(timestamp(i64::MAX).as_second(), Timestamp::MAX.as_second());
+        assert_eq!(timestamp(i64::MIN), Timestamp::MIN);
+        assert_eq!(timestamp(0), Timestamp::UNIX_EPOCH);
+        // jiff holds offsets up to 25:59:59, chrono to 23:59:59.
+        assert_eq!(fixed_offset(jiff::tz::Offset::MAX), Utc.fix());
+        assert_eq!(fixed_offset(jiff::tz::Offset::UTC), Utc.fix());
+    }
+
+    #[test]
+    fn a_tz_outside_the_database_reads_as_utc() {
+        let unknown = Tz(u16::MAX);
+        assert_eq!(unknown.name(), "UTC");
+        let offset = unknown.offset_at(1_800_000_000);
+        assert_eq!((offset.fix(), offset.abbreviation()), (Utc.fix(), "UTC"));
+    }
+}
