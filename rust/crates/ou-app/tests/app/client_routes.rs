@@ -132,9 +132,7 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/telemetry-ai/fix-suggestion", "#14411"),
     ("POST", "/api/telemetry-ai/logs", "#14411"),
     ("POST", "/api/telemetry-ai/readiness", "#14411"),
-    ("POST", "/api/unified-approval/decide", "#14411"),
     // #14462: OneUptime AI's answers and drafts.
-    ("GET", "/api/ai-chat/ratings", "#14462"),
     ("POST", "/api/ai-insight/triage-try-again", "#14462"),
     ("POST", "/api/dashboard/import/convert-query-with-ai", "#14462"),
     ("POST", "/api/scheduled-maintenance/generate-note-from-ai/{}", "#14462"),

@@ -1588,10 +1588,26 @@ fn ai(
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("true")),
     );
     let pipeline_state = Arc::new(state_builder);
+    // The approval inbox, each kind of approval decided through its own engine (#14411).
+    let approval_inbox = crate::approval_inbox::approval_inbox_router(
+        Arc::clone(&pipeline_state),
+        approval_inbox_parts(context),
+    );
+    // How the project's Ask AI answers were rated (#14462).
+    let ask_ai_ratings = ou_ai::ask_ai_ratings::build_ask_ai_ratings_router(Arc::new(
+        ou_ai::ask_ai_ratings::AskAiRatingsState::new(
+            Arc::clone(&pipeline_state),
+            context.datastores.postgres.clone(),
+        ),
+    ));
     builder.mount(
         feature_set,
         AI_PIPELINES_ROUTER,
-        not_served_yet(ou_ai::build_app_pipelines_router(pipeline_state)),
+        not_served_yet(
+            ou_ai::build_app_pipelines_router(pipeline_state)
+                .merge(approval_inbox)
+                .merge(ask_ai_ratings),
+        ),
     );
     if !ai_core.has_charger {
         builder.lacks(
@@ -1599,6 +1615,48 @@ fn ai(
             "AI credits charged to a payment method (POST /api/ai/recharge, Auto Recharge)",
             AI_CHARGES_LACK,
         );
+    }
+}
+
+/// What the approval inbox reads and decides with: the runbook engine on the runbook store,
+/// queuing a run to go on as the runbook routes do, the workflow engine on the approval
+/// requests the workflow routes keep, and the products switched off on this server.
+fn approval_inbox_parts(context: &Context<'_>) -> crate::approval_inbox::ApprovalInboxParts {
+    let runbook_store = Arc::new(
+        ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
+            .with_encryption_secrets(
+                crate::keys::encryption_secret(context.env),
+                context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            ),
+    );
+    let runbook = PgRunbookServerState::with_store(
+        Arc::clone(&runbook_store),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook:",
+    );
+    let mut warnings = Vec::new();
+    let products = ou_db_pg::server_products::ServerProducts::from_env(
+        context.database.service(),
+        context.env,
+        &mut warnings,
+    );
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
+    crate::approval_inbox::ApprovalInboxParts {
+        service: context.database.service(),
+        pool: context.datastores.postgres.clone(),
+        runbook_store,
+        runbook_engine: runbook.engine(),
+        workflow_engine: crate::workflow::engine_with_env(
+            context.datastores,
+            context.database,
+            context.env,
+        ),
+        products,
     }
 }
 
