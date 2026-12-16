@@ -6,7 +6,7 @@
 //! before it (#14528): `at.with_timezone(&zone)` is `at` on the zone's clock, a wall time the
 //! clocks skip is [`LocalResult::None`] and one they repeat [`LocalResult::Ambiguous`], the
 //! earlier first, and `%Z` writes the abbreviation the database gives ("PDT", "MST", "IST",
-//! or "+0530" for a zone it gives none).
+//! or a number such as "+0545" where the zone has no letters).
 //!
 //! Why not chrono-tz: it bundles tzdata 2025b and has had no release since July 2025, so
 //! British Columbia's move to permanent UTC-7 (2026b) put every time the server worked out
@@ -139,7 +139,7 @@ impl TzOffset {
         self.tz
     }
 
-    /// The abbreviation the database gives the zone then ("PDT", "MST", "+0530"), what `%Z`
+    /// The abbreviation the database gives the zone then ("PDT", "MST", "+0545"), what `%Z`
     /// writes.
     pub fn abbreviation(&self) -> &str {
         self.abbreviation.as_str()
@@ -241,8 +241,8 @@ fn fixed_offset(offset: jiff::tz::Offset) -> FixedOffset {
     FixedOffset::east_opt(offset.seconds()).unwrap_or_else(|| Utc.fix())
 }
 
-/// The longest abbreviation kept: the database's longest has six characters ("+0530",
-/// "ChST" are among its longer ones).
+/// The longest abbreviation kept. The database's have a handful of characters ("PDT", "ChST",
+/// "+0545"); a test checks that every one of them fits.
 const ABBREVIATION_CAPACITY: usize = 15;
 
 /// A zone's abbreviation, kept inline so that a [`TzOffset`], and a `DateTime<Tz>`, is `Copy`
