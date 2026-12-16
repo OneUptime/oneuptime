@@ -10,6 +10,7 @@ pub mod commander;
 pub mod commandline;
 pub mod commands;
 pub mod config;
+pub mod doctor;
 pub mod dsym;
 pub mod error;
 pub mod log_follow;
