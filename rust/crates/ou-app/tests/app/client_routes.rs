@@ -87,9 +87,6 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("ANY", "/api/setup-health/summary", "#14411"),
     ("GET", "/api/telemetry-ingestion-budget/admin/projects/{}", "#14411"),
     ("GET", "/api/telemetry-ingestion-budget/project", "#14411"),
-    ("ANY", "/api/telemetry-usage/admin/projects", "#14411"),
-    ("ANY", "/api/telemetry-usage/admin/projects/{}", "#14411"),
-    ("GET", "/api/telemetry-usage/project", "#14411"),
     ("POST", "/api/telemetry/logs/drop-filter-impact", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-hash-instead", "#14411"),
     ("POST", "/api/telemetry/scrub-rule-readers", "#14411"),
@@ -138,6 +135,7 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/api/unified-approval/decide", "#14411"),
     // #14462: OneUptime AI's answers and drafts.
     ("GET", "/api/ai-chat/ratings", "#14462"),
+    ("POST", "/api/ai-insight/triage-try-again", "#14462"),
     ("POST", "/api/dashboard/import/convert-query-with-ai", "#14462"),
     ("POST", "/api/scheduled-maintenance/generate-note-from-ai/{}", "#14462"),
     // #14464: the Code product.
