@@ -298,6 +298,19 @@ pub struct SchemaIrPgColumn {
     /// Human-readable column description (`@TableColumn({ description })`), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The column's title (`@TableColumn({ title })`): what the CLI's `fields`, the docs and
+    /// the dashboard call it. `None` where the model gives none; readers then use its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Whether the API reference leaves the column out, and no create or update sets it
+    /// through the API's documented schema (`@TableColumn({ hideColumnInDocumentation })`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_column_in_documentation: bool,
+    /// Whether a create that leaves it out gets a value: the model marks it a default-value
+    /// column (`@TableColumn({ isDefaultValueColumn: true })`) or gives it a default
+    /// (`@TableColumn({ defaultValue })`), so a create need not give it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default_on_create: bool,
     /// Whether OneUptime rewrites this column as the record runs (`@TableColumn({ volatile: true })`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub volatile: bool,
@@ -330,6 +343,16 @@ pub struct SchemaIrPgRelation {
     /// Human-readable relation description (`@TableColumn({ description })`), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The relation's title (`@TableColumn({ title })`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Whether a create must give the relation (`@TableColumn({ required: true })`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
+    /// The column holding the related record's ID that the relation's `@TableColumn` names
+    /// (`manyToOneRelationColumn`), if it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub many_to_one_relation_column: Option<String>,
     /// Optional `ServerOwned` policy on a `many-to-many` relation (e.g. `"shared"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_owned: Option<String>,
@@ -438,6 +461,12 @@ pub struct SchemaIrPgModel {
     /// (`PermissionRefusalUtil.getRecordsInSentence`, e.g. `"monitors"`, `"API keys"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub records_in_sentence: Option<String>,
+    /// Every column and relation, in the order the model declares them (the base model's
+    /// first): the order the CLI's `fields`, its create and update flags and its
+    /// `count-by-group` list them in. `columns` and `relations` are sorted by name, so this
+    /// keeps the declared order. Empty means none was recorded: name order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_order: Vec<String>,
 }
 
 /// Editable ClickHouse column definition in the canonical Schema IR.
@@ -465,6 +494,12 @@ pub struct SchemaIrChColumn {
     /// Declared ClickHouse column-level permission lists (`accessControl`), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_control: Option<SchemaIrColumnAccessControl>,
+    /// The column's title (`AnalyticsTableColumn`'s `title`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// What the column holds (`AnalyticsTableColumn`'s `description`), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// Editable ClickHouse model definition in the canonical Schema IR.
@@ -587,6 +622,32 @@ fn dedup_preserve_order(values: &mut Vec<String>) {
     values.retain(|value| seen.insert(value.clone()));
 }
 
+/// Keeps a model's `fieldOrder` to its own columns and relations, each once: a name it no
+/// longer has is dropped, and one the order does not name yet (a column added since) goes
+/// last, columns before relations, in name order. An empty order stays empty.
+fn canonicalize_field_order(model: &mut SchemaIrPgModel) {
+    if model.field_order.is_empty() {
+        return;
+    }
+    let names: Vec<&str> = model
+        .columns
+        .iter()
+        .map(|col| col.name.as_str())
+        .chain(model.relations.iter().map(|rel| rel.property_name.as_str()))
+        .collect();
+    let known: BTreeSet<&str> = names.iter().copied().collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    model
+        .field_order
+        .retain(|name| known.contains(name.as_str()) && seen.insert(name.clone()));
+    for name in names {
+        if !seen.contains(name) {
+            seen.insert(name.to_string());
+            model.field_order.push(name.to_string());
+        }
+    }
+}
+
 impl SchemaIrDocument {
     /// Reads a Schema IR document from either a `.json.gz` gzip file or a plain `.json` file.
     pub fn from_path(path: &Path) -> Result<Self, SchemaIrError> {
@@ -666,6 +727,7 @@ impl SchemaIrDocument {
             model.relations.sort_by(|a, b| {
                 canonical_name_key(&a.property_name).cmp(&canonical_name_key(&b.property_name))
             });
+            canonicalize_field_order(model);
             model.indexes.sort_by(|a, b| {
                 let a_key = format!(
                     "{}:{}",

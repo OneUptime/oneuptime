@@ -336,11 +336,11 @@ async fn edge_cases_error_branches_and_alternate_formats() -> TestResult {
             .cli_with(&["context", "list", "-o", "table"], &rt)
             .await
             .stdout,
-        "No contexts configured."
+        "No contexts configured. Run `oneuptime login` to create one."
     );
     assert_eq!(
         server.cli_with(&["context", "current"], &rt).await.stdout,
-        "No current context set."
+        "No current context set. Run `oneuptime login` to create one."
     );
     assert_eq!(
         server
@@ -354,7 +354,7 @@ async fn edge_cases_error_branches_and_alternate_formats() -> TestResult {
             .cli_with(&["context", "current", "-q"], &rt)
             .await
             .stdout,
-        ""
+        "No current context set. Run `oneuptime login` to create one."
     );
     assert!(server
         .cli_with(&["whoami"], &rt)

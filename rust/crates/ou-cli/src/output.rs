@@ -2,7 +2,6 @@
 //! matching `packages/CLI/Core/OutputFormatter.ts` (`#13728`).
 
 use serde_json::Value;
-use std::collections::BTreeSet;
 
 /// Supported output formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +45,9 @@ pub struct DisplayOptions {
     pub use_color: bool,
     /// Whether stdout is an interactive TTY.
     pub stdout_is_tty: bool,
+    /// Whether a spinner may show while a command waits: standard error is a terminal, colour
+    /// is not turned off and JSON was not asked for (`isSpinnerDisabled`).
+    pub spinner: bool,
 }
 
 impl DisplayOptions {
@@ -76,6 +78,7 @@ impl DisplayOptions {
             quiet,
             use_color,
             stdout_is_tty,
+            spinner: false,
         }
     }
 
@@ -312,7 +315,10 @@ fn needs_yaml_quoting(s: &str) -> bool {
     s.contains(": ") || s.contains(" #") || s.ends_with(':') || s.chars().any(char::is_control)
 }
 
-/// Formats JSON into a human-readable ASCII table (`table` or `wide`).
+/// Formats JSON as `formatTable` in `OutputFormatter.ts` does, for `table` and `wide`: a count
+/// as it is, one record as a table of its fields and their values, a list as a table of its
+/// records, whose columns are the first record's fields (six at most, the common ones first,
+/// unless `wide`).
 pub fn format_table(value: &Value, wide: bool, use_color: bool) -> String {
     match value {
         Value::Null => "No data returned.".to_string(),
@@ -321,150 +327,327 @@ pub fn format_table(value: &Value, wide: bool, use_color: bool) -> String {
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Object(map) => {
-            if map.is_empty() {
-                return "No data returned.".to_string();
-            }
+            // `formatSingleObject`: each field and its value, whole.
             let rows: Vec<Vec<String>> = map
                 .iter()
-                .map(|(k, v)| vec![k.clone(), format_cell(v, false)])
+                .map(|(key, value)| vec![cyan(key, use_color), format_single_value(value)])
                 .collect();
-            render_grid(&["Field", "Value"], &rows, use_color)
+            box_table(&[], &rows)
         }
         Value::Array(items) => {
-            if items.is_empty() {
+            let Some(first) = items.first() else {
                 return "No results found.".to_string();
-            }
-            if !items.iter().all(Value::is_object) {
+            };
+            let Some(first) = first.as_object() else {
                 return format_json(value);
-            }
-            let mut all_cols = Vec::new();
-            let mut seen = BTreeSet::new();
-            for map in items.iter().filter_map(Value::as_object) {
-                for k in map.keys() {
-                    if seen.insert(k.clone()) {
-                        all_cols.push(k.clone());
-                    }
-                }
-            }
-            let cols: Vec<String> = if wide || all_cols.len() <= 6 {
-                all_cols
-            } else {
-                // The priority columns present, then the others in order, six at most.
-                PRIORITY_COLUMNS
+            };
+            let mut columns: Vec<&str> = first.keys().map(String::as_str).collect();
+            if !wide && columns.len() > 6 {
+                columns = PRIORITY_COLUMNS
                     .iter()
-                    .filter(|p| seen.contains(**p))
-                    .map(|p| (*p).to_string())
+                    .copied()
+                    .filter(|column| columns.contains(column))
                     .chain(
-                        all_cols
-                            .into_iter()
-                            .filter(|c| !PRIORITY_COLUMNS.contains(&c.as_str())),
+                        columns
+                            .iter()
+                            .copied()
+                            .filter(|column| !PRIORITY_COLUMNS.contains(column)),
                     )
                     .take(6)
-                    .collect()
-            };
-            let header_refs: Vec<&str> = cols.iter().map(String::as_str).collect();
+                    .collect();
+            }
+            let head: Vec<String> = columns
+                .iter()
+                .map(|column| cyan(column, use_color))
+                .collect();
             let rows: Vec<Vec<String>> = items
                 .iter()
                 .map(|item| {
-                    cols.iter()
-                        .map(|c| {
+                    columns
+                        .iter()
+                        .map(|column| {
                             item.as_object()
-                                .and_then(|m| m.get(c))
-                                .map(|v| format_cell(v, true))
+                                .and_then(|map| map.get(*column))
+                                .map(|value| truncate_value(value, 60))
                                 .unwrap_or_default()
                         })
                         .collect()
                 })
                 .collect();
-            render_grid(&header_refs, &rows, use_color)
+            box_table(&head, &rows)
         }
     }
 }
 
-/// Renders an aligned plain table with optional cyan headers.
-pub fn render_grid(headers: &[&str], rows: &[Vec<String>], use_color: bool) -> String {
-    let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
-    for row in rows {
-        for (w, cell) in widths.iter_mut().zip(row) {
-            *w = (*w).max(cell.chars().count());
+/// `chalk.cyan(text)`, or the text when output is not painted.
+pub fn cyan(text: &str, use_color: bool) -> String {
+    if use_color {
+        format!("\x1b[36m{text}\x1b[39m")
+    } else {
+        text.to_string()
+    }
+}
+
+/// A table as `cli-table3` draws it with OneUptime's options: a box of lines around every
+/// cell, a line between each row, one space each side of a cell's text, each column as wide
+/// as its widest text; `head`, when given, is the first row. A cell's lines are its text's.
+pub fn box_table(head: &[String], rows: &[Vec<String>]) -> String {
+    let mut table: Vec<&[String]> = Vec::with_capacity(rows.len() + 1);
+    if !head.is_empty() {
+        table.push(head);
+    }
+    table.extend(rows.iter().map(Vec::as_slice));
+    let columns = table.iter().map(|row| row.len()).max().unwrap_or(0);
+    let mut widths = vec![1usize; columns];
+    for row in &table {
+        for (x, cell) in row.iter().enumerate() {
+            widths[x] = widths[x].max(text_width(cell) + 2);
         }
     }
-
-    let mut lines = Vec::with_capacity(rows.len() + 2);
-    let header_line: String = headers
-        .iter()
-        .enumerate()
-        .map(|(i, h)| {
-            let padded = format!("{h:<width$}", width = widths[i]);
-            if use_color {
-                format!("\x1b[36m{padded}\x1b[0m")
-            } else {
-                padded
+    let rule = |left: char, mid: char, right: char| -> String {
+        let mut line = String::new();
+        line.push(left);
+        for (x, width) in widths.iter().enumerate() {
+            if x > 0 {
+                line.push(mid);
             }
-        })
-        .collect::<Vec<_>>()
-        .join("  ");
-    lines.push(header_line.trim_end().to_string());
-
-    let sep_line: String = widths
-        .iter()
-        .map(|w| "-".repeat((*w).max(1)))
-        .collect::<Vec<_>>()
-        .join("  ");
-    lines.push(sep_line);
-
-    for row in rows {
-        let line: String = row
-            .iter()
-            .enumerate()
-            .map(|(i, cell)| {
-                let w = widths.get(i).copied().unwrap_or(0);
-                format!("{cell:<width$}", width = w)
-            })
-            .collect::<Vec<_>>()
-            .join("  ");
-        lines.push(line.trim_end().to_string());
-    }
-
-    lines.join("\n")
-}
-
-/// Formats a single cell value, unwrapping OneUptime `{_type, value}` wrappers,
-/// ISO timestamps, and `{_id, name, title}` relations.
-pub fn format_cell(value: &Value, truncate_at_60: bool) -> String {
-    let raw = format_cell_raw(value);
-    if truncate_at_60 {
-        let chars: Vec<char> = raw.chars().collect();
-        if chars.len() > 60 {
-            let prefix: String = chars[..57].iter().collect();
-            return format!("{prefix}...");
+            line.push_str(&"─".repeat(*width));
+        }
+        line.push(right);
+        line
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (y, row) in table.iter().enumerate() {
+        out.push(if y == 0 {
+            rule('┌', '┬', '┐')
+        } else {
+            rule('├', '┼', '┤')
+        });
+        let lines: Vec<Vec<&str>> = row.iter().map(|cell| cell.split('\n').collect()).collect();
+        let height = lines.iter().map(Vec::len).max().unwrap_or(1);
+        for line_number in 0..height {
+            let mut line = String::new();
+            for (x, cell_lines) in lines.iter().enumerate() {
+                line.push('│');
+                match cell_lines.get(line_number) {
+                    Some(text) => {
+                        line.push(' ');
+                        line.push_str(text);
+                        line.push_str(&" ".repeat(widths[x].saturating_sub(2 + text_width(text))));
+                        line.push(' ');
+                    }
+                    None => line.push_str(&" ".repeat(widths[x])),
+                }
+            }
+            line.push('│');
+            out.push(line);
         }
     }
-    raw
+    if !table.is_empty() {
+        out.push(rule('└', '┴', '┘'));
+    }
+    out.join("\n")
 }
 
-fn format_cell_raw(value: &Value) -> String {
-    let v = unwrap_wire_value(value);
-    match v {
-        Value::Null => String::new(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => format_iso_timestamp_if_utc(s).unwrap_or_else(|| s.clone()),
-        Value::Array(items) => items
-            .iter()
-            .map(format_cell_raw)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::Object(map) => ["name", "title", "_id"]
-            .into_iter()
-            .filter_map(|key| map.get(key))
-            .map(format_cell_raw)
-            .find(|s| !s.is_empty())
-            .unwrap_or_else(|| v.to_string()),
+/// How many columns text takes in a terminal, its colors left out (`strlen` in
+/// `cli-table3`, by `string-width`): the widest of its lines, a wide East Asian character
+/// two, a combining mark none.
+pub fn text_width(text: &str) -> usize {
+    text.split('\n')
+        .map(|line| {
+            let mut width = 0;
+            let mut chars = line.chars().peekable();
+            while let Some(ch) = chars.next() {
+                // An SGR escape (`\x1b[36m`) takes no room.
+                if ch == '\x1b' && chars.peek() == Some(&'[') {
+                    let mut rest = chars.clone();
+                    rest.next();
+                    let mut is_sgr = false;
+                    while let Some(&next) = rest.peek() {
+                        if next.is_ascii_digit() || next == ';' {
+                            rest.next();
+                        } else {
+                            is_sgr = next == 'm';
+                            break;
+                        }
+                    }
+                    if is_sgr {
+                        rest.next();
+                        chars = rest;
+                        continue;
+                    }
+                }
+                width += char_width(ch);
+            }
+            width
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The columns one character takes: none for a control character, a combining mark or a
+/// zero-width one; two for a wide or full-width East Asian one, or an emoji; else one.
+fn char_width(ch: char) -> usize {
+    let code = u32::from(ch);
+    let zero = code < 0x20
+        || (0x7F..0xA0).contains(&code)
+        || (0x300..=0x36F).contains(&code)
+        || (0x1AB0..=0x1AFF).contains(&code)
+        || (0x1DC0..=0x1DFF).contains(&code)
+        || (0x200B..=0x200F).contains(&code)
+        || (0x20D0..=0x20FF).contains(&code)
+        || (0xFE00..=0xFE0F).contains(&code)
+        || (0xFE20..=0xFE2F).contains(&code)
+        || code == 0xFEFF;
+    if zero {
+        return 0;
+    }
+    let wide = (0x1100..=0x115F).contains(&code)
+        || (0x2E80..=0x303E).contains(&code)
+        || (0x3041..=0x33FF).contains(&code)
+        || (0x3400..=0x4DBF).contains(&code)
+        || (0x4E00..=0x9FFF).contains(&code)
+        || (0xA000..=0xA4CF).contains(&code)
+        || (0xAC00..=0xD7A3).contains(&code)
+        || (0xF900..=0xFAFF).contains(&code)
+        || (0xFE30..=0xFE4F).contains(&code)
+        || (0xFF00..=0xFF60).contains(&code)
+        || (0xFFE0..=0xFFE6).contains(&code)
+        || (0x1F300..=0x1F64F).contains(&code)
+        || (0x1F900..=0x1F9FF).contains(&code)
+        || (0x20000..=0x3FFFD).contains(&code);
+    if wide {
+        2
+    } else {
+        1
     }
 }
 
+/// `text.substring(0, max - 3) + "..."` when the text is longer than `max` UTF-16 code units.
+pub fn shorten(text: &str, max: usize) -> String {
+    if text.encode_utf16().count() <= max {
+        return text.to_string();
+    }
+    let mut units = 0;
+    let mut kept = String::new();
+    for ch in text.chars() {
+        units += ch.len_utf16();
+        if units > max - 3 {
+            break;
+        }
+        kept.push(ch);
+    }
+    format!("{kept}...")
+}
+
+/// A value in a list's cell (`truncateValue`): what [`unwrap_value_for_table`] makes of it, or
+/// its JSON, shortened to `max`.
+fn truncate_value(value: &Value, max: usize) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    let text = unwrap_value_for_table(value).unwrap_or_else(|| match value {
+        Value::Object(_) | Value::Array(_) => value.to_string(),
+        other => scalar_to_string(other).unwrap_or_default(),
+    });
+    shorten(&text, max)
+}
+
+/// A value in a record's table (`formatSingleValue`): what [`unwrap_value_for_table`] makes of
+/// it, or its JSON, whole.
+fn format_single_value(value: &Value) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    unwrap_value_for_table(value).unwrap_or_else(|| value.to_string())
+}
+
+/// `unwrapPrimitive`: text, a number or a true/false, alone or in OneUptime's
+/// `{_type, value}`; a UTC time as `2026-10-14 09:12:44 UTC`.
+fn unwrap_primitive(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(format_iso_timestamp_for_table(s)),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Object(map)
+            if map.get("_type").is_some_and(Value::is_string) && map.contains_key("value") =>
+        {
+            match &map["value"] {
+                Value::Null => Some(String::new()),
+                Value::String(s) => Some(format_iso_timestamp_for_table(s)),
+                Value::Number(n) => Some(n.to_string()),
+                Value::Bool(b) => Some(b.to_string()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `unwrapValueForTable`: a value as a table shows it, or `None` for one it shows as JSON: a
+/// list as its values, separated by commas; a related record as its name, title or ID.
+fn unwrap_value_for_table(value: &Value) -> Option<String> {
+    if value.is_null() {
+        return Some(String::new());
+    }
+    if let Some(direct) = unwrap_primitive(value) {
+        return Some(direct);
+    }
+    match value {
+        Value::Array(items) => {
+            let mut parts = Vec::new();
+            for item in items {
+                let unwrapped = unwrap_value_for_table(item)?;
+                if !unwrapped.is_empty() {
+                    parts.push(unwrapped);
+                }
+            }
+            Some(parts.join(", "))
+        }
+        Value::Object(map) if map.contains_key("_id") => {
+            let named = |key: &str| map.get(key).and_then(unwrap_primitive);
+            named("name")
+                .filter(|name| !name.is_empty())
+                .or_else(|| named("title").filter(|title| !title.is_empty()))
+                .or_else(|| named("_id"))
+        }
+        _ => None,
+    }
+}
+
+/// `2026-10-14T09:12:44.000Z` as `2026-10-14 09:12:44 UTC` (`formatIsoTimestampForTable`);
+/// any other text as it is.
+fn format_iso_timestamp_for_table(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    let matches = bytes.len() >= 20
+        && digits(0..4)
+        && bytes[4] == b'-'
+        && digits(5..7)
+        && bytes[7] == b'-'
+        && digits(8..10)
+        && bytes[10] == b'T'
+        && digits(11..13)
+        && bytes[13] == b':'
+        && digits(14..16)
+        && bytes[16] == b':'
+        && digits(17..19)
+        && bytes[bytes.len() - 1] == b'Z'
+        && match &bytes[19..bytes.len() - 1] {
+            [] => true,
+            [b'.', fraction @ ..] => {
+                !fraction.is_empty() && fraction.iter().all(u8::is_ascii_digit)
+            }
+            _ => false,
+        };
+    if matches {
+        format!("{} {} UTC", &text[..10], &text[11..19])
+    } else {
+        text.to_string()
+    }
+}
+
+/// The value inside OneUptime's `{_type, value}`, or the value itself.
 fn unwrap_wire_value(v: &Value) -> &Value {
     v.as_object()
         .filter(|map| map.contains_key("_type"))
@@ -479,19 +662,6 @@ fn scalar_to_string(v: &Value) -> Option<String> {
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }
-}
-
-fn format_iso_timestamp_if_utc(s: &str) -> Option<String> {
-    // Matches YYYY-MM-DDTHH:mm:ss(.sss)?Z
-    if s.len() < 20 || !s.ends_with('Z') || s.as_bytes().get(10) != Some(&b'T') {
-        return None;
-    }
-    let dt = chrono::DateTime::parse_from_rfc3339(s).ok()?;
-    Some(
-        dt.with_timezone(&chrono::Utc)
-            .format("%Y-%m-%d %H:%M:%S UTC")
-            .to_string(),
-    )
 }
 
 #[cfg(test)]
@@ -547,117 +717,64 @@ mod tests {
             .ok_or("no such format")
     }
 
-    fn incident_row() -> Value {
-        json!({
-            "_id": "id-1",
-            "name": "API Down",
-            "title": "Critical outage",
-            "status": {"_id": "s1", "name": "Investigating"},
-            "createdAt": {"_type": "DateTime", "value": "2026-12-11T10:20:30.000Z"},
-            "updatedAt": "2026-12-11T11:00:00Z",
-            "extraCol": "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz",
-            "labels": [{"_id": "l1", "name": "prod"}, {"_id": "l2", "title": "p1"}]
-        })
+    /// `fixtures/node_tables.json`: what `formatOutput` of the Node CLI (18.7.0, cli-table3)
+    /// printed for each value as a table or a wide table, without colour and with it. The
+    /// records' keys are in the order the CLI reads them.
+    const NODE_TABLES_JSON: &str = include_str!("../fixtures/node_tables.json");
+
+    #[derive(Debug, serde::Deserialize)]
+    struct NodeTable {
+        format: String,
+        color: bool,
+        data: Value,
+        text: String,
     }
 
     #[test]
-    fn table_picks_six_columns_and_unwraps_relations_and_timestamps() -> TestResult {
-        let tbl = format_value(&json!([incident_row()]), display("table")?);
-        assert!(tbl.contains("Investigating"));
-        assert!(tbl.contains("2026-12-11 10:20:30 UTC"));
-        assert!(!tbl.contains("extraCol"));
+    fn tables_are_drawn_as_node_drew_them() -> TestResult {
+        let cases: Vec<NodeTable> = serde_json::from_str(NODE_TABLES_JSON)?;
+        assert_eq!(cases.len(), 20);
+        for case in cases {
+            let format = OutputFormat::parse(&case.format).ok_or("no such format")?;
+            let display = DisplayOptions::resolve(Some(format), false, false, case.color, true);
+            assert_eq!(format_value(&case.data, display), case.text, "{case:?}");
+        }
         Ok(())
     }
 
     #[test]
-    fn wide_table_shows_every_column_and_truncates_long_cells() -> TestResult {
-        let wide = format_value(&json!([incident_row()]), display("wide")?);
-        assert!(wide.contains("extraCol"));
-        assert!(wide.contains("this-is-a-very-long-description-exceeding-sixty-character..."));
-        assert!(wide.contains("prod, p1"));
-        Ok(())
-    }
-
-    #[test]
-    fn single_object_table_lists_fields_without_truncating() -> TestResult {
-        let single = format_value(&incident_row(), display("table")?);
-        assert!(single.starts_with("Field      Value"));
-        assert!(single.contains(
-            "this-is-a-very-long-description-exceeding-sixty-characters-total-length-xyz"
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn table_headers_are_cyan_with_color() {
-        let tbl = format_table(&json!([{"_id": "x"}]), false, true);
-        assert_eq!(tbl, "\x1b[36m_id\x1b[0m\n---\nx");
-    }
-
-    #[test]
-    fn table_of_empty_or_scalar_values() {
+    fn a_box_table_sizes_columns_to_their_widest_cell() {
+        let head = vec![cyan("Name", true), "Wide 世界".to_string()];
+        let rows = vec![
+            vec!["a".to_string(), "b\nc".to_string()],
+            vec!["\u{1b}[31mred\u{1b}[39m".to_string(), String::new()],
+        ];
         assert_eq!(
-            format_table(&Value::Null, false, false),
-            "No data returned."
-        );
-        assert_eq!(format_table(&json!(""), false, false), "No data returned.");
-        assert_eq!(format_table(&json!({}), false, false), "No data returned.");
-        assert_eq!(format_table(&json!([]), false, false), "No results found.");
-        assert_eq!(format_table(&json!(42), false, false), "42");
-        assert_eq!(format_table(&json!(true), false, false), "true");
-        assert_eq!(format_table(&json!("hello"), false, false), "hello");
-        assert_eq!(
-            format_table(&json!([1, {"a": 2}]), false, false),
-            "[\n  1,\n  {\n    \"a\": 2\n  }\n]"
-        );
-    }
-
-    #[test]
-    fn table_with_more_than_six_columns_puts_present_priority_columns_first() {
-        let rows = json!([
-            {"_id": "i1", "a": "a1", "b": "b1", "c": "c1", "d": "d1", "e": "e1", "name": "n1"},
-            {"_id": "i2", "a": "a2", "b": "b2", "c": "c2", "d": "d2", "e": "e2", "name": "n2"}
-        ]);
-        assert_eq!(
-            format_table(&rows, false, false),
+            box_table(&head, &rows),
             [
-                "_id  name  a   b   c   d",
-                "---  ----  --  --  --  --",
-                "i1   n1    a1  b1  c1  d1",
-                "i2   n2    a2  b2  c2  d2",
+                "┌──────┬───────────┐",
+                "│ \u{1b}[36mName\u{1b}[39m │ Wide 世界 │",
+                "├──────┼───────────┤",
+                "│ a    │ b         │",
+                "│      │ c         │",
+                "├──────┼───────────┤",
+                "│ \u{1b}[31mred\u{1b}[39m  │           │",
+                "└──────┴───────────┘",
             ]
             .join("\n")
         );
+        // No rows and no head: nothing at all.
+        assert_eq!(box_table(&[], &[]), "");
     }
 
     #[test]
-    fn table_cells_show_null_blank_and_booleans_as_text() {
-        let rows = json!([{"_id": "x", "done": true, "note": null}]);
-        assert_eq!(
-            format_table(&rows, false, false),
-            "_id  done  note\n---  ----  ----\nx    true"
-        );
-    }
-
-    #[test]
-    fn relation_cell_falls_back_from_empty_name_to_title_then_id() {
-        assert_eq!(
-            format_cell(
-                &json!({"_id": "r1", "name": "", "title": "Fallback"}),
-                false
-            ),
-            "Fallback"
-        );
-        assert_eq!(format_cell(&json!({"_id": "r1", "name": ""}), false), "r1");
-    }
-
-    #[test]
-    fn cell_for_plain_objects_and_valueless_wrappers_stays_json() {
-        assert_eq!(format_cell(&json!({"k": 1}), false), "{\"k\":1}");
-        assert_eq!(
-            format_cell(&json!({"_type": "ObjectID"}), false),
-            "{\"_type\":\"ObjectID\"}"
-        );
+    fn values_are_cut_at_sixty_characters_counted_as_javascript_counts_them() {
+        assert_eq!(shorten("short", 60), "short");
+        let long = "x".repeat(61);
+        assert_eq!(shorten(&long, 60), format!("{}...", "x".repeat(57)));
+        // An emoji is two UTF-16 units, as `String.length` counts it.
+        let emoji = "😀".repeat(31);
+        assert_eq!(shorten(&emoji, 60).chars().count(), 28 + 3);
     }
 
     #[test]
@@ -700,7 +817,10 @@ mod tests {
             ]
             .join("\n")
         );
-        assert_eq!(format_value(&json!([incident_row()]), quiet), "id-1");
+        assert_eq!(
+            format_value(&json!([{"_id": "id-1", "name": "API Down"}]), quiet),
+            "id-1"
+        );
         assert_eq!(format_value(&json!({"id": "abc"}), quiet), "abc");
         assert_eq!(
             format_value(&json!({"name": {"_type": "Name", "value": "svc"}}), quiet),
