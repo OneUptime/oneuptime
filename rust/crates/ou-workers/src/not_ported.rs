@@ -613,15 +613,15 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14466,
         "Worked out each LLM cost budget's daily spend from the LLM telemetry in its scope and posted budget metrics; the job here counted OneUptime's own AI calls instead.",
     ),
-    not_run(
+    partial(
         "LlmObservability:PullConnection",
         14466,
-        "Pulled one connection's usage and conversations from the LLM provider into telemetry; nothing here calls a provider.",
+        "Reads no LLM provider: it records a failed read saying the provider cannot be read here, where Node pulled the connection's usage and conversations into telemetry.",
     ),
-    not_run(
+    partial(
         "LlmObservability:PullDueConnections",
         14466,
-        "Queued a pull for each connection due; the job here only moved their times.",
+        "Reads no LLM provider: each due connection records a failed read saying the provider cannot be read here, where Node pulled its usage.",
     ),
     not_run(
         "Marketplace:ReportUsage",
