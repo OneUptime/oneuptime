@@ -27,8 +27,7 @@ use ou_db_pg::server_products::{
 use ou_db_pg::{
     find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, DbError,
     ModelEventEmitters, PgService, PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter,
-    SqlxPgExecutor,
-    WorkflowTriggerEmitter,
+    SqlxPgExecutor, WorkflowTriggerEmitter,
 };
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_notifications::email_service::MailService;
