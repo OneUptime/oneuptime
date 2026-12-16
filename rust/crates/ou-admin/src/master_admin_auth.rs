@@ -21,6 +21,11 @@ pub struct MasterAdminPrincipal {
     pub user_id: Option<String>,
     /// `true` when authenticated via the instance-wide Master API key (`apikey` header).
     pub is_master_api_key: bool,
+    /// The session the request's access token names (`sessionId`), for a
+    /// change that waits until that session confirmed it's its person's
+    /// (`MasterAdminAuthorization.assertSessionConfirmed`); `None` for the
+    /// Master API key, and for a token that names none.
+    pub session_id: Option<String>,
 }
 
 const ACCESS_TOKEN_REQUIRED_MSG: &str = "Unauthorized: Access token is required.";
@@ -94,6 +99,7 @@ async fn verify_master_admin(
                         return Ok(MasterAdminPrincipal {
                             user_id: master_admin_user_id,
                             is_master_api_key: true,
+                            session_id: None,
                         });
                     }
                     Ok(_) => {
@@ -182,6 +188,7 @@ async fn verify_master_admin(
     Ok(MasterAdminPrincipal {
         user_id: Some(claims.user_id),
         is_master_api_key: false,
+        session_id: claims.session_id,
     })
 }
 
