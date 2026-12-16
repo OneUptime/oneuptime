@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 use chrono::TimeZone;
 use ou_ops::console::{line, listed, Console};
@@ -222,6 +223,73 @@ fn the_system_runner_runs_programs() -> TestResult {
     assert_eq!((killed.status, killed.code()), (None, 1));
     assert_eq!(Finished::exited(0, "x").stdout, "x");
     Ok(())
+}
+
+#[test]
+fn the_system_runner_gives_up_on_a_command_past_its_time_limit() {
+    let runner = SystemRunner;
+    let started = std::time::Instant::now();
+    let hung = runner.run(
+        &Command::new(
+            "sh",
+            ["-c", "printf started; printf why >&2; exec sleep 30"],
+        )
+        .timeout(Duration::from_millis(300)),
+    );
+    assert!(hung.did_time_out());
+    assert_eq!(
+        (
+            hung.status,
+            hung.stdout.as_str(),
+            hung.stderr.as_str(),
+            hung.error.as_deref()
+        ),
+        (None, "started", "why", Some(ou_ops::runner::TIMED_OUT))
+    );
+    assert!(!hung.succeeded());
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    // One that finishes in time ends as it would with no limit, however much it prints.
+    let quick = runner.run(
+        &Command::new(
+            "sh",
+            [
+                "-c",
+                "head -c 300000 /dev/zero | tr '\\0' x; printf e >&2; exit 4",
+            ],
+        )
+        .timeout(Duration::from_secs(20)),
+    );
+    assert!(!quick.did_time_out());
+    assert_eq!(
+        (quick.code(), quick.stdout.len(), quick.stderr.as_str()),
+        (4, 300_000, "e")
+    );
+    let read = runner.run(
+        &Command::new("cat", Vec::<String>::new())
+            .stdin(Input::Bytes(b"in".to_vec()))
+            .timeout(Duration::from_secs(20)),
+    );
+    assert_eq!((read.stdout.as_str(), read.code()), ("in", 0));
+
+    // A program it started that keeps the output open does not hold it past the child.
+    let started = std::time::Instant::now();
+    let left_behind = runner
+        .run(&Command::new("sh", ["-c", "sleep 5 & printf done"]).timeout(Duration::from_secs(20)));
+    assert_eq!(
+        (left_behind.stdout.as_str(), left_behind.code()),
+        ("done", 0)
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        Finished::timed_out("a", "b"),
+        Finished {
+            status: None,
+            stdout: "a".to_string(),
+            stderr: "b".to_string(),
+            error: Some("timed-out".to_string()),
+        }
+    );
 }
 
 #[test]
