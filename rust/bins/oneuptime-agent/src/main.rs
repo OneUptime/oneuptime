@@ -46,11 +46,44 @@ pub const AGENT_SUPPORTED_COLLECTORS: &[&str] = SUPPORTED_COLLECTORS;
 /// Default systemd unit name matching legacy `InfrastructureAgent`.
 pub const INFRA_SERVICE_NAME: &str = "oneuptime-infrastructure-agent";
 
-/// Default macOS launchd label matching legacy `InfrastructureAgent`.
-pub const LAUNCHD_SERVICE_LABEL: &str = "com.oneuptime.infrastructure-agent";
+/// The macOS launchd job's label, the Go agent's: kardianos/service named
+/// the job after the service, in `/Library/LaunchDaemons/<label>.plist`, so
+/// `stop`, `status` and `uninstall` find a job an earlier agent installed.
+pub const LAUNCHD_SERVICE_LABEL: &str = INFRA_SERVICE_NAME;
 
 /// Default maximum log file size before rotation (10 MiB, matching Go agent).
 pub const MAX_LOG_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+#[cfg(all(windows, not(test)))]
+mod windows_service_host;
+
+/// The host agent's log file, once a daemon running the host collector has
+/// started: from then on what the agent logs goes there too, as the Go
+/// agent's did, for `logs` to read. Under systemd the console is the
+/// journal; under launchd and the Windows service manager it is no one's.
+#[cfg(not(test))]
+static HOST_LOG_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The console, and the host agent's log file once there is one.
+#[cfg(not(test))]
+#[derive(Debug)]
+struct ConsoleAndLogFile;
+
+#[cfg(not(test))]
+impl Write for ConsoleAndLogFile {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Some(path) = HOST_LOG_FILE.get() {
+            // A log file that cannot be written must not stop the agent.
+            let _ = append_rotated_log_bytes(path, bytes, MAX_LOG_FILE_BYTES);
+        }
+        std::io::stdout().write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stdout().flush()
+    }
+}
 
 /// Top-level CLI for `oneuptime-agent`.
 #[derive(Debug, Parser)]
@@ -266,7 +299,10 @@ WantedBy=multi-user.target\n"
     )
 }
 
-/// Renders the macOS launchd plist for `com.oneuptime.infrastructure-agent`.
+/// Renders the macOS launchd plist for the `oneuptime-infrastructure-agent`
+/// job. The agent writes its log file itself; launchd adds what it writes to
+/// standard error before it can (a panic, an unreadable environment), and
+/// drops standard output, which repeats the log.
 pub fn render_launchd_plist(exec_path: &Path, log_path: &Path) -> String {
     let exe = exec_path.display();
     let log = log_path.display();
@@ -288,8 +324,6 @@ pub fn render_launchd_plist(exec_path: &Path, log_path: &Path) -> String {
   <true/>\n\
   <key>ThrottleInterval</key>\n\
   <integer>120</integer>\n\
-  <key>StandardOutPath</key>\n\
-  <string>{log}</string>\n\
   <key>StandardErrorPath</key>\n\
   <string>{log}</string>\n\
 </dict>\n\
@@ -526,7 +560,12 @@ impl ServiceController for SystemdController {
     }
 }
 
-/// macOS `launchd` controller writing `/Library/LaunchDaemons/com.oneuptime.infrastructure-agent.plist`.
+/// macOS `launchd` controller writing
+/// `/Library/LaunchDaemons/oneuptime-infrastructure-agent.plist`, and
+/// managing the job as the Go agent's kardianos/service did: `configure`
+/// writes the plist, `start` loads the job, which runs it (`KeepAlive`), and
+/// `stop` unloads it, so it stays stopped until `start` or the next boot
+/// (`launchctl stop` alone would see launchd start it again).
 #[derive(Debug)]
 pub struct LaunchdController {
     launchctl_bin: String,
@@ -570,6 +609,8 @@ impl LaunchdController {
 }
 
 impl ServiceController for LaunchdController {
+    // Writes the job's plist; `start` loads it. A job loaded already keeps
+    // running what it was loaded with until it is unloaded (`stop`).
     fn install(&self, _service: &str, exec_path: &Path) -> Result<String, String> {
         fs::create_dir_all(&self.plist_dir).map_err(|e| {
             format!(
@@ -580,26 +621,37 @@ impl ServiceController for LaunchdController {
         let plist = self.plist_path();
         fs::write(&plist, render_launchd_plist(exec_path, &self.log_path))
             .map_err(|e| format!("failed to write launchd plist '{}': {e}", plist.display()))?;
-        let plist_str = plist.display().to_string();
-        SystemdController::run_cmd(&self.launchctl_bin, &["load", "-w", &plist_str])?;
-        Ok(plist_str)
+        Ok(plist.display().to_string())
     }
 
+    // Loads the job, which runs it, and has launchd load it at every boot.
+    // Loading a job that is loaded already changes nothing.
     fn enable(&self, _service: &str) -> Result<String, String> {
-        let plist_str = self.plist_path().display().to_string();
+        let plist = self.plist_path();
+        if !plist.exists() {
+            return Err(format!(
+                "launchd plist '{}' not present: run 'oneuptime-infrastructure-agent configure' first",
+                plist.display()
+            ));
+        }
+        let plist_str = plist.display().to_string();
         SystemdController::run_cmd(&self.launchctl_bin, &["load", "-w", &plist_str])
     }
 
+    // `start` loads the job first (`enable`); this starts a loaded job that
+    // is not running, and fails for a job that is not loaded.
     fn start(&self, _service: &str) -> Result<String, String> {
         SystemdController::run_cmd(&self.launchctl_bin, &["start", LAUNCHD_SERVICE_LABEL])
     }
 
     fn stop(&self, _service: &str) -> Result<String, String> {
-        SystemdController::run_cmd(&self.launchctl_bin, &["stop", LAUNCHD_SERVICE_LABEL])
+        let plist_str = self.plist_path().display().to_string();
+        SystemdController::run_cmd(&self.launchctl_bin, &["unload", &plist_str])
     }
 
     fn restart(&self, service: &str) -> Result<String, String> {
         let _ = self.stop(service);
+        self.enable(service)?;
         self.start(service)
     }
 
@@ -609,7 +661,6 @@ impl ServiceController for LaunchdController {
     }
 
     fn uninstall(&self, service: &str) -> Result<String, String> {
-        let _ = self.stop(service);
         let _ = self.disable(service);
         let plist = self.plist_path();
         if plist.exists() {
@@ -622,113 +673,17 @@ impl ServiceController for LaunchdController {
         }
     }
 
+    // Running when launchd lists the job with a PID; stopped when it lists it
+    // without one, or does not know it while its plist is there (unloaded by
+    // `stop`); not installed otherwise.
     fn status(&self, _service: &str) -> Result<String, String> {
-        let out =
-            SystemdController::run_cmd(&self.launchctl_bin, &["list", LAUNCHD_SERVICE_LABEL])?;
-        if out.contains("\"PID\"") || out.contains("PID =") {
-            Ok("active".to_string())
-        } else {
-            Ok("inactive".to_string())
-        }
-    }
-
-    fn logs(&self, _service: &str, lines: usize, _follow: bool) -> Result<String, String> {
-        if self.log_path.exists() {
-            read_log_file_tail(&self.log_path, lines)
-        } else {
-            Err(format!("No log file found at {}", self.log_path.display()))
-        }
-    }
-}
-
-/// Windows Service Control Manager (`sc.exe`) controller.
-#[derive(Debug)]
-pub struct WindowsServiceController {
-    sc_bin: String,
-    log_path: PathBuf,
-}
-
-impl WindowsServiceController {
-    /// Creates a production Windows SCM controller.
-    pub fn from_env(env: &EnvSource) -> Self {
-        Self {
-            sc_bin: env
-                .get_non_empty("ONEUPTIME_AGENT_SC_BIN")
-                .unwrap_or_else(|| "sc.exe".to_string()),
-            log_path: resolve_log_path(env),
-        }
-    }
-
-    /// Creates a Windows SCM controller with a custom `sc.exe` binary path (for tests).
-    pub fn with_bin(sc_bin: impl Into<String>, log_path: impl Into<PathBuf>) -> Self {
-        Self {
-            sc_bin: sc_bin.into(),
-            log_path: log_path.into(),
-        }
-    }
-}
-
-impl ServiceController for WindowsServiceController {
-    fn install(&self, service: &str, exec_path: &Path) -> Result<String, String> {
-        let bin_path = format!("binPath= \"\\\"{}\\\" run\"", exec_path.display());
-        SystemdController::run_cmd(
-            &self.sc_bin,
-            &[
-                "create",
-                service,
-                &bin_path,
-                "start=",
-                "auto",
-                "DisplayName=",
-                "OneUptime Infrastructure Agent",
-            ],
-        )?;
-        let _ = SystemdController::run_cmd(
-            &self.sc_bin,
-            &[
-                "failure",
-                service,
-                "reset=",
-                "0",
-                "actions=",
-                "restart/120000/restart/120000/restart/120000",
-            ],
-        );
-        Ok(format!("installed Windows service {service}"))
-    }
-
-    fn enable(&self, service: &str) -> Result<String, String> {
-        SystemdController::run_cmd(&self.sc_bin, &["config", service, "start=", "auto"])
-    }
-
-    fn start(&self, service: &str) -> Result<String, String> {
-        SystemdController::run_cmd(&self.sc_bin, &["start", service])
-    }
-
-    fn stop(&self, service: &str) -> Result<String, String> {
-        SystemdController::run_cmd(&self.sc_bin, &["stop", service])
-    }
-
-    fn restart(&self, service: &str) -> Result<String, String> {
-        let _ = self.stop(service);
-        self.start(service)
-    }
-
-    fn disable(&self, service: &str) -> Result<String, String> {
-        SystemdController::run_cmd(&self.sc_bin, &["config", service, "start=", "disabled"])
-    }
-
-    fn uninstall(&self, service: &str) -> Result<String, String> {
-        let _ = self.stop(service);
-        SystemdController::run_cmd(&self.sc_bin, &["delete", service])
-    }
-
-    fn status(&self, service: &str) -> Result<String, String> {
-        let out = SystemdController::run_cmd(&self.sc_bin, &["query", service])?;
-        if out.contains("RUNNING") {
-            Ok("active".to_string())
-        } else {
-            Ok("inactive".to_string())
+        match SystemdController::run_cmd(&self.launchctl_bin, &["list", LAUNCHD_SERVICE_LABEL]) {
+            Ok(out) if out.contains("\"PID\"") || out.contains("PID =") => Ok("active".to_string()),
+            Ok(_) => Ok("inactive".to_string()),
+            Err(_) if self.plist_path().exists() => Ok("inactive".to_string()),
+            Err(err) => Err(format!(
+                "the {LAUNCHD_SERVICE_LABEL} launchd job is not installed: run 'oneuptime-infrastructure-agent configure' first ({err})"
+            )),
         }
     }
 
@@ -750,7 +705,9 @@ fn default_service_controller(env: &EnvSource) -> Box<dyn ServiceController> {
     }
     #[cfg(target_os = "windows")]
     {
-        Box::new(WindowsServiceController::from_env(env))
+        Box::new(windows_service_host::WindowsServiceController::from_env(
+            env,
+        ))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -760,6 +717,12 @@ fn default_service_controller(env: &EnvSource) -> Box<dyn ServiceController> {
 
 /// Appends a line to the host agent log file, rotating to `<path>.1` when it reaches `max_bytes` (10 MiB).
 pub fn append_rotated_log_line(path: &Path, line: &str, max_bytes: u64) -> std::io::Result<()> {
+    append_rotated_log_bytes(path, format!("{line}\n").as_bytes(), max_bytes)
+}
+
+/// Appends `bytes` (whole lines) to the host agent log file, rotating to
+/// `<path>.1` when it reaches `max_bytes` (10 MiB).
+pub fn append_rotated_log_bytes(path: &Path, bytes: &[u8], max_bytes: u64) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -772,8 +735,7 @@ pub fn append_rotated_log_line(path: &Path, line: &str, max_bytes: u64) -> std::
         }
     }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{line}")?;
-    Ok(())
+    file.write_all(bytes)
 }
 
 /// Reads the last `max_lines` lines from a host agent log file.
@@ -1026,6 +988,8 @@ pub async fn run_daemon(
 
     if collectors.contains(&CollectorKind::Host) {
         let log_path = resolve_log_path(&env);
+        #[cfg(not(test))]
+        let _ = HOST_LOG_FILE.set(log_path.clone());
         let _ = append_rotated_log_line(
             &log_path,
             &format!(
@@ -1319,15 +1283,38 @@ async fn terminate_signal() -> Option<()> {
 }
 
 #[cfg(not(test))]
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    // Started by Windows' service manager, `run` must connect to it before
+    // anything else (#14469); started from a console, it runs as a command.
+    #[cfg(windows)]
+    if let Some(exit_code) = windows_service_host::run_if_started_by_service_manager() {
+        return exit_code;
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        .with_writer(|| ConsoleAndLogFile)
         .try_init();
 
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(run_command()),
+        Err(err) => {
+            eprintln!("cannot start the agent's runtime: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the command line's command, stopping a daemon at Ctrl-C or SIGTERM.
+#[cfg(not(test))]
+async fn run_command() -> ExitCode {
     let env = match EnvSource::from_process_env() {
         Ok(env) => env,
         Err(err) => {
@@ -1339,27 +1326,49 @@ async fn main() -> ExitCode {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     tokio::spawn(wait_for_shutdown_signal(shutdown_tx));
 
+    let args: Vec<OsString> = std::env::args_os().collect();
+    // A service command writes what it did, or why it failed, to the agent's
+    // log as well as the console, as the Go agent's did.
+    let logged_as = service_command_name(&args).map(|name| (name, resolve_log_path(&env)));
+    let log = |line: String| {
+        if let Some((_, path)) = &logged_as {
+            let _ = append_rotated_log_line(path, &line, MAX_LOG_FILE_BYTES);
+        }
+    };
     let registry = build_default_registry();
     let controller = default_service_controller(&env);
-    match execute_cli(
-        std::env::args_os(),
-        env,
-        controller.as_ref(),
-        &registry,
-        shutdown_rx,
-    )
-    .await
-    {
+    match execute_cli(args, env, controller.as_ref(), &registry, shutdown_rx).await {
         Ok(Some(out)) => {
+            if let Some((name, _)) = &logged_as {
+                log(format!("{name}: {out}"));
+            }
             println!("{out}");
             ExitCode::SUCCESS
         }
         Ok(None) => ExitCode::SUCCESS,
         Err(err) => {
+            if let Some((name, _)) = &logged_as {
+                log(format!("{name} failed: {err}"));
+            }
             error!(error = %err, "oneuptime-agent failed");
             eprintln!("{err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The service command `args` run, which writes its result to the agent's
+/// log: not `run` (the daemon logs for itself), `logs` or `resource-ai`.
+#[cfg(not(test))]
+fn service_command_name(args: &[OsString]) -> Option<&'static str> {
+    match AgentCli::try_parse_from(args).ok()?.command? {
+        AgentCommand::Configure(_) => Some("configure"),
+        AgentCommand::Start => Some("start"),
+        AgentCommand::Stop => Some("stop"),
+        AgentCommand::Restart => Some("restart"),
+        AgentCommand::Uninstall => Some("uninstall"),
+        AgentCommand::Status(_) => Some("status"),
+        AgentCommand::Run(_) | AgentCommand::Logs(_) | AgentCommand::ResourceAi(_) => None,
     }
 }
 
@@ -1863,7 +1872,7 @@ mod tests {
         let u = handle_uninstall(&fail_ctrl, &env)?;
         assert!(u.contains("unit not present"));
 
-        // LaunchdController & WindowsServiceController exercise install/uninstall/status
+        // LaunchdController exercises install/uninstall/status
         let plist_dir = tempfile::tempdir()?;
         let log_file = plist_dir.path().join("agent.log");
         append_rotated_log_line(&log_file, "first line", 64)?;
@@ -1883,12 +1892,6 @@ mod tests {
             .contains("first line"));
         launchd.uninstall(INFRA_SERVICE_NAME)?;
         assert!(!launchd.plist_path().exists());
-
-        let win = WindowsServiceController::with_bin("echo", &log_file);
-        assert!(win
-            .install(INFRA_SERVICE_NAME, Path::new("C:\\oneuptime-agent.exe"))?
-            .contains("installed"));
-        assert!(win.uninstall(INFRA_SERVICE_NAME)?.contains("delete"));
 
         // Rotation triggers when size exceeds max_bytes
         let rot_log = plist_dir.path().join("rot.log");
@@ -2275,6 +2278,105 @@ mod tests {
         let exec_val: serde_json::Value = serde_json::from_str(&exec_json)?;
         assert_eq!(exec_val["allowWrites"], false);
         assert!(exec_val["refusal"].is_string());
+        Ok(())
+    }
+
+    /// A `launchctl` that records each call in `calls` and answers `list`
+    /// as launchd does for a job it runs (`running`), knows without a
+    /// process (`loaded`) or does not know (anything else: exit 113).
+    #[cfg(unix)]
+    fn fake_launchctl(dir: &Path, job: &str) -> Result<(PathBuf, PathBuf), std::io::Error> {
+        use std::os::unix::fs::PermissionsExt;
+        let calls = dir.join("calls");
+        let program = dir.join("launchctl");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\n\
+echo \"$*\" >> '{calls}'\n\
+if [ \"$1\" = list ]; then\n\
+  case '{job}' in\n\
+    running) printf '{{\\n\\t\"PID\" = 4242;\\n\\t\"Label\" = \"%s\";\\n}};\\n' \"$2\" ;;\n\
+    loaded) printf '{{\\n\\t\"LastExitStatus\" = 0;\\n\\t\"Label\" = \"%s\";\\n}};\\n' \"$2\" ;;\n\
+    *) echo 'Could not find service \"'\"$2\"'\" in domain for port' >&2; exit 113 ;;\n\
+  esac\n\
+fi\n",
+                calls = calls.display()
+            ),
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        Ok((program, calls))
+    }
+
+    /// The Go agent's launchd job: its label and plist, `configure` writing
+    /// the plist only, `start` loading it, `stop` unloading it (`launchctl
+    /// stop` would see launchd start the KeepAlive job again), and `status`
+    /// reading an unloaded job's plist as a stopped agent.
+    #[cfg(unix)]
+    #[test]
+    fn launchd_controller_manages_the_go_agents_job() -> TestResult {
+        assert_eq!(LAUNCHD_SERVICE_LABEL, "oneuptime-infrastructure-agent");
+        let dir = tempfile::tempdir()?;
+        let plist_dir = dir.path().join("LaunchDaemons");
+        let log = dir.path().join("agent.log");
+        let plist = plist_dir.join("oneuptime-infrastructure-agent.plist");
+        let plist_arg = plist.display().to_string();
+
+        for (job, expected) in [("running", "active"), ("loaded", "inactive")] {
+            let (launchctl, _) = fake_launchctl(dir.path(), job)?;
+            let ctrl =
+                LaunchdController::with_paths(launchctl.display().to_string(), &plist_dir, &log);
+            assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, expected);
+        }
+
+        let (launchctl, calls) = fake_launchctl(dir.path(), "unknown")?;
+        let ctrl = LaunchdController::with_paths(launchctl.display().to_string(), &plist_dir, &log);
+        let not_installed = ctrl.status(INFRA_SERVICE_NAME);
+        assert!(
+            matches!(&not_installed, Err(e) if e.contains("not installed")),
+            "{not_installed:?}"
+        );
+        assert!(ctrl.enable(INFRA_SERVICE_NAME).is_err());
+        fs::remove_file(&calls)?;
+
+        assert_eq!(
+            ctrl.install(
+                INFRA_SERVICE_NAME,
+                Path::new("/usr/local/bin/oneuptime-infrastructure-agent")
+            )?,
+            plist_arg
+        );
+        let text = fs::read_to_string(&plist)?;
+        assert!(text.contains("<string>oneuptime-infrastructure-agent</string>"));
+        assert!(text.contains(
+            "<string>/usr/local/bin/oneuptime-infrastructure-agent</string>\n<string>run</string>"
+        ));
+        assert!(text.contains("<key>KeepAlive</key>\n<true/>"));
+        // configure loads nothing: start does.
+        assert!(!calls.exists());
+        // Unloaded by stop, with the plist in place: stopped.
+        assert_eq!(ctrl.status(INFRA_SERVICE_NAME)?, "inactive");
+
+        ctrl.enable(INFRA_SERVICE_NAME)?;
+        ctrl.start(INFRA_SERVICE_NAME)?;
+        ctrl.stop(INFRA_SERVICE_NAME)?;
+        ctrl.restart(INFRA_SERVICE_NAME)?;
+        ctrl.uninstall(INFRA_SERVICE_NAME)?;
+        assert!(!plist.exists());
+        let recorded = fs::read_to_string(&calls)?;
+        assert_eq!(
+            recorded.lines().collect::<Vec<_>>(),
+            [
+                format!("list {LAUNCHD_SERVICE_LABEL}"),
+                format!("load -w {plist_arg}"),
+                format!("start {LAUNCHD_SERVICE_LABEL}"),
+                format!("unload {plist_arg}"),
+                format!("unload {plist_arg}"),
+                format!("load -w {plist_arg}"),
+                format!("start {LAUNCHD_SERVICE_LABEL}"),
+                format!("unload -w {plist_arg}"),
+            ]
+        );
         Ok(())
     }
 }
