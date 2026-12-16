@@ -1396,6 +1396,37 @@ impl ClickHouseClient {
         Ok(rows)
     }
 
+    /// Runs `sql` as it is written - its own `FORMAT`, if it reads one - in
+    /// the configured database, with `settings` as ClickHouse HTTP settings,
+    /// and answers the body ClickHouse sent: for a caller that reads a format
+    /// of its own, as the OneUptime Health query console reads `FORMAT JSON`'s
+    /// `meta` and `data`, or runs a statement under settings of its own
+    /// (`max_execution_time`, `max_result_rows`, `readonly`).
+    pub async fn query_with_settings(
+        &self,
+        sql: &str,
+        settings: &[(&str, &str)],
+    ) -> Result<String, ClickHouseError> {
+        let mut pairs: Vec<(&str, &str)> = Vec::with_capacity(settings.len() + 1);
+        pairs.push(("database", self.config.database.as_str()));
+        pairs.extend_from_slice(settings);
+        let resp = self
+            .apply_auth(self.http.post(format!("{}/", self.config.url)))
+            .query(&pairs)
+            .body(sql.to_string())
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if status.is_success() {
+            Ok(text)
+        } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
+            Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
+        } else {
+            Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
+        }
+    }
+
     /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table` using this
     /// client's configured [`ClickHouseInsertSettings`].
     pub async fn insert_json_each_row_bytes(
