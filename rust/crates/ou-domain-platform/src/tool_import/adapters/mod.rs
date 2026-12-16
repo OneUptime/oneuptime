@@ -8,8 +8,17 @@
 
 #[cfg(test)]
 pub mod fixture_api;
+pub mod grafana_on_call;
+#[cfg(test)]
+mod grafana_on_call_fixtures;
+pub mod incident_io;
+#[cfg(test)]
+mod incident_io_fixtures;
 pub mod opsgenie;
 pub mod pagerduty;
+pub mod splunk_on_call;
+#[cfg(test)]
+mod splunk_on_call_fixtures;
 
 use super::catalog::definition;
 use super::http::ReadError;
@@ -26,7 +35,11 @@ pub const NOT_PORTED_ISSUE: &str = "https://github.com/OneUptime/oneuptime/issue
 pub fn is_supported(source: ToolImportSource) -> bool {
     matches!(
         source,
-        ToolImportSource::PagerDuty | ToolImportSource::OpsGenie
+        ToolImportSource::PagerDuty
+            | ToolImportSource::OpsGenie
+            | ToolImportSource::IncidentIo
+            | ToolImportSource::SplunkOnCall
+            | ToolImportSource::GrafanaOnCall
     )
 }
 
@@ -46,6 +59,9 @@ pub async fn read(
     match settings.source {
         ToolImportSource::PagerDuty => pagerduty::read(settings, context).await,
         ToolImportSource::OpsGenie => opsgenie::read(settings, context).await,
+        ToolImportSource::IncidentIo => incident_io::read(settings, context).await,
+        ToolImportSource::SplunkOnCall => splunk_on_call::read(settings, context).await,
+        ToolImportSource::GrafanaOnCall => grafana_on_call::read(settings, context).await,
         other => Err(ReadError::Read(not_supported_message(other))),
     }
 }

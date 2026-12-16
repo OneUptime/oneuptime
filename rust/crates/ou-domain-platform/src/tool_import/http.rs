@@ -602,7 +602,8 @@ pub fn clean_message(text: &str, secrets: &[String]) -> String {
 // Transports.
 // ---------------------------------------------------------------------------
 
-fn header_map(headers: &[(String, String)]) -> HeaderMap {
+/// A request's headers, as the pinned client sends them.
+pub(crate) fn header_map(headers: &[(String, String)]) -> HeaderMap {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
         if let (Ok(name), Ok(value)) = (
@@ -621,7 +622,8 @@ fn header_map(headers: &[(String, String)]) -> HeaderMap {
     map
 }
 
-fn response_of(response: ou_http_kit::client::BoundedResponse) -> HttpResponse {
+/// The answer as a transport hands it back.
+pub(crate) fn response_of(response: ou_http_kit::client::BoundedResponse) -> HttpResponse {
     let mut headers = HashMap::new();
     for (name, value) in &response.headers {
         if let Ok(value) = value.to_str() {
@@ -660,7 +662,8 @@ async fn resolve(url: &Url) -> Result<Vec<IpAddr>, String> {
     Ok(ips)
 }
 
-fn one_try(timeout_ms: u64) -> RetryConfig {
+/// One try of a request: the client decides about trying again.
+pub(crate) fn one_try(timeout_ms: u64) -> RetryConfig {
     RetryConfig {
         max_attempts: 1,
         base_delay: Duration::from_millis(0),

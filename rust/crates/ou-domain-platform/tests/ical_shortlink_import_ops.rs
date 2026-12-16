@@ -2114,12 +2114,23 @@ async fn tool_import_validation_error_messages_match_node() -> TestResult {
         (
             "/api/tool-import/read",
             json!({ "source": "SplunkOnCall", "apiKey": "k" }),
-            "OneUptime cannot import from Splunk On-Call yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473.",
+            "Paste your Splunk On-Call API ID.",
         ),
         (
             "/api/tool-import/read",
             json!({ "source": "GrafanaOnCall", "apiKey": "k" }),
-            "OneUptime cannot import from Grafana OnCall yet. Importing from it is tracked in https://github.com/OneUptime/oneuptime/issues/14473.",
+            "Paste your Grafana OnCall API URL.",
+        ),
+        (
+            "/api/tool-import/read",
+            json!({ "source": "GrafanaOnCall", "apiUrl": "oncall", "apiKey": "k" }),
+            "That does not look like your Grafana OnCall API URL. Copy it from Grafana OnCall's settings.",
+        ),
+        // A server that keeps off private networks sends a key over https only.
+        (
+            "/api/tool-import/read",
+            json!({ "source": "GrafanaOnCall", "apiUrl": "http://oncall.example.com/api/v1/", "apiKey": "k" }),
+            "The Grafana OnCall API URL must start with https://.",
         ),
         (
             "/api/tool-import/upload",

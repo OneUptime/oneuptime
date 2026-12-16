@@ -1,4 +1,4 @@
-//! Moving over from PagerDuty and Opsgenie (#14473): a recorded export of
+//! Moving over from another tool (#14473): a recorded export of
 //! each tool is answered by a local server standing in for the tool's API,
 //! and the real importer reads it, plans it and makes what was ticked in a
 //! fresh database, through the records' own creates and hooks, as the
@@ -28,6 +28,10 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+mod grafana_on_call;
+mod incident_io;
+mod splunk_on_call;
 
 type Answer = (u16, Value);
 type Fixture = fn(&str, &HashMap<String, String>) -> Answer;
@@ -324,6 +328,8 @@ impl Project {
             service: Arc::clone(&self.service),
             settings: self.settings.clone(),
             transport: Arc::new(transport),
+            // The local server stands in for every tool, at every address.
+            guards_given_addresses: false,
             pacer: Arc::new(RealPacer),
         }
     }
@@ -1056,12 +1062,12 @@ async fn runs_are_stopped_swept_and_never_block_a_later_import() -> TestResult {
         &project.settings,
         &project.project_id,
         &project.owner_id,
-        &json!({ "source": "SplunkOnCall", "apiKeyId": "id", "apiKey": "k" }),
+        &json!({ "source": "Pingdom", "apiKey": "k" }),
         Utc::now(),
     )
     .await
     .err()
-    .ok_or("Splunk On-Call is refused")?;
+    .ok_or("Pingdom is refused")?;
     assert!(refused.to_string().contains("issues/14473"), "{refused}");
 
     // A read that went quiet 2 hours ago does not block the next one: it is failed.

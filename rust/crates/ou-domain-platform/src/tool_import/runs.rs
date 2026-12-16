@@ -7,6 +7,7 @@
 //! reading again, which picks up what was already made.
 
 use super::adapters::{self, is_supported, not_supported_message};
+use super::address_transport::AddressTransport;
 use super::applier::{self, ApplyInput, ApplyProgress, ApplyStop};
 use super::catalog::{
     decode_credentials, definition, encode_credentials, is_api_key_id, read_api_url,
@@ -81,12 +82,17 @@ pub struct RunSettings {
     /// How many checked monitors a project on the Free plan may have
     /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`).
     pub free_plan_active_monitor_limit: u64,
+    /// Whether an address the person gives may not be on a private network
+    /// (`DataSourceEgressGuard.shouldBlockPrivateAddresses`). Where it may, a
+    /// given address may be plain http too (`allowsPlainHttpAddress`).
+    pub blocks_private_addresses: bool,
 }
 
 impl std::fmt::Debug for RunSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunSettings")
             .field("billing_enabled", &self.billing_enabled)
+            .field("blocks_private_addresses", &self.blocks_private_addresses)
             .finish_non_exhaustive()
     }
 }
@@ -199,13 +205,14 @@ async fn find_run_by_id(pool: &PgPool, run_id: &str) -> Result<Option<RunRow>, D
 
 /// Refuses what `POST /tool-import/read` was given before anything is kept,
 /// as [`start_read`] would.
-pub fn check_read_request(body: &Value) -> Result<(), DbError> {
-    read_request(body).map(|_| ())
+pub fn check_read_request(body: &Value, settings: &RunSettings) -> Result<(), DbError> {
+    read_request(body, settings).map(|_| ())
 }
 
-/// What `POST /tool-import/read` was given, checked (`readCredentials`).
+/// What `POST /tool-import/read` was given, checked (`validateReadRequest`).
 fn read_request(
     body: &Value,
+    settings: &RunSettings,
 ) -> Result<(ToolImportSource, Option<String>, ToolImportCredentials), DbError> {
     let bad = |message: String| DbError::BadData(message);
     let source = body
@@ -249,12 +256,15 @@ fn read_request(
                 "That does not look like your {title} API URL. Copy it from {title}'s settings."
             )));
         };
-        if !address.is_https {
+        // `validateApiUrl`: plain http only where the install may reach a
+        // private network at all (`allowsPlainHttpAddress`); OneUptime Cloud
+        // sends a key over https only. The address is kept as it was read.
+        if !address.is_https && settings.blocks_private_addresses {
             return Err(bad(format!(
                 "The {title} API URL must start with https://."
             )));
         }
-        credentials.api_url = Some(text);
+        credentials.api_url = Some(address.url);
     }
     if definition
         .credential_fields
@@ -433,7 +443,7 @@ pub async fn start_read(
     body: &Value,
     now: DateTime<Utc>,
 ) -> Result<String, DbError> {
-    let (source, region, credentials) = read_request(body)?;
+    let (source, region, credentials) = read_request(body, settings)?;
     let stored_key = ou_crypto::encrypt(
         &encode_credentials(source, &credentials),
         &settings.encryption_secret,
@@ -791,6 +801,11 @@ pub struct ExecuteDeps {
     pub settings: RunSettings,
     /// How requests reach the tools.
     pub transport: Arc<dyn ToolImportTransport>,
+    /// Whether a tool whose address the person gives is read through the
+    /// egress guard, at that address only (`transportFactory` with
+    /// `isAddressGiven`), rather than through `transport`. A test's
+    /// `transport` stands in for every tool, so it says no.
+    pub guards_given_addresses: bool,
     /// The clock and the waits.
     pub pacer: Arc<dyn Pacer>,
 }
@@ -932,13 +947,38 @@ async fn read_run(deps: &ExecuteDeps, run: &RunRow) -> Result<ExecuteOutcome, Db
         .await;
     };
     let secrets = secrets_of(Some(&credentials));
+    // A tool whose address the person gives is read at that host only, through
+    // the egress guard (`createToolImportAddressTransport`).
+    let definition = definition(source);
+    let transport: Arc<dyn ToolImportTransport> = if definition.is_address_given() {
+        let Some(address) = read_api_url(credentials.api_url.as_deref()) else {
+            let message = format!(
+                "The {} API URL is no longer here. Read the tool again.",
+                definition.title
+            );
+            return fail(deps, run, ToolImportRunStatus::Reading, &message, None).await;
+        };
+        if deps.guards_given_addresses {
+            let blocks_private = deps.settings.blocks_private_addresses;
+            Arc::new(AddressTransport::new(
+                vec![address.hostname],
+                definition.title,
+                !blocks_private,
+                blocks_private,
+            ))
+        } else {
+            Arc::clone(&deps.transport)
+        }
+    } else {
+        Arc::clone(&deps.transport)
+    };
     let read_settings = ReadSettings {
         source,
         credentials,
         region: run.region.clone().unwrap_or_default(),
     };
     let context = ReadContext {
-        transport: Arc::clone(&deps.transport),
+        transport,
         pacer: Arc::clone(&deps.pacer),
         max_requests: TOOL_IMPORT_MAX_REQUESTS,
         deadline_at_ms: deps.pacer.now_ms() + TOOL_IMPORT_READ_TIMEOUT_MS,

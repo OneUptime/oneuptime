@@ -1614,6 +1614,7 @@ fn tool_import_settings(state: &PlatformDomainState) -> crate::tool_import::runs
         billing_enabled: state.config.is_billing_enabled,
         subscription_plans: state.config.subscription_plans.clone(),
         free_plan_active_monitor_limit: state.config.free_plan_active_monitor_limit,
+        blocks_private_addresses: state.config.blocks_private_addresses,
     }
 }
 
@@ -1663,7 +1664,8 @@ async fn tool_import_read(
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
     assert_can_write(&principal)?;
     assert_tool_import_allowed(&principal, &body)?;
-    crate::tool_import::runs::check_read_request(&body).map_err(tool_import_error)?;
+    crate::tool_import::runs::check_read_request(&body, &tool_import_settings(&state))
+        .map_err(tool_import_error)?;
     let pool = tool_import_pool(&state)?;
     let run_id = crate::tool_import::runs::start_read(
         &pool,
