@@ -17,15 +17,19 @@ pub mod messaging_push;
 pub mod model_hooks;
 pub mod node_url;
 pub mod notification_records;
+pub mod push_support;
 pub mod router;
 pub mod rules;
+pub mod sending_health;
 pub mod slack;
 pub mod smpp_snpp;
 pub mod smtp_egress;
 pub mod teams;
+pub mod telephony_config;
 pub mod tzif;
 pub mod voice_sms;
 pub mod whatsapp_store;
+pub mod whatsapp_templates;
 
 pub use account_mailer::NotificationAccountMailer;
 pub use email::{

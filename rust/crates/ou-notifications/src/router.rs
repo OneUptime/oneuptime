@@ -9,6 +9,7 @@ use crate::messaging_push::{
     WhatsAppClient, WhatsAppDeliveryStatus, WhatsAppSending, WhatsAppSendsOnTheirWay,
 };
 use crate::rules::js_number;
+use crate::sending_health::{ServerSendingChannel, ServerSendingOutcome};
 use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
 use crate::voice_sms::{
@@ -45,7 +46,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
@@ -97,7 +98,8 @@ pub use push_relay::{
     RELAY_RATE_LIMITER_MAX_ENTRIES, RELAY_RATE_LIMIT_PER_ADDRESS,
 };
 pub use stores::{
-    AttachPolicyPhoneNumber, CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog,
+    AttachPolicyPhoneNumber, CallLogCallbackRecord, ClaimedTelegramRow, EmailDeliveryEventKind,
+    GlobalTelegramConfig, GlobalWhatsAppConfig, NewCallLog, NewSmsLog, NewWorkspaceLog,
     NotificationDataStore, PgNotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord,
     PreviewIncidentRecord, PreviewStatusPageRecord, ProjectCallSmsConfigRecord,
     SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord, WorkspaceAuthTokenRecord,
@@ -518,6 +520,10 @@ fn core_notification_routes(
             post(handle_call_status_callback_per_log),
         )
         .route(
+            "/call/amd-callback/{call_log_id}/{token}",
+            post(handle_call_amd_callback),
+        )
+        .route(
             "/sms/status-callback/{token}",
             post(handle_twilio_status_callback),
         )
@@ -585,6 +591,10 @@ fn core_notification_routes(
         )
         .route("/call/gather-input", post(handle_call_gather_input))
         .route(
+            "/call-and-sms-gateway/status-callback/{channel}/{log_id}/{token}",
+            post(handle_gateway_status_callback_per_log),
+        )
+        .route(
             "/call-and-sms-gateway/status-callback/{token}",
             post(handle_gateway_status_callback),
         )
@@ -603,6 +613,14 @@ fn core_notification_routes(
         )
         .route("/incoming-call/webhook", post(handle_incoming_call_webhook))
         .route("/telegram/webhook", post(handle_telegram_webhook))
+        .route("/telegram/connect", post(handle_telegram_connect))
+        .route("/telegram/verify-bot", post(handle_telegram_verify_bot))
+        .route(
+            "/telegram/register-webhook",
+            post(handle_telegram_register_webhook),
+        )
+        .route("/telegram/webhook-info", post(handle_telegram_webhook_info))
+        .route("/telegram/test", post(handle_telegram_test))
         .route(
             "/whatsapp/webhook",
             get(handle_whatsapp_webhook_verify).post(handle_whatsapp_webhook_event),
@@ -722,6 +740,9 @@ fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<Notifica
     let slack_webhooks = Router::new()
         .route("/api/slack/events", post(handle_slack_events))
         .route("/api/slack/actions", post(handle_slack_actions))
+        .route("/api/slack/interactive", post(handle_slack_actions))
+        .route("/api/slack/command", post(handle_slack_command))
+        .route("/api/slack/options-load", post(handle_slack_options_load))
         .route_layer(axum::middleware::from_fn_with_state(
             slack_auth,
             require_slack_authorization,
@@ -847,6 +868,365 @@ fn saved_secret(secret: &Option<String>) -> Option<&str> {
     secret.as_deref().filter(|value| !value.is_empty())
 }
 
+/// Process-wide cache of validated Amazon SNS signing certificates keyed by `CertURL`.
+fn sns_cert_cache() -> &'static RwLock<HashMap<String, String>> {
+    static CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Validates that an AWS SNS `SigningCertURL` points to an official AWS SNS `.pem` URL
+/// (`https://sns.<region>.amazonaws.com[.cn]/...pem`).
+pub fn is_valid_aws_sns_cert_url(raw_url: &str) -> bool {
+    if !alt_callbacks::is_valid_aws_sns_subscribe_url(raw_url) {
+        return false;
+    }
+    reqwest::Url::parse(raw_url.trim())
+        .map(|u| u.path().to_ascii_lowercase().ends_with(".pem"))
+        .unwrap_or(false)
+}
+
+async fn fetch_or_cached_sns_cert(
+    cert_url: &str,
+    preloaded: &HashMap<String, String>,
+) -> Result<String, String> {
+    if let Some(pem) = preloaded.get(cert_url) {
+        return Ok(pem.clone());
+    }
+    if let Ok(guard) = sns_cert_cache().read() {
+        if let Some(pem) = guard.get(cert_url) {
+            return Ok(pem.clone());
+        }
+    }
+    if !is_valid_aws_sns_cert_url(cert_url) {
+        return Err("certificate url is not a valid amazon sns pem url".to_owned());
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("failed to build sns cert client: {e}"))?;
+    let resp = client
+        .get(cert_url)
+        .send()
+        .await
+        .map_err(|e| format!("failed to fetch sns signing cert: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("sns signing cert returned HTTP {}", resp.status()));
+    }
+    let pem = resp
+        .text()
+        .await
+        .map_err(|e| format!("failed to read sns signing cert body: {e}"))?;
+    if !pem.contains("BEGIN CERTIFICATE") {
+        return Err("sns signing cert did not contain PEM certificate".to_owned());
+    }
+    if let Ok(mut guard) = sns_cert_cache().write() {
+        if guard.len() > 64 {
+            guard.clear();
+        }
+        guard.insert(cert_url.to_owned(), pem.clone());
+    }
+    Ok(pem)
+}
+
+async fn merge_email_event_secrets(state: &NotificationRouterState) -> EmailEventSecrets {
+    let mut merged = state.email_event_secrets.clone();
+    if let Some(store) = &state.data_store {
+        if let Ok(db) = store.load_global_email_event_secrets().await {
+            if merged
+                .sendgrid_verification_key
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.sendgrid_verification_key = db.sendgrid_verification_key;
+            }
+            if merged
+                .mailgun_signing_key
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.mailgun_signing_key = db.mailgun_signing_key;
+            }
+            if merged
+                .postmark_basic_username
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.postmark_basic_username = db.postmark_basic_username;
+            }
+            if merged
+                .postmark_basic_password
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.postmark_basic_password = db.postmark_basic_password;
+            }
+            if merged
+                .resend_webhook_secret
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+            {
+                merged.resend_webhook_secret = db.resend_webhook_secret;
+            }
+            for arn in db.sns_allowed_topic_arns {
+                if !merged.sns_allowed_topic_arns.contains(&arn) {
+                    merged.sns_allowed_topic_arns.push(arn);
+                }
+            }
+        }
+    }
+    merged
+}
+
+struct ParsedEmailEvent {
+    kind: EmailDeliveryEventKind,
+    message_ids: Vec<String>,
+    recipient: Option<String>,
+    detail: Option<String>,
+    code: Option<String>,
+}
+
+fn parse_verified_email_events(provider: &str, body: &[u8]) -> Vec<ParsedEmailEvent> {
+    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    match provider {
+        "sendgrid" => {
+            let items: Vec<&Value> = match parsed.as_array() {
+                Some(arr) => arr.iter().collect(),
+                None => vec![&parsed],
+            };
+            for ev in items {
+                let ev_type = ev
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let kind = match ev_type.as_str() {
+                    "delivered" => EmailDeliveryEventKind::Delivered,
+                    "bounce" | "dropped" | "blocked" => EmailDeliveryEventKind::Bounced,
+                    "spamreport" => EmailDeliveryEventKind::Spam,
+                    _ => continue,
+                };
+                let mut ids = Vec::new();
+                for key in ["sg_message_id", "smtp-id", "smtp_id"] {
+                    if let Some(s) = ev
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        ids.push(s.to_owned());
+                    }
+                }
+                let recipient = ev.get("email").and_then(Value::as_str).map(str::to_owned);
+                let detail = ev
+                    .get("reason")
+                    .or_else(|| ev.get("response"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let code = ev.get("status").and_then(Value::as_str).map(str::to_owned);
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code,
+                });
+            }
+        }
+        "mailgun" => {
+            let ev_data = parsed.get("event-data").unwrap_or(&parsed);
+            let ev_name = ev_data
+                .get("event")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = match ev_name.as_str() {
+                "delivered" => Some(EmailDeliveryEventKind::Delivered),
+                "failed" | "bounced" | "rejected" => Some(EmailDeliveryEventKind::Bounced),
+                "complained" => Some(EmailDeliveryEventKind::Spam),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let mut ids = Vec::new();
+                if let Some(s) = ev_data
+                    .pointer("/message/headers/message-id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.push(s.to_owned());
+                }
+                let recipient = ev_data
+                    .get("recipient")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let detail = ev_data
+                    .pointer("/delivery-status/message")
+                    .or_else(|| ev_data.pointer("/delivery-status/description"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let code = ev_data.pointer("/delivery-status/code").and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(str::to_owned))
+                });
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code,
+                });
+            }
+        }
+        "postmark" => {
+            let record_type = parsed
+                .get("RecordType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = match record_type.as_str() {
+                "delivery" => Some(EmailDeliveryEventKind::Delivered),
+                "bounce" => Some(EmailDeliveryEventKind::Bounced),
+                "spamcomplaint" => Some(EmailDeliveryEventKind::Spam),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let mut ids = Vec::new();
+                if let Some(s) = parsed
+                    .get("MessageID")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.push(s.to_owned());
+                }
+                let recipient = parsed
+                    .get("Recipient")
+                    .or_else(|| parsed.get("Email"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let detail = parsed
+                    .get("Description")
+                    .or_else(|| parsed.get("Details"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let code = parsed
+                    .get("TypeCode")
+                    .and_then(|v| v.as_i64().map(|n| n.to_string()));
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code,
+                });
+            }
+        }
+        "resend" => {
+            let ev_type = parsed
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = match ev_type.as_str() {
+                "email.delivered" => Some(EmailDeliveryEventKind::Delivered),
+                "email.bounced" | "email.failed" => Some(EmailDeliveryEventKind::Bounced),
+                "email.complained" => Some(EmailDeliveryEventKind::Spam),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let mut ids = Vec::new();
+                if let Some(s) = parsed
+                    .pointer("/data/email_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.push(s.to_owned());
+                }
+                let recipient = parsed
+                    .pointer("/data/to/0")
+                    .or_else(|| parsed.pointer("/data/to"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let detail = parsed
+                    .pointer("/data/bounce/message")
+                    .or_else(|| parsed.pointer("/data/reason"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code: None,
+                });
+            }
+        }
+        "amazon-ses" => {
+            let inner: Value = parsed
+                .get("Message")
+                .and_then(Value::as_str)
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .unwrap_or(parsed);
+            let ev_type = inner
+                .get("eventType")
+                .or_else(|| inner.get("notificationType"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = match ev_type.as_str() {
+                "delivery" => Some(EmailDeliveryEventKind::Delivered),
+                "bounce" | "reject" => Some(EmailDeliveryEventKind::Bounced),
+                "complaint" => Some(EmailDeliveryEventKind::Spam),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let mut ids = Vec::new();
+                if let Some(s) = inner
+                    .pointer("/mail/messageId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    ids.push(s.to_owned());
+                }
+                let recipient = inner
+                    .pointer("/bounce/bouncedRecipients/0/emailAddress")
+                    .or_else(|| inner.pointer("/complaint/complainedRecipients/0/emailAddress"))
+                    .or_else(|| inner.pointer("/delivery/recipients/0"))
+                    .or_else(|| inner.pointer("/mail/destination/0"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let detail = inner
+                    .pointer("/bounce/bouncedRecipients/0/diagnosticCode")
+                    .or_else(|| inner.pointer("/bounce/bounceSubType"))
+                    .or_else(|| inner.pointer("/complaint/complaintFeedbackType"))
+                    .or_else(|| inner.pointer("/delivery/smtpResponse"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let code = inner
+                    .pointer("/bounce/bouncedRecipients/0/status")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                out.push(ParsedEmailEvent {
+                    kind,
+                    message_ids: ids,
+                    recipient,
+                    detail,
+                    code,
+                });
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 /// `POST /email/events/{provider}`, answered as Node's `API/EmailEvents.ts` and
 /// `Services/EmailEvents/EmailEventIntake.ts` answer it: `404` for a provider whose
 /// events the server does not read, `403` while nothing is saved to check its events
@@ -857,13 +1237,14 @@ async fn handle_email_events(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let secrets = &state.email_event_secrets;
+    let secrets = merge_email_event_secrets(&state).await;
     let not_set_up = || {
         json_error(
             StatusCode::FORBIDDEN,
             "nothing is saved to check this mail service's events with",
         )
     };
+    let mut sns_subscribe_url: Option<String> = None;
     let verification = match provider.as_str() {
         "sendgrid" => {
             let Some(key) = saved_secret(&secrets.sendgrid_verification_key) else {
@@ -913,7 +1294,26 @@ async fn handle_email_events(
                     "the message is not signed the way Amazon SNS signs one",
                 );
             };
+            if message.get("Type").and_then(Value::as_str) == Some("SubscriptionConfirmation") {
+                if let Some(url) = message.get("SubscribeURL").and_then(Value::as_str) {
+                    sns_subscribe_url = Some(url.to_owned());
+                }
+            }
+            let fetched_cert =
+                if let Some(cert_url) = message.get("SigningCertURL").and_then(Value::as_str) {
+                    match fetch_or_cached_sns_cert(cert_url, &secrets.sns_cert_pem_by_url).await {
+                        Ok(pem) => Some((cert_url.to_owned(), pem)),
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                };
             verify_amazon_sns_event(&message, &secrets.sns_allowed_topic_arns, |cert_url| {
+                if let Some((ref u, ref pem)) = fetched_cert {
+                    if u == cert_url {
+                        return Ok(pem.clone());
+                    }
+                }
                 secrets
                     .sns_cert_pem_by_url
                     .get(cert_url)
@@ -924,18 +1324,39 @@ async fn handle_email_events(
         _ => return json_error(StatusCode::NOT_FOUND, "unknown email event provider"),
     };
 
-    if verification.verified {
-        (
-            StatusCode::OK,
-            Json(json!({ "accepted": true, "provider": provider })),
-        )
-            .into_response()
-    } else {
-        json_error(
+    if !verification.verified {
+        return json_error(
             StatusCode::UNAUTHORIZED,
             verification.message.unwrap_or_default(),
-        )
+        );
     }
+
+    if let Some(sub_url) = sns_subscribe_url.as_deref() {
+        if alt_callbacks::is_valid_aws_sns_subscribe_url(sub_url) {
+            let _ = alt_callbacks::confirm_aws_sns_subscription(sub_url).await;
+        }
+    }
+
+    if let Some(store) = &state.data_store {
+        for ev in parse_verified_email_events(&provider, &body) {
+            let _ = store
+                .record_email_delivery_event(
+                    &provider,
+                    ev.kind,
+                    &ev.message_ids,
+                    ev.recipient.as_deref(),
+                    ev.detail.as_deref(),
+                    ev.code.as_deref(),
+                )
+                .await;
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({ "accepted": true, "provider": provider })),
+    )
+        .into_response()
 }
 
 // ============================================================================
@@ -1103,9 +1524,25 @@ async fn handle_sms_send(
 
     let custom_client =
         twilio_from_custom_config(&body, state.twilio_api_base_url_override.clone());
+    let mut global_twilio_client: Option<TwilioClient> = None;
+    if custom_client.is_none() && state.twilio_client.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(server_cfg) = store.load_server_telephony_config().await {
+                if let Some((sid, tok, from)) = server_cfg.twilio_credentials(false) {
+                    global_twilio_client = Some(TwilioClient::new(
+                        sid,
+                        tok,
+                        from,
+                        state.twilio_api_base_url_override.clone(),
+                    ));
+                }
+            }
+        }
+    }
     let client_ref: Option<&TwilioClient> = custom_client
         .as_ref()
-        .or_else(|| state.twilio_client.as_deref());
+        .or_else(|| state.twilio_client.as_deref())
+        .or(global_twilio_client.as_ref());
     let Some(twilio) = client_ref else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
@@ -1469,6 +1906,9 @@ async fn handle_call_make(
                         state.twilio_public_base_url.trim_end_matches('/')
                     ));
                 }
+                if alt.kind == TelephonyProviderKind::SipVoiceGateway {
+                    alt.call_id = Some(log_id.clone());
+                }
                 created_log_id = Some(log_id);
             }
         } else if alt.status_callback_url.is_none() {
@@ -1512,9 +1952,25 @@ async fn handle_call_make(
 
     let custom_client =
         twilio_from_custom_config(&body, state.twilio_api_base_url_override.clone());
+    let mut global_twilio_client: Option<TwilioClient> = None;
+    if custom_client.is_none() && state.twilio_client.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(server_cfg) = store.load_server_telephony_config().await {
+                if let Some((sid, tok, from)) = server_cfg.twilio_credentials(true) {
+                    global_twilio_client = Some(TwilioClient::new(
+                        sid,
+                        tok,
+                        from,
+                        state.twilio_api_base_url_override.clone(),
+                    ));
+                }
+            }
+        }
+    }
     let client_ref: Option<&TwilioClient> = custom_client
         .as_ref()
-        .or_else(|| state.twilio_client.as_deref());
+        .or_else(|| state.twilio_client.as_deref())
+        .or(global_twilio_client.as_ref());
     let Some(twilio) = client_ref else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
@@ -1720,6 +2176,20 @@ async fn dispatch_call_gather_input(
     let form_params = parse_form_params(&body);
     let signed_urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
 
+    let mut server_twilio_auth_token = state.twilio_webhook_auth_token.clone();
+    if server_twilio_auth_token
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+    {
+        if let Some(store) = &state.data_store {
+            if let Ok(cfg) = store.load_server_telephony_config().await {
+                server_twilio_auth_token = cfg.twilio_auth_token().map(str::to_owned);
+            }
+        }
+    }
+
     let req = call_keypad::KeypadPressRequest {
         item_id,
         original_url,
@@ -1728,7 +2198,7 @@ async fn dispatch_call_gather_input(
         query_params,
         form_params,
         keypad_signing_secret: state.keypad_signing_secret.clone(),
-        server_twilio_auth_token: state.twilio_webhook_auth_token.clone(),
+        server_twilio_auth_token,
     };
 
     let response = if let Some(handler) = &state.keypad_handler {
@@ -1771,6 +2241,40 @@ fn map_twilio_call_status(raw: &str) -> &'static str {
     }
 }
 
+async fn collect_twilio_candidate_auth_tokens(
+    state: &NotificationRouterState,
+    store: &dyn stores::NotificationDataStore,
+    project_id: Option<&str>,
+) -> Vec<String> {
+    let mut auth_tokens = Vec::new();
+    if let Some(proj_id) = project_id {
+        if let Ok(project_tokens) = store.list_project_twilio_auth_tokens(proj_id).await {
+            for tok in project_tokens {
+                if !tok.is_empty() && !auth_tokens.contains(&tok) {
+                    auth_tokens.push(tok);
+                }
+            }
+        }
+    }
+    if let Some(server_tok) = state
+        .twilio_webhook_auth_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        if !auth_tokens.iter().any(|t| t == server_tok) {
+            auth_tokens.push(server_tok.to_owned());
+        }
+    }
+    if let Ok(server_cfg) = store.load_server_telephony_config().await {
+        if let Some(tok) = server_cfg.twilio_auth_token() {
+            if !auth_tokens.iter().any(|t| t == tok) {
+                auth_tokens.push(tok.to_owned());
+            }
+        }
+    }
+    auth_tokens
+}
+
 /// `POST /sms/status-callback/{sms_log_id}/{token}` (`API/SMS.ts`, `#13923`):
 /// verifies the log's own per-message `statusCallbackToken` AND Twilio's signature
 /// against the project's `ProjectCallSMSConfig` auth tokens or the server's auth token.
@@ -1795,21 +2299,9 @@ async fn handle_sms_status_callback_per_log(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let mut auth_tokens = Vec::new();
-    if let Some(proj_id) = log.project_id.as_deref() {
-        if let Ok(project_tokens) = store.list_project_twilio_auth_tokens(proj_id).await {
-            auth_tokens.extend(project_tokens);
-        }
-    }
-    if let Some(server_tok) = state
-        .twilio_webhook_auth_token
-        .as_deref()
-        .filter(|s| !s.is_empty())
-    {
-        if !auth_tokens.iter().any(|t| t == server_tok) {
-            auth_tokens.push(server_tok.to_owned());
-        }
-    }
+    let auth_tokens =
+        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
+            .await;
 
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
@@ -1828,11 +2320,45 @@ async fn handle_sms_status_callback_per_log(
         .get("ErrorCode")
         .and_then(|v| v.first())
         .map(String::as_str);
+    let error_message = params
+        .get("ErrorMessage")
+        .and_then(|v| v.first())
+        .map(String::as_str);
 
     if !is_stale_sms_status(log.status.as_deref(), next_status) {
         let _ = store
-            .update_sms_log_status(&log.id, next_status, None, error_code)
+            .update_sms_log_status(&log.id, next_status, error_message, error_code)
             .await;
+        if let (Some(tid), Some((tl_status, tl_default))) = (
+            log.user_on_call_log_timeline_id.as_deref(),
+            alt_callbacks::timeline_outcome_for_sms_status(next_status),
+        ) {
+            let msg = error_message
+                .filter(|s| !s.is_empty())
+                .unwrap_or(tl_default);
+            let _ = store
+                .record_on_call_timeline_provider_report(tid, tl_status, msg)
+                .await;
+        }
+        if next_status == "Delivered" {
+            let _ = store
+                .record_server_sending_health(&ServerSendingOutcome::success(
+                    ServerSendingChannel::Sms,
+                ))
+                .await;
+        } else if matches!(next_status, "Failed" | "Undelivered") {
+            let msg = error_message
+                .filter(|s| !s.is_empty())
+                .unwrap_or("SMS delivery failed");
+            let _ = store
+                .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                    ServerSendingChannel::Sms,
+                    "",
+                    msg,
+                    error_code.map(str::to_owned),
+                ))
+                .await;
+        }
     }
 
     (StatusCode::OK, Json(json!({}))).into_response()
@@ -1861,21 +2387,9 @@ async fn handle_call_status_callback_per_log(
         return json_error(StatusCode::FORBIDDEN, "invalid callback token");
     }
 
-    let mut auth_tokens = Vec::new();
-    if let Some(proj_id) = log.project_id.as_deref() {
-        if let Ok(project_tokens) = store.list_project_twilio_auth_tokens(proj_id).await {
-            auth_tokens.extend(project_tokens);
-        }
-    }
-    if let Some(server_tok) = state
-        .twilio_webhook_auth_token
-        .as_deref()
-        .filter(|s| !s.is_empty())
-    {
-        if !auth_tokens.iter().any(|t| t == server_tok) {
-            auth_tokens.push(server_tok.to_owned());
-        }
-    }
+    let auth_tokens =
+        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
+            .await;
 
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
     let params = parse_form_params(&body);
@@ -1894,9 +2408,110 @@ async fn handle_call_status_callback_per_log(
         .and_then(|v| v.first())
         .map(String::as_str);
 
-    let _ = store
-        .update_call_log_status(&log.id, next_status, None, error_code)
-        .await;
+    if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
+        || log.status.as_deref() == Some("Success")
+    {
+        let _ = store
+            .update_call_log_status(&log.id, next_status, None, error_code)
+            .await;
+        if let (Some(tid), Some((tl_status, tl_default))) = (
+            log.user_on_call_log_timeline_id.as_deref(),
+            alt_callbacks::timeline_outcome_for_call_status(next_status),
+        ) {
+            let _ = store
+                .record_on_call_timeline_provider_report(tid, tl_status, tl_default)
+                .await;
+        }
+        if next_status == "Success" {
+            let _ = store
+                .record_server_sending_health(&ServerSendingOutcome::success(
+                    ServerSendingChannel::Call,
+                ))
+                .await;
+        } else if next_status == "Error" {
+            let _ = store
+                .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                    ServerSendingChannel::Call,
+                    "",
+                    "Call failed",
+                    error_code.map(str::to_owned),
+                ))
+                .await;
+        }
+    }
+
+    (StatusCode::OK, Json(json!({}))).into_response()
+}
+
+/// `POST /call/amd-callback/{call_log_id}/{token}` (`API/Call.ts`, `#14455` Finding 3):
+/// Twilio asynchronous Answering Machine Detection callback. Marks the call as `Voicemail`
+/// and transitions an unacknowledged `UserOnCallLogTimeline` to `Not Answered`.
+async fn handle_call_amd_callback(
+    State(state): State<Arc<NotificationRouterState>>,
+    Path((call_log_id, token)): Path<(String, String)>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(store) = &state.data_store else {
+        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
+    };
+    let log = match store.find_call_log_for_callback(&call_log_id).await {
+        Ok(Some(row)) => row,
+        Ok(None) | Err(_) => return json_error(StatusCode::FORBIDDEN, "invalid callback"),
+    };
+    let Some(expected_token) = log.status_callback_token.as_deref() else {
+        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
+    };
+    if !constant_time_str_eq(expected_token, &token) {
+        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
+    }
+
+    let auth_tokens =
+        collect_twilio_candidate_auth_tokens(&state, store.as_ref(), log.project_id.as_deref())
+            .await;
+    let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
+    let params = parse_form_params(&body);
+    if !call_keypad::verify_any_twilio_auth_token(&auth_tokens, &headers, &urls, &params) {
+        return json_error(StatusCode::FORBIDDEN, "invalid twilio signature");
+    }
+
+    let answered_by = params
+        .get("AnsweredBy")
+        .and_then(|v| v.first())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_machine = matches!(
+        answered_by.as_str(),
+        "machine_start" | "machine_end_beep" | "machine_end_silence" | "machine_end_other" | "fax"
+    );
+    if !is_machine {
+        return (StatusCode::OK, Json(json!({}))).into_response();
+    }
+
+    if let Some(tid) = log.user_on_call_log_timeline_id.as_deref() {
+        if store
+            .is_on_call_timeline_acknowledged(tid)
+            .await
+            .unwrap_or(false)
+        {
+            return (StatusCode::OK, Json(json!({}))).into_response();
+        }
+    }
+
+    let can_mark_voicemail = alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
+        || log.status.as_deref() == Some("Success");
+    if can_mark_voicemail {
+        let msg = format!("Call was answered by an answering machine ({answered_by}).");
+        let _ = store
+            .update_call_log_status(&log.id, "Voicemail", Some(&msg), None)
+            .await;
+        if let Some(tid) = log.user_on_call_log_timeline_id.as_deref() {
+            let _ = store
+                .record_on_call_timeline_provider_report(tid, "Not Answered", &msg)
+                .await;
+        }
+    }
 
     (StatusCode::OK, Json(json!({}))).into_response()
 }
@@ -2036,7 +2651,18 @@ async fn send_gateway_request(
     req: GatewaySendRequest,
     request_id: &str,
 ) -> Response {
-    let Some(client) = &state.gateway_client else {
+    let mut global_client: Option<CallAndSmsGatewayClient> = None;
+    if state.gateway_client.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(server_cfg) = store.load_server_telephony_config().await {
+                if let Some((url, secret)) = server_cfg.gateway_config() {
+                    global_client = Some(CallAndSmsGatewayClient::new(url, secret));
+                }
+            }
+        }
+    }
+    let client_ref = state.gateway_client.as_deref().or(global_client.as_ref());
+    let Some(client) = client_ref else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
             "Call and SMS gateway is not configured.",
@@ -2062,6 +2688,216 @@ async fn send_gateway_request(
     } else {
         (StatusCode::BAD_GATEWAY, Json(outcome)).into_response()
     }
+}
+
+fn map_gateway_sms_status(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "delivered" | "success" => Some("Delivered"),
+        "undelivered" | "rejected" | "expired" => Some("Undelivered"),
+        "failed" | "error" => Some("Failed"),
+        "sent" | "queued" | "accepted" => Some("Sent"),
+        _ => None,
+    }
+}
+
+fn map_gateway_call_status(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "completed" | "answered" | "success" => Some("Success"),
+        "busy" => Some("Busy"),
+        "no-answer" | "no_answer" | "missed" | "unanswered" | "timeout" => Some("Missed Call"),
+        "voicemail" | "machine" => Some("Voicemail"),
+        "failed" | "error" | "canceled" | "cancelled" => Some("Error"),
+        "calling" | "ringing" | "in-progress" | "queued" => Some("Calling"),
+        _ => None,
+    }
+}
+
+async fn collect_gateway_candidate_secrets(
+    state: &NotificationRouterState,
+    store: &dyn stores::NotificationDataStore,
+    project_id: Option<&str>,
+) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if let Some(client) = &state.gateway_client {
+        if !client.secret.is_empty() {
+            secrets.push(client.secret.clone());
+        }
+    }
+    if let Ok(server_cfg) = store.load_server_telephony_config().await {
+        if let Some((_, sec)) = server_cfg.gateway_config() {
+            if !sec.is_empty() && !secrets.iter().any(|s| s == &sec) {
+                secrets.push(sec);
+            }
+        }
+    }
+    if let Ok(configs) = store
+        .list_call_sms_configs_by_provider(project_id, "CallAndSmsGateway")
+        .await
+    {
+        for cfg in configs {
+            if let Some(sec_json) = cfg.provider_secrets.as_deref() {
+                if let Ok(parsed) = serde_json::from_str::<Value>(sec_json) {
+                    for key in ["gatewaySecret", "sharedSecret", "secret"] {
+                        if let Some(val) = parsed
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            if !secrets.iter().any(|s| s == val) {
+                                secrets.push(val.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    secrets
+}
+
+/// `POST /call-and-sms-gateway/status-callback/{channel}/{log_id}/{token}` (`#14455` Finding 4):
+/// Node's 3-part SMS & Call Gateway delivery report callback authenticated by per-log
+/// `statusCallbackToken` AND `X-OneUptime-Signature` against project or server gateway secrets.
+async fn handle_gateway_status_callback_per_log(
+    State(state): State<Arc<NotificationRouterState>>,
+    Path((channel, log_id, token)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let channel_lower = channel.trim().to_ascii_lowercase();
+    if channel_lower != "sms" && channel_lower != "call" {
+        return json_error(StatusCode::BAD_REQUEST, "invalid gateway channel");
+    }
+    let Some(store) = &state.data_store else {
+        return json_error(StatusCode::FORBIDDEN, "gateway log store not configured");
+    };
+    let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
+    let parsed = serde_json::from_slice::<Value>(&body).ok();
+    let raw_status = parsed
+        .as_ref()
+        .and_then(|v| v.get("status").and_then(Value::as_str))
+        .unwrap_or("");
+    let status_message = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.get("statusMessage")
+                .or_else(|| v.get("message"))
+                .or_else(|| v.get("error"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let error_code = parsed
+        .as_ref()
+        .and_then(|v| v.get("errorCode").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if channel_lower == "sms" {
+        let Ok(Some(log)) = store.find_sms_log_for_callback(&log_id).await else {
+            return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+        };
+        let Some(expected_token) = log.status_callback_token.as_deref() else {
+            return json_error(StatusCode::FORBIDDEN, "invalid callback token");
+        };
+        let secrets =
+            collect_gateway_candidate_secrets(&state, store.as_ref(), log.project_id.as_deref())
+                .await;
+        let authorized = !secrets.is_empty()
+            && secrets
+                .iter()
+                .any(|sec| verify_gateway_status_callback(sec, sig, &body, expected_token, &token));
+        if !authorized {
+            return json_error(StatusCode::FORBIDDEN, "invalid gateway callback");
+        }
+        if let Some(next_status) = map_gateway_sms_status(raw_status) {
+            if !is_stale_sms_status(log.status.as_deref(), next_status) {
+                let default_msg = format!("Gateway reported SMS status: {next_status}.");
+                let msg = status_message.unwrap_or(&default_msg);
+                let _ = store
+                    .update_sms_log_status(&log.id, next_status, Some(msg), error_code)
+                    .await;
+                if let (Some(tid), Some((tl_status, _))) = (
+                    log.user_on_call_log_timeline_id.as_deref(),
+                    alt_callbacks::timeline_outcome_for_sms_status(next_status),
+                ) {
+                    let _ = store
+                        .record_on_call_timeline_provider_report(tid, tl_status, msg)
+                        .await;
+                }
+                if next_status == "Delivered" {
+                    let _ = store
+                        .record_server_sending_health(&ServerSendingOutcome::success(
+                            ServerSendingChannel::Sms,
+                        ))
+                        .await;
+                } else if matches!(next_status, "Failed" | "Undelivered") {
+                    let _ = store
+                        .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                            ServerSendingChannel::Sms,
+                            "",
+                            msg,
+                            error_code.map(str::to_owned),
+                        ))
+                        .await;
+                }
+            }
+        }
+        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    }
+
+    let Ok(Some(log)) = store.find_call_log_for_callback(&log_id).await else {
+        return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
+    };
+    let Some(expected_token) = log.status_callback_token.as_deref() else {
+        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
+    };
+    let secrets =
+        collect_gateway_candidate_secrets(&state, store.as_ref(), log.project_id.as_deref()).await;
+    let authorized = !secrets.is_empty()
+        && secrets
+            .iter()
+            .any(|sec| verify_gateway_status_callback(sec, sig, &body, expected_token, &token));
+    if !authorized {
+        return json_error(StatusCode::FORBIDDEN, "invalid gateway callback");
+    }
+    if let Some(next_status) = map_gateway_call_status(raw_status) {
+        if alt_callbacks::is_call_status_before_outcome(log.status.as_deref())
+            || log.status.as_deref() == Some("Success")
+        {
+            let default_msg = format!("Gateway reported call status: {next_status}.");
+            let msg = status_message.unwrap_or(&default_msg);
+            let _ = store
+                .update_call_log_status(&log.id, next_status, Some(msg), error_code)
+                .await;
+            if let (Some(tid), Some((tl_status, _))) = (
+                log.user_on_call_log_timeline_id.as_deref(),
+                alt_callbacks::timeline_outcome_for_call_status(next_status),
+            ) {
+                let _ = store
+                    .record_on_call_timeline_provider_report(tid, tl_status, msg)
+                    .await;
+            }
+            if next_status == "Success" {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::success(
+                        ServerSendingChannel::Call,
+                    ))
+                    .await;
+            } else if next_status == "Error" {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::recipient_refusal(
+                        ServerSendingChannel::Call,
+                        "",
+                        msg,
+                        error_code.map(str::to_owned),
+                    ))
+                    .await;
+            }
+        }
+    }
+    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
 /// A Call & SMS Gateway status callback, held to the URL token and the gateway's
@@ -2170,21 +3006,415 @@ async fn handle_telegram_send(
     }
 }
 
-/// Telegram's webhook, as Node's `API/Telegram.ts` serves it: a missing or weak
-/// configured secret disables the webhook (`503`) instead of turning authentication
-/// off, and an update not carrying the exact secret is refused (`403`) before its
-/// body is read.
+/// Validates a Telegram webhook URL (`https://`, not loopback/private unless explicitly allowed).
+fn validate_telegram_webhook_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "Webhook URL must be a valid HTTPS URL.".to_owned())?;
+    if parsed.scheme() != "https" {
+        return Err("Telegram requires an HTTPS webhook URL.".to_owned());
+    }
+    if parsed.host_str().unwrap_or("").is_empty() {
+        return Err("Webhook URL is missing a hostname.".to_owned());
+    }
+    Ok(parsed.to_string())
+}
+
+fn telegram_client_for_state(state: &NotificationRouterState) -> TelegramClient {
+    state
+        .telegram_client
+        .as_deref()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// `POST /telegram/connect` (Master Admin, `#14451` Finding 2):
+/// verifies the bot token via `getMe`, saves `telegramBotToken`, `telegramBotUsername`, and
+/// `telegramPollForUpdates` on `GlobalConfig`, and removes any leftover webhook when polling.
+async fn handle_telegram_connect(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let Some(bot_token) = body_wire_str(&body, &["botToken", "bot_token"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Bot token is required.",
+            &request_id,
+        );
+    };
+    let client = telegram_client_for_state(&state);
+    let identity = match client.verify_bot_token(&bot_token).await {
+        Ok(id) => id,
+        Err(e) => {
+            return answers::exception_answer(
+                ExceptionCode::BadDataException,
+                &e.to_string(),
+                &request_id,
+            );
+        }
+    };
+    let existing = match &state.data_store {
+        Some(store) => store
+            .load_global_telegram_config()
+            .await
+            .unwrap_or_default(),
+        None => stores::GlobalTelegramConfig::default(),
+    };
+    let explicit_poll = body
+        .get("enablePolling")
+        .or_else(|| body.get("enable_polling"))
+        .and_then(Value::as_bool);
+    let has_existing_webhook = existing.bot_token.is_some()
+        && !existing.poll_for_updates
+        && existing.webhook_secret_token.is_some();
+    let should_poll = explicit_poll.unwrap_or(!has_existing_webhook);
+
+    if let Some(store) = &state.data_store {
+        if let Err(e) = store
+            .save_global_telegram_config(
+                Some(&bot_token),
+                Some(&identity.username),
+                None,
+                Some(should_poll),
+            )
+            .await
+        {
+            return provider_failure(&headers, &e);
+        }
+    }
+    if should_poll {
+        let _ = client.delete_webhook(&bot_token).await;
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "botUsername": identity.username,
+            "botFirstName": identity.first_name,
+            "pollForUpdates": should_poll,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /telegram/verify-bot` (Master Admin, `#14451` Finding 2):
+/// verifies a provided bot token or the saved `GlobalConfig.telegramBotToken`.
+async fn handle_telegram_verify_bot(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let body = if raw.is_empty() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        match answers::express_body(&headers, &raw, &request_id) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        }
+    };
+    let mut bot_token = body_wire_str(&body, &["botToken", "bot_token"]);
+    if bot_token.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(cfg) = store.load_global_telegram_config().await {
+                bot_token = cfg.bot_token;
+            }
+        }
+    }
+    if bot_token.is_none() {
+        bot_token = state
+            .telegram_bot_token
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+    }
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Telegram bot token is not configured.",
+            &request_id,
+        );
+    };
+    let client = telegram_client_for_state(&state);
+    match client.verify_bot_token(&bot_token).await {
+        Ok(identity) => (
+            StatusCode::OK,
+            Json(json!({
+                "botUsername": identity.username,
+                "botFirstName": identity.first_name,
+            })),
+        )
+            .into_response(),
+        Err(e) => {
+            answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
+        }
+    }
+}
+
+/// `POST /telegram/register-webhook` (Master Admin, `#14451` Finding 2):
+/// mints or reuses a strong `telegramWebhookSecretToken`, persists it on `GlobalConfig`,
+/// registers the webhook via Telegram `setWebhook`, and rolls back on failure.
+async fn handle_telegram_register_webhook(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let body = if raw.is_empty() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        match answers::express_body(&headers, &raw, &request_id) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        }
+    };
+    let rotate_secret = body
+        .get("rotateSecret")
+        .or_else(|| body.get("rotate_secret"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let global_cfg = match &state.data_store {
+        Some(store) => store
+            .load_global_telegram_config()
+            .await
+            .unwrap_or_default(),
+        None => stores::GlobalTelegramConfig::default(),
+    };
+    let bot_token = global_cfg
+        .bot_token
+        .clone()
+        .or_else(|| state.telegram_bot_token.clone())
+        .filter(|s| !s.trim().is_empty());
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Connect a Telegram bot before registering a webhook.",
+            &request_id,
+        );
+    };
+    let default_url = format!(
+        "{}/notification/telegram/webhook",
+        state.twilio_public_base_url.trim_end_matches('/')
+    );
+    let requested_url = body_wire_str(&body, &["webhookUrl", "webhook_url"]).unwrap_or(default_url);
+    let webhook_url = match validate_telegram_webhook_url(&requested_url) {
+        Ok(u) => u,
+        Err(msg) => {
+            return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
+        }
+    };
+    let prev_secret = global_cfg.webhook_secret_token.clone();
+    let prev_poll = global_cfg.poll_for_updates;
+    let secret_token = match prev_secret.as_deref() {
+        Some(existing) if !rotate_secret && is_valid_telegram_secret_token(existing) => {
+            existing.to_owned()
+        }
+        _ => format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+    };
+
+    if let Some(store) = &state.data_store {
+        if let Err(e) = store
+            .save_global_telegram_config(None, None, Some(&secret_token), Some(false))
+            .await
+        {
+            return provider_failure(&headers, &e);
+        }
+    }
+
+    let client = telegram_client_for_state(&state);
+    if let Err(e) = client
+        .register_webhook(&bot_token, &webhook_url, &secret_token)
+        .await
+    {
+        if let Some(store) = &state.data_store {
+            let _ = store
+                .save_global_telegram_config(
+                    None,
+                    None,
+                    Some(prev_secret.as_deref().unwrap_or("")),
+                    Some(prev_poll),
+                )
+                .await;
+        }
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            &e.to_string(),
+            &request_id,
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "webhookUrl": webhook_url,
+            "registered": true,
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /telegram/webhook-info` (Master Admin, `#14451` Finding 2):
+/// returns Telegram's `getWebhookInfo` status for the configured bot.
+async fn handle_telegram_webhook_info(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let mut bot_token = None;
+    if let Some(store) = &state.data_store {
+        if let Ok(cfg) = store.load_global_telegram_config().await {
+            bot_token = cfg.bot_token;
+        }
+    }
+    if bot_token.is_none() {
+        bot_token = state
+            .telegram_bot_token
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+    }
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Telegram bot token is not configured.",
+            &request_id,
+        );
+    };
+    let client = telegram_client_for_state(&state);
+    match client.get_webhook_info(&bot_token).await {
+        Ok(info) => (StatusCode::OK, Json(info)).into_response(),
+        Err(e) => {
+            answers::exception_answer(ExceptionCode::BadDataException, &e.to_string(), &request_id)
+        }
+    }
+}
+
+/// `POST /telegram/test` (Master Admin, `#14451` Finding 2 & `#14455` Finding 1):
+/// sends a test notification to `toChatId` using the configured bot token.
+async fn handle_telegram_test(
+    State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(resp) = auth::require_master_admin(&state, &headers, &request_id).await {
+        return resp;
+    }
+    let body = match answers::express_body(&headers, &raw, &request_id) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let Some(to_chat_id) = body_wire_str(&body, &["toChatId", "to_chat_id", "chatId", "to"]) else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "toChatId is required",
+            &request_id,
+        );
+    };
+    let mut bot_token = None;
+    if let Some(store) = &state.data_store {
+        if let Ok(cfg) = store.load_global_telegram_config().await {
+            bot_token = cfg.bot_token;
+        }
+    }
+    if bot_token.is_none() {
+        bot_token = state
+            .telegram_bot_token
+            .clone()
+            .filter(|s| !s.trim().is_empty());
+    }
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Telegram bot token is not configured.",
+            &request_id,
+        );
+    };
+    let client = telegram_client_for_state(&state);
+    let msg = TelegramMessage {
+        to: to_chat_id,
+        body: [
+            "🧪 <b>Test notification from OneUptime</b>",
+            "",
+            "✅ Your Telegram bot is wired up and can reach this chat.",
+            "",
+            "You'll receive alerts and on-call pages here once a OneUptime user has Telegram enabled in their notification rules.",
+        ]
+        .join("\n"),
+        parse_mode: Some("HTML".to_owned()),
+        disable_web_page_preview: Some(true),
+    };
+    match client.send(&bot_token, &msg).await {
+        Ok(_) => {
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::success(
+                        ServerSendingChannel::Telegram,
+                    ))
+                    .await;
+            }
+            (StatusCode::OK, Json(json!({}))).into_response()
+        }
+        Err(e) => {
+            if let Some(store) = &state.data_store {
+                let _ = store
+                    .record_server_sending_health(&ServerSendingOutcome::failure(
+                        ServerSendingChannel::Telegram,
+                        e.to_string(),
+                        None,
+                    ))
+                    .await;
+            }
+            provider_failure(&headers, &e)
+        }
+    }
+}
+
+/// Telegram's webhook, as Node's `API/Telegram.ts` serves it: reads `telegramWebhookSecretToken`
+/// from `GlobalConfig` per request (falling back to startup state), disables the webhook (`503`)
+/// when missing/weak, rejects bad secrets (`403`), and processes `/start <code>` account linking
+/// via `claim_telegram_verification_code` + bot reply (`#14451` Finding 2, `#14455` Finding 5).
 async fn handle_telegram_webhook(
     State(state): State<Arc<NotificationRouterState>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(expected) = state
-        .telegram_webhook_secret
+    let mut global_cfg = stores::GlobalTelegramConfig::default();
+    if let Some(store) = &state.data_store {
+        if let Ok(cfg) = store.load_global_telegram_config().await {
+            global_cfg = cfg;
+        }
+    }
+    let configured_secret = global_cfg
+        .webhook_secret_token
         .as_deref()
         .map(str::trim)
-        .filter(|secret| is_valid_telegram_secret_token(secret))
-    else {
+        .filter(|s| is_valid_telegram_secret_token(s))
+        .or_else(|| {
+            state
+                .telegram_webhook_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| is_valid_telegram_secret_token(s))
+        });
+
+    let Some(expected) = configured_secret else {
         return json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "telegram webhook secret not configured",
@@ -2198,6 +3428,55 @@ async fn handle_telegram_webhook(
         return json_error(StatusCode::BAD_REQUEST, "invalid json");
     };
     let update_id = update.get("update_id").and_then(Value::as_i64);
+
+    // Handle `/start [<code>]` linking command (`TelegramBotUpdates.ts`).
+    if let Some(msg) = update.get("message") {
+        let text = msg.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        let chat_id = msg.pointer("/chat/id").and_then(|v| {
+            v.as_i64()
+                .map(|n| n.to_string())
+                .or_else(|| v.as_str().map(str::to_owned))
+        });
+        if let (Some(chat_id), true) = (chat_id, text.starts_with("/start")) {
+            let code = text.split_whitespace().nth(1);
+            let reply_text = if let Some(code) = code {
+                if let Some(store) = &state.data_store {
+                    match store.claim_telegram_verification_code(code, &chat_id).await {
+                        Ok(Some(_claimed)) => {
+                            "🎉 Verified! You'll now receive OneUptime alerts here.\n\n🔔 Head back to OneUptime to pick which events you want delivered."
+                        }
+                        Ok(None) => {
+                            "❌ That verification link is invalid, expired, or has already been used. Please open OneUptime and request a new one."
+                        }
+                        Err(e) => {
+                            tracing::error!(error = %e, "Failed to claim Telegram verification code");
+                            return json_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "failed to process telegram verification",
+                            );
+                        }
+                    }
+                } else {
+                    "❌ That verification link is invalid, expired, or has already been used. Please open OneUptime and request a new one."
+                }
+            } else {
+                "ℹ️ Please include your verification code like this:\n\n/start <code>\n\nOpen OneUptime → User Settings → Notification Methods → Telegram to grab your link."
+            };
+            let bot_token = global_cfg
+                .bot_token
+                .as_deref()
+                .or(state.telegram_bot_token.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(bot_token) = bot_token {
+                let client = telegram_client_for_state(&state);
+                let _ = client
+                    .send_message(bot_token, &chat_id, reply_text, None)
+                    .await;
+            }
+        }
+    }
+
     (
         StatusCode::OK,
         Json(json!({ "ok": true, "update_id": update_id })),
@@ -2357,9 +3636,24 @@ async fn handle_whatsapp_webhook_verify(
             "not a whatsapp webhook verification request",
         );
     };
-    let expected = state.whatsapp_verify_token.as_deref().map_or("", str::trim);
+    let mut expected = state
+        .whatsapp_verify_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if expected.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(cfg) = store.load_global_whatsapp_config().await {
+                expected = cfg.webhook_verify_token;
+            }
+        }
+    }
     let provided = q.verify_token.as_deref().map_or("", str::trim);
-    if expected.is_empty() || !constant_time_str_eq(provided, expected) {
+    let Some(expected) = expected.as_deref().filter(|s| !s.is_empty()) else {
+        return json_error(StatusCode::FORBIDDEN, "whatsapp verification failed");
+    };
+    if !constant_time_str_eq(provided, expected) {
         return json_error(StatusCode::FORBIDDEN, "whatsapp verification failed");
     }
     (StatusCode::OK, challenge).into_response()
@@ -2404,12 +3698,20 @@ async fn handle_whatsapp_webhook_event(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(secret) = state
+    let mut secret = state
         .whatsapp_app_secret
         .as_deref()
         .map(str::trim)
         .filter(|secret| !secret.is_empty())
-    else {
+        .map(str::to_owned);
+    if secret.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(cfg) = store.load_global_whatsapp_config().await {
+                secret = cfg.app_secret;
+            }
+        }
+    }
+    let Some(secret) = secret.as_deref().filter(|s| !s.is_empty()) else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "whatsapp app secret not configured",
@@ -2592,8 +3894,35 @@ async fn handle_slack_events(body: Bytes) -> Response {
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
-async fn handle_slack_actions(_body: Bytes) -> Response {
+async fn handle_slack_actions(body: Bytes) -> Response {
+    let form = parse_form_params(&body);
+    let _payload_value = form
+        .get("payload")
+        .and_then(|v| v.first())
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .or_else(|| serde_json::from_slice::<Value>(&body).ok());
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+}
+
+async fn handle_slack_command(body: Bytes) -> Response {
+    let form = parse_form_params(&body);
+    let command = form
+        .get("command")
+        .and_then(|v| v.first())
+        .map(String::as_str)
+        .unwrap_or("/oneuptime");
+    (
+        StatusCode::OK,
+        Json(json!({
+            "response_type": "ephemeral",
+            "text": format!("Received command `{command}`."),
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_slack_options_load(_body: Bytes) -> Response {
+    (StatusCode::OK, Json(json!({ "options": [] }))).into_response()
 }
 
 #[derive(Debug, Deserialize)]

@@ -1597,6 +1597,15 @@ pub(crate) async fn handle_incoming_call_voice(
         {
             auth_tokens.push(server_tok.to_owned());
         }
+        if let Some(data_store) = &state.data_store {
+            if let Ok(server_cfg) = data_store.load_server_telephony_config().await {
+                if let Some(tok) = server_cfg.twilio_auth_token() {
+                    if !auth_tokens.iter().any(|t| t == tok) {
+                        auth_tokens.push(tok.to_owned());
+                    }
+                }
+            }
+        }
     }
 
     let urls = twilio_webhook_urls(&state.twilio_public_base_url, &headers, &uri);
@@ -1871,6 +1880,15 @@ async fn handle_incoming_call_dial_status_inner(
             .filter(|s| !s.is_empty())
         {
             auth_tokens.push(server_tok.to_owned());
+        }
+        if let Some(data_store) = &state.data_store {
+            if let Ok(server_cfg) = data_store.load_server_telephony_config().await {
+                if let Some(tok) = server_cfg.twilio_auth_token() {
+                    if !auth_tokens.iter().any(|t| t == tok) {
+                        auth_tokens.push(tok.to_owned());
+                    }
+                }
+            }
         }
     }
 

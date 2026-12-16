@@ -20,6 +20,11 @@ use uuid::Uuid;
 use crate::email_log::{js_slice, EmailLogRow, MAX_EMAIL_STATUS_MESSAGE_LENGTH};
 use crate::email_settings::ServerEmailSettings;
 use crate::notification_records::NotificationRecords;
+use crate::sending_health::{
+    record_project_sending_outcome, record_server_sending_outcome, ProjectSenderType,
+    ProjectSendingOutcome, ProjectSendingPart, ServerSendingChannel, ServerSendingOutcome,
+};
+use chrono::Utc;
 
 /// The row the server's settings are saved in (`ObjectID.getZeroObjectID()`).
 pub const GLOBAL_CONFIG_ID: &str = "00000000-0000-0000-0000-000000000000";
@@ -52,6 +57,21 @@ pub trait EmailStore: NotificationRecords {
     /// when not found or when the store does not hold project SMTP configs.
     async fn project_smtp_config(&self, _id: &str) -> Result<Option<PgRow>, DbError> {
         Ok(None)
+    }
+
+    /// Records a real server-level email send outcome in `GlobalConfig.serverSendingHealth`
+    /// (`#14455` Finding 2, `ServerSendingOutcomes`).
+    async fn record_server_email_outcome(&self, _succeeded: bool, _reason: Option<&str>) {}
+
+    /// Records a real project custom SMTP send outcome in `ProjectSMTPConfig.sendingHealth`
+    /// (`#14455` Finding 2, `ProjectSendingOutcomes`).
+    async fn record_project_smtp_outcome(
+        &self,
+        _project_id: &str,
+        _smtp_config_id: &str,
+        _succeeded: bool,
+        _reason: Option<&str>,
+    ) {
     }
 }
 
@@ -235,6 +255,55 @@ impl EmailStore for PgEmailStore {
                 &InteractionProps::root(),
             )
             .await
+    }
+
+    async fn record_server_email_outcome(&self, succeeded: bool, reason: Option<&str>) {
+        let Some(pool) = self.service.primary_pool() else {
+            return;
+        };
+        let outcome = if succeeded {
+            ServerSendingOutcome::success(ServerSendingChannel::Email)
+        } else {
+            ServerSendingOutcome::failure(
+                ServerSendingChannel::Email,
+                reason.unwrap_or("Email send failed."),
+                None,
+            )
+        };
+        if let Err(err) = record_server_sending_outcome(pool, &outcome).await {
+            tracing::warn!(error = %err, "Failed to record server email sending outcome");
+        }
+    }
+
+    async fn record_project_smtp_outcome(
+        &self,
+        project_id: &str,
+        smtp_config_id: &str,
+        succeeded: bool,
+        reason: Option<&str>,
+    ) {
+        let Some(pool) = self.service.primary_pool() else {
+            return;
+        };
+        let (Ok(pid), Ok(sid)) = (
+            Uuid::try_parse(project_id.trim()),
+            Uuid::try_parse(smtp_config_id.trim()),
+        ) else {
+            return;
+        };
+        let outcome = ProjectSendingOutcome {
+            project_id: pid,
+            sender_type: ProjectSenderType::SmtpConfig,
+            sender_id: sid,
+            part: ProjectSendingPart::Email,
+            succeeded,
+            failure_reason: reason.map(str::to_owned),
+            error_code: None,
+            at: Utc::now(),
+        };
+        if let Err(err) = record_project_sending_outcome(pool, &outcome, None).await {
+            tracing::warn!(error = %err, "Failed to record project SMTP sending outcome");
+        }
     }
 }
 

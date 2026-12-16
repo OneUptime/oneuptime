@@ -42,6 +42,7 @@ fn config(kind: TelephonyProviderKind, base: &str) -> AlternativeProviderConfig 
         voice: None,
         locale: None,
         use_tls: false,
+        ..AlternativeProviderConfig::default()
     }
 }
 
@@ -638,8 +639,8 @@ async fn sip_voice_gateway_signs_hmac_payload_and_names_call_id() -> TestResult 
         json!({ "callId": " sip-1 " }),
     )
     .await?;
-    assert_eq!(request.path, "/v1/calls");
-    assert_eq!(request.header("authorization"), "Bearer key-1");
+    assert_eq!(request.path, "/call");
+    assert_eq!(request.header("authorization"), "");
     let raw_body = String::from_utf8(request.body.to_vec())?;
     assert!(verify_sip_voice_gateway_signature(
         &raw_body,
@@ -916,7 +917,6 @@ async fn default_dispatcher_blocks_ssrf_telephony_base_urls() -> TestResult {
         TelephonyProviderKind::Telnyx,
         TelephonyProviderKind::Twilio,
         TelephonyProviderKind::Gateway,
-        TelephonyProviderKind::SipVoiceGateway,
     ] {
         for blocked in [
             server.base.as_str(),
@@ -940,6 +940,27 @@ async fn default_dispatcher_blocks_ssrf_telephony_base_urls() -> TestResult {
                 "expected SSRF block for {kind:?} -> {blocked}, got {res:?}"
             );
         }
+    }
+    // SIP Voice Gateway allows RFC1918 private networks (e.g., internal Docker/K8s
+    // `http://sip-voice-gateway:3500`), while STILL blocking loopback, cloud metadata, and file://.
+    for blocked in [
+        server.base.as_str(),
+        "http://localhost:8080",
+        "http://127.0.0.1:9999",
+        "http://[::1]:8080",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "file:///etc/passwd",
+    ] {
+        let cfg = AlternativeProviderConfig {
+            base_url: blocked.to_owned(),
+            ..config(TelephonyProviderKind::SipVoiceGateway, blocked)
+        };
+        let res = dispatcher.dispatch(&cfg, "+15551112222", "hi", true).await;
+        assert!(
+            matches!(&res, Err(TelephonyError::Validation(m)) if m.contains("SSRF")),
+            "expected SSRF block for SipVoiceGateway -> {blocked}, got {res:?}"
+        );
     }
     assert_eq!(
         server.hits(),

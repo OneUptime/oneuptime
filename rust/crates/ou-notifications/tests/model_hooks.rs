@@ -89,7 +89,14 @@ fn the_hooks_register_once() -> Result<(), HookRegistryError> {
     register_model_hooks(&mut registry)?;
     assert_eq!(
         registry.table_names(),
-        vec![WORKSPACE_USER_AUTH_TOKEN_TABLE]
+        vec![
+            "IncomingCallPolicy",
+            "IncomingCallPolicyEscalationRule",
+            "UserIncomingCallNumber",
+            "WorkspaceNotificationSummary",
+            WORKSPACE_USER_AUTH_TOKEN_TABLE,
+            "WorkspaceUserGroup",
+        ]
     );
     assert_eq!(
         register_model_hooks(&mut registry),

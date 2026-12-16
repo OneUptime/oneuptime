@@ -617,9 +617,12 @@ impl MailService {
             .attempt(email, options, &mut email_log, &mut server_log_subject)
             .await;
         let Err(error) = attempt else {
+            self.record_sending_outcome(options, true, None).await;
             return Ok(());
         };
         let status_message = failure_status(&error);
+        self.record_sending_outcome(options, false, Some(&status_message))
+            .await;
         tracing::error!("An email was not sent: {status_message}");
         if let Some(timeline) = timeline {
             self.store
@@ -911,6 +914,30 @@ impl MailService {
         } else {
             EmailSize::link_truncated_text_notes(&fitted, record_link(&envelope.vars).as_deref())
         })
+    }
+
+    /// Records the real send outcome in `GlobalConfig.serverSendingHealth` (for server
+    /// mail settings) or `ProjectSMTPConfig.sendingHealth` (for a project's custom SMTP,
+    /// `#14455` Finding 2). Never fails the email send on bookkeeping errors.
+    async fn record_sending_outcome(
+        &self,
+        options: &EmailSendOptions,
+        succeeded: bool,
+        reason: Option<&str>,
+    ) {
+        if let Some(server) = &options.email_server {
+            if let (Some(pid), Some(smtp_id)) =
+                (options.project_id.as_deref(), server.id.as_deref())
+            {
+                self.store
+                    .record_project_smtp_outcome(pid, smtp_id, succeeded, reason)
+                    .await;
+            }
+        } else {
+            self.store
+                .record_server_email_outcome(succeeded, reason)
+                .await;
+        }
     }
 
     /// Keeps the email in the server's own log when it is one the log keeps
