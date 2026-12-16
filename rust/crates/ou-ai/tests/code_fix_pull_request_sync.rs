@@ -636,12 +636,22 @@ async fn an_open_pull_request_merged_on_github_is_merged_with_its_merge_commit()
         vec![completed("success"), completed("skipped")],
     );
 
+    // A run whose deadline has passed starts none: GitHub is asked nothing, and the pull
+    // request is as it was, still due.
+    let stopped = sync.run(&|| true).await?;
+    assert!(stopped.stopped_at_deadline, "{stopped:?}");
+    assert_eq!((stopped.due, stopped.read), (1, 0), "{stopped:?}");
+    assert!(github.seen().is_empty(), "{:?}", github.seen());
+    let row = h.row(id).await?;
+    assert_eq!((row.state.as_str(), row.next_sync_at), ("open", None));
+
     let report = h.sweep(&sync).await?;
     assert_eq!(
         (report.due, report.read, report.failed),
         (1, 1, 0),
         "{report:?}"
     );
+    assert!(!report.stopped_at_deadline);
     let row = h.row(id).await?;
     assert_eq!(row.state, "merged");
     assert_eq!(row.merge_commit_sha.as_deref(), Some(MERGE_COMMIT));
