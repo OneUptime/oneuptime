@@ -342,6 +342,10 @@ const NOT_SERVED_YET: &[(&str, &str, &str)] = &[
     ("POST", "/status-page-api/test-email-report", "#14518"),
     // #14399: OneUptime Health.
     ("GET", "/api/global-config/update-status", "#14399"),
+    // #14503: Kubernetes clusters (ou_app::not_ported).
+    ("POST", "/api/kubernetes-resource/compliance/{}", "#14503"),
+    ("POST", "/api/kubernetes-resource/needs-attention/{}", "#14503"),
+    ("POST", "/api/kubernetes-resource/part/{}", "#14503"),
 ];
 
 /// The routes the clients call that the Enterprise Edition's module serves
