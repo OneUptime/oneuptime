@@ -7,12 +7,12 @@ use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
 use ou_ingest::auth::{InMemoryTelemetryKeyStore, MemoryIngestBuffer, TelemetryKeyPolicy};
-use ou_ingest::replay_policy::{new_application_view, RumApplicationRow};
+use ou_ingest::replay_policy::{new_application_view, policy_of, RumApplicationRow};
 use ou_ingest::session_replay::{
     self, derive_identified_user_key, scrub_replay_url, session_replay_blob_key,
-    SessionReplayChunkStorage, SessionReplayEnvelopeError, SessionReplayEnvelopeParser,
-    SessionReplaySettings, SessionReplayState, StoredChunkRecord, MAX_SESSION_REPLAY_CHUNK_BYTES,
-    MAX_SESSION_REPLAY_CHUNK_OFFSET_MS,
+    trusted_country_code, SessionReplayChunkStorage, SessionReplayEnvelopeError,
+    SessionReplayEnvelopeParser, SessionReplaySettings, SessionReplayState, StoredChunkRecord,
+    MAX_SESSION_REPLAY_CHUNK_BYTES, MAX_SESSION_REPLAY_CHUNK_OFFSET_MS,
 };
 use ou_ingest::source_maps::{
     self, clean_source_path, decode_vlq_segment, match_score, normalize_path, parse_stack_trace,
@@ -1745,5 +1745,174 @@ async fn session_replay_issue_14441_scrubbing_real_ch_columns_header_retention_a
         }
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sessions_country_is_the_trusted_proxys_where_its_application_captures_it() -> TestResult
+{
+    use axum::http::{HeaderMap, HeaderValue};
+    // SESSION_REPLAY_TRUSTED_GEO_HEADER names the header, trimmed and lowercased.
+    let mut warnings = Vec::new();
+    let env =
+        ou_config::EnvSource::from_pairs([("SESSION_REPLAY_TRUSTED_GEO_HEADER", " CF-IPCountry ")]);
+    let settings = SessionReplaySettings::from_env(&env, "", &mut warnings);
+    assert_eq!(settings.trusted_geo_header.as_deref(), Some("cf-ipcountry"));
+    let unset = SessionReplaySettings::from_env(&ou_config::EnvSource::new(), "", &mut warnings);
+    assert_eq!(unset.trusted_geo_header, None);
+
+    let with = |value: &'static str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("cf-ipcountry", HeaderValue::from_static(value));
+        headers
+    };
+    assert_eq!(
+        trusted_country_code(&with(" de "), Some("cf-ipcountry")),
+        "DE"
+    );
+    // Without a header named, or with another one, no country.
+    assert_eq!(trusted_country_code(&with("DE"), None), "");
+    assert_eq!(
+        trusted_country_code(&with("DE"), Some("x-vercel-ip-country")),
+        ""
+    );
+    // Cloudflare's unknown and Tor, and what is no two-letter code, are none.
+    for refused in ["XX", "t1", "DEU", "D1", ""] {
+        assert_eq!(
+            trusted_country_code(&with(refused), Some("cf-ipcountry")),
+            "",
+            "{refused}"
+        );
+    }
+
+    // The provisional session row carries it where the application captures geo.
+    let buffer = Arc::new(MemoryIngestBuffer::new());
+    let storage = SessionReplayChunkStorage::new(
+        BlobStore::from_config(&BlobBackendConfig::Memory)?,
+        buffer.clone(),
+        false,
+    );
+    let payload = b"[{\"type\":2}]";
+    let frame = |session_id: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let body = make_replay_frame(
+            json!({
+                "v": 1, "appIdentifier": "shop", "sessionId": session_id, "tabId": "t1",
+                "chunkIndex": 0, "payloadEncoding": "identity", "payloadBytes": payload.len(),
+                "consentState": "Granted"
+            }),
+            payload,
+        );
+        let parsed = SessionReplayEnvelopeParser::parse(&body, "shop").map_err(|e| e.message)?;
+        parsed
+            .frames
+            .into_iter()
+            .next()
+            .ok_or_else(|| "a frame".into())
+    };
+    let mut view = new_application_view();
+    view.insert("sessionReplayCaptureGeo".to_string(), json!(true));
+    let app = RumApplicationRow {
+        id: "app-1".to_string(),
+        updated_at_ms: None,
+        view: view.clone(),
+    };
+    let captures = policy_of("proj-1", &app);
+    storage
+        .store_frame_with_policy("proj-1", &captures, "secret", "DE", &frame("geo-on")?)
+        .await?;
+    view.insert("sessionReplayCaptureGeo".to_string(), json!(false));
+    let does_not = policy_of("proj-1", &RumApplicationRow { view, ..app });
+    storage
+        .store_frame_with_policy("proj-1", &does_not, "secret", "DE", &frame("geo-off")?)
+        .await?;
+    let country_of = |session_id: &str| {
+        buffer
+            .rows_for_table("RumSessionV1")
+            .into_iter()
+            .find(|row| row["sessionId"] == json!(session_id))
+            .map(|row| row["countryCode"].clone())
+    };
+    assert_eq!(country_of("geo-on"), Some(json!("DE")));
+    assert_eq!(country_of("geo-off"), Some(json!("")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn source_map_uploads_are_held_to_the_source_map_settings() -> TestResult {
+    let key_store = Arc::new(InMemoryTelemetryKeyStore::new());
+    key_store.upsert_key(TelemetryKeyPolicy::server(
+        "k-srv",
+        "proj-1",
+        "sm-server-key",
+    ));
+    // Unset: config.example.env's 50 files, 50 MiB and 1000 maps a release.
+    let state = SourceMapState::new(
+        key_store.clone(),
+        BlobStore::from_config(&BlobBackendConfig::Memory)?,
+    );
+    assert_eq!(
+        (
+            state.max_files_per_request,
+            state.max_file_size_bytes,
+            state.max_maps_per_release
+        ),
+        (50, 50 * 1024 * 1024, 1000)
+    );
+    let env = ou_config::EnvSource::from_pairs([
+        ("SOURCE_MAP_MAX_FILES_PER_REQUEST", "1"),
+        ("SOURCE_MAP_MAX_FILE_SIZE_BYTES", "4096"),
+        ("SOURCE_MAP_MAX_MAPS_PER_RELEASE", "2"),
+    ]);
+    let limits = ou_config::SourceMapLimits::from_env(&env, &mut Vec::new());
+    let app = source_maps::router(state.with_limits(limits));
+    let upload = |files: &[(&str, String)]| -> Result<Request<Body>, axum::http::Error> {
+        let mut body = String::from(
+            "--b1\r\nContent-Disposition: form-data; name=\"serviceName\"\r\n\r\nweb\r\n\
+             --b1\r\nContent-Disposition: form-data; name=\"serviceVersion\"\r\n\r\n1.0.0\r\n",
+        );
+        for (name, content) in files {
+            body.push_str(&format!(
+                "--b1\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{name}\"\r\n\r\n{content}\r\n"
+            ));
+        }
+        body.push_str("--b1--\r\n");
+        Request::builder()
+            .method(Method::POST)
+            .uri("/source-maps/v1/upload")
+            .header("x-oneuptime-token", "sm-server-key")
+            .header("content-type", "multipart/form-data; boundary=b1")
+            .body(Body::from(body))
+    };
+    let map = golden_fixture_map();
+    let refusal = |bytes: &[u8]| -> Result<String, serde_json::Error> {
+        let body: Value = serde_json::from_slice(bytes)?;
+        Ok(body["error"].as_str().unwrap_or_default().to_string())
+    };
+
+    // Two files in one upload, where one is allowed.
+    let two = [("a.js.map", map.clone()), ("b.js.map", map.clone())];
+    let (status, _, body) = send(&app, upload(&two)?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(refusal(&body)?.starts_with("At most 1 source maps can be uploaded in one request"));
+
+    // A map larger than the 4096 bytes allowed.
+    let large = json!({ "version": 3, "mappings": "", "sources": [], "names": [], "file": "x".repeat(5_000) })
+        .to_string();
+    let (status, _, body) = send(&app, upload(&[("big.js.map", large)])?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        refusal(&body)?.contains("is too large"),
+        "{}",
+        refusal(&body)?
+    );
+
+    // Two maps a release, one upload at a time: not a third.
+    for name in ["a.js.map", "b.js.map"] {
+        let (status, _, _) = send(&app, upload(&[(name, map.clone())])?).await?;
+        assert_eq!(status, StatusCode::OK, "{name}");
+    }
+    let (status, _, body) = send(&app, upload(&[("c.js.map", map)])?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(refusal(&body)?.contains("past the limit of 2 per release"));
     Ok(())
 }
