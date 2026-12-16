@@ -348,16 +348,23 @@ impl PlatformConfig {
     }
 }
 
-/// Reads the standard `SUBSCRIPTION_PLAN_*` entries from `env`.
 /// How many checked monitors a project on the Free plan may have
-/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), as the server reads it: 10
-/// when it is not set.
+/// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`), as the server reads it: an
+/// integer from 0, and 10 when it is not set or is not one. The server's own
+/// configuration warns of a value that is not one when it starts.
 pub fn free_plan_active_monitor_limit_from_env(env: &EnvSource) -> u64 {
-    env.get_non_empty("ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN")
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .unwrap_or(10)
+    const DEFAULT: i64 = 10;
+    let limit = env.parse_int(
+        "ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN",
+        DEFAULT,
+        Some(0),
+        None,
+        &mut Vec::new(),
+    );
+    u64::try_from(limit).unwrap_or(10)
 }
 
+/// Reads the standard `SUBSCRIPTION_PLAN_*` entries from `env`.
 pub fn subscription_plans_from_env(env: &EnvSource) -> Vec<SubscriptionPlan> {
     const PLAN_KEYS: &[&str] = &[
         "SUBSCRIPTION_PLAN_FREE",

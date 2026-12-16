@@ -1223,6 +1223,18 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
     let Some(project) = project().await? else {
         return Ok(());
     };
+    // The project's own probe, which every new monitor is checked from.
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "projectId", "key", "name", "slug", "probeVersion",
+                                "isGlobalProbe", "shouldAutoEnableProbeOnNewMonitors")
+           VALUES ($1, 1, $2::uuid, 'probe-key', 'Import probe', $3, '1.0.0', FALSE, TRUE)"#,
+    )
+    .bind(probe_id)
+    .bind(&project.project_id)
+    .bind(format!("probe-{}", probe_id.simple()))
+    .execute(&project.pool)
+    .await?;
     let snapshot = uptime_and_incident_snapshot();
     let (run_id, preview) = project.ready(&snapshot).await?;
     let items = &preview["plan"]["items"];
@@ -1286,6 +1298,26 @@ async fn monitors_status_pages_subscribers_and_incident_settings_are_made_as_the
         project.row("Monitor", "name", "Board").await?["monitorType"],
         "Manual"
     );
+    // Checked from the project's probe, as a monitor made in the form is; a
+    // heartbeat and a manual monitor are checked by no probe.
+    let probes_of = |monitor: &Value| -> TestResult<String> {
+        Ok(monitor["_id"].as_str().ok_or("the monitor's id")?.to_string())
+    };
+    for (monitor, probes) in [
+        (&home, 1),
+        (&database, 1),
+        (&project.row("Monitor", "name", "Nightly job").await?, 0),
+        (&project.row("Monitor", "name", "Board").await?, 0),
+    ] {
+        let count = project
+            .count(
+                r#"SELECT COUNT(*) FROM "MonitorProbe"
+                    WHERE "monitorId" = $1::uuid AND "probeId" = $2::uuid AND "deletedAt" IS NULL"#,
+                &[probes_of(monitor)?.as_str(), probe_id.to_string().as_str()],
+            )
+            .await?;
+        assert_eq!(count, probes, "{}", monitor["name"]);
+    }
     let untold: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "MonitorOwnerUser" o JOIN "Monitor" m ON m."_id" = o."monitorId"
             WHERE m."projectId" = $1::uuid AND o."isOwnerNotified" IS DISTINCT FROM true"#,
