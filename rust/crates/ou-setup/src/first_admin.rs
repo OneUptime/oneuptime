@@ -95,6 +95,13 @@ pub struct FirstAdminStep<'a> {
     /// The lock other processes' sign-ups take, when the server has one
     /// (Valkey); without one, nothing else creates accounts meanwhile.
     pub election: Option<&'a dyn DistributedLock>,
+    /// The server's setup token, when this process knows it (Node's
+    /// `FirstAdminSetupToken.isKnown`): every app and worker process does, as
+    /// it loads the key the server signs its tokens with; a migrate job only
+    /// when ONEUPTIME_SETUP_TOKEN is set or ENCRYPTION_SECRET is the
+    /// operator's own. The log has the link that holds it while the server
+    /// has no account.
+    pub setup_token: Option<&'a str>,
 }
 
 impl std::fmt::Debug for FirstAdminStep<'_> {
@@ -103,6 +110,7 @@ impl std::fmt::Debug for FirstAdminStep<'_> {
             .field("settings", self.settings)
             .field("accounts_url", &self.accounts_url)
             .field("election", &self.election.is_some())
+            .field("setup_token", &self.setup_token.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -117,18 +125,42 @@ async fn count(pool: &PgPool, table: &str) -> Result<i64, sqlx::Error> {
 }
 
 /// Whether the server has no account and no project (`isAwaitingFirstAccount`).
-async fn is_awaiting_first_account(pool: &PgPool) -> Result<bool, sqlx::Error> {
+pub async fn is_awaiting_first_account(pool: &PgPool) -> Result<bool, sqlx::Error> {
     Ok(count(pool, "User").await? == 0 && count(pool, "Project").await? == 0)
 }
 
-/// Says how the first account is made, as `logSetupLink` does, without
-/// the link: it holds the server's setup token, which no log of this
-/// release writes.
-fn log_setup_link(settings: &FirstAdminSettings) {
-    if settings.setup_token_known {
-        tracing::info!("This OneUptime server has no accounts yet, and only a link that holds its setup token can create the first one, which becomes its admin. That link holds a secret, so this log leaves it out: set ONEUPTIME_FIRST_ADMIN_EMAIL and ONEUPTIME_FIRST_ADMIN_PASSWORD and run the migrations again, or open the setup link the OneUptime app writes to its log.");
-    } else {
-        tracing::debug!("This process does not know the server's setup token (ONEUPTIME_SETUP_TOKEN is not set), so the app writes the setup link to its log instead.");
+/// The query parameter of the register page that carries the setup token
+/// (Node's `SETUP_TOKEN_QUERY_PARAM`).
+pub const SETUP_TOKEN_QUERY_PARAM: &str = "setup";
+
+/// The link that creates the first account (`FirstAdminSetupToken.getSetupLink`):
+/// the register page at the server's own address, `accounts_url`, with `token`
+/// as its `setup` parameter, encoded as `encodeURIComponent` encodes it.
+pub fn setup_link(accounts_url: &str, token: &str) -> String {
+    let mut encoded = String::with_capacity(token.len());
+    for byte in token.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!(
+        "{}/register?{SETUP_TOKEN_QUERY_PARAM}={encoded}",
+        accounts_url.trim_end_matches('/')
+    )
+}
+
+/// Writes the setup link to the log, for the person installing the server,
+/// who can read it there (`logSetupLink`). Not in a process that does not
+/// know the setup token: the app and its workers write it.
+fn log_setup_link(step: &FirstAdminStep<'_>) {
+    match step.setup_token {
+        Some(token) => tracing::info!(
+            "Create the admin account at {} - this OneUptime server has no accounts yet, and only a link that holds its setup token can create the first one, which becomes its admin.",
+            setup_link(step.accounts_url, token)
+        ),
+        None => tracing::debug!("This process does not know the server's setup token (ONEUPTIME_SETUP_TOKEN is not set), so the app writes the setup link to its log instead."),
     }
 }
 
@@ -170,12 +202,12 @@ pub async fn create_first_admin_from_configuration(
     }
     match read_configuration(settings) {
         FirstAdminConfiguration::NotSet => {
-            log_setup_link(settings);
+            log_setup_link(step);
             return Ok(FirstAdminOutcome::NotConfigured);
         }
         FirstAdminConfiguration::Problem(problem) => {
             tracing::error!("{problem}");
-            log_setup_link(settings);
+            log_setup_link(step);
             return Ok(FirstAdminOutcome::NotCreated);
         }
         FirstAdminConfiguration::Account => {}
@@ -196,7 +228,7 @@ pub async fn create_first_admin_from_configuration(
                 settings.email
             );
             tracing::error!("{err}");
-            log_setup_link(settings);
+            log_setup_link(step);
             Ok(FirstAdminOutcome::NotCreated)
         }
     }
@@ -356,7 +388,128 @@ mod tests {
             secret: "key-one",
             accounts_url: "https://oneuptime.fixture.example/accounts",
             election,
+            setup_token: None,
         }
+    }
+
+    thread_local! {
+        /// The lines logged on this thread while a capture runs.
+        static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Hands every event of this crate, as "LEVEL message", to the capture running on the thread
+    /// that logged it; not the database driver's.
+    struct CaptureLayer;
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if !event
+                .metadata()
+                .target()
+                .starts_with(concat!(env!("CARGO_CRATE_NAME"), "::"))
+            {
+                return;
+            }
+            let mut message = String::new();
+            event.record(
+                &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    message.push_str(&format!("{value:?}"));
+                },
+            );
+            let line = format!("{} {message}", event.metadata().level());
+            CAPTURED.with_borrow_mut(|captured| captured.as_mut().map(|lines| lines.push(line)));
+        }
+    }
+
+    /// Runs `work`, and returns what it logged on this thread. The capturing subscriber is the
+    /// global one, set once, so no callsite is cached as unwanted by another test's thread.
+    async fn capture_logs<F: std::future::Future>(work: F) -> (F::Output, Vec<String>) {
+        use tracing_subscriber::layer::SubscriberExt;
+        static INSTALLED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        INSTALLED.get_or_init(|| {
+            let subscriber = tracing_subscriber::registry().with(CaptureLayer);
+            let _ = tracing::subscriber::set_global_default(subscriber);
+        });
+        tracing::callsite::rebuild_interest_cache();
+        CAPTURED.set(Some(Vec::new()));
+        let output = work.await;
+        (output, CAPTURED.take().unwrap_or_default())
+    }
+
+    #[test]
+    fn the_setup_link_is_the_register_page_with_the_token_encoded_as_node_encodes_it() {
+        assert_eq!(
+            setup_link(
+                "https://status.example.com/accounts",
+                "0123456789abcdef0123456789abcdef"
+            ),
+            "https://status.example.com/accounts/register?setup=0123456789abcdef0123456789abcdef"
+        );
+        // encodeURIComponent's: what it leaves as it is, and the rest as UTF-8 bytes.
+        assert_eq!(
+            setup_link("http://localhost/accounts/", "a b/c+d=e&f?-_.!~*'()é"),
+            "http://localhost/accounts/register?setup=a%20b%2Fc%2Bd%3De%26f%3F-_.!~*'()%C3%A9"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_without_accounts_logs_the_link_that_creates_its_admin() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(migrated().await?);
+        let nothing_set = settings("", "");
+        let known = FirstAdminStep {
+            setup_token: Some("0123456789abcdef0123456789abcdef"),
+            ..step(&nothing_set, None)
+        };
+        let link_line = "INFO Create the admin account at https://oneuptime.fixture.example/accounts/register?setup=0123456789abcdef0123456789abcdef - this OneUptime server has no accounts yet, and only a link that holds its setup token can create the first one, which becomes its admin.";
+
+        // Nothing configured: the person installing the server opens the link.
+        let (outcome, lines) =
+            capture_logs(create_first_admin_from_configuration(&pool, &known)).await;
+        assert_eq!(outcome?, FirstAdminOutcome::NotConfigured);
+        assert_eq!(lines, vec![link_line.to_string()]);
+        assert!(!format!("{known:?}").contains("0123456789abcdef"));
+
+        // A configuration that cannot be used: said, and the link too.
+        let unusable = settings("not an address", PASSWORD);
+        let (outcome, lines) = capture_logs(create_first_admin_from_configuration(
+            &pool,
+            &FirstAdminStep {
+                settings: &unusable,
+                ..known
+            },
+        ))
+        .await;
+        assert_eq!(outcome?, FirstAdminOutcome::NotCreated);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with("ERROR ONEUPTIME_FIRST_ADMIN_EMAIL is not an email address"));
+        assert_eq!(lines[1], link_line);
+
+        // A process that does not know the token writes no link: the app writes it.
+        let (outcome, lines) = capture_logs(create_first_admin_from_configuration(
+            &pool,
+            &step(&nothing_set, None),
+        ))
+        .await;
+        assert_eq!(outcome?, FirstAdminOutcome::NotConfigured);
+        assert_eq!(lines, vec!["DEBUG This process does not know the server's setup token (ONEUPTIME_SETUP_TOKEN is not set), so the app writes the setup link to its log instead.".to_string()]);
+
+        // Once the server has an account, the link opens nothing, and is not written.
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "slug", "version") VALUES ($1, 'someone@fixture.example', 'someone', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+        let (outcome, lines) =
+            capture_logs(create_first_admin_from_configuration(&pool, &known)).await;
+        assert_eq!(outcome?, FirstAdminOutcome::HasAccount);
+        assert!(lines.is_empty(), "{lines:?}");
+        pool.close().await;
+        Ok(())
     }
 
     async fn users(pool: &PgPool) -> Result<i64, sqlx::Error> {
@@ -425,14 +578,6 @@ mod tests {
         );
         assert_eq!(
             plan_first_admin(None, &unset).await?,
-            FirstAdminOutcome::NotConfigured
-        );
-        let unknown_token = FirstAdminSettings {
-            setup_token_known: false,
-            ..settings("", "")
-        };
-        assert_eq!(
-            create_first_admin_from_configuration(&pool, &step(&unknown_token, None)).await?,
             FirstAdminOutcome::NotConfigured
         );
         let refused = settings("admin", PASSWORD);
@@ -544,7 +689,6 @@ mod tests {
             email: email.into(),
             password: password.into(),
             name: "Admin".into(),
-            setup_token_known: true,
         }
     }
 

@@ -493,7 +493,9 @@ async fn open_database() -> Result<Option<(Lease, PgCoreStore)>, DomainError> {
                 .connect_with(options)
                 .await
                 .map_err(fixture_failed)?;
-            clear(&pool).await.map_err(fixture_failed)?;
+            clear(&pool, baseline_settings()?)
+                .await
+                .map_err(fixture_failed)?;
             pool
         }
         Lease::Copy(db) => db.connect().await.map_err(fixture_failed)?,
@@ -505,11 +507,23 @@ async fn open_database() -> Result<Option<(Lease, PgCoreStore)>, DomainError> {
     Ok(Some((lease, store)))
 }
 
-/// Deletes what a test wrote. Its foreign keys are not followed while it
-/// goes (`session_replication_role`), as every table that could refer to a
+/// The server's settings row (`GlobalConfig`) as a copy of the baseline
+/// holds it, but for its `instanceId` and timestamps.
+fn baseline_settings() -> Result<&'static Value, DomainError> {
+    Ok(ou_db_pg::Baseline::embedded()
+        .map_err(fixture_failed)?
+        .global_config())
+}
+
+/// Deletes what a test wrote, and puts the server's settings row back as
+/// `settings` has it, keeping the installation's `instanceId`: a test also
+/// writes columns of that row which `set_global_config` leaves as they are
+/// (the update check's, a mail server's), and the next test here would read
+/// them. Its foreign keys are not followed while it goes
+/// (`session_replication_role`), as every table that could refer to a
 /// project or a person - hundreds - would be visited for each row; where
 /// that cannot be turned off, they are.
-async fn clear(pool: &PgPool) -> Result<(), sqlx::Error> {
+async fn clear(pool: &PgPool, settings: &Value) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     let unchecked = sqlx::query("SET LOCAL session_replication_role = replica")
         .execute(&mut *tx)
@@ -524,6 +538,27 @@ async fn clear(pool: &PgPool) -> Result<(), sqlx::Error> {
             .execute(&mut *tx)
             .await?;
     }
+    let instance: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "instanceId" FROM "GlobalConfig" WHERE "_id" = $1"#)
+            .bind(Uuid::nil())
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&mut *tx)
+        .await?;
+    // As `oneuptime migrate` writes it into a new database.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig"
+           SELECT * FROM jsonb_populate_record(NULL::"GlobalConfig",
+               $1::jsonb || jsonb_build_object('instanceId', COALESCE($2, gen_random_uuid()),
+                                               'createdAt', now(),
+                                               'updatedAt', now()))"#,
+    )
+    .bind(settings)
+    .bind(instance)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await
 }
 
@@ -1557,6 +1592,59 @@ impl GlobalConfigStore for TwinStore {
             None => self.memory.get_stored_update_check().await,
         }
     }
+}
+
+/// A kept database comes to the next test with the server's settings row of
+/// a copy of the baseline: the columns of it the test before wrote and
+/// `set_global_config` does not (an update check it stored, a mail server
+/// it set), are as a new installation has them, and the installation keeps
+/// its `instanceId` (#14626).
+#[tokio::test]
+async fn a_kept_database_forgets_the_server_settings_a_test_wrote(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Once, by the binary on PostgreSQL.
+    if !crate::ON_POSTGRES {
+        return Ok(());
+    }
+    let Some((_lease, store)) = open_database().await? else {
+        return Ok(());
+    };
+    let pool = store.pool();
+    let installation = r#"SELECT "instanceId" FROM "GlobalConfig" WHERE "_id" = $1"#;
+    let before: Option<Uuid> = sqlx::query_scalar(installation)
+        .bind(Uuid::nil())
+        .fetch_one(pool)
+        .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig"
+           SET "latestReleaseVersion" = '18.9.0',
+               "latestReleaseCheckedAt" = now(),
+               "securityAdvisories" = '[{"ghsaId": "GHSA-aaaa-bbbb-cccc"}]',
+               "updateCheckLastFailure" = 'rate-limited',
+               "smtpHost" = 'smtp.example.com',
+               "disableSignup" = TRUE
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+
+    clear(pool, baseline_settings()?).await?;
+
+    let row: Value = sqlx::query_scalar(
+        r#"SELECT to_jsonb(g) - 'instanceId' - 'createdAt' - 'updatedAt'
+           FROM "GlobalConfig" g"#,
+    )
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(&row, baseline_settings()?);
+    let after: Option<Uuid> = sqlx::query_scalar(installation)
+        .bind(Uuid::nil())
+        .fetch_one(pool)
+        .await?;
+    assert!(after.is_some());
+    assert_eq!(after, before);
+    Ok(())
 }
 
 /// A person's notification channels and the server's custom channels on

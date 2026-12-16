@@ -110,7 +110,7 @@ describe("Apps and deploys, on Cloud Environments", () => {
     },
   );
 
-  it("states the rollback window, the hourly cap and the retention setting", () => {
+  it("states the rollback window, the hourly cap and the retention, which no setting changes any more", () => {
     const window: number = 15;
     const cap: number = 12;
     const days: number = 30;
@@ -128,8 +128,9 @@ describe("Apps and deploys, on Cloud Environments", () => {
     expect(apps).toContain(
       `An app that sends nothing for ${days} days is removed with its revisions`,
     );
-    expect(apps).toContain(`\`CLOUD_APP_RETENTION_DAYS\` sets the ${days}.`);
-    expect(fs.readFileSync(FEATURES_SETTINGS, "utf8")).toContain(
+    // CLOUD_APP_RETENTION_DAYS is retired: nothing reads it (Scripts/Settings/Config/NoLongerRead.ts, #14400).
+    expect(apps).not.toContain("CLOUD_APP_RETENTION_DAYS");
+    expect(fs.readFileSync(FEATURES_SETTINGS, "utf8")).not.toContain(
       'name: "CLOUD_APP_RETENTION_DAYS"',
     );
   });
