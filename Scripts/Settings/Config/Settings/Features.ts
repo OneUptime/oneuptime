@@ -349,7 +349,6 @@ const FeaturesSettings: SettingGroupDefinition = {
         ],
       },
     },
-    // How long OneUptime AI waits on an External MCP server (#13148).
     {
       name: "EXTERNAL_MCP_CONNECT_TIMEOUT_MS",
       type: SettingType.Duration,
@@ -395,6 +394,7 @@ const FeaturesSettings: SettingGroupDefinition = {
         value: "300000",
       },
     },
+    // How long OneUptime AI waits on an External MCP server (#13148).
     {
       name: "SOURCE_MAP_MAX_MAPS_PER_RELEASE",
       type: SettingType.Integer,
@@ -539,10 +539,6 @@ const FeaturesSettings: SettingGroupDefinition = {
     },
     {
       name: "CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS",
-      type: SettingType.String,
-    },
-    {
-      name: "CLOUD_RESOURCE_AUTO_CREATE_BUDGET",
       type: SettingType.String,
     },
     {
