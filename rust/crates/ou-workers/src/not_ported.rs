@@ -183,11 +183,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Ran about 20 detectors over exceptions, logs, traces, metrics, RUM and LLM data with triage; the one rule here counted lifetime exceptions as if from the last day.",
     ),
     partial(
-        "ActiveMonitoring:ReportUsage",
-        14512,
-        "Reports to Stripe, but reads the project from the wrong place in the job, so every event sweeps every project.",
-    ),
-    partial(
         "AlertEpisodeOwner:SendAlertAddedEmail",
         14567,
         OWNERS_TOLD_COUNTED_NOT_NAMED,
@@ -300,17 +295,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "CloudConnection:Read",
         14468,
-        "Signs in to AWS, Azure or Google Cloud and records the connection's status only; Node read resources, metrics, inventory and costs.",
+        "Signs in to AWS, Azure or Google Cloud, records the connection's status and reads what AWS accounts (Cost Explorer) and Google Cloud projects (the BigQuery billing export) cost; Node also read resources, metrics and inventory, Azure subscriptions' costs from Cost Management and AWS costs per resource.",
     ),
     partial(
         "CloudResourceOwner:SendOwnerAddedNotification",
         14567,
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
-    ),
-    partial(
-        "CloudSavings:StepActions",
-        14468,
-        "Stops and starts instances and RDS databases; Node also changed volume types, resized instances and databases, deleted volumes, snapshots and images and released addresses, and a change of those kinds fails here.",
     ),
     not_run(
         "CloudStream:ReadDueEventHubs",
@@ -535,7 +525,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "DetectionRules:EvaluateDetectionRules",
         14511,
-        "Creates cases, detections and risk only, ignoring the rule's flags and exceptions; Node also created alerts, incidents and findings and ran the case hooks.",
+        "Evaluates single Sigma rules as Node did, but not correlation rules, which fail saying so; its alerts and incidents are not linked to the records their entities name, and its new cases are neither screened by automatic response policies nor triaged by OneUptime AI.",
     ),
     not_run(
         "DetectionRules:EvaluateRealTime",
@@ -767,25 +757,10 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14510,
         "Saves reactions on the 50 latest incidents' top-level messages as unsigned internal notes; Node covered alerts, episodes, maintenance, replies and public notes by the linked user.",
     ),
-    not_run(
-        "Monitor:ClearStoredLogScreenshots",
-        14514,
-        "Stripped Synthetic monitor screenshots from the stored check logs of timelines, incidents and alerts; the job here deleted old monitor tests instead.",
-    ),
     partial(
         "Monitor:KeepCurrentStateConsistent",
         14514,
         "Syncs each monitor's current status with its latest timeline row only; Node also closed stale open timeline rows and restored missing timelines.",
-    ),
-    not_run(
-        "Monitor:TrimAgedStoredChecks",
-        14514,
-        "Trimmed stored check logs past their retention to a summary; the job here only counted rows.",
-    ),
-    not_run(
-        "Monitor:TrimOversizedStoredChecks",
-        14514,
-        "Trimmed stored checks of 256 KB or more to a summary and marked each table done; the job here only counted monitors.",
     ),
     partial(
         "MonitorGroupOwner:SendOwnerAddedNotification",
@@ -1180,12 +1155,12 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ServerAlerts:Standby",
         14399,
-        "Runs Tell master admins in place when it has not run for seven minutes, which tells only of OneUptime Health's findings here.",
+        "Runs Tell master admins in place when it has not run for seven minutes, and so tells only what that job tells here.",
     ),
     partial(
         "ServerAlerts:TellMasterAdmins",
         14399,
-        "Tells master admins and each alert destination what OneUptime Health finds to fix and when it clears; Node also alerted them of sending, background work, Valkey, PostgreSQL, ClickHouse, probes, runners and backups.",
+        "Tells master admins and each alert destination when the server's email, SMS, calls or push, its global probes, its background work, PostgreSQL's connections or ClickHouse's disk stop working, and what OneUptime Health finds to fix; Node also told them of WhatsApp, Telegram, the custom channels, the Slack and Teams apps, global probes behind or stopped, global Runners, App replicas refusing probe work, Valkey, ClickHouse's insert backpressure and backups.",
     ),
     partial(
         "ServerSending:CheckServerCredentials",
@@ -1263,11 +1238,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         OWNERS_TOLD_IN_WORDS_OF_ITS_OWN,
     ),
     partial(
-        "TeamMember:SyncSubscriptionSeats",
-        14512,
-        "Syncs seats to Stripe, but reads the project from the wrong place in the job, so each change syncs every project and errors are not retried.",
-    ),
-    partial(
         "Telegram:PollUpdates",
         14510,
         "Links a chat to any row with the code; Node checked the person was a member, used the code once, added default rules and replied.",
@@ -1290,7 +1260,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "TelemetryUsage:MeterTelemetryUsage",
         14517,
-        "Meters yesterday only, with fixed row sizes and no exceptions, even with billing on; Node metered each day of the past week not yet metered, under a lock.",
+        "With billing on it stages every project's usage at its price for the billing report to charge; Node left that to the billing report, which staged only the projects that may pay as they go, from the day their billing starts.",
     ),
     partial(
         "TelemetryUsage:PublishTelemetryUsageMetrics",

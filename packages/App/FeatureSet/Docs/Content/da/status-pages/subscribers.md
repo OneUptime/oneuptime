@@ -85,7 +85,6 @@ Hver tilmelding sender straks sin kontakt en besked, en bekræftelsesmail, en SM
 | Hvad er begrænset | Grænse |
 | --- | --- |
 | Tilmeldinger fra ét netværk | 60 på 15 minutter |
-| Tilmeldinger og administrationslinks via SMS fra ét netværk, tilsammen | 10 på 15 minutter |
 | Administrationslinks, der bedes om fra ét netværk | 30 på 15 minutter |
 | Tilmeldinger af én e-mailadresse, ét telefonnummer, én Slack- eller Microsoft Teams-kanal eller én webhook, på alle statussider tilsammen | 10 på en time |
 | Administrationslinks til én e-mailadresse eller ét telefonnummer på alle statussider tilsammen, eller til ét Slack- eller Microsoft Teams-arbejdsområdenavn på én statusside | 5 på en time |
@@ -98,7 +97,7 @@ Hver grænse pr. netværk tæller også adresserne i ét IPv6 /64 sammen, med ti
 
 **Det, dit team sender, tæller også.** Intet begrænser, hvor hurtigt dit team tilføjer abonnenter, på dashboardet, i bulk, via API'et eller med en arbejdsgang. Men den besked, en tilføjet abonnent får, e-mailen, der beder om bekræftelse, eller beskeden om, at den er tilmeldt, tæller med i kontaktens 10 tilmeldinger på en time, og ud over dem afvises tilføjelsen med `429`. En abonnent, der tilføjes uden besked, tælles aldrig: **Abonner dem nu** for en e-mailadresse, eller **Send en velkomstbesked** slået fra for de andre kanaler. Hvis hastighedsbegrænseren ikke kan nås, fortsætter dit teams tilføjelser uden at blive talt.
 
-At bede om et link til nulstilling af adgangskode på statussidens loginside er begrænset på samme måde, og det tælles, uanset om adressen tilhører en privat bruger af siden eller ej: 5 nulstillingsmails til én adresse på en time, på alle statussider tilsammen, og 30 fra ét netværk på 15 minutter. En invitation, til en privat statusside eller til et projekt, tælles pr. adresse i det projekt, der sender den: 10 fra ét projekt til én adresse på en time, begge slags tilsammen, og 50 til én adresse fra alle projekter tilsammen. At bede om et login-link på loginsiden er også begrænset, og det tælles, uanset om adressen tilhører en privat bruger af siden: 10 mails til én adresse på en time, på alle statussider tilsammen, og 30 fra ét netværk på 15 minutter.
+At bede om et link til nulstilling af adgangskode på statussidens loginside er begrænset på samme måde, og det tælles, uanset om adressen tilhører en privat bruger af siden eller ej: 5 nulstillingsmails til én adresse på en time, på alle statussider tilsammen, og 30 fra ét netværk på 15 minutter. At bede om et login-link på loginsiden er også begrænset, og det tælles, uanset om adressen tilhører en privat bruger af siden: 10 mails til én adresse på en time, på alle statussider tilsammen, og 30 fra ét netværk på 15 minutter.
 
 På en selvhostet installation ændrer disse miljøvariabler i OneUptime-appen grænserne:
 
@@ -107,7 +106,6 @@ På en selvhostet installation ændrer disse miljøvariabler i OneUptime-appen g
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | Tidsvinduet for grænserne pr. netværk, i sekunder. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | Tidsvinduet for grænserne pr. kontakt, i sekunder. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Tilmeldinger fra én adresse pr. tidsvindue. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Tilmeldinger og administrationslinks via SMS fra én adresse pr. tidsvindue, tilsammen. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Administrationslinks, der bedes om fra én adresse pr. tidsvindue. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Tilmeldinger af én kontakt pr. tidsvindue. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Administrationslinks til én kontakt pr. tidsvindue. |
@@ -115,8 +113,6 @@ På en selvhostet installation ændrer disse miljøvariabler i OneUptime-appen g
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | Nulstillingsmails for private brugere til én adresse pr. tidsvindue. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Login-links for private brugere, der bedes om fra én adresse pr. tidsvindue. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | Login-link-mails for private brugere til én adresse pr. tidsvindue. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitationer fra ét projekt til én adresse pr. tidsvindue, til projektets private statussider og teams tilsammen. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitationer til én adresse pr. tidsvindue, fra alle projekter tilsammen. |
 
 På Docker Compose sætter du dem i `config.env` og kører `npm start` igen. Helm-chartets værdier sender dem ikke videre: tilføj dem selv til miljøet for containeren `app` med `app.extraEnv` eller chartets fælles `extraEnv`. `TRUSTED_PROXY_HOPS` bestemmer, hvilken adresse grænserne pr. netværk tæller.
 
