@@ -1,0 +1,533 @@
+//! Probe NetFlow / sFlow / IPFIX (`NetworkFlowV1`) and Syslog (`LogItemV3`) ClickHouse
+//! row builders with 3-tier device attribution and ClickHouse-native timestamp/retention
+//! formatting (`#14428` Finding 2, for wiring into `ou-ingest/src/probe_ingest.rs` and
+//! `ou-ingest/src/secondary.rs`).
+
+use crate::criteria::date_at;
+use crate::snmp_trap_routing::{
+    canonicalize_ip_or_host, lookup_device_tiers_by_probe_and_source,
+    lookup_device_tiers_by_project_and_source, TrapCandidateDevice,
+};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_ch::ClickHouseClient;
+use serde_json::{json, Map, Value};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use uuid::Uuid;
+
+/// Default retention days for probe syslog rows when no project/service override is given.
+pub const DEFAULT_SYSLOG_RETENTION_DAYS: i64 = 15;
+/// Maximum allowed future skew before clamping flow timestamps to `ingested_at`.
+const MAX_FLOW_FUTURE_SKEW_SECONDS: i64 = 300;
+const MAX_SAMPLING_RATE: i32 = 16_777_216;
+const MAX_FLOW_COUNT: i32 = 1_000_000_000;
+
+/// Formats a UTC timestamp for ClickHouse `DateTime64(9)` (`YYYY-MM-DD HH:MM:SS.nnnnnnnnn`).
+pub fn format_ch_datetime64(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string()
+}
+
+/// Formats a UTC timestamp for ClickHouse `DateTime` (`YYYY-MM-DD HH:MM:SS`).
+pub fn format_ch_datetime(dt: DateTime<Utc>) -> String {
+    dt.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// Formats a ClickHouse `retentionDate` (`now + max(days, 1)`).
+pub fn format_ch_retention_date(now: DateTime<Utc>, retention_days: i64) -> String {
+    format_ch_datetime(now + ChronoDuration::days(retention_days.max(1)))
+}
+
+fn is_non_public_ip(ip_str: &str) -> bool {
+    let Ok(ip) = ip_str.parse::<IpAddr>() else {
+        return false;
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn canonical_address_names(raw: Option<&Value>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(obj) = raw.and_then(Value::as_object) else {
+        return map;
+    };
+    for (k, v) in obj {
+        let key = canonicalize_ip_or_host(k);
+        if let Some(name) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if !key.is_empty() {
+                map.insert(key, name.to_string());
+            }
+        }
+    }
+    map
+}
+
+/// Builds exact 23-column ClickHouse `NetworkFlowV1` JSON rows from a probe flow batch
+/// (`NetworkFlowIngest.ts` + `NetworkFlowDeviceMatcher.ts`).
+///
+/// Matches `exporterIpAddress` via 3-tier device lookup (`hostname`, `otherAddresses`, DNS)
+/// on `probe_id` (falling back to `probe_project_id` devices if project probe; unmatched
+/// rows on a project probe fall back to `(projectId, networkDeviceId = projectId)`, while
+/// unmatched rows on a global probe are dropped).
+pub async fn build_network_flow_v1_rows(
+    pool: &PgPool,
+    probe_id: Uuid,
+    probe_project_id: Option<Uuid>,
+    records: &[Value],
+    address_names: Option<&Value>,
+    ingested_at: DateTime<Utc>,
+    is_billing_enabled: bool,
+) -> Vec<Value> {
+    let addr_names = canonical_address_names(address_names);
+    let is_global_probe = probe_project_id.is_none();
+    let mut exporter_cache: HashMap<String, Option<(Uuid, Uuid)>> = HashMap::new();
+    let mut out = Vec::with_capacity(records.len());
+
+    let max_future = ingested_at + ChronoDuration::seconds(MAX_FLOW_FUTURE_SKEW_SECONDS);
+    let ingested_str = format_ch_datetime64(ingested_at);
+    let created_str = format_ch_datetime(ingested_at);
+
+    for rec in records {
+        let Some(obj) = rec.as_object() else {
+            continue;
+        };
+        let exporter_raw = obj
+            .get("exporterIpAddress")
+            .or_else(|| obj.get("exporterIp"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let exporter_ip = canonicalize_ip_or_host(exporter_raw);
+        let src_ip = canonicalize_ip_or_host(
+            obj.get("sourceIpAddress")
+                .or_else(|| obj.get("srcIp"))
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        let dst_ip = canonicalize_ip_or_host(
+            obj.get("destinationIpAddress")
+                .or_else(|| obj.get("dstIp"))
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        if exporter_ip.is_empty() || src_ip.is_empty() || dst_ip.is_empty() {
+            continue;
+        }
+
+        let owner = if let Some(cached) = exporter_cache.get(&exporter_ip) {
+            *cached
+        } else {
+            let mut matched = lookup_device_tiers_by_probe_and_source(pool, probe_id, &exporter_ip)
+                .await
+                .ok()
+                .and_then(|t| t.first_non_empty().first().map(|d| (d.project_id, d.id)));
+            if matched.is_none() {
+                if let Some(pid) = probe_project_id {
+                    matched = lookup_device_tiers_by_project_and_source(pool, pid, &exporter_ip)
+                        .await
+                        .ok()
+                        .and_then(|t| t.first_non_empty().first().map(|d| (d.project_id, d.id)))
+                        .or(Some((pid, pid)));
+                }
+            }
+            exporter_cache.insert(exporter_ip.clone(), matched);
+            matched
+        };
+
+        let Some((project_id, network_device_id)) = owner else {
+            // Global probe & unmatched exporter -> drop.
+            continue;
+        };
+
+        let mut flow_start = date_at(obj.get("flowStartAt")).unwrap_or(ingested_at);
+        if flow_start > max_future {
+            flow_start = ingested_at;
+        }
+        let mut flow_end = date_at(obj.get("flowEndAt")).unwrap_or(flow_start);
+        if flow_end > max_future {
+            flow_end = ingested_at;
+        }
+        if flow_end < flow_start {
+            flow_end = flow_start;
+        }
+
+        let i32_field = |k1: &str, k2: &str, default: i32| -> i32 {
+            obj.get(k1)
+                .or_else(|| obj.get(k2))
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok())
+                .unwrap_or(default)
+        };
+        let u64_field = |k: &str| -> u64 {
+            obj.get(k)
+                .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|i| i.max(0) as u64)))
+                .unwrap_or(0)
+        };
+
+        let src_port = i32_field("sourcePort", "srcPort", 0).clamp(0, 65535);
+        let dst_port = i32_field("destinationPort", "dstPort", 0).clamp(0, 65535);
+        let protocol = i32_field("protocolNumber", "protocol", 0).clamp(0, 255);
+        let in_if = i32_field("inputInterfaceIndex", "inputInterfaceIndex", 0).max(0);
+        let out_if = i32_field("outputInterfaceIndex", "outputInterfaceIndex", 0).max(0);
+        let octets = u64_field("octets");
+        let packets = u64_field("packets");
+        let sampling_rate =
+            i32_field("samplingRate", "samplingRate", 1).clamp(1, MAX_SAMPLING_RATE);
+        let flow_count = i32_field("flowCount", "flowCount", 1).clamp(1, MAX_FLOW_COUNT);
+        let flow_format = obj
+            .get("flowFormat")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+
+        let lookup_name = |ip: &str| -> String {
+            if is_global_probe && is_billing_enabled && is_non_public_ip(ip) {
+                return String::new();
+            }
+            addr_names.get(ip).cloned().unwrap_or_default()
+        };
+
+        out.push(json!({
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": created_str,
+            "projectId": project_id.to_string(),
+            "networkDeviceId": network_device_id.to_string(),
+            "exporterIp": exporter_ip,
+            "srcIp": src_ip,
+            "dstIp": dst_ip,
+            "srcPort": src_port,
+            "dstPort": dst_port,
+            "protocol": protocol,
+            "inputInterfaceIndex": in_if,
+            "outputInterfaceIndex": out_if,
+            "octets": octets,
+            "packets": packets,
+            "flowStartAt": format_ch_datetime64(flow_start),
+            "flowEndAt": format_ch_datetime64(flow_end),
+            "ingestedAt": ingested_str,
+            "flowFormat": flow_format,
+            "samplingRate": sampling_rate,
+            "flowCount": flow_count,
+            "probeId": probe_id.to_string(),
+            "srcName": lookup_name(&src_ip),
+            "dstName": lookup_name(&dst_ip),
+        }));
+    }
+
+    out
+}
+
+/// Inserts built `NetworkFlowV1` rows into ClickHouse as JSONEachRow.
+pub async fn insert_network_flows_clickhouse(
+    clickhouse: &ClickHouseClient,
+    rows: &[Value],
+) -> Result<usize, String> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let ndjson = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    clickhouse
+        .insert_json_each_row_bytes("NetworkFlowV1", ndjson.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.len())
+}
+
+/// Maps RFC 5424 / RFC 3164 syslog severity code (0..=7) to `(severityName, otelSeverityText, otelSeverityNumber)`.
+pub fn map_syslog_severity(code: u8) -> (&'static str, &'static str, i32) {
+    match code {
+        0 => ("Emergency", "FATAL", 21),
+        1 => ("Alert", "FATAL", 21),
+        2 => ("Critical", "ERROR", 17),
+        3 => ("Error", "ERROR", 17),
+        4 => ("Warning", "WARN", 13),
+        5 => ("Notice", "INFO", 9),
+        6 => ("Informational", "INFO", 9),
+        _ => ("Debug", "DEBUG", 5),
+    }
+}
+
+/// Maps RFC 5424 syslog facility code (0..=23) to its standard name.
+pub fn map_syslog_facility(code: u8) -> &'static str {
+    match code {
+        0 => "kern",
+        1 => "user",
+        2 => "mail",
+        3 => "daemon",
+        4 => "auth",
+        5 => "syslog",
+        6 => "lpr",
+        7 => "news",
+        8 => "uucp",
+        9 => "cron",
+        10 => "authpriv",
+        11 => "ftp",
+        12 => "ntp",
+        13 => "audit",
+        14 => "alert",
+        15 => "clock",
+        16 => "local0",
+        17 => "local1",
+        18 => "local2",
+        19 => "local3",
+        20 => "local4",
+        21 => "local5",
+        22 => "local6",
+        23 => "local7",
+        _ => "unknown",
+    }
+}
+
+/// Builds a valid 26-column ClickHouse `LogItemV3` JSON row from a raw syslog message
+/// (for wiring into `ou-ingest/src/secondary.rs::syslog_to_log_row` so HTTP/UDP/TCP syslog
+/// writes valid `DateTime64(9)`, `createdAt`, `retentionDate`, `_id`, `timeUnixNano`, and
+/// all entity key columns).
+#[allow(clippy::too_many_arguments)]
+pub fn syslog_message_to_log_item_v3_row(
+    project_id: Uuid,
+    primary_entity_id: &str,
+    primary_entity_type: &str,
+    body: &str,
+    facility: u8,
+    severity: u8,
+    mut attributes: Map<String, Value>,
+    time: DateTime<Utc>,
+    retention_days: i64,
+) -> Value {
+    let (sev_name, otel_text, otel_num) = map_syslog_severity(severity);
+    attributes
+        .entry("syslog.facility.code".to_string())
+        .or_insert_with(|| Value::String(facility.to_string()));
+    attributes
+        .entry("syslog.facility.name".to_string())
+        .or_insert_with(|| Value::String(map_syslog_facility(facility).to_string()));
+    attributes
+        .entry("syslog.severity.code".to_string())
+        .or_insert_with(|| Value::String(severity.to_string()));
+    attributes
+        .entry("syslog.severity.name".to_string())
+        .or_insert_with(|| Value::String(sev_name.to_string()));
+
+    let attr_keys: Vec<String> = attributes.keys().cloned().collect();
+    let time_ns = u64::try_from(time.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
+
+    json!({
+        "_id": Uuid::now_v7().to_string(),
+        "createdAt": format_ch_datetime(time),
+        "projectId": project_id.to_string(),
+        "primaryEntityId": primary_entity_id,
+        "primaryEntityType": primary_entity_type,
+        "time": format_ch_datetime64(time),
+        "timeUnixNano": time_ns,
+        "severityText": otel_text,
+        "severityNumber": otel_num,
+        "attributes": attributes,
+        "attributeKeys": attr_keys,
+        "entityKeys": [],
+        "serviceEntityKey": "",
+        "hostEntityKey": "",
+        "k8sPodEntityKey": "",
+        "k8sNodeEntityKey": "",
+        "k8sClusterEntityKey": "",
+        "containerEntityKey": "",
+        "traceId": "",
+        "spanId": "",
+        "sessionId": "",
+        "body": body,
+        "observedTimeUnixNano": time_ns,
+        "droppedAttributesCount": 0,
+        "flags": 0,
+        "retentionDate": format_ch_retention_date(time, retention_days),
+    })
+}
+
+/// Builds ClickHouse `LogItemV3` rows from structured probe `SyslogMessage` JSON objects
+/// (`ProbeSyslogIngestService.ts` + `SyslogDeviceMatcher.ts`), preserving probe-parsed
+/// `sourceIpAddress`, `facility`, `severity`, `hostname`, `appName`, `procId`, `msgId`,
+/// `timestamp`, `receivedAt`, `message`, and attributing to matching `NetworkDevice`s.
+pub async fn build_probe_syslog_log_item_v3_rows(
+    pool: &PgPool,
+    probe_id: Uuid,
+    probe_project_id: Option<Uuid>,
+    messages: &[Value],
+    now: DateTime<Utc>,
+    retention_days: i64,
+) -> Vec<Value> {
+    let mut source_cache: HashMap<String, Option<TrapCandidateDevice>> = HashMap::new();
+    let mut out = Vec::with_capacity(messages.len());
+
+    for msg in messages {
+        let Some(obj) = msg.as_object() else {
+            continue;
+        };
+        let source_ip = canonicalize_ip_or_host(
+            obj.get("sourceIpAddress")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        let matched_dev = if !source_ip.is_empty() {
+            if let Some(cached) = source_cache.get(&source_ip) {
+                cached.clone()
+            } else {
+                let mut dev = lookup_device_tiers_by_probe_and_source(pool, probe_id, &source_ip)
+                    .await
+                    .ok()
+                    .and_then(|t| t.first_non_empty().first().cloned());
+                if dev.is_none() {
+                    if let Some(pid) = probe_project_id {
+                        dev = lookup_device_tiers_by_project_and_source(pool, pid, &source_ip)
+                            .await
+                            .ok()
+                            .and_then(|t| t.first_non_empty().first().cloned());
+                    }
+                }
+                source_cache.insert(source_ip.clone(), dev.clone());
+                dev
+            }
+        } else {
+            None
+        };
+
+        let Some(project_id) = matched_dev
+            .as_ref()
+            .map(|d| d.project_id)
+            .or(probe_project_id)
+        else {
+            // Global probe & unmatched source -> drop.
+            continue;
+        };
+
+        let facility = obj
+            .get("facility")
+            .and_then(Value::as_u64)
+            .and_then(|n| u8::try_from(n).ok())
+            .unwrap_or(1);
+        let severity = obj
+            .get("severity")
+            .and_then(Value::as_u64)
+            .and_then(|n| u8::try_from(n).ok())
+            .unwrap_or(6);
+        let received_at = date_at(obj.get("receivedAt")).unwrap_or(now);
+        let device_time = date_at(obj.get("timestamp"));
+        let effective_time = match device_time {
+            Some(dt) if (dt - received_at).num_seconds().abs() <= 300 => dt,
+            _ => received_at,
+        };
+
+        let body = obj
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| obj.get("raw").and_then(Value::as_str))
+            .unwrap_or("");
+
+        let mut attrs = Map::new();
+        attrs.insert("probe.id".to_string(), Value::String(probe_id.to_string()));
+        if !source_ip.is_empty() {
+            attrs.insert(
+                "syslog.sourceIp".to_string(),
+                Value::String(source_ip.clone()),
+            );
+        }
+        for (src_key, attr_key) in [
+            ("hostname", "syslog.hostname"),
+            ("appName", "syslog.appName"),
+            ("procId", "syslog.procId"),
+            ("msgId", "syslog.msgId"),
+        ] {
+            if let Some(s) = obj
+                .get(src_key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                attrs.insert(attr_key.to_string(), Value::String(s.to_string()));
+            }
+        }
+        if let Some(dt) = device_time {
+            if (dt - received_at).num_seconds().abs() > 300 {
+                attrs.insert(
+                    "syslog.deviceTime".to_string(),
+                    Value::String(dt.to_rfc3339()),
+                );
+            }
+        }
+
+        let (entity_id, entity_type) = match matched_dev {
+            Some(ref dev) => {
+                attrs.insert(
+                    "networkDevice.id".to_string(),
+                    Value::String(dev.id.to_string()),
+                );
+                attrs.insert(
+                    "networkDevice.name".to_string(),
+                    Value::String(dev.name.clone()),
+                );
+                (dev.id.to_string(), "NetworkDevice")
+            }
+            None => {
+                attrs.insert(
+                    "syslog.unmatched".to_string(),
+                    Value::String("true".to_string()),
+                );
+                attrs.insert(
+                    "service.name".to_string(),
+                    Value::String("syslog".to_string()),
+                );
+                (project_id.to_string(), "Project")
+            }
+        };
+
+        out.push(syslog_message_to_log_item_v3_row(
+            project_id,
+            &entity_id,
+            entity_type,
+            body,
+            facility,
+            severity,
+            attrs,
+            effective_time,
+            retention_days,
+        ));
+    }
+
+    out
+}
+
+/// Inserts built syslog `LogItemV3` rows into ClickHouse as JSONEachRow.
+pub async fn insert_syslog_rows_clickhouse(
+    clickhouse: &ClickHouseClient,
+    rows: &[Value],
+) -> Result<usize, String> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let ndjson = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    clickhouse
+        .insert_json_each_row_bytes("LogItemV3", ndjson.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows.len())
+}

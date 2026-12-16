@@ -114,11 +114,36 @@ impl AgentlessCoordinator {
 
     /// Syncs SNMPv3 trap receiver configuration (`POST /probe/snmp-trap/receiver`).
     pub async fn sync_snmp_trap_receiver_once(&self) -> Result<Value, ProbeClientError> {
-        let payload = json!({
-            "enabled": self.config.snmp_trap_receiver_enabled,
-            "port": self.config.snmp_trap_receiver_port,
-            "engineId": self.config.snmp_engine_id,
+        self.sync_snmp_trap_receiver_with_report(None, None).await
+    }
+
+    /// Syncs SNMPv3 trap receiver status report (`isEnabled`, `port`, `engineId`, `userCount`,
+    /// `refusals`, optional `probeInstanceId`) to `POST /probe/snmp-trap/receiver` matching
+    /// `probe_work.rs` and `SyncSnmpTrapReceiver.ts`, returning the server's response JSON.
+    pub async fn sync_snmp_trap_receiver_with_report(
+        &self,
+        user_count: Option<usize>,
+        probe_instance_id: Option<&str>,
+    ) -> Result<Value, ProbeClientError> {
+        let mut report = json!({
+            "isEnabled": self.config.snmp_trap_receiver_enabled,
+            "refusals": [],
         });
+        if self.config.snmp_trap_receiver_enabled {
+            report["port"] = json!(self.config.snmp_trap_receiver_port);
+            if let Some(ref engine_id) = self.config.snmp_engine_id {
+                report["engineId"] = Value::String(engine_id.clone());
+            }
+            if let Some(count) = user_count {
+                report["userCount"] = json!(count);
+            }
+        }
+        let mut payload = json!({
+            "snmpTrapReceiver": report,
+        });
+        if let Some(instance_id) = probe_instance_id.filter(|s| !s.trim().is_empty()) {
+            payload["probeInstanceId"] = Value::String(instance_id.to_string());
+        }
         self.client.sync_snmp_trap_receiver(payload).await
     }
 
@@ -1092,16 +1117,35 @@ async fn execute_host_test(http: &Client, job: &Value, test_id: &str) -> Value {
     })
 }
 
+fn extract_probe_connection_variable(store: &Value) -> &str {
+    store
+        .get("probeConnectionVariable")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            store
+                .get("connectionEnvironmentVariable")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            store
+                .get("connectionEnvVar")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default()
+}
+
 async fn collect_data_observability_store(
     store: &Value,
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
 ) -> Value {
     let store_id = extract_string_id(store, &["dataStoreId", "storeId", "id"]).unwrap_or_default();
-    let var_name = store
-        .get("connectionEnvironmentVariable")
-        .or_else(|| store.get("connectionEnvVar"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let var_name = extract_probe_connection_variable(store);
 
     if !is_valid_probe_connection_variable(var_name) {
         return json!({
@@ -1191,11 +1235,7 @@ async fn scan_data_security_store(
     env_lookup: &(dyn Fn(&str) -> Option<String> + Send + Sync),
 ) -> Value {
     let store_id = extract_string_id(store, &["dataStoreId", "storeId", "id"]).unwrap_or_default();
-    let var_name = store
-        .get("connectionEnvironmentVariable")
-        .or_else(|| store.get("connectionEnvVar"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let var_name = extract_probe_connection_variable(store);
 
     if !is_valid_probe_connection_variable(var_name) {
         return json!({
@@ -1900,6 +1940,127 @@ mod tests {
         assert_eq!(coord.poll_openstack_checks_once(2_000).await?, 0);
         assert_eq!(counters.openstack_checks.load(Ordering::SeqCst), 1);
         assert!(busy.is_backing_off(WORK_OPENSTACK_CHECKS));
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sync_snmp_trap_receiver_sends_is_enabled_inside_snmp_trap_receiver_report(
+    ) -> TestResult {
+        let captured = Arc::new(Mutex::new(None::<Value>));
+        let cap_c = Arc::clone(&captured);
+        let app = Router::new().route(
+            "/probe-ingest/probe/snmp-trap/receiver",
+            post(move |Json(body): Json<Value>| {
+                let cap_c = Arc::clone(&cap_c);
+                async move {
+                    *cap_c.lock() = Some(body);
+                    Json(json!({ "users": [], "isReportKept": true }))
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let base_url = format!("http://{addr}");
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base_url.as_str()),
+            ("PROBE_ID", "probe-trap-sync"),
+            ("PROBE_KEY", "probe-trap-sync-key-1234567890"),
+            ("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "true"),
+            ("PROBE_SNMP_TRAP_RECEIVER_PORT", "1162"),
+            ("PROBE_SNMP_ENGINE_ID", "80001F8801020304"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            exec,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+
+        let _ = coord
+            .sync_snmp_trap_receiver_with_report(Some(3), Some("replica-1"))
+            .await?;
+
+        let sent = captured
+            .lock()
+            .clone()
+            .ok_or("expected /probe/snmp-trap/receiver POST")?;
+        assert_eq!(sent["snmpTrapReceiver"]["isEnabled"], json!(true));
+        assert_eq!(sent["snmpTrapReceiver"]["port"], json!(1162));
+        assert_eq!(
+            sent["snmpTrapReceiver"]["engineId"],
+            json!("80001F8801020304")
+        );
+        assert_eq!(sent["snmpTrapReceiver"]["userCount"], json!(3));
+        assert_eq!(sent["probeInstanceId"], json!("replica-1"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn data_observability_and_security_read_probe_connection_variable_first() -> TestResult {
+        let app = Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let addr = serve(app).await?;
+        let endpoint = format!("http://{addr}/");
+        let http = Client::new();
+
+        // Data security scan: prefers `probeConnectionVariable` over `connectionEnvironmentVariable`.
+        let sec_store = json!({
+            "dataStoreId": "store-sec-1",
+            "probeConnectionVariable": "SEARCH_STORE_CONN",
+            "connectionEnvironmentVariable": "LEGACY_FALLBACK_CONN",
+        });
+        let endpoint_c = endpoint.clone();
+        let sec_res = scan_data_security_store(&http, &sec_store, &move |name| {
+            (name == "SEARCH_STORE_CONN").then(|| endpoint_c.clone())
+        })
+        .await;
+        assert_eq!(sec_res["dataStoreId"], json!("store-sec-1"));
+        assert_eq!(sec_res["succeeded"], json!(true));
+        assert_eq!(sec_res["unauthenticatedAccess"], json!(true));
+
+        // Data security scan: falls back to `connectionEnvironmentVariable` when `probeConnectionVariable` is absent.
+        let legacy_sec_store = json!({
+            "dataStoreId": "store-sec-2",
+            "connectionEnvironmentVariable": "LEGACY_FALLBACK_CONN",
+        });
+        let endpoint_c2 = endpoint.clone();
+        let legacy_res = scan_data_security_store(&http, &legacy_sec_store, &move |name| {
+            (name == "LEGACY_FALLBACK_CONN").then(|| endpoint_c2.clone())
+        })
+        .await;
+        assert_eq!(legacy_res["succeeded"], json!(true));
+        assert_eq!(legacy_res["unauthenticatedAccess"], json!(true));
+
+        // Data observability collect: reads `probeConnectionVariable` first (reports missing env var by that exact name).
+        let obs_store = json!({
+            "dataStoreId": "store-obs-1",
+            "probeConnectionVariable": "PG_STORE_CONN",
+            "connectionEnvironmentVariable": "LEGACY_PG_CONN",
+        });
+        let obs_res = collect_data_observability_store(&obs_store, &|_| None).await;
+        assert_eq!(obs_res["dataStoreId"], json!("store-obs-1"));
+        assert_eq!(obs_res["succeeded"], json!(false));
+        let err_msg = obs_res["error"].as_str().unwrap_or_default();
+        assert!(
+            err_msg.contains("PG_STORE_CONN"),
+            "expected error to reference probeConnectionVariable, got: {err_msg}"
+        );
+
+        // Fallback to `connectionEnvironmentVariable` when `probeConnectionVariable` is blank.
+        let obs_fallback = json!({
+            "dataStoreId": "store-obs-2",
+            "probeConnectionVariable": "   ",
+            "connectionEnvironmentVariable": "LEGACY_PG_CONN",
+        });
+        let obs_fallback_res = collect_data_observability_store(&obs_fallback, &|_| None).await;
+        let fallback_err = obs_fallback_res["error"].as_str().unwrap_or_default();
+        assert!(
+            fallback_err.contains("LEGACY_PG_CONN"),
+            "expected fallback error to reference connectionEnvironmentVariable, got: {fallback_err}"
+        );
 
         Ok(())
     }

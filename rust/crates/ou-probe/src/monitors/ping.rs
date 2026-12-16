@@ -15,7 +15,7 @@ use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY
 use crate::wire::{PingMonitorResponse, ProbeAttempt};
 use chrono::{DateTime, Utc};
 use futures::future::{BoxFuture, FutureExt};
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -216,6 +216,12 @@ pub(crate) struct PingOutcome {
     pub(crate) failure_cause: String,
     pub(crate) probe_attempts: Vec<ProbeAttempt>,
     pub(crate) ping_response: Option<PingMonitorResponse>,
+    /// Numeric IP literal resolved by `ping` from its header line (even when dead).
+    pub(crate) resolved_address: Option<String>,
+    /// Echo packets sent on the final attempt (when `ping` executed).
+    pub(crate) packets_sent: Option<u32>,
+    /// Echo replies received on the final attempt (when `ping` executed).
+    pub(crate) packets_received: Option<u32>,
 }
 
 /// The wait for each reply of an attempt, in whole seconds (`getReplyWaitInSeconds`): its
@@ -238,6 +244,9 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
     let host = target.address.as_str();
     let mut attempts = Vec::new();
     let mut attempt_number = 1u32;
+    let mut last_resolved_address: Option<String> = None;
+    let mut last_packets_sent: Option<u32> = None;
+    let mut last_packets_received: Option<u32> = None;
     loop {
         let message = format!("Pinging host: {monitor_id}  {host} - Retry: {attempt_number}");
         tracing::debug!("{message}");
@@ -246,10 +255,15 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
         let (error, is_permanent) = match check.program.run(target, reply_wait_secs).await {
             Some(output) => {
                 let reading = PingReading::of(&output);
+                if reading.numeric_host.is_some() {
+                    last_resolved_address.clone_from(&reading.numeric_host);
+                }
                 if reading.is_alive() {
                     let message = format!("Pinging host {monitor_id} {host} success: {output}");
                     tracing::debug!("{message}");
                     let statistics = reading.statistics();
+                    let packets_sent = Some(statistics.packets_sent);
+                    let packets_received = Some(statistics.packets_received);
                     let response_time = statistics.avg_round_trip_time_in_ms.map(f64::ceil);
                     attempts.push(ProbeAttempt {
                         attempt_number,
@@ -274,7 +288,14 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
                         failure_cause: String::new(),
                         probe_attempts: attempts,
                         ping_response: Some(statistics),
+                        resolved_address: reading.numeric_host.or(last_resolved_address),
+                        packets_sent,
+                        packets_received,
                     });
+                }
+                if reading.numeric_host.is_some() || reading.packet_loss.is_some() {
+                    last_packets_sent = Some(PING_PACKET_COUNT);
+                    last_packets_received = Some(reading.times.len() as u32);
                 }
                 let dead = describe_dead_host(target, &output);
                 let message = if dead.is_probe_side {
@@ -341,6 +362,9 @@ pub(crate) async fn ping(target: &PingTarget, check: PingCheck<'_>) -> Option<Pi
             failure_cause,
             probe_attempts: attempts,
             ping_response: None,
+            resolved_address: last_resolved_address,
+            packets_sent: last_packets_sent,
+            packets_received: last_packets_received,
         });
     }
 }
@@ -379,12 +403,45 @@ fn whole_ms_between(from: DateTime<Utc>, to: DateTime<Utc>) -> f64 {
 /// What a run of ping printed, read as the `ping` library reads it on Linux.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct PingReading {
+    /// Resolved IP literal parsed from ping's header line (`PING host (1.2.3.4) ...`).
+    numeric_host: Option<String>,
     /// The round trip of every reply line, in order (`times`).
     times: Vec<f64>,
     /// The summary's packet loss, to three decimals.
     packet_loss: Option<f64>,
     /// The summary's minimum, average, maximum and deviation, to three decimals.
     summary: Option<[f64; 4]>,
+}
+
+/// Extracts the resolved numeric IP literal from a `ping`/`ping6` header line
+/// (e.g. `PING core-sw-01.corp (10.20.0.1) 56(84) bytes of data.`).
+fn parse_ping_header_ip(line: &str) -> Option<String> {
+    // 1. Check parenthesized tokens: `PING host (10.20.0.1) ...` or `PING host(2001:db8::1 (2001:db8::1))`
+    let mut rest = line;
+    while let Some(open) = rest.find('(') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find(')') else {
+            break;
+        };
+        let inside = &after_open[..close];
+        for part in inside.split([' ', '\t', '(', ')']) {
+            let trimmed = part.trim_end_matches(':');
+            if trimmed.parse::<IpAddr>().is_ok() {
+                return Some(trimmed.to_string());
+            }
+        }
+        rest = &after_open[close + 1..];
+    }
+    // 2. Fallback for BSD/macOS `PING6(...) ::1 --> 2001:db8::1`
+    if let Some((_, rhs)) = line.split_once("-->") {
+        if let Some(tok) = rhs.split_whitespace().next() {
+            let trimmed = tok.trim_end_matches([',', ':']);
+            if trimmed.parse::<IpAddr>().is_ok() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Where the `ping` library is in ping's output.
@@ -408,8 +465,10 @@ impl PingReading {
                 continue;
             }
             match state {
-                // The first line names the host, which a check does not read.
-                ReadingState::Header => state = ReadingState::Body,
+                ReadingState::Header => {
+                    reading.numeric_host = parse_ping_header_ip(line);
+                    state = ReadingState::Body;
+                }
                 ReadingState::Body => {
                     if line.matches('=').count() >= 3 {
                         if let Some(time) = round_trip(line) {
@@ -1067,6 +1126,7 @@ mod tests {
         assert_eq!(
             PingReading::of(ANSWERED),
             PingReading {
+                numeric_host: Some("127.0.0.1".to_string()),
                 times: vec![0.041, 0.052, 0.048, 0.060, 0.049],
                 packet_loss: Some(0.0),
                 summary: Some([0.041, 0.050, 0.060, 0.006]),
@@ -1107,6 +1167,7 @@ mod tests {
     fn statistics_come_from_the_summary_or_else_the_replies() {
         // No summary: worked out from the replies (the NaN one not counted).
         let reading = PingReading {
+            numeric_host: None,
             times: vec![10.0, 20.0, f64::NAN, 30.0],
             packet_loss: None,
             summary: None,
@@ -1121,6 +1182,7 @@ mod tests {
 
         // A summary that gives not-a-number figures counts as none.
         let reading = PingReading {
+            numeric_host: None,
             times: vec![f64::NAN],
             packet_loss: Some(f64::NAN),
             summary: Some([f64::NAN; 4]),
@@ -1134,6 +1196,7 @@ mod tests {
 
         // Figures to three decimals, loss and deviation to two.
         let reading = PingReading {
+            numeric_host: None,
             times: vec![1.0],
             packet_loss: Some(33.33349),
             summary: Some([1.00049, 2.0, 3.0, 0.125]),
@@ -1233,5 +1296,25 @@ mod tests {
         ));
         assert!(is_permanent_infra_error("connect: No route to host", true));
         assert!(!is_permanent_infra_error(PING_DID_NOT_RUN, false));
+    }
+
+    #[test]
+    fn parse_ping_header_ip_extracts_ipv4_and_ipv6_addresses() {
+        assert_eq!(
+            parse_ping_header_ip("PING core-sw-01.corp (10.20.0.1) 56(84) bytes of data."),
+            Some("10.20.0.1".to_string())
+        );
+        assert_eq!(
+            parse_ping_header_ip("PING example.com(2001:db8::1 (2001:db8::1)) 56 data bytes"),
+            Some("2001:db8::1".to_string())
+        );
+        assert_eq!(
+            parse_ping_header_ip("PING6(56=40+8+8 bytes) ::1 --> 2001:db8::9"),
+            Some("2001:db8::9".to_string())
+        );
+        assert_eq!(
+            parse_ping_header_ip("ping: bogus.invalid: Name or service not known"),
+            None
+        );
     }
 }

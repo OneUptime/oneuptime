@@ -207,7 +207,9 @@ impl ProbeIngestQueueConsumer {
                         error_col: "collectionError",
                     },
                 )
-                .await
+                .await?;
+                self.update_xcp_ng_token_expiry_from_collection(probe_id, body)
+                    .await
             }
             ProbeIngestQueueKind::StorageArrayCollection => {
                 self.handle_agentless_collection(
@@ -280,7 +282,9 @@ impl ProbeIngestQueueConsumer {
                         secret_cols: &["password", "apiToken", "openMetricsSecret"],
                     },
                 )
-                .await
+                .await?;
+                self.update_xcp_ng_token_expiry_from_test(probe_id, body)
+                    .await
             }
             ProbeIngestQueueKind::StorageArrayTest => {
                 self.handle_connection_test(
@@ -828,6 +832,79 @@ impl ProbeIngestQueueConsumer {
         Ok(())
     }
 
+    async fn update_xcp_ng_token_expiry_from_collection(
+        &self,
+        probe_id: Uuid,
+        body: &Value,
+    ) -> Result<(), HandlerError> {
+        let collection = body.get("collection").unwrap_or(body);
+        let Some(connection_id) = parse_uuid_field(collection, "xcpNgConnectionId") else {
+            return Ok(());
+        };
+        let Some(reported_expires_at) = extract_xcp_ng_token_expires_at(collection) else {
+            return Ok(());
+        };
+        // Only allow the probe assigned to this connection to update its token expiry.
+        let owned: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "XcpNgConnection"
+                   WHERE "_id" = $1
+                     AND "collectionProbeId" = $2
+                     AND "deletedAt" IS NULL
+               )"#,
+        )
+        .bind(connection_id)
+        .bind(probe_id)
+        .fetch_one(&self.deps.pool)
+        .await
+        .map_err(db_err)?;
+        if !owned {
+            return Ok(());
+        }
+        record_xcp_ng_token_expiry_in_pg(&self.deps.pool, connection_id, reported_expires_at)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    async fn update_xcp_ng_token_expiry_from_test(
+        &self,
+        probe_id: Uuid,
+        body: &Value,
+    ) -> Result<(), HandlerError> {
+        let result = body.get("result").unwrap_or(body);
+        let Some(reported_expires_at) = extract_xcp_ng_token_expires_at(result) else {
+            return Ok(());
+        };
+        let connection_id =
+            if let Some(test_id) = parse_uuid_field(result, "xcpNgConnectionTestId") {
+                let from_test: Option<Option<Uuid>> = sqlx::query_scalar(
+                    r#"SELECT "xcpNgConnectionId"
+                   FROM "XcpNgConnectionTest"
+                   WHERE "_id" = $1
+                     AND "probeId" = $2
+                     AND "deletedAt" IS NULL"#,
+                )
+                .bind(test_id)
+                .bind(probe_id)
+                .fetch_optional(&self.deps.pool)
+                .await
+                .map_err(db_err)?;
+                from_test.flatten()
+            } else {
+                None
+            }
+            .or_else(|| parse_uuid_field(result, "xcpNgConnectionId"));
+
+        let Some(connection_id) = connection_id else {
+            return Ok(());
+        };
+        record_xcp_ng_token_expiry_in_pg(&self.deps.pool, connection_id, reported_expires_at)
+            .await
+            .map_err(db_err)?;
+        Ok(())
+    }
+
     async fn handle_openstack_checks(
         &self,
         probe_id: Uuid,
@@ -1259,6 +1336,87 @@ pub fn count_pcap_packets(bytes: &[u8]) -> usize {
         count = count.saturating_add(1);
     }
     count
+}
+
+fn extract_xcp_ng_token_expires_at(payload: &Value) -> Option<DateTime<Utc>> {
+    let raw = payload
+        .get("summary")
+        .and_then(|s| s.get("apiToken"))
+        .and_then(|t| t.get("expiresAt"))
+        .or_else(|| payload.get("apiToken").and_then(|t| t.get("expiresAt")))
+        .or_else(|| payload.get("apiTokenExpiresAt"))?;
+    if let Some(s) = raw.as_str() {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        return DateTime::parse_from_rfc3339(trimmed)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc));
+    }
+    if let Some(n) = raw.as_i64() {
+        if n > 1_000_000_000_000 {
+            return DateTime::<Utc>::from_timestamp_millis(n);
+        }
+        if n > 0 {
+            return DateTime::<Utc>::from_timestamp(n, 0);
+        }
+    }
+    None
+}
+
+/// Persists `apiTokenExpiresAt` reported by a probe collection or connection test
+/// and clears `apiTokenExpiryWarnedAt` whenever the token was renewed (new expiry >
+/// stored expiry), matching `ou_domain_core::infra_jobs::xcp_ng_token_expiry::record_xcp_ng_token_expiry_from_probe`
+/// (`#14467` Finding 7).
+async fn record_xcp_ng_token_expiry_in_pg(
+    pool: &sqlx::PgPool,
+    connection_id: Uuid,
+    reported_expires_at: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let existing: Option<Option<DateTime<Utc>>> = sqlx::query_scalar(
+        r#"SELECT "apiTokenExpiresAt"
+           FROM "XcpNgConnection"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(connection_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(stored_expires_at) = existing else {
+        return Ok(false);
+    };
+
+    let renewed = match stored_expires_at {
+        Some(prev) => reported_expires_at > prev,
+        None => true,
+    };
+
+    if renewed {
+        sqlx::query(
+            r#"UPDATE "XcpNgConnection"
+               SET "apiTokenExpiresAt" = $2,
+                   "apiTokenExpiryWarnedAt" = NULL,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(connection_id)
+        .bind(reported_expires_at)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query(
+            r#"UPDATE "XcpNgConnection"
+               SET "apiTokenExpiresAt" = $2,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(connection_id)
+        .bind(reported_expires_at)
+        .execute(pool)
+        .await?;
+    }
+    Ok(true)
 }
 
 fn db_err(err: sqlx::Error) -> HandlerError {

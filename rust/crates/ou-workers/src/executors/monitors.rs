@@ -3030,42 +3030,93 @@ async fn check_probe_status_monitors(
     Ok(u64::try_from(count.max(0)).unwrap_or(0))
 }
 
-/// Schedules evaluation timestamps for due telemetry monitors.
+/// All 19 telemetry, metric, and infrastructure monitor types scheduled by the telemetry sweep.
+const TELEMETRY_SWEEP_MONITOR_TYPES: [&str; 19] = [
+    "Logs",
+    "Metrics",
+    "Traces",
+    "Exceptions",
+    "Profiles",
+    "Security Events",
+    "AI / LLM",
+    "Kubernetes",
+    "Docker",
+    "Host",
+    "Podman",
+    "Docker Swarm",
+    "Proxmox",
+    "OpenStack",
+    "VMware",
+    "XCP-ng",
+    "Ceph",
+    "Storage Array",
+    "IoT Device",
+];
+
+/// Schedules evaluation timestamps for all due telemetry & infrastructure monitors
+/// using keyset pagination until none remain or `deadline` passes (`#14431`).
 async fn monitor_telemetry_monitors(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
     let now = Utc::now();
     let next_at = now + ChronoDuration::minutes(1);
-    let res = sqlx::query(
-        r#"UPDATE "Monitor"
-           SET "telemetryMonitorLastMonitorAt" = $1,
-               "telemetryMonitorNextMonitorAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Monitor"
-               WHERE "deletedAt" IS NULL
-                 AND "monitorType" = ANY(ARRAY['Logs', 'Metrics', 'Traces', 'Exceptions', 'Profiles'])
-                 AND "disableActiveMonitoring" = FALSE
-                 AND "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
-                 AND "disableActiveMonitoringBecauseOfManualIncident" = FALSE
-                 AND "isArchived" = FALSE
-                 AND ("telemetryMonitorNextMonitorAt" IS NULL OR "telemetryMonitorNextMonitorAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_at)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
+    let types: Vec<&str> = TELEMETRY_SWEEP_MONITOR_TYPES.to_vec();
+    let mut after_id: Option<Uuid> = None;
+    let mut total_updated: u64 = 0;
+
+    while !deadline.has_passed() {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT m."_id"
+               FROM "Monitor" m
+               JOIN "Project" p ON p."_id" = m."projectId"
+               WHERE m."deletedAt" IS NULL
+                 AND m."monitorType" = ANY($1::text[])
+                 AND m."disableActiveMonitoring" = FALSE
+                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = FALSE
+                 AND m."disableActiveMonitoringBecauseOfManualIncident" = FALSE
+                 AND m."isArchived" = FALSE
+                 AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = FALSE
+                 AND (m."telemetryMonitorNextMonitorAt" IS NULL OR m."telemetryMonitorNextMonitorAt" <= $2)
+                 AND ($3::uuid IS NULL OR m."_id" > $3)
+               ORDER BY m."_id" ASC
+               LIMIT $4"#,
+        )
+        .bind(&types)
+        .bind(now)
+        .bind(after_id)
+        .bind(BATCH_LIMIT)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if ids.is_empty() {
+            break;
+        }
+        let page_len = ids.len() as i64;
+        after_id = ids.last().copied();
+
+        let res = sqlx::query(
+            r#"UPDATE "Monitor"
+               SET "telemetryMonitorLastMonitorAt" = $1,
+                   "telemetryMonitorNextMonitorAt" = $2,
+                   "updatedAt" = $1
+               WHERE "_id" = ANY($3::uuid[])"#,
+        )
+        .bind(now)
+        .bind(next_at)
+        .bind(&ids)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        total_updated += res.rows_affected();
+
+        if page_len < BATCH_LIMIT {
+            break;
+        }
+    }
+    Ok(total_updated)
 }
 
 /// Evaluates active due `ServiceLevelObjective` definitions and advances `nextEvaluationAt`.

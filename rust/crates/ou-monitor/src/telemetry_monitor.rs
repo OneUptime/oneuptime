@@ -14,9 +14,23 @@ use crate::evaluator::{
     find_step_to_judge, refusals, Evaluation, EvaluationError, PgMonitorEvaluator,
 };
 use crate::evidence_redaction::strip_agent_credentials;
+use crate::grouping::compute_series_fingerprint;
 use crate::heartbeat_state::{HeartbeatArrivalKind, MonitorHeartbeatState};
 use crate::history::ClickHouseMonitorSeriesReader;
 use crate::incoming_jobs::settle;
+use crate::infra_scoping::{
+    aggregation_bucket_seconds, build_distribution_metric_sql, build_scalar_metric_sql, ch_in_list,
+    ch_quote, ch_ts, compile_security_watchlist_clauses, convert_value_for_legend,
+    count_baseline_to_json, default_metric_lookback_seconds, extract_group_by_keys,
+    extract_lookback_seconds_with_default, fetch_count_anomaly_baseline,
+    fetch_kubernetes_finished_pod_uids, fetch_metric_anomaly_baseline, load_absent_series_labels,
+    load_native_units_for_metrics, metric_baseline_to_json, metric_config_for_step, non_empty_str,
+    resolve_infra_scope, step_anomaly_window_days, string_list,
+    DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS, DEFAULT_LLM_LOOKBACK_SECONDS,
+    DEFAULT_LOGS_LOOKBACK_SECONDS, DEFAULT_PROFILES_LOOKBACK_SECONDS,
+    DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS, DEFAULT_TRACES_LOOKBACK_SECONDS,
+    MAX_LLM_LOOKBACK_SECONDS,
+};
 use crate::ingest_jobs::{IngestError, IngestJob};
 use crate::metric_formula::{
     evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, MetricPoint,
@@ -36,9 +50,10 @@ use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Instant;
 use uuid::Uuid;
 
 /// Queue used for scheduled telemetry & infrastructure monitor evaluations.
@@ -66,8 +81,14 @@ pub mod extra_ingest_jobs {
 
 /// Default rolling lookback window when a telemetry step specifies none (5 minutes).
 const DEFAULT_LOOKBACK_SECONDS: i64 = 300;
-/// Maximum aggregated buckets fetched per metric query config.
-const MAX_METRIC_BUCKETS: usize = 50_000;
+/// Page size for keyset-paginated telemetry monitor sweeps (`#14431`).
+const SWEEP_PAGE_SIZE: i64 = 500;
+/// Cooperative sweep deadline in seconds (below the 300s cron timeout).
+const SWEEP_DEADLINE_SECS: u64 = 240;
+/// Maximum distinct groups returned for grouped Logs / Traces monitors.
+const MAX_TELEMETRY_GROUPS: usize = 100;
+/// Maximum `groupByAttributes` keys honored on Logs / Traces monitors.
+const MAX_GROUP_BY_ATTRS: usize = 10;
 
 /// Creates an [`EnqueueJob`] on `QueueName::TelemetryMonitorEvaluation` for `monitor_id`.
 pub fn telemetry_evaluation_job(monitor_id: Uuid) -> EnqueueJob {
@@ -144,10 +165,11 @@ impl TelemetryMonitorEvaluator {
         &self.evaluator
     }
 
-    /// Selects up to `limit` due active telemetry/infrastructure monitors, advances
-    /// `telemetryMonitorNextMonitorAt` for each, and enqueues per-monitor evaluation
-    /// jobs onto [`QueueName::TelemetryMonitorEvaluation`] via `ou_jobs::PgJobQueue`
-    /// (matching Node's `enqueueDueTelemetryMonitorEvaluationJobs`).
+    /// Enqueues due active telemetry/infrastructure monitors onto
+    /// [`QueueName::TelemetryMonitorEvaluation`] using keyset pagination
+    /// (`_id > cursor ORDER BY _id ASC LIMIT 500`) until either `limit` monitors
+    /// are enqueued (or ALL due monitors when `limit <= 0`) or the cooperative
+    /// deadline passes (`#14431`, matching Node's `enqueueDueTelemetryMonitorEvaluationJobs`).
     pub async fn enqueue_due_monitors(
         &self,
         now: DateTime<Utc>,
@@ -157,61 +179,101 @@ impl TelemetryMonitorEvaluator {
             .iter()
             .map(ToString::to_string)
             .collect();
-        let rows = sqlx::query(
-            r#"SELECT m."_id", m."monitoringInterval"
-               FROM "Monitor" m
-               JOIN "Project" p ON p."_id" = m."projectId"
-               WHERE m."monitorType" = ANY($1::text[])
-                 AND m."deletedAt" IS NULL
-                 AND m."isArchived" = false
-                 AND m."disableActiveMonitoring" = false
-                 AND m."disableActiveMonitoringBecauseOfManualIncident" = false
-                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
-                 AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = false
-                 AND (m."telemetryMonitorNextMonitorAt" IS NULL OR m."telemetryMonitorNextMonitorAt" <= $2)
-               ORDER BY m."telemetryMonitorNextMonitorAt" ASC NULLS FIRST, m."_id" ASC
-               LIMIT $3"#,
-        )
-        .bind(&types)
-        .bind(now)
-        .bind(limit.max(1))
-        .fetch_all(&self.pool)
-        .await?;
-
         let queue = PgJobQueue::new(self.pool.clone());
+        let unlimited = limit <= 0;
+        let max_to_enqueue = if unlimited {
+            usize::MAX
+        } else {
+            limit as usize
+        };
+        let started = Instant::now();
+        let mut after_id: Option<Uuid> = None;
         let mut enqueued = 0usize;
-        for row in rows {
-            let monitor_id: Uuid = row.try_get("_id")?;
-            let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
-            let fallback_next = now + ChronoDuration::minutes(1);
-            let next_at = resolve_next_ping_at(monitoring_interval.as_deref(), now, fallback_next)
-                .next_ping_at;
 
-            let mut job = telemetry_evaluation_job(monitor_id);
-            job.idempotency_key = Some(format!(
-                "telemetry-eval:{monitor_id}:{}",
-                now.timestamp() / 10
-            ));
+        while enqueued < max_to_enqueue && started.elapsed().as_secs() < SWEEP_DEADLINE_SECS {
+            let remaining = max_to_enqueue.saturating_sub(enqueued);
+            let page_limit = if unlimited {
+                SWEEP_PAGE_SIZE
+            } else {
+                (remaining as i64).clamp(1, SWEEP_PAGE_SIZE)
+            };
 
-            queue.enqueue(&job).await.map_err(|err| {
-                EvaluationError::Locked(format!("failed to enqueue telemetry monitor job: {err}"))
-            })?;
-
-            sqlx::query(
-                r#"UPDATE "Monitor"
-                   SET "telemetryMonitorNextMonitorAt" = $2,
-                       "updatedAt" = CURRENT_TIMESTAMP
-                   WHERE "_id" = $1"#,
+            let rows = sqlx::query(
+                r#"SELECT m."_id", m."monitoringInterval"
+                   FROM "Monitor" m
+                   JOIN "Project" p ON p."_id" = m."projectId"
+                   WHERE m."monitorType" = ANY($1::text[])
+                     AND m."deletedAt" IS NULL
+                     AND m."isArchived" = false
+                     AND m."disableActiveMonitoring" = false
+                     AND m."disableActiveMonitoringBecauseOfManualIncident" = false
+                     AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
+                     AND p."deletedAt" IS NULL
+                     AND p."isBlocked" = false
+                     AND (m."telemetryMonitorNextMonitorAt" IS NULL OR m."telemetryMonitorNextMonitorAt" <= $2)
+                     AND ($3::uuid IS NULL OR m."_id" > $3)
+                   ORDER BY m."_id" ASC
+                   LIMIT $4"#,
             )
-            .bind(monitor_id)
-            .bind(next_at)
-            .execute(&self.pool)
+            .bind(&types)
+            .bind(now)
+            .bind(after_id)
+            .bind(page_limit)
+            .fetch_all(&self.pool)
             .await?;
 
-            enqueued += 1;
+            if rows.is_empty() {
+                break;
+            }
+            let fetched_len = rows.len() as i64;
+            for row in rows {
+                let monitor_id: Uuid = row.try_get("_id")?;
+                after_id = Some(monitor_id);
+                let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
+                let fallback_next = now + ChronoDuration::minutes(1);
+                let next_at =
+                    resolve_next_ping_at(monitoring_interval.as_deref(), now, fallback_next)
+                        .next_ping_at;
+
+                let mut job = telemetry_evaluation_job(monitor_id);
+                job.idempotency_key = Some(format!(
+                    "telemetry-eval:{monitor_id}:{}",
+                    now.timestamp() / 10
+                ));
+
+                queue.enqueue(&job).await.map_err(|err| {
+                    EvaluationError::Locked(format!(
+                        "failed to enqueue telemetry monitor job: {err}"
+                    ))
+                })?;
+
+                sqlx::query(
+                    r#"UPDATE "Monitor"
+                       SET "telemetryMonitorNextMonitorAt" = $2,
+                           "updatedAt" = CURRENT_TIMESTAMP
+                       WHERE "_id" = $1"#,
+                )
+                .bind(monitor_id)
+                .bind(next_at)
+                .execute(&self.pool)
+                .await?;
+
+                enqueued += 1;
+            }
+
+            if fetched_len < page_limit {
+                break;
+            }
         }
         Ok(enqueued)
+    }
+
+    /// Enqueues ALL due active telemetry/infrastructure monitors via keyset pagination.
+    pub async fn enqueue_all_due_monitors(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<usize, EvaluationError> {
+        self.enqueue_due_monitors(now, 0).await
     }
 
     /// Evaluates one telemetry or infrastructure monitor at `now`, querying ClickHouse
@@ -396,41 +458,198 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
         let cfg = step.get("logMonitor").and_then(Value::as_object);
-        let lookback = extract_lookback_seconds(cfg, "lastXSecondsOfLogs");
+        let lookback = extract_lookback_seconds_with_default(
+            cfg,
+            "lastXSecondsOfLogs",
+            None,
+            DEFAULT_LOGS_LOOKBACK_SECONDS,
+        );
         let start = now - ChronoDuration::seconds(lookback);
 
-        let mut clauses = vec![
+        let mut base_clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("time >= {}", ch_ts(start)),
-            format!("time <= {}", ch_ts(now)),
+            format!("time < {}", ch_ts(now)),
         ];
+        let mut problem_clauses = Vec::new();
+        let mut group_by_attrs: Vec<String> = Vec::new();
+        let mut resolved_by_attrs: Option<&Map<String, Value>> = None;
+
         if let Some(cfg) = cfg {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
-                clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+                base_clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+            }
+            let entity_keys = string_list(cfg.get("entityKeys"));
+            if !entity_keys.is_empty() {
+                base_clauses.push(format!(
+                    "hasAny(entityKeys, [{}])",
+                    ch_in_list(&entity_keys)
+                ));
             }
             let severities = string_list(cfg.get("severityTexts"));
             if !severities.is_empty() {
-                clauses.push(format!("severityText IN ({})", ch_in_list(&severities)));
+                problem_clauses.push(format!("severityText IN ({})", ch_in_list(&severities)));
             }
             if let Some(body_contains) = non_empty_str(cfg.get("body")) {
-                clauses.push(format!(
-                    "positionCaseInsensitive(ifNull(body, ''), {}) > 0",
+                problem_clauses.push(format!(
+                    "positionCaseInsensitiveUTF8(ifNull(body, ''), {}) > 0",
                     ch_quote(body_contains)
                 ));
             }
-            push_attribute_clauses(&mut clauses, cfg.get("attributes"));
+            push_attribute_clauses(&mut problem_clauses, cfg.get("attributes"));
+
+            group_by_attrs = string_list(cfg.get("groupByAttributes"))
+                .into_iter()
+                .take(MAX_GROUP_BY_ATTRS)
+                .collect();
+            resolved_by_attrs = cfg
+                .get("resolvedByAttributes")
+                .and_then(Value::as_object)
+                .filter(|m| !m.is_empty());
         }
 
-        let sql = format!(
-            "SELECT count() AS cnt FROM LogItemV3 WHERE {}",
-            clauses.join(" AND ")
-        );
-        let count = self.query_single_u64(&sql, "cnt").await?;
-        Ok(json!({
-            "logCount": count,
-            "evaluatedAt": now.to_rfc3339(),
-        }))
+        let mut full_problem_clauses = base_clauses.clone();
+        full_problem_clauses.extend(problem_clauses.iter().cloned());
+
+        let mut payload = if !group_by_attrs.is_empty() {
+            let group_exprs: Vec<String> = group_by_attrs
+                .iter()
+                .enumerate()
+                .map(|(i, k)| {
+                    format!(
+                        "substringUTF8(attributes[{}], 1, 256) AS __group_{i}",
+                        ch_quote(k)
+                    )
+                })
+                .collect();
+            let group_aliases: Vec<String> = (0..group_by_attrs.len())
+                .map(|i| format!("__group_{i}"))
+                .collect();
+
+            if let Some(res_attrs) = resolved_by_attrs {
+                let mut res_clauses = base_clauses.clone();
+                push_attribute_clauses(&mut res_clauses, Some(&Value::Object(res_attrs.clone())));
+
+                let sql = format!(
+                    "SELECT countIf(__isProblem = 1) AS groupCount, \
+                            if(maxIf(time, __isProblem = 0) > maxIf(time, __isProblem = 1), 1, 0) AS isResolved, \
+                            {} \
+                     FROM ( \
+                       SELECT time, 1 AS __isProblem, {} FROM LogItemV3 WHERE {} \
+                       UNION ALL \
+                       SELECT time, 0 AS __isProblem, {} FROM LogItemV3 WHERE {} \
+                     ) \
+                     GROUP BY {} \
+                     ORDER BY isResolved ASC, groupCount DESC, {} \
+                     LIMIT {MAX_TELEMETRY_GROUPS} BY isResolved",
+                    group_aliases.join(", "),
+                    group_exprs.join(", "),
+                    full_problem_clauses.join(" AND "),
+                    group_exprs.join(", "),
+                    res_clauses.join(" AND "),
+                    group_aliases.join(", "),
+                    group_aliases.join(", "),
+                );
+                let rows = self.query_rows(&sql).await?;
+                let mut group_breakdown = Vec::new();
+                let mut resolved_groups = Vec::new();
+                let mut total_count = 0u64;
+
+                for row in rows {
+                    let labels = extract_group_row_labels(&row, &group_by_attrs);
+                    let fp = compute_series_fingerprint(&labels);
+                    let is_res = json_u64(row.get("isResolved")).unwrap_or(0) == 1;
+                    let cnt = json_u64(row.get("groupCount")).unwrap_or(0);
+                    if is_res {
+                        resolved_groups.push(json!({
+                            "fingerprint": fp,
+                            "labels": labels,
+                        }));
+                    } else {
+                        total_count = total_count.saturating_add(cnt);
+                        group_breakdown.push(json!({
+                            "fingerprint": fp,
+                            "labels": labels,
+                            "count": cnt,
+                            "logCount": cnt,
+                        }));
+                    }
+                }
+                json!({
+                    "logCount": total_count,
+                    "groupBreakdown": group_breakdown,
+                    "resolvedGroups": resolved_groups,
+                    "hasResolvedByAttributes": true,
+                    "evaluatedAt": now.to_rfc3339(),
+                })
+            } else {
+                let sql = format!(
+                    "SELECT count() AS groupCount, {} \
+                     FROM LogItemV3 WHERE {} \
+                     GROUP BY {} \
+                     ORDER BY groupCount DESC, {} \
+                     LIMIT {MAX_TELEMETRY_GROUPS}",
+                    group_exprs.join(", "),
+                    full_problem_clauses.join(" AND "),
+                    group_aliases.join(", "),
+                    group_aliases.join(", "),
+                );
+                let rows = self.query_rows(&sql).await?;
+                let mut group_breakdown = Vec::new();
+                let mut total_count = 0u64;
+                for row in rows {
+                    let labels = extract_group_row_labels(&row, &group_by_attrs);
+                    let fp = compute_series_fingerprint(&labels);
+                    let cnt = json_u64(row.get("groupCount")).unwrap_or(0);
+                    total_count = total_count.saturating_add(cnt);
+                    group_breakdown.push(json!({
+                        "fingerprint": fp,
+                        "labels": labels,
+                        "count": cnt,
+                        "logCount": cnt,
+                    }));
+                }
+                json!({
+                    "logCount": total_count,
+                    "groupBreakdown": group_breakdown,
+                    "evaluatedAt": now.to_rfc3339(),
+                })
+            }
+        } else {
+            let sql = format!(
+                "SELECT count() AS cnt FROM LogItemV3 WHERE {}",
+                full_problem_clauses.join(" AND ")
+            );
+            let count = self.query_single_u64(&sql, "cnt").await?;
+            json!({
+                "logCount": count,
+                "evaluatedAt": now.to_rfc3339(),
+            })
+        };
+
+        if let Some(days) = step_anomaly_window_days(step) {
+            if let Some(baseline) = fetch_count_anomaly_baseline(
+                &self.clickhouse,
+                "LogItemV3",
+                "time",
+                &full_problem_clauses,
+                lookback,
+                days,
+                now,
+            )
+            .await
+            {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "countBaseline".to_string(),
+                        count_baseline_to_json(&baseline),
+                    );
+                }
+            }
+        }
+
+        Ok(payload)
     }
 
     async fn query_traces(
@@ -440,22 +659,36 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
         let cfg = step.get("traceMonitor").and_then(Value::as_object);
-        let lookback = extract_lookback_seconds(cfg, "lastXSecondsOfSpans");
+        let lookback = extract_lookback_seconds_with_default(
+            cfg,
+            "lastXSecondsOfSpans",
+            None,
+            DEFAULT_TRACES_LOOKBACK_SECONDS,
+        );
         let start = now - ChronoDuration::seconds(lookback);
 
         let mut clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("startTime >= {}", ch_ts(start)),
-            format!("startTime <= {}", ch_ts(now)),
+            format!("startTime < {}", ch_ts(now)),
         ];
+        let mut group_by_attrs: Vec<String> = Vec::new();
+
         if let Some(cfg) = cfg {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
                 clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
             }
+            let entity_keys = string_list(cfg.get("entityKeys"));
+            if !entity_keys.is_empty() {
+                clauses.push(format!(
+                    "hasAny(entityKeys, [{}])",
+                    ch_in_list(&entity_keys)
+                ));
+            }
             if let Some(span_name) = non_empty_str(cfg.get("spanName")) {
                 clauses.push(format!(
-                    "positionCaseInsensitive(ifNull(name, ''), {}) > 0",
+                    "positionCaseInsensitiveUTF8(ifNull(name, ''), {}) > 0",
                     ch_quote(span_name)
                 ));
             }
@@ -464,18 +697,196 @@ impl TelemetryMonitorEvaluator {
                 let list: Vec<String> = statuses.iter().map(i32::to_string).collect();
                 clauses.push(format!("statusCode IN ({})", list.join(", ")));
             }
+            if let Some(min_ms) = cfg
+                .get("minimumDurationInMs")
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
+                })
+                .filter(|&ms| ms.is_finite() && ms > 0.0)
+            {
+                let min_ns = (min_ms * 1_000_000.0).round() as u64;
+                clauses.push(format!("durationUnixNano >= {min_ns}"));
+            }
             push_attribute_clauses(&mut clauses, cfg.get("attributes"));
+
+            group_by_attrs = string_list(cfg.get("groupByAttributes"))
+                .into_iter()
+                .take(MAX_GROUP_BY_ATTRS)
+                .collect();
         }
 
-        let sql = format!(
-            "SELECT count() AS cnt FROM SpanItemV3 WHERE {}",
-            clauses.join(" AND ")
-        );
-        let count = self.query_single_u64(&sql, "cnt").await?;
-        Ok(json!({
-            "spanCount": count,
-            "evaluatedAt": now.to_rfc3339(),
-        }))
+        let mut payload = if !group_by_attrs.is_empty() {
+            let group_exprs: Vec<String> = group_by_attrs
+                .iter()
+                .enumerate()
+                .map(|(i, k)| {
+                    format!(
+                        "substringUTF8(attributes[{}], 1, 256) AS __group_{i}",
+                        ch_quote(k)
+                    )
+                })
+                .collect();
+            let group_aliases: Vec<String> = (0..group_by_attrs.len())
+                .map(|i| format!("__group_{i}"))
+                .collect();
+
+            let sql = format!(
+                "SELECT count() AS groupCount, \
+                        argMax(attributes['resource.device.name'], startTime) AS __ctx_dev_name, \
+                        argMax(attributes['resource.device.model.name'], startTime) AS __ctx_dev_model, \
+                        {} \
+                 FROM SpanItemV3 WHERE {} \
+                 GROUP BY {} \
+                 ORDER BY groupCount DESC, {} \
+                 LIMIT {MAX_TELEMETRY_GROUPS}",
+                group_exprs.join(", "),
+                clauses.join(" AND "),
+                group_aliases.join(", "),
+                group_aliases.join(", "),
+            );
+            let rows = self.query_rows(&sql).await?;
+            let mut group_breakdown = Vec::new();
+            let mut seen_fps: HashSet<String> = HashSet::new();
+            let mut total_count = 0u64;
+
+            for row in rows {
+                let labels = extract_group_row_labels(&row, &group_by_attrs);
+                let fp = compute_series_fingerprint(&labels);
+                let cnt = json_u64(row.get("groupCount")).unwrap_or(0);
+                total_count = total_count.saturating_add(cnt);
+                seen_fps.insert(fp.clone());
+
+                let mut ctx = Map::new();
+                if let Some(dn) = non_empty_str(row.get("__ctx_dev_name")) {
+                    ctx.insert("device.name".to_string(), Value::String(dn.to_string()));
+                }
+                if let Some(dm) = non_empty_str(row.get("__ctx_dev_model")) {
+                    ctx.insert(
+                        "device.model.name".to_string(),
+                        Value::String(dm.to_string()),
+                    );
+                }
+                let mut entry = json!({
+                    "fingerprint": fp,
+                    "labels": labels,
+                    "count": cnt,
+                    "spanCount": cnt,
+                });
+                if !ctx.is_empty() {
+                    if let Some(obj) = entry.as_object_mut() {
+                        obj.insert("context".to_string(), Value::Object(ctx));
+                    }
+                }
+                group_breakdown.push(entry);
+            }
+
+            // Quiet-group absence (`TraceGroupAbsence.ts`): when grouped and any criteria
+            // can match 0, inject expected groups seen in the prior 7 days with count = 0.
+            let mut is_quiet_window = false;
+            if step_criteria_can_match_zero(step) {
+                let history_start = start - ChronoDuration::days(7);
+                let mut hist_clauses = clauses.clone();
+                hist_clauses
+                    .retain(|c| !c.starts_with("startTime >=") && !c.starts_with("startTime < "));
+                hist_clauses.push(format!("startTime >= {}", ch_ts(history_start)));
+                hist_clauses.push(format!("startTime < {}", ch_ts(start)));
+                let non_empty_having: Vec<String> =
+                    group_aliases.iter().map(|a| format!("{a} != ''")).collect();
+                let hist_sql = format!(
+                    "SELECT {}, \
+                            argMax(attributes['resource.device.name'], startTime) AS __ctx_dev_name, \
+                            argMax(attributes['resource.device.model.name'], startTime) AS __ctx_dev_model \
+                     FROM SpanItemV3 WHERE {} \
+                     GROUP BY {} \
+                     HAVING ({}) \
+                     ORDER BY max(startTime) DESC \
+                     LIMIT 1000",
+                    group_exprs.join(", "),
+                    hist_clauses.join(" AND "),
+                    group_aliases.join(", "),
+                    non_empty_having.join(" OR "),
+                );
+                if let Ok(hist_rows) = self.query_rows(&hist_sql).await {
+                    for hrow in hist_rows {
+                        if group_breakdown.len() >= MAX_TELEMETRY_GROUPS {
+                            break;
+                        }
+                        let labels = extract_group_row_labels(&hrow, &group_by_attrs);
+                        let fp = compute_series_fingerprint(&labels);
+                        if !seen_fps.insert(fp.clone()) {
+                            continue;
+                        }
+                        let mut ctx = Map::new();
+                        if let Some(dn) = non_empty_str(hrow.get("__ctx_dev_name")) {
+                            ctx.insert("device.name".to_string(), Value::String(dn.to_string()));
+                        }
+                        if let Some(dm) = non_empty_str(hrow.get("__ctx_dev_model")) {
+                            ctx.insert(
+                                "device.model.name".to_string(),
+                                Value::String(dm.to_string()),
+                            );
+                        }
+                        let mut entry = json!({
+                            "fingerprint": fp,
+                            "labels": labels,
+                            "count": 0,
+                            "spanCount": 0,
+                            "isQuiet": true,
+                        });
+                        if !ctx.is_empty() {
+                            if let Some(obj) = entry.as_object_mut() {
+                                obj.insert("context".to_string(), Value::Object(ctx));
+                            }
+                        }
+                        group_breakdown.push(entry);
+                    }
+                    if total_count == 0 && !group_breakdown.is_empty() {
+                        is_quiet_window = true;
+                    }
+                }
+            }
+
+            json!({
+                "spanCount": total_count,
+                "groupBreakdown": group_breakdown,
+                "isQuietWindow": is_quiet_window,
+                "evaluatedAt": now.to_rfc3339(),
+            })
+        } else {
+            let sql = format!(
+                "SELECT count() AS cnt FROM SpanItemV3 WHERE {}",
+                clauses.join(" AND ")
+            );
+            let count = self.query_single_u64(&sql, "cnt").await?;
+            json!({
+                "spanCount": count,
+                "evaluatedAt": now.to_rfc3339(),
+            })
+        };
+
+        if let Some(days) = step_anomaly_window_days(step) {
+            if let Some(baseline) = fetch_count_anomaly_baseline(
+                &self.clickhouse,
+                "SpanItemV3",
+                "startTime",
+                &clauses,
+                lookback,
+                days,
+                now,
+            )
+            .await
+            {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "countBaseline".to_string(),
+                        count_baseline_to_json(&baseline),
+                    );
+                }
+            }
+        }
+
+        Ok(payload)
     }
 
     async fn query_exceptions(
@@ -485,75 +896,159 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
         let cfg = step.get("exceptionMonitor").and_then(Value::as_object);
-        let lookback = extract_lookback_seconds(cfg, "lastXSecondsOfExceptions");
+        let lookback = extract_lookback_seconds_with_default(
+            cfg,
+            "lastXSecondsOfExceptions",
+            None,
+            DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS,
+        );
         let start = now - ChronoDuration::seconds(lookback);
-        let prev_start = start - ChronoDuration::seconds(lookback);
-        let baseline_start = start - ChronoDuration::days(7);
+        let prev_24h_start = start - ChronoDuration::seconds(86_400);
+        let baseline_start = start - ChronoDuration::days(30);
 
         let service_ids = cfg
             .map(|c| string_list(c.get("telemetryServiceIds")))
             .unwrap_or_default();
+        let entity_keys = cfg
+            .map(|c| string_list(c.get("entityKeys")))
+            .unwrap_or_default();
+
+        // Check `exceptionTypes \ excludedExceptionTypes` short-circuit (`#14431` Finding 3).
+        let ex_types = cfg
+            .map(|c| string_list(c.get("exceptionTypes")))
+            .unwrap_or_default();
+        let excluded_types = cfg
+            .map(|c| string_list(c.get("excludedExceptionTypes")))
+            .unwrap_or_default();
+        let excluded_set: HashSet<String> = excluded_types.iter().cloned().collect();
+        let kept_types: Vec<String> = ex_types
+            .iter()
+            .filter(|t| !excluded_set.contains(*t))
+            .cloned()
+            .collect();
+        if !ex_types.is_empty() && kept_types.is_empty() {
+            return Ok(json!({
+                "exceptionCount": 0,
+                "newExceptionCount": 0,
+                "regressedExceptionCount": 0,
+                "exceptionCountIncreasePercent": 0.0,
+                "exceptionCountBaseline": 0.0,
+                "sessionCount": 0,
+                "sessionsWithExceptionsCount": 0,
+                "sessionsWithExceptionsPercent": Value::Null,
+                "installCount": 0,
+                "installsWithExceptionsCount": 0,
+                "installsWithExceptionsPercent": Value::Null,
+                "evaluatedAt": now.to_rfc3339(),
+            }));
+        }
 
         let mut base_filters = vec![format!("projectId = {}", ch_quote(&project_id.to_string()))];
+        let mut fallback_base_filters = base_filters.clone();
+
         if let Some(cfg) = cfg {
             if !service_ids.is_empty() {
-                base_filters.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+                let c = format!("primaryEntityId IN ({})", ch_in_list(&service_ids));
+                base_filters.push(c.clone());
+                fallback_base_filters.push(c);
             }
-            let ex_types = string_list(cfg.get("exceptionTypes"));
-            if !ex_types.is_empty() {
-                base_filters.push(format!("exceptionType IN ({})", ch_in_list(&ex_types)));
+            if !entity_keys.is_empty() {
+                base_filters.push(format!(
+                    "hasAny(entityKeys, [{}])",
+                    ch_in_list(&entity_keys)
+                ));
+            }
+            let environments = string_list(cfg.get("environments"));
+            if !environments.is_empty() {
+                base_filters.push(format!("environment IN ({})", ch_in_list(&environments)));
+            }
+            if cfg.get("unhandledOnly").and_then(Value::as_bool) == Some(true)
+                || cfg
+                    .get("handling")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("unhandled"))
+            {
+                base_filters.push("escaped = true".to_string());
+            }
+            if !kept_types.is_empty() {
+                let c = format!("exceptionType IN ({})", ch_in_list(&kept_types));
+                base_filters.push(c.clone());
+                fallback_base_filters.push(c);
             } else if let Some(ex_type) = non_empty_str(cfg.get("exceptionType")) {
-                base_filters.push(format!(
-                    "positionCaseInsensitive(ifNull(exceptionType, ''), {}) > 0",
+                let c = format!(
+                    "positionCaseInsensitiveUTF8(ifNull(exceptionType, ''), {}) > 0",
                     ch_quote(ex_type)
-                ));
-            }
-            let excluded_types = string_list(cfg.get("excludedExceptionTypes"));
-            if !excluded_types.is_empty() {
-                base_filters.push(format!(
-                    "ifNull(exceptionType, '') NOT IN ({})",
+                );
+                base_filters.push(c.clone());
+                fallback_base_filters.push(c);
+            } else if !excluded_types.is_empty() {
+                let c = format!(
+                    "(isNull(exceptionType) OR exceptionType NOT IN ({}))",
                     ch_in_list(&excluded_types)
-                ));
+                );
+                base_filters.push(c.clone());
+                fallback_base_filters.push(c);
             }
             if let Some(msg) = non_empty_str(cfg.get("message")) {
-                base_filters.push(format!(
-                    "positionCaseInsensitive(ifNull(message, ''), {}) > 0",
+                let c = format!(
+                    "positionCaseInsensitiveUTF8(ifNull(message, ''), {}) > 0",
                     ch_quote(msg)
-                ));
+                );
+                base_filters.push(c.clone());
+                fallback_base_filters.push(c);
             }
             push_attribute_clauses(&mut base_filters, cfg.get("attributes"));
+            push_attribute_clauses(&mut fallback_base_filters, cfg.get("attributes"));
         }
+
+        // Load excluded resolved/archived fingerprints from PG `"TelemetryException"`
+        // (`ExceptionMonitorExclusion.ts`: default excludes both resolved and archived).
+        let include_resolved = cfg
+            .and_then(|c| c.get("includeResolved"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let include_archived = cfg
+            .and_then(|c| c.get("includeArchived"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let excluded_fps = if !include_resolved || !include_archived {
+            self.load_excluded_exception_fingerprints(
+                project_id,
+                !include_resolved,
+                !include_archived,
+            )
+            .await
+        } else {
+            HashSet::new()
+        };
+
         let base_where = base_filters.join(" AND ");
+        let fallback_where = fallback_base_filters.join(" AND ");
 
-        let current_sql = format!(
-            "SELECT count() AS exceptionCount, \
-                    uniqExactIf(sessionId, sessionId != '') AS sessionsWithExceptions, \
-                    uniqExactIf({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS installsWithExceptions \
-             FROM ExceptionItemV3 WHERE {base_where} AND time >= {} AND time <= {}",
-            ch_ts(start),
-            ch_ts(now)
-        );
-        let current_rows = self.query_rows(&current_sql).await?;
-        let current_row = current_rows.first();
-        let exception_count = current_row
-            .and_then(|r| json_u64(r.get("exceptionCount")))
-            .unwrap_or(0);
-        let sessions_with_exceptions_raw = current_row
-            .and_then(|r| json_u64(r.get("sessionsWithExceptions")))
-            .unwrap_or(0);
-        let installs_with_exceptions_raw = current_row
-            .and_then(|r| json_u64(r.get("installsWithExceptions")))
-            .unwrap_or(0);
+        // Current window exception count (with excluded fingerprint subtraction via GROUP BY).
+        let (
+            exception_count,
+            sessions_with_exceptions_raw,
+            installs_with_exceptions_raw,
+            active_where,
+        ) = self
+            .query_exception_window_counts(&base_where, &fallback_where, start, now, &excluded_fps)
+            .await?;
 
-        // Total sessions & installs over the same window from SpanItemV3 (matching
-        // ExceptionMonitorMeasures.readSessions / readInstalls).
+        // Total sessions & installs over the same window from SpanItemV3.
         let mut span_clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("startTime >= {}", ch_ts(start)),
-            format!("startTime <= {}", ch_ts(now)),
+            format!("startTime < {}", ch_ts(now)),
         ];
         if !service_ids.is_empty() {
             span_clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+        }
+        if !entity_keys.is_empty() {
+            span_clauses.push(format!(
+                "hasAny(entityKeys, [{}])",
+                ch_in_list(&entity_keys)
+            ));
         }
         let span_sql = format!(
             "SELECT uniqExactIf(sessionId, sessionId != '') AS totalSessions, \
@@ -577,52 +1072,65 @@ impl TelemetryMonitorEvaluator {
         let installs_with_exceptions_percent =
             share_with_exceptions_percent(installs_with_exceptions_raw, total_installs);
 
-        let prev_sql = format!(
-            "SELECT count() AS cnt FROM ExceptionItemV3 WHERE {base_where} AND time >= {} AND time < {}",
-            ch_ts(prev_start),
-            ch_ts(start)
-        );
-        let prev_count = self.query_single_u64(&prev_sql, "cnt").await?;
+        // 24-hour scaled Increase % (`ExceptionMonitorEvaluation.ts`):
+        // Compare against [start - 86400s, start) scaled to the monitor's window.
+        let prev_24h_count = self
+            .query_exception_total_excluding(&active_where, prev_24h_start, start, &excluded_fps)
+            .await?;
+        let usual = (prev_24h_count as f64) * (lookback as f64) / 86_400.0;
+        let baseline_rounded = (usual * 100.0).round() / 100.0;
+        let denom = usual.max(1.0);
+        let increase_pct: f64 = if (exception_count as f64) <= denom {
+            0.0
+        } else {
+            (((exception_count as f64) - denom) / denom * 100.0).round()
+        };
 
-        // Read new and regressed exception group counts from PostgreSQL `"TelemetryException"`
-        // (matching ExceptionMonitorMeasures.ts). Fall back to ClickHouse distinct fingerprint
-        // diff for newExceptionCount if the project has no Postgres TelemetryException groups.
+        // Read new & regressed exception group counts from PG `"TelemetryException"` when
+        // populated, falling back to filtered CH `ExceptionItemV3` fingerprint diff otherwise.
+        let entity_key_fps = if !entity_keys.is_empty() {
+            Some(
+                self.query_window_exception_fingerprints(&active_where, start, now)
+                    .await
+                    .unwrap_or_default(),
+            )
+        } else {
+            None
+        };
         let (pg_has_groups, pg_new_count, regressed_count) = self
-            .query_pg_exception_groups(project_id, cfg, start, now)
+            .query_pg_exception_groups(project_id, cfg, entity_key_fps.as_deref(), start, now)
             .await?;
 
         let new_count = if pg_has_groups {
             pg_new_count
         } else {
             let new_sql = format!(
-                "SELECT uniqExact(fingerprint) AS cnt FROM ExceptionItemV3 \
-                 WHERE {base_where} AND time >= {} AND time <= {} \
+                "SELECT DISTINCT fingerprint AS fp FROM ExceptionItemV3 \
+                 WHERE {active_where} AND time >= {} AND time < {} \
                    AND fingerprint != '' \
                    AND fingerprint NOT IN ( \
                      SELECT DISTINCT fingerprint FROM ExceptionItemV3 \
-                     WHERE {base_where} AND time >= {} AND time < {} \
-                   )",
+                     WHERE {active_where} AND time >= {} AND time < {} \
+                   ) \
+                 LIMIT 10000",
                 ch_ts(start),
                 ch_ts(now),
                 ch_ts(baseline_start),
                 ch_ts(start)
             );
-            self.query_single_u64(&new_sql, "cnt").await?
+            let rows = self.query_rows(&new_sql).await.unwrap_or_default();
+            rows.iter()
+                .filter_map(|r| r.get("fp").and_then(Value::as_str))
+                .filter(|fp| !excluded_fps.contains(*fp))
+                .count() as u64
         };
 
-        let increase_pct: Option<f64> = if prev_count > 0 {
-            Some(((exception_count as f64 - prev_count as f64) / prev_count as f64) * 100.0)
-        } else if exception_count > 0 {
-            Some(100.0)
-        } else {
-            Some(0.0)
-        };
-
-        Ok(json!({
+        let mut payload = json!({
             "exceptionCount": exception_count,
             "newExceptionCount": new_count,
             "regressedExceptionCount": regressed_count,
             "exceptionCountIncreasePercent": increase_pct,
+            "exceptionCountBaseline": baseline_rounded,
             "sessionCount": total_sessions,
             "sessionsWithExceptionsCount": sessions_with_exceptions_count,
             "sessionsWithExceptionsPercent": sessions_with_exceptions_percent,
@@ -630,13 +1138,245 @@ impl TelemetryMonitorEvaluator {
             "installsWithExceptionsCount": installs_with_exceptions_count,
             "installsWithExceptionsPercent": installs_with_exceptions_percent,
             "evaluatedAt": now.to_rfc3339(),
-        }))
+        });
+
+        if let Some(days) = step_anomaly_window_days(step) {
+            if let Some(baseline) = fetch_count_anomaly_baseline(
+                &self.clickhouse,
+                "ExceptionItemV3",
+                "time",
+                &[active_where],
+                lookback,
+                days,
+                now,
+            )
+            .await
+            {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "countBaseline".to_string(),
+                        count_baseline_to_json(&baseline),
+                    );
+                }
+            }
+        }
+
+        Ok(payload)
+    }
+
+    async fn load_excluded_exception_fingerprints(
+        &self,
+        project_id: Uuid,
+        exclude_resolved: bool,
+        exclude_archived: bool,
+    ) -> HashSet<String> {
+        if !exclude_resolved && !exclude_archived {
+            return HashSet::new();
+        }
+        let cond = match (exclude_resolved, exclude_archived) {
+            (true, true) => {
+                r#"(COALESCE(e."isResolved", false) = true OR COALESCE(e."isArchived", false) = true)"#
+            }
+            (true, false) => r#"COALESCE(e."isResolved", false) = true"#,
+            (false, true) => r#"COALESCE(e."isArchived", false) = true"#,
+            (false, false) => return HashSet::new(),
+        };
+        // Include both primary fingerprints and merged child fingerprints whose parent is resolved/archived.
+        let sql = format!(
+            r#"SELECT e."fingerprint"
+               FROM "TelemetryException" e
+               WHERE e."projectId" = $1
+                 AND e."deletedAt" IS NULL
+                 AND e."fingerprint" IS NOT NULL
+                 AND (
+                     {cond}
+                     OR EXISTS (
+                         SELECT 1 FROM "TelemetryException" p
+                         WHERE p."_id" = e."mergedIntoTelemetryExceptionId"
+                           AND p."deletedAt" IS NULL
+                           AND ({parent_cond})
+                     )
+                 )"#,
+            parent_cond = cond.replace("e.", "p."),
+        );
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+            .bind(project_id)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect()
+    }
+
+    async fn query_exception_window_counts(
+        &self,
+        base_where: &str,
+        fallback_where: &str,
+        start: DateTime<Utc>,
+        now: DateTime<Utc>,
+        excluded_fps: &HashSet<String>,
+    ) -> Result<(u64, u64, u64, String), EvaluationError> {
+        let mut active_where = base_where.to_string();
+        if excluded_fps.is_empty() {
+            let current_sql = format!(
+                "SELECT count() AS exceptionCount, \
+                        uniqExactIf(sessionId, sessionId != '') AS sessionsWithExceptions, \
+                        uniqExactIf({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS installsWithExceptions \
+                 FROM ExceptionItemV3 WHERE {active_where} AND time >= {} AND time < {}",
+                ch_ts(start),
+                ch_ts(now)
+            );
+            let rows = match self.query_rows(&current_sql).await {
+                Ok(r) => r,
+                Err(err) if is_unknown_column_error(&err) && base_where != fallback_where => {
+                    active_where = fallback_where.to_string();
+                    let fb_sql = format!(
+                        "SELECT count() AS exceptionCount, \
+                                uniqExactIf(sessionId, sessionId != '') AS sessionsWithExceptions, \
+                                uniqExactIf({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS installsWithExceptions \
+                         FROM ExceptionItemV3 WHERE {active_where} AND time >= {} AND time < {}",
+                        ch_ts(start),
+                        ch_ts(now)
+                    );
+                    self.query_rows(&fb_sql).await?
+                }
+                Err(err) => return Err(err),
+            };
+            let row = rows.first();
+            return Ok((
+                row.and_then(|r| json_u64(r.get("exceptionCount")))
+                    .unwrap_or(0),
+                row.and_then(|r| json_u64(r.get("sessionsWithExceptions")))
+                    .unwrap_or(0),
+                row.and_then(|r| json_u64(r.get("installsWithExceptions")))
+                    .unwrap_or(0),
+                active_where,
+            ));
+        }
+
+        // App-side subtraction via GROUP BY fingerprint (`ExceptionMonitorExclusion.ts`).
+        let grouped_sql = format!(
+            "SELECT fingerprint AS fp, \
+                    count() AS cnt, \
+                    groupUniqArrayIf(10000)(sessionId, sessionId != '') AS sess, \
+                    groupUniqArrayIf(10000)({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS inst \
+             FROM ExceptionItemV3 \
+             WHERE {active_where} AND time >= {} AND time < {} \
+             GROUP BY fingerprint LIMIT 50000",
+            ch_ts(start),
+            ch_ts(now)
+        );
+        let rows = match self.query_rows(&grouped_sql).await {
+            Ok(r) => r,
+            Err(err) if is_unknown_column_error(&err) && base_where != fallback_where => {
+                active_where = fallback_where.to_string();
+                let fb_sql = format!(
+                    "SELECT fingerprint AS fp, \
+                            count() AS cnt, \
+                            groupUniqArrayIf(10000)(sessionId, sessionId != '') AS sess, \
+                            groupUniqArrayIf(10000)({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS inst \
+                     FROM ExceptionItemV3 \
+                     WHERE {active_where} AND time >= {} AND time < {} \
+                     GROUP BY fingerprint LIMIT 50000",
+                    ch_ts(start),
+                    ch_ts(now)
+                );
+                self.query_rows(&fb_sql).await?
+            }
+            Err(err) => return Err(err),
+        };
+        let mut total = 0u64;
+        let mut sessions: HashSet<String> = HashSet::new();
+        let mut installs: HashSet<String> = HashSet::new();
+        for row in rows {
+            let fp = row.get("fp").and_then(Value::as_str).unwrap_or("");
+            if !fp.is_empty() && excluded_fps.contains(fp) {
+                continue;
+            }
+            total = total.saturating_add(json_u64(row.get("cnt")).unwrap_or(0));
+            if let Some(arr) = row.get("sess").and_then(Value::as_array) {
+                for s in arr.iter().filter_map(Value::as_str) {
+                    if !s.is_empty() {
+                        sessions.insert(s.to_string());
+                    }
+                }
+            }
+            if let Some(arr) = row.get("inst").and_then(Value::as_array) {
+                for i in arr.iter().filter_map(Value::as_str) {
+                    if !i.is_empty() {
+                        installs.insert(i.to_string());
+                    }
+                }
+            }
+        }
+        Ok((
+            total,
+            sessions.len() as u64,
+            installs.len() as u64,
+            active_where,
+        ))
+    }
+
+    async fn query_exception_total_excluding(
+        &self,
+        active_where: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        excluded_fps: &HashSet<String>,
+    ) -> Result<u64, EvaluationError> {
+        if excluded_fps.is_empty() {
+            let sql = format!(
+                "SELECT count() AS cnt FROM ExceptionItemV3 WHERE {active_where} AND time >= {} AND time < {}",
+                ch_ts(start),
+                ch_ts(end)
+            );
+            return self.query_single_u64(&sql, "cnt").await;
+        }
+        let sql = format!(
+            "SELECT fingerprint AS fp, count() AS cnt FROM ExceptionItemV3 \
+             WHERE {active_where} AND time >= {} AND time < {} \
+             GROUP BY fingerprint LIMIT 50000",
+            ch_ts(start),
+            ch_ts(end)
+        );
+        let rows = self.query_rows(&sql).await?;
+        let mut total = 0u64;
+        for row in rows {
+            let fp = row.get("fp").and_then(Value::as_str).unwrap_or("");
+            if !fp.is_empty() && excluded_fps.contains(fp) {
+                continue;
+            }
+            total = total.saturating_add(json_u64(row.get("cnt")).unwrap_or(0));
+        }
+        Ok(total)
+    }
+
+    async fn query_window_exception_fingerprints(
+        &self,
+        active_where: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<String>, EvaluationError> {
+        let sql = format!(
+            "SELECT DISTINCT fingerprint AS fp FROM ExceptionItemV3 \
+             WHERE {active_where} AND time >= {} AND time < {} AND fingerprint != '' \
+             LIMIT 5000",
+            ch_ts(start),
+            ch_ts(end)
+        );
+        let rows = self.query_rows(&sql).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| r.get("fp").and_then(Value::as_str).map(ToString::to_string))
+            .collect())
     }
 
     async fn query_pg_exception_groups(
         &self,
         project_id: Uuid,
         cfg: Option<&Map<String, Value>>,
+        allowed_fingerprints: Option<&[String]>,
         start: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<(bool, u64, u64), EvaluationError> {
@@ -649,20 +1389,43 @@ impl TelemetryMonitorEvaluator {
         if any_row.is_none() {
             return Ok((false, 0, 0));
         }
+        if let Some(fps) = allowed_fingerprints {
+            if fps.is_empty() {
+                return Ok((true, 0, 0));
+            }
+        }
 
         let new_count = self
-            .count_pg_exception_groups(project_id, cfg, "firstSeenAt", start, now, false)
+            .count_pg_exception_groups(
+                project_id,
+                cfg,
+                allowed_fingerprints,
+                "firstSeenAt",
+                start,
+                now,
+                false,
+            )
             .await?;
         let regressed_count = self
-            .count_pg_exception_groups(project_id, cfg, "regressedAt", start, now, true)
+            .count_pg_exception_groups(
+                project_id,
+                cfg,
+                allowed_fingerprints,
+                "regressedAt",
+                start,
+                now,
+                true,
+            )
             .await?;
         Ok((true, new_count, regressed_count))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn count_pg_exception_groups(
         &self,
         project_id: Uuid,
         cfg: Option<&Map<String, Value>>,
+        allowed_fingerprints: Option<&[String]>,
         time_column: &'static str,
         start: DateTime<Utc>,
         now: DateTime<Utc>,
@@ -678,8 +1441,14 @@ impl TelemetryMonitorEvaluator {
         qb.push_bind(start);
         qb.push(r#" AND ""#);
         qb.push(time_column);
-        qb.push(r#"" <= "#);
+        qb.push(r#"" < "#);
         qb.push_bind(now);
+
+        if let Some(fps) = allowed_fingerprints {
+            qb.push(r#" AND "fingerprint" = ANY("#);
+            qb.push_bind(fps.to_vec());
+            qb.push(")");
+        }
 
         let include_resolved = cfg
             .and_then(|c| c.get("includeResolved"))
@@ -753,30 +1522,47 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
         let cfg = step.get("profileMonitor").and_then(Value::as_object);
-        let lookback = extract_lookback_seconds(cfg, "lastXSecondsOfProfiles");
+        let lookback = extract_lookback_seconds_with_default(
+            cfg,
+            "lastXSecondsOfProfiles",
+            None,
+            DEFAULT_PROFILES_LOOKBACK_SECONDS,
+        );
         let start = now - ChronoDuration::seconds(lookback);
 
         let mut clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("startTime >= {}", ch_ts(start)),
-            format!("startTime <= {}", ch_ts(now)),
+            format!("startTime < {}", ch_ts(now)),
         ];
         if let Some(cfg) = cfg {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
                 clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
             }
-            let profile_types = string_list(cfg.get("profileTypes"));
-            if !profile_types.is_empty() {
-                clauses.push(format!("profileType IN ({})", ch_in_list(&profile_types)));
+            let entity_keys = string_list(cfg.get("entityKeys"));
+            if !entity_keys.is_empty() {
+                clauses.push(format!(
+                    "hasAny(entityKeys, [{}])",
+                    ch_in_list(&entity_keys)
+                ));
+            }
+            if let Some(pt_search) = non_empty_str(cfg.get("profileType")) {
+                clauses.push(format!(
+                    "positionCaseInsensitiveUTF8(ifNull(profileType, ''), {}) > 0",
+                    ch_quote(pt_search)
+                ));
+            } else {
+                let profile_types = string_list(cfg.get("profileTypes"));
+                if !profile_types.is_empty() {
+                    clauses.push(format!("profileType IN ({})", ch_in_list(&profile_types)));
+                }
             }
             push_attribute_clauses(&mut clauses, cfg.get("attributes"));
         }
 
-        let sql = format!(
-            "SELECT count() AS cnt FROM ProfileItemV3 WHERE {}",
-            clauses.join(" AND ")
-        );
+        let profile_where = clauses.join(" AND ");
+        let sql = format!("SELECT count() AS cnt FROM ProfileItemV3 WHERE {profile_where}");
         let count = self.query_single_u64(&sql, "cnt").await?;
 
         let mut payload = json!({
@@ -785,16 +1571,22 @@ impl TelemetryMonitorEvaluator {
         });
 
         if let Some(func_name) = cfg.and_then(|c| non_empty_str(c.get("functionName"))) {
+            // Scope `ProfileSampleItemV3` to matching `ProfileItemV3.profileId`s so
+            // `telemetryServiceIds`, `entityKeys`, `profileTypes`/`profileType`, and `attributes`
+            // all filter the function share (`ProfileMonitorShare.ts`, `#14431` Finding 3).
+            let sample_start = start - ChronoDuration::minutes(5);
+            let sample_end = now + ChronoDuration::minutes(5);
             let sample_sql = format!(
-                "SELECT sum(value) AS totalVal, \
-                        sumIf(value, arrayExists(f -> positionCaseInsensitive(f, {}) > 0, stacktrace)) AS matchedVal, \
+                "SELECT toFloat64(sum(value)) AS totalVal, \
+                        toFloat64(sumIf(value, arrayExists(f -> positionCaseInsensitiveUTF8(f, {}) > 0, stacktrace))) AS matchedVal, \
                         count() AS sampleCnt \
                  FROM ProfileSampleItemV3 \
-                 WHERE projectId = {} AND time >= {} AND time <= {}",
+                 WHERE projectId = {} AND time >= {} AND time <= {} \
+                   AND profileId GLOBAL IN (SELECT profileId FROM ProfileItemV3 WHERE {profile_where})",
                 ch_quote(func_name),
                 ch_quote(&project_id.to_string()),
-                ch_ts(start),
-                ch_ts(now),
+                ch_ts(sample_start),
+                ch_ts(sample_end),
             );
             if let Ok(rows) = self.query_rows(&sample_sql).await {
                 if let Some(r) = rows.first() {
@@ -802,7 +1594,7 @@ impl TelemetryMonitorEvaluator {
                     let matched = json_f64(r.get("matchedVal")).unwrap_or(0.0);
                     let samples = json_u64(r.get("sampleCnt")).unwrap_or(0);
                     let share = if total > 0.0 {
-                        (matched / total) * 100.0
+                        ((matched / total) * 10_000.0).round() / 100.0
                     } else {
                         0.0
                     };
@@ -832,15 +1624,24 @@ impl TelemetryMonitorEvaluator {
             .get("securityEventsMonitor")
             .or_else(|| step.get("securityEventMonitor"))
             .and_then(Value::as_object);
-        let lookback = extract_lookback_seconds(cfg, "lastXSecondsOfEvents");
+        let lookback = extract_lookback_seconds_with_default(
+            cfg,
+            "lastXSecondsOfEvents",
+            None,
+            DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
+        );
         let start = now - ChronoDuration::seconds(lookback);
 
         let mut clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("time >= {}", ch_ts(start)),
-            format!("time <= {}", ch_ts(now)),
+            format!("time < {}", ch_ts(now)),
         ];
         if let Some(cfg) = cfg {
+            let service_ids = string_list(cfg.get("telemetryServiceIds"));
+            if !service_ids.is_empty() {
+                clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+            }
             let severities = string_list(cfg.get("severityNames"));
             if !severities.is_empty() {
                 clauses.push(format!("severityName IN ({})", ch_in_list(&severities)));
@@ -860,13 +1661,24 @@ impl TelemetryMonitorEvaluator {
             if let Some(rule_id) = non_empty_str(cfg.get("ruleId")) {
                 clauses.push(format!("ruleId = {}", ch_quote(rule_id)));
             }
-            if let Some(msg) = non_empty_str(cfg.get("message")) {
+            // Dashboard saves `messageContains`; fall back to legacy `message`.
+            if let Some(msg) = non_empty_str(cfg.get("messageContains"))
+                .or_else(|| non_empty_str(cfg.get("message")))
+            {
                 clauses.push(format!(
-                    "positionCaseInsensitive(message, {}) > 0",
+                    "positionCaseInsensitiveUTF8(ifNull(message, ''), {}) > 0",
                     ch_quote(msg)
                 ));
             }
             push_attribute_clauses(&mut clauses, cfg.get("attributes"));
+
+            let wl_clauses = compile_security_watchlist_clauses(
+                &self.pool,
+                project_id,
+                cfg.get("watchlistFilters"),
+            )
+            .await;
+            clauses.extend(wl_clauses);
         }
 
         let sql = format!(
@@ -887,19 +1699,45 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
         let cfg = step.get("llmMonitor").and_then(Value::as_object);
-        let lookback = extract_lookback_seconds(cfg, "lastXSecondsOfSpans");
+        let lookback = extract_lookback_seconds_with_default(
+            cfg,
+            "lastXSecondsOfCalls",
+            Some("lastXSecondsOfSpans"),
+            DEFAULT_LLM_LOOKBACK_SECONDS,
+        )
+        .min(MAX_LLM_LOOKBACK_SECONDS);
         let start = now - ChronoDuration::seconds(lookback);
 
         let mut clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("startTime >= {}", ch_ts(start)),
-            format!("startTime <= {}", ch_ts(now)),
-            "(isLlmSpan = true OR has(attributeKeys, 'gen_ai.system') OR has(attributeKeys, 'gen_ai.request.model'))".to_string(),
+            format!("startTime < {}", ch_ts(now)),
+            "(isLlmSpan = 1 OR has(attributeKeys, 'gen_ai.system') OR has(attributeKeys, 'gen_ai.request.model'))".to_string(),
         ];
+
+        let mut bad_predicates: Vec<String> = Vec::new();
+        let mut has_explicit_bad_rules = false;
+
         if let Some(cfg) = cfg {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
                 clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+            }
+            if let Some(model) = non_empty_str(cfg.get("model")) {
+                clauses.push(format!(
+                    "(ifNull(llmRequestModel, '') = {} OR ifNull(llmResponseModel, '') = {})",
+                    ch_quote(model),
+                    ch_quote(model)
+                ));
+            } else {
+                let models =
+                    string_list(cfg.get("llmModels").or_else(|| cfg.get("llmRequestModel")));
+                if !models.is_empty() {
+                    clauses.push(format!(
+                        "ifNull(llmRequestModel, '') IN ({})",
+                        ch_in_list(&models)
+                    ));
+                }
             }
             let systems = string_list(cfg.get("llmSystems").or_else(|| cfg.get("llmSystem")));
             if !systems.is_empty() {
@@ -908,27 +1746,94 @@ impl TelemetryMonitorEvaluator {
                     ch_in_list(&systems)
                 ));
             }
-            let models = string_list(cfg.get("llmModels").or_else(|| cfg.get("llmRequestModel")));
-            if !models.is_empty() {
-                clauses.push(format!(
-                    "ifNull(llmRequestModel, '') IN ({})",
-                    ch_in_list(&models)
-                ));
+
+            if cfg.get("issues").is_some() || cfg.get("slowAnswerSeconds").is_some() {
+                has_explicit_bad_rules = true;
+                let issues = string_list(cfg.get("issues"));
+                for issue in issues {
+                    match issue.to_ascii_lowercase().as_str() {
+                        "failed" => {
+                            bad_predicates
+                                .push("(statusCode = 2 OR has(llmIssues, 'failed'))".to_string());
+                        }
+                        "refused" => bad_predicates.push("has(llmIssues, 'refused')".to_string()),
+                        "cut_off" => bad_predicates.push("has(llmIssues, 'cut_off')".to_string()),
+                        "empty" => bad_predicates.push("has(llmIssues, 'empty')".to_string()),
+                        "flagged" => bad_predicates.push("has(llmIssues, 'flagged')".to_string()),
+                        other if !other.is_empty() => {
+                            bad_predicates.push(format!("has(llmIssues, {})", ch_quote(other)));
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(slow_secs) = cfg
+                    .get("slowAnswerSeconds")
+                    .and_then(|v| {
+                        v.as_f64()
+                            .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
+                    })
+                    .filter(|&s| s.is_finite() && s > 0.0)
+                {
+                    let slow_ns = (slow_secs * 1000.0).round() as u64 * 1_000_000;
+                    bad_predicates.push(format!("durationUnixNano > {slow_ns}"));
+                }
             }
         }
 
+        let bad_expr = if has_explicit_bad_rules {
+            if bad_predicates.is_empty() {
+                "0 = 1".to_string()
+            } else {
+                format!("({})", bad_predicates.join(" OR "))
+            }
+        } else {
+            "(length(llmIssues) > 0 OR statusCode = 2 OR hasException = true)".to_string()
+        };
+
+        let answer_cond =
+            "(llmCallKind IN ('answer', 'chat') OR (llmCallKind = '' AND ifNull(llmRequestModel, '') != ''))";
         let sql = format!(
-            "SELECT count() AS totalCnt, \
-                    countIf(length(llmIssues) > 0 OR statusCode = 2 OR hasException = true) AS badCnt \
+            "SELECT countIf({answer_cond}) AS totalCnt, \
+                    countIf({answer_cond} AND {bad_expr}) AS badCnt \
              FROM SpanItemV3 WHERE {}",
             clauses.join(" AND ")
         );
-        let rows = self.query_rows(&sql).await?;
+
+        let rows = match self.query_rows(&sql).await {
+            Ok(r) => r,
+            Err(err) if is_unknown_column_error(&err) => {
+                // Minimal test SpanItemV3 without `llmCallKind`/`llmResponseModel`.
+                let fb_clauses: Vec<String> = clauses
+                    .iter()
+                    .map(|c| {
+                        if c.contains("llmResponseModel") {
+                            let model = cfg
+                                .and_then(|m| non_empty_str(m.get("model")))
+                                .unwrap_or("");
+                            format!("ifNull(llmRequestModel, '') = {}", ch_quote(model))
+                        } else {
+                            c.clone()
+                        }
+                    })
+                    .collect();
+                let fb_sql = format!(
+                    "SELECT count() AS totalCnt, countIf({bad_expr}) AS badCnt \
+                     FROM SpanItemV3 WHERE {}",
+                    fb_clauses.join(" AND ")
+                );
+                self.query_rows(&fb_sql).await?
+            }
+            Err(err) => return Err(err),
+        };
+
         let row = rows.first();
         let total = row.and_then(|r| json_u64(r.get("totalCnt"))).unwrap_or(0);
-        let bad = row.and_then(|r| json_u64(r.get("badCnt"))).unwrap_or(0);
+        let bad = row
+            .and_then(|r| json_u64(r.get("badCnt")))
+            .unwrap_or(0)
+            .min(total);
         let bad_pct = if total > 0 {
-            (bad as f64 / total as f64) * 100.0
+            ((bad as f64 / total as f64) * 10_000.0).round() / 100.0
         } else {
             0.0
         };
@@ -949,7 +1854,12 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
         let cfg = metric_config_for_step(step, mtype);
-        let lookback = extract_lookback_seconds(cfg, "lastXSecondsOfMetrics");
+        let lookback = extract_lookback_seconds_with_default(
+            cfg,
+            "lastXSecondsOfMetrics",
+            None,
+            default_metric_lookback_seconds(mtype),
+        );
         let start = now - ChronoDuration::seconds(lookback);
 
         let view_config = cfg
@@ -982,16 +1892,91 @@ impl TelemetryMonitorEvaluator {
             )
             .await
             .map_err(|err| EvaluationError::Locked(err.to_string()))?;
-            return Ok(promql_result_to_payload(&result, promql, now));
+            let mut payload = promql_result_to_payload(&result, promql, now);
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "startAndEndDate".to_string(),
+                    json!({
+                        "startValue": start.to_rfc3339(),
+                        "endValue": now.to_rfc3339(),
+                    }),
+                );
+            }
+            return Ok(payload);
         }
+
+        let aggregates_whole_window = cfg
+            .and_then(|c| c.get("aggregatesWholeWindow"))
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                view_config
+                    .and_then(|vc| vc.get("aggregatesWholeWindow"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
+        let judge_latest_reading = cfg
+            .and_then(|c| c.get("judgeLatestReading"))
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                view_config
+                    .and_then(|vc| vc.get("judgeLatestReading"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
+        let bucket_secs = if aggregates_whole_window {
+            None
+        } else {
+            Some(aggregation_bucket_seconds(lookback))
+        };
 
         let query_configs = view_config
             .and_then(|vc| vc.get("queryConfigs"))
             .and_then(Value::as_array);
 
+        // Preload native units from PG `"MetricType"` for all queried metric names.
+        let mut all_metric_names: Vec<String> = Vec::new();
+        if let Some(configs) = query_configs {
+            for qc in configs {
+                let name = qc
+                    .pointer("/metricQueryData/filterData/metricName")
+                    .and_then(Value::as_str)
+                    .or_else(|| qc.get("metricName").and_then(Value::as_str));
+                if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+                    if !all_metric_names.iter().any(|x| x == n) {
+                        all_metric_names.push(n.to_string());
+                    }
+                }
+            }
+        } else if let Some(n) = cfg.and_then(|c| non_empty_str(c.get("metricName"))) {
+            all_metric_names.push(n.to_string());
+        }
+        let native_units =
+            load_native_units_for_metrics(&self.pool, project_id, &all_metric_names).await;
+
+        let anomaly_days = step_anomaly_window_days(step);
         let mut metric_results = Vec::new();
         let mut named_series: Vec<NamedMetricSeries> = Vec::new();
+        let mut query_group_keys: Vec<String> = Vec::new();
+        type SeriesByFingerprint = BTreeMap<String, (Map<String, Value>, Vec<MetricPoint>)>;
+        let mut per_query_series: Vec<(String, SeriesByFingerprint)> = Vec::new();
+        let mut any_grouped = false;
+        let mut baselines_by_alias: Map<String, Value> = Map::new();
+        let mut first_scope = resolve_infra_scope(&self.pool, project_id, mtype, cfg, None).await;
+        let mut k8s_finished_pods_cache: Option<Vec<String>> = None;
 
+        // Helper closure-style query spec extraction so both `queryConfigs` and flat `metricName`
+        // steps go through the exact same scoping, distribution SQL, unit conversion, and grouping!
+        struct QuerySpec<'a> {
+            alias: String,
+            metric_name: Option<String>,
+            filter_data: Option<&'a Map<String, Value>>,
+            agg_type: Option<String>,
+            group_by: Vec<String>,
+            legend_unit: Option<String>,
+            has_transform: bool,
+        }
+
+        let mut specs: Vec<QuerySpec<'_>> = Vec::new();
         if let Some(configs) = query_configs {
             for (idx, qc) in configs.iter().enumerate() {
                 let alias = qc
@@ -1005,7 +1990,8 @@ impl TelemetryMonitorEvaluator {
                     .and_then(Value::as_object);
                 let metric_name = filter_data
                     .and_then(|f| non_empty_str(f.get("metricName")))
-                    .or_else(|| qc.get("metricName").and_then(Value::as_str));
+                    .or_else(|| non_empty_str(qc.get("metricName")))
+                    .map(ToString::to_string);
                 let agg_type = filter_data
                     .and_then(|f| {
                         non_empty_str(f.get("aggegationType"))
@@ -1016,63 +2002,236 @@ impl TelemetryMonitorEvaluator {
                             non_empty_str(qd.get("aggegationType"))
                                 .or_else(|| non_empty_str(qd.get("aggregationType")))
                         })
-                    });
-                let group_by = extract_group_by_keys(query_data);
-                let points = match metric_name {
-                    Some(name) => {
-                        self.query_metric_points_aggregated(
-                            project_id,
-                            name,
-                            start,
-                            now,
-                            lookback,
-                            filter_data,
-                            agg_type,
-                            &group_by,
-                        )
-                        .await?
-                    }
-                    None => Vec::new(),
-                };
-                metric_results.push(series_to_metric_result_json(&alias, &points));
-                named_series.push(NamedMetricSeries {
+                    })
+                    .map(ToString::to_string)
+                    .or_else(|| (mtype == monitor_type::OPENSTACK).then(|| "Max".to_string()));
+                let mut group_by = extract_group_by_keys(query_data);
+                if group_by.is_empty() {
+                    group_by = extract_group_by_keys(filter_data);
+                }
+                let legend_unit = qc
+                    .pointer("/metricAliasData/legendUnit")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let has_transform = qc
+                    .pointer("/metricAliasData/transformValue")
+                    .is_some_and(|v| !v.is_null());
+                specs.push(QuerySpec {
                     alias,
-                    points,
-                    is_grouped: !group_by.is_empty(),
+                    metric_name,
+                    filter_data,
+                    agg_type,
+                    group_by,
+                    legend_unit,
+                    has_transform,
                 });
             }
         } else if let Some(metric_name) = cfg.and_then(|c| non_empty_str(c.get("metricName"))) {
-            let agg_type = cfg.and_then(|c| {
-                non_empty_str(c.get("aggegationType"))
-                    .or_else(|| non_empty_str(c.get("aggregationType")))
-            });
+            let agg_type = cfg
+                .and_then(|c| {
+                    non_empty_str(c.get("aggegationType"))
+                        .or_else(|| non_empty_str(c.get("aggregationType")))
+                })
+                .map(ToString::to_string);
             let group_by = extract_group_by_keys(cfg);
-            let points = self
-                .query_metric_points_aggregated(
-                    project_id,
-                    metric_name,
-                    start,
-                    now,
-                    lookback,
-                    cfg,
-                    agg_type,
-                    &group_by,
-                )
-                .await?;
-            metric_results.push(series_to_metric_result_json("a", &points));
-            named_series.push(NamedMetricSeries {
+            specs.push(QuerySpec {
                 alias: "a".to_string(),
-                points,
-                is_grouped: !group_by.is_empty(),
+                metric_name: Some(metric_name.to_string()),
+                filter_data: cfg,
+                agg_type,
+                group_by,
+                legend_unit: None,
+                has_transform: false,
             });
         }
 
-        // Evaluate `formulaConfigs` sequentially so later formulas may reference queries or earlier formulas.
-        if let Some(formula_configs) = view_config
+        for spec in &specs {
+            let scope = resolve_infra_scope(
+                &self.pool,
+                project_id,
+                mtype,
+                cfg,
+                spec.metric_name.as_deref(),
+            )
+            .await;
+            if first_scope.absence_kind.is_none() && scope.absence_kind.is_some() {
+                first_scope = scope.clone();
+            }
+
+            // OpenStack neutron network label aliasing (`openstack_neutron_network` uses
+            // `id`/`name` while ip_availabilities uses `network_id`/`network_name`).
+            let is_neutron_network_alias = scope.is_openstack
+                && spec.metric_name.as_deref() == Some("openstack_neutron_network");
+            let effective_group_by: Vec<String> = if is_neutron_network_alias {
+                spec.group_by
+                    .iter()
+                    .map(|k| match k.as_str() {
+                        "network_id" => "id".to_string(),
+                        "network_name" => "name".to_string(),
+                        other => other.to_string(),
+                    })
+                    .collect()
+            } else {
+                spec.group_by.clone()
+            };
+
+            if !spec.group_by.is_empty() {
+                any_grouped = true;
+                if query_group_keys.is_empty() {
+                    query_group_keys = spec.group_by.clone();
+                }
+            }
+
+            let mut extra_clauses = scope.sql_clauses.clone();
+            // Kubernetes finished pods exclusion (`KubernetesFinishedPods.ts`).
+            if mtype == monitor_type::KUBERNETES
+                && matches!(
+                    spec.metric_name.as_deref(),
+                    Some("k8s.container.cpu_request" | "k8s.container.memory_request")
+                )
+            {
+                let finished = match &k8s_finished_pods_cache {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        let uids = fetch_kubernetes_finished_pod_uids(
+                            &self.clickhouse,
+                            project_id,
+                            scope.primary_identifier.as_deref(),
+                            start,
+                            now,
+                        )
+                        .await;
+                        k8s_finished_pods_cache = Some(uids.clone());
+                        uids
+                    }
+                };
+                if !finished.is_empty() {
+                    extra_clauses.push(format!(
+                        "attributes['resource.k8s.pod.uid'] NOT IN ({})",
+                        ch_in_list(&finished)
+                    ));
+                }
+            }
+
+            let (mut points, used_where) = match spec.metric_name.as_deref() {
+                Some(name) => {
+                    self.query_metric_points_aggregated(
+                        project_id,
+                        name,
+                        start,
+                        now,
+                        bucket_secs,
+                        spec.filter_data,
+                        &extra_clauses,
+                        spec.agg_type.as_deref(),
+                        &effective_group_by,
+                    )
+                    .await?
+                }
+                None => (Vec::new(), Vec::new()),
+            };
+
+            // Remap OpenStack neutron labels back to `network_id`/`network_name` so formulas align.
+            if is_neutron_network_alias {
+                for pt in &mut points {
+                    if let Some(id_val) = pt.attributes.remove("id") {
+                        pt.attributes.insert("network_id".to_string(), id_val);
+                    }
+                    if let Some(name_val) = pt.attributes.remove("name") {
+                        pt.attributes.insert("network_name".to_string(), name_val);
+                    }
+                }
+            }
+
+            // Stage 1 unit conversion (native unit -> legendUnit BEFORE formulas!).
+            let native_unit = spec
+                .metric_name
+                .as_deref()
+                .and_then(|n| native_units.get(n))
+                .map(String::as_str);
+            if !spec.has_transform {
+                if let Some(legend) = spec.legend_unit.as_deref() {
+                    for pt in &mut points {
+                        pt.value = convert_value_for_legend(pt.value, native_unit, Some(legend));
+                    }
+                }
+            }
+
+            if judge_latest_reading && !points.is_empty() {
+                points = retain_latest_per_series(points);
+            }
+
+            // Fetch anomaly baseline when step criteria use anomaly detection.
+            if let (Some(days), Some(mname)) = (anomaly_days, spec.metric_name.as_deref()) {
+                if let Some(mut stats) = fetch_metric_anomaly_baseline(
+                    &self.clickhouse,
+                    project_id,
+                    mname,
+                    &used_where,
+                    days,
+                    now,
+                )
+                .await
+                {
+                    if !spec.has_transform {
+                        if let Some(legend) = spec.legend_unit.as_deref() {
+                            stats.mean =
+                                convert_value_for_legend(stats.mean, native_unit, Some(legend));
+                            stats.stddev =
+                                convert_value_for_legend(stats.stddev, native_unit, Some(legend));
+                            stats.median = stats
+                                .median
+                                .map(|v| convert_value_for_legend(v, native_unit, Some(legend)));
+                            stats.mad = stats
+                                .mad
+                                .map(|v| convert_value_for_legend(v, native_unit, Some(legend)));
+                            stats.min = stats
+                                .min
+                                .map(|v| convert_value_for_legend(v, native_unit, Some(legend)));
+                            stats.max = stats
+                                .max
+                                .map(|v| convert_value_for_legend(v, native_unit, Some(legend)));
+                        }
+                    }
+                    baselines_by_alias.insert(spec.alias.clone(), metric_baseline_to_json(&stats));
+                }
+            }
+
+            if !spec.group_by.is_empty() {
+                let mut grouped_map: BTreeMap<String, (Map<String, Value>, Vec<MetricPoint>)> =
+                    BTreeMap::new();
+                for pt in &points {
+                    let mut label_map = Map::new();
+                    for (k, v) in &pt.attributes {
+                        label_map.insert(k.clone(), Value::String(v.clone()));
+                    }
+                    let fp = compute_series_fingerprint(&label_map);
+                    grouped_map
+                        .entry(fp)
+                        .or_insert_with(|| (label_map, Vec::new()))
+                        .1
+                        .push(pt.clone());
+                }
+                per_query_series.push((spec.alias.clone(), grouped_map));
+            }
+
+            metric_results.push(series_to_metric_result_json(&spec.alias, &points));
+            named_series.push(NamedMetricSeries {
+                alias: spec.alias.clone(),
+                points,
+                is_grouped: !spec.group_by.is_empty(),
+            });
+        }
+
+        // Evaluate `formulaConfigs` sequentially (ungrouped / overall series).
+        let formula_configs = view_config
             .and_then(|vc| vc.get("formulaConfigs"))
-            .and_then(Value::as_array)
-        {
-            for (idx, fc) in formula_configs.iter().enumerate() {
+            .and_then(Value::as_array);
+        let mut parsed_formulas: Vec<(String, String)> = Vec::new();
+        if let Some(fcs) = formula_configs {
+            for (idx, fc) in fcs.iter().enumerate() {
                 let alias = fc
                     .pointer("/metricAliasData/metricVariable")
                     .and_then(Value::as_str)
@@ -1082,30 +2241,156 @@ impl TelemetryMonitorEvaluator {
                     .pointer("/metricFormulaData/metricFormula")
                     .and_then(Value::as_str)
                     .or_else(|| fc.get("metricFormula").and_then(Value::as_str))
-                    .unwrap_or_default();
-                let points = evaluate_metric_formula(formula_expr, &named_series)
+                    .unwrap_or_default()
+                    .to_string();
+                let mut points = evaluate_metric_formula(&formula_expr, &named_series)
                     .map_err(|err| EvaluationError::Locked(err.to_string()))?;
+                if judge_latest_reading && !points.is_empty() {
+                    points = retain_latest_per_series(points);
+                }
                 metric_results.push(series_to_metric_result_json(&alias, &points));
                 named_series.push(NamedMetricSeries {
-                    alias,
+                    alias: alias.clone(),
                     points,
-                    is_grouped: false,
+                    is_grouped: any_grouped,
                 });
+                parsed_formulas.push((alias, formula_expr));
+            }
+        }
+
+        // Build per-series `seriesBreakdown` when any query is grouped (`#14431` Finding 1).
+        let mut series_breakdown: Vec<Value> = Vec::new();
+        if any_grouped {
+            let mut all_series_labels: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+            for (_, gmap) in &per_query_series {
+                for (fp, (labels, _)) in gmap {
+                    all_series_labels
+                        .entry(fp.clone())
+                        .or_insert_with(|| labels.clone());
+                }
+            }
+
+            // Inject absent series for expected PG resources (Host, IoT Device, Fleet).
+            let effective_absence = first_scope.absence_kind.clone().or_else(|| {
+                if mtype == monitor_type::METRICS
+                    && query_group_keys.len() == 1
+                    && matches!(
+                        query_group_keys[0].as_str(),
+                        "resource.host.name" | "host.name" | "oneuptime.host.name"
+                    )
+                {
+                    Some(crate::infra_scoping::AbsenceKind::Host)
+                } else {
+                    None
+                }
+            });
+            let mut absent_fps: HashSet<String> = HashSet::new();
+            if let Some(ref ak) = effective_absence {
+                for (fp, labels) in
+                    load_absent_series_labels(&self.pool, project_id, ak, &query_group_keys, now)
+                        .await
+                {
+                    if !all_series_labels.contains_key(&fp) {
+                        all_series_labels.insert(fp.clone(), labels);
+                        absent_fps.insert(fp);
+                    }
+                }
+            }
+
+            for (fp, labels) in all_series_labels {
+                let mut s_results: Vec<Value> = Vec::new();
+                let mut s_named: Vec<NamedMetricSeries> = Vec::new();
+                for spec in &specs {
+                    let pts = if spec.group_by.is_empty() {
+                        // Ungrouped query broadcasts to every series (e.g. total capacity denominator).
+                        named_series
+                            .iter()
+                            .find(|ns| ns.alias == spec.alias)
+                            .map(|ns| ns.points.clone())
+                            .unwrap_or_default()
+                    } else {
+                        per_query_series
+                            .iter()
+                            .find(|(a, _)| a == &spec.alias)
+                            .and_then(|(_, gmap)| gmap.get(&fp))
+                            .map(|(_, pts)| pts.clone())
+                            .unwrap_or_default()
+                    };
+                    s_results.push(series_to_metric_result_json(&spec.alias, &pts));
+                    s_named.push(NamedMetricSeries {
+                        alias: spec.alias.clone(),
+                        points: pts,
+                        is_grouped: false,
+                    });
+                }
+                for (f_alias, f_expr) in &parsed_formulas {
+                    let mut f_pts = evaluate_metric_formula(f_expr, &s_named).unwrap_or_default();
+                    if judge_latest_reading && !f_pts.is_empty() {
+                        f_pts = retain_latest_per_series(f_pts);
+                    }
+                    s_results.push(series_to_metric_result_json(f_alias, &f_pts));
+                    s_named.push(NamedMetricSeries {
+                        alias: f_alias.clone(),
+                        points: f_pts,
+                        is_grouped: false,
+                    });
+                }
+
+                let mut entry = json!({
+                    "fingerprint": fp,
+                    "labels": labels,
+                    "aggregatedResults": s_results,
+                    "isAbsent": absent_fps.contains(&fp),
+                });
+                if !baselines_by_alias.is_empty() {
+                    if let Some(obj) = entry.as_object_mut() {
+                        obj.insert(
+                            "metricBaselinesByAlias".to_string(),
+                            Value::Object(baselines_by_alias.clone()),
+                        );
+                    }
+                }
+                series_breakdown.push(entry);
             }
         }
 
         let mut payload = json!({
             "metricResult": metric_results,
+            "startAndEndDate": {
+                "startValue": start.to_rfc3339(),
+                "endValue": now.to_rfc3339(),
+            },
+            "dataPointIntervalMs": bucket_secs.unwrap_or(lookback).saturating_mul(1000),
+            "nativeUnitsByMetricName": native_units,
             "evaluatedAt": now.to_rfc3339(),
         });
-        if let (Some(vc), Some(obj)) = (view_config, payload.as_object_mut()) {
-            obj.insert("metricViewConfig".to_string(), vc.clone());
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(vc) = view_config {
+                obj.insert("metricViewConfig".to_string(), vc.clone());
+            }
+            if !series_breakdown.is_empty() {
+                obj.insert(
+                    "seriesBreakdown".to_string(),
+                    Value::Array(series_breakdown),
+                );
+            }
+            if !baselines_by_alias.is_empty() {
+                if let Some(first_b) = baselines_by_alias.values().next() {
+                    obj.insert("metricBaseline".to_string(), first_b.clone());
+                }
+                obj.insert(
+                    "metricBaselinesByAlias".to_string(),
+                    Value::Object(baselines_by_alias),
+                );
+            }
         }
         Ok(payload)
     }
 
-    /// Queries ClickHouse `MetricItemV3` using server-side SQL aggregation and time
-    /// bucketing (plus optional `groupBy` attributes) instead of fetching raw unaggregated rows.
+    /// Queries ClickHouse `MetricItemV3` using distribution-aware SQL aggregation
+    /// (weighted mean, stored min/max, weighted histogram quantiles P50/P75/P90/P95/P99)
+    /// and time bucketing (or single `Total` bucket), falling back gracefully to scalar
+    /// SQL only if a minimal test table omits histogram columns.
     #[allow(clippy::too_many_arguments)]
     async fn query_metric_points_aggregated(
         &self,
@@ -1113,18 +2398,19 @@ impl TelemetryMonitorEvaluator {
         metric_name: &str,
         start: DateTime<Utc>,
         now: DateTime<Utc>,
-        lookback_secs: i64,
+        bucket_secs: Option<i64>,
         filter_data: Option<&Map<String, Value>>,
+        extra_scope_clauses: &[String],
         aggregation_type: Option<&str>,
         group_by: &[String],
-    ) -> Result<Vec<MetricPoint>, EvaluationError> {
+    ) -> Result<(Vec<MetricPoint>, Vec<String>), EvaluationError> {
         let mut clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("name = {}", ch_quote(metric_name)),
             format!("time >= {}", ch_ts(start)),
-            format!("time <= {}", ch_ts(now)),
-            "value IS NOT NULL".to_string(),
+            format!("time < {}", ch_ts(now)),
         ];
+        clauses.extend(extra_scope_clauses.iter().cloned());
         if let Some(fd) = filter_data {
             let entities = string_list(
                 fd.get("primaryEntityIds")
@@ -1137,30 +2423,18 @@ impl TelemetryMonitorEvaluator {
             push_attribute_clauses(&mut clauses, fd.get("attributes"));
         }
 
-        let agg_expr = ch_metric_agg_expr(aggregation_type);
-        let bucket_secs = metric_bucket_seconds(lookback_secs);
+        let dist_sql =
+            build_distribution_metric_sql(&clauses, aggregation_type, group_by, bucket_secs, now);
+        let rows = match self.query_rows(&dist_sql).await {
+            Ok(r) => r,
+            Err(err) if is_unknown_column_error(&err) => {
+                let scalar_sql =
+                    build_scalar_metric_sql(&clauses, aggregation_type, group_by, bucket_secs, now);
+                self.query_rows(&scalar_sql).await?
+            }
+            Err(err) => return Err(err),
+        };
 
-        let mut select_cols = vec![
-            format!(
-                "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {bucket_secs} second), 3, 'UTC')) AS bucketMs"
-            ),
-            format!("{agg_expr} AS aggVal"),
-        ];
-        let mut group_cols = vec!["bucketMs".to_string()];
-
-        for (idx, attr_key) in group_by.iter().enumerate() {
-            let alias = format!("g_{idx}");
-            select_cols.push(format!("attributes[{}] AS {alias}", ch_quote(attr_key)));
-            group_cols.push(alias);
-        }
-
-        let sql = format!(
-            "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_BUCKETS}",
-            select_cols.join(", "),
-            clauses.join(" AND "),
-            group_cols.join(", "),
-        );
-        let rows = self.query_rows(&sql).await?;
         let mut points = Vec::with_capacity(rows.len());
         for row in rows {
             let Some(val) = json_f64(row.get("aggVal")).filter(|v| v.is_finite()) else {
@@ -1185,7 +2459,7 @@ impl TelemetryMonitorEvaluator {
                 attributes: attrs,
             });
         }
-        Ok(points)
+        Ok((points, clauses))
     }
 
     async fn query_rows(&self, sql: &str) -> Result<Vec<Value>, EvaluationError> {
@@ -1320,7 +2594,7 @@ impl DomainJobExecutor for TelemetryMonitorSweepExecutor {
         }
         let count = self
             .evaluator
-            .enqueue_due_monitors(now, 100)
+            .enqueue_all_due_monitors(now)
             .await
             .map_err(|err| HandlerError::Failed(err.to_string()))?;
         Ok(JobExecutionResult {
@@ -2002,35 +3276,51 @@ fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &st
 /// infrastructure monitor step (`TelemetryMonitorEvaluator::evaluate_monitor`).
 pub fn step_lookback_seconds(mtype: &str, step: &Map<String, Value>) -> i64 {
     match mtype {
-        monitor_type::LOGS => extract_lookback_seconds(
+        monitor_type::LOGS => extract_lookback_seconds_with_default(
             step.get("logMonitor").and_then(Value::as_object),
             "lastXSecondsOfLogs",
+            None,
+            DEFAULT_LOGS_LOOKBACK_SECONDS,
         ),
-        monitor_type::TRACES => extract_lookback_seconds(
+        monitor_type::TRACES => extract_lookback_seconds_with_default(
             step.get("traceMonitor").and_then(Value::as_object),
             "lastXSecondsOfSpans",
+            None,
+            DEFAULT_TRACES_LOOKBACK_SECONDS,
         ),
-        monitor_type::EXCEPTIONS => extract_lookback_seconds(
+        monitor_type::EXCEPTIONS => extract_lookback_seconds_with_default(
             step.get("exceptionMonitor").and_then(Value::as_object),
             "lastXSecondsOfExceptions",
+            None,
+            DEFAULT_EXCEPTIONS_LOOKBACK_SECONDS,
         ),
-        monitor_type::PROFILES => extract_lookback_seconds(
+        monitor_type::PROFILES => extract_lookback_seconds_with_default(
             step.get("profileMonitor").and_then(Value::as_object),
             "lastXSecondsOfProfiles",
+            None,
+            DEFAULT_PROFILES_LOOKBACK_SECONDS,
         ),
-        monitor_type::SECURITY_EVENTS => extract_lookback_seconds(
+        monitor_type::SECURITY_EVENTS => extract_lookback_seconds_with_default(
             step.get("securityEventsMonitor")
                 .or_else(|| step.get("securityEventMonitor"))
                 .and_then(Value::as_object),
             "lastXSecondsOfEvents",
+            None,
+            DEFAULT_SECURITY_EVENTS_LOOKBACK_SECONDS,
         ),
-        monitor_type::LLM => extract_lookback_seconds(
+        monitor_type::LLM => extract_lookback_seconds_with_default(
             step.get("llmMonitor").and_then(Value::as_object),
-            "lastXSecondsOfSpans",
+            "lastXSecondsOfCalls",
+            Some("lastXSecondsOfSpans"),
+            DEFAULT_LLM_LOOKBACK_SECONDS,
+        )
+        .min(MAX_LLM_LOOKBACK_SECONDS),
+        mt if is_metric_backed_monitor_type(mt) => extract_lookback_seconds_with_default(
+            metric_config_for_step(step, mt),
+            "lastXSecondsOfMetrics",
+            None,
+            default_metric_lookback_seconds(mt),
         ),
-        mt if is_metric_backed_monitor_type(mt) => {
-            extract_lookback_seconds(metric_config_for_step(step, mt), "lastXSecondsOfMetrics")
-        }
         _ => DEFAULT_LOOKBACK_SECONDS,
     }
 }
@@ -2228,59 +3518,77 @@ pub fn register_probe_status_monitor_executor(
 // ClickHouse SQL & Step Config Helpers
 // ============================================================================
 
-fn ch_quote(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('\'');
-    for ch in raw.chars() {
-        match ch {
-            '\0' => {}
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            other => out.push(other),
+fn is_unknown_column_error(err: &EvaluationError) -> bool {
+    let msg = err.to_string();
+    msg.contains("UNKNOWN_IDENTIFIER")
+        || msg.contains("Unknown expression")
+        || msg.contains("Missing columns")
+}
+
+fn extract_group_row_labels(row: &Value, group_by_attrs: &[String]) -> Map<String, Value> {
+    let mut labels = Map::new();
+    for (i, attr) in group_by_attrs.iter().enumerate() {
+        let alias = format!("__group_{i}");
+        let val = row
+            .get(&alias)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        labels.insert(attr.clone(), Value::String(val));
+    }
+    labels
+}
+
+fn step_criteria_can_match_zero(step: &Map<String, Value>) -> bool {
+    let Some(instances) = step
+        .get("monitorCriteria")
+        .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    for inst in instances {
+        let Some(c) = inst.get("value").and_then(Value::as_object) else {
+            continue;
+        };
+        if c.get("isEnabled") == Some(&Value::Bool(false)) {
+            continue;
+        }
+        if let Some(filters) = c.get("filters").and_then(Value::as_array) {
+            for f in filters {
+                let ft = f.get("filterType").and_then(Value::as_str).unwrap_or("");
+                let thresh = f.get("value").and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
+                });
+                let matches_zero = match (ft, thresh) {
+                    ("Less Than", Some(t)) => 0.0 < t,
+                    ("Less Than Or Equal To", Some(t)) => 0.0 <= t,
+                    ("Equal To", Some(t)) => t == 0.0,
+                    ("Not Equal To", Some(t)) => t != 0.0,
+                    ("Is Empty", _) => true,
+                    _ => false,
+                };
+                if matches_zero {
+                    return true;
+                }
+            }
         }
     }
-    out.push('\'');
-    out
+    false
 }
 
-fn ch_in_list(values: &[String]) -> String {
-    values
-        .iter()
-        .map(|v| ch_quote(v))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-fn ch_ts(dt: DateTime<Utc>) -> String {
-    format!(
-        "toDateTime64('{}', 6, 'UTC')",
-        dt.format("%Y-%m-%d %H:%M:%S%.6f")
-    )
-}
-
-fn non_empty_str(value: Option<&Value>) -> Option<&str> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn string_list(value: Option<&Value>) -> Vec<String> {
-    match value {
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .filter_map(|item| {
-                stored_id(Some(item)).or_else(|| {
-                    item.as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                })
-            })
-            .collect(),
-        Some(other) => stored_id(Some(other)).into_iter().collect(),
-        None => Vec::new(),
+fn retain_latest_per_series(points: Vec<MetricPoint>) -> Vec<MetricPoint> {
+    let mut latest: BTreeMap<BTreeMap<String, String>, MetricPoint> = BTreeMap::new();
+    for pt in points {
+        match latest.get(&pt.attributes) {
+            Some(existing) if existing.timestamp > pt.timestamp => {}
+            _ => {
+                latest.insert(pt.attributes.clone(), pt);
+            }
+        }
     }
+    latest.into_values().collect()
 }
 
 fn push_attribute_clauses(clauses: &mut Vec<String>, attrs: Option<&Value>) {
@@ -2324,59 +3632,6 @@ fn parse_span_status_codes(value: Option<&Value>) -> Vec<i32> {
         .collect()
 }
 
-fn extract_lookback_seconds(cfg: Option<&Map<String, Value>>, primary_field: &str) -> i64 {
-    let Some(cfg) = cfg else {
-        return DEFAULT_LOOKBACK_SECONDS;
-    };
-    if let Some(secs) = cfg
-        .get(primary_field)
-        .or_else(|| cfg.get("lastXSeconds"))
-        .and_then(Value::as_i64)
-        .filter(|&s| s > 0)
-    {
-        return secs;
-    }
-    if let Some(rolling) = cfg.get("rollingTime").and_then(Value::as_str) {
-        return match rolling.trim().to_ascii_lowercase().as_str() {
-            "past 1 minute" => 60,
-            "past 5 minutes" => 5 * 60,
-            "past 15 minutes" => 15 * 60,
-            "past 30 minutes" => 30 * 60,
-            "past 1 hour" => 60 * 60,
-            "past 3 hours" => 3 * 60 * 60,
-            "past 6 hours" => 6 * 60 * 60,
-            "past 12 hours" => 12 * 60 * 60,
-            "past 1 day" => 24 * 60 * 60,
-            _ => DEFAULT_LOOKBACK_SECONDS,
-        };
-    }
-    DEFAULT_LOOKBACK_SECONDS
-}
-
-fn metric_config_for_step<'a>(
-    step: &'a Map<String, Value>,
-    mtype: &str,
-) -> Option<&'a Map<String, Value>> {
-    let key = match mtype {
-        monitor_type::KUBERNETES => "kubernetesMonitor",
-        monitor_type::DOCKER => "dockerMonitor",
-        monitor_type::HOST => "hostMonitor",
-        monitor_type::PODMAN => "podmanMonitor",
-        monitor_type::DOCKER_SWARM => "dockerSwarmMonitor",
-        monitor_type::PROXMOX => "proxmoxMonitor",
-        monitor_type::OPENSTACK => "openstackMonitor",
-        monitor_type::VMWARE => "vmwareMonitor",
-        monitor_type::XCP_NG => "xcpngMonitor",
-        monitor_type::CEPH => "cephMonitor",
-        monitor_type::STORAGE_ARRAY => "storageArrayMonitor",
-        monitor_type::IOT_DEVICE => "iotDeviceMonitor",
-        _ => "metricMonitor",
-    };
-    step.get(key)
-        .or_else(|| step.get("metricMonitor"))
-        .and_then(Value::as_object)
-}
-
 fn json_u64(v: Option<&Value>) -> Option<u64> {
     match v? {
         Value::Number(n) => n.as_u64().or_else(|| n.as_f64().map(|f| f as u64)),
@@ -2402,73 +3657,6 @@ fn share_with_exceptions_percent(affected: u64, total: u64) -> Option<f64> {
     let capped = affected.min(total);
     let pct = ((capped as f64 / total as f64) * 10_000.0).round() / 100.0;
     Some(pct)
-}
-
-/// Extracts `groupBy` attribute keys from a metric query config or step config.
-fn extract_group_by_keys(obj: Option<&Map<String, Value>>) -> Vec<String> {
-    let Some(obj) = obj else {
-        return Vec::new();
-    };
-    let mut keys = Vec::new();
-    if let Some(gb) = obj.get("groupBy") {
-        match gb {
-            Value::Object(map) => {
-                for (k, v) in map {
-                    if v == &Value::Bool(true) && !k.trim().is_empty() {
-                        if let Some(attr) = k.strip_prefix("attributes.") {
-                            keys.push(attr.to_string());
-                        } else if k != "time" && k != "name" {
-                            keys.push(k.clone());
-                        }
-                    }
-                }
-            }
-            Value::Array(arr) => {
-                for item in arr {
-                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        keys.push(s.strip_prefix("attributes.").unwrap_or(s).to_string());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(attr) = non_empty_str(obj.get("groupByAttribute")) {
-        let clean = attr.strip_prefix("attributes.").unwrap_or(attr).to_string();
-        if !keys.contains(&clean) {
-            keys.push(clean);
-        }
-    }
-    keys
-}
-
-/// Maps a metric query aggregation type name to its ClickHouse SQL aggregate expression.
-fn ch_metric_agg_expr(agg_type: Option<&str>) -> &'static str {
-    match agg_type.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("sum") => "sum(value)",
-        Some("min" | "minimum" | "minimum value") => "min(value)",
-        Some("max" | "maximum" | "maximum value") => "max(value)",
-        Some("count") => "toFloat64(count())",
-        Some("p50") => "quantile(0.5)(value)",
-        Some("p90") => "quantile(0.9)(value)",
-        Some("p95") => "quantile(0.95)(value)",
-        Some("p99") => "quantile(0.99)(value)",
-        _ => "avg(value)",
-    }
-}
-
-/// Chooses a ClickHouse time bucket width in seconds for `lookback_secs` so
-/// aggregated series stay compact while preserving per-minute resolution on short windows.
-fn metric_bucket_seconds(lookback_secs: i64) -> i64 {
-    if lookback_secs <= 300 {
-        10
-    } else if lookback_secs <= 3600 {
-        60
-    } else if lookback_secs <= 6 * 3600 {
-        300
-    } else {
-        600
-    }
 }
 
 /// Serializes one [`MetricPoint`] series into a `metricResult` JSON element.

@@ -8,20 +8,24 @@
 
 use crate::client::ProbeApiClient;
 use crate::monitors::snmp::{
-    compute_snmp_v3_hmac, decode_snmp_message, encode_snmp_v1_v2c_message, localize_snmp_v3_key,
-    SnmpV3AuthProtocol, SnmpV3Header, SnmpVersion, PDU_GET_RESPONSE, PDU_INFORM_REQUEST,
-    PDU_TRAP_V1, PDU_TRAP_V2,
+    decode_hex_engine_id, decode_snmp_message, decode_snmp_v3_envelope, decode_snmp_v3_scoped_pdu,
+    encode_snmp_v1_v2c_message, encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key,
+    localize_snmp_v3_priv_key, parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol,
+    parse_snmp_v3_security_level, peek_snmp_version, verify_snmp_v3_hmac, SnmpMessage,
+    SnmpV3AuthProtocol, SnmpV3Envelope, SnmpV3PrivProtocol, SnmpVersion, PDU_GET_RESPONSE,
+    PDU_INFORM_REQUEST, PDU_TRAP_V1, PDU_TRAP_V2,
 };
 use crate::receivers::{normalize_source_ip, PerSourceRateLimiter};
 use crate::wire::{SnmpSecurityLevel, SnmpTrap, SnmpTrapVarbind};
 use chrono::Utc;
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
+use rand::Rng;
+use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use subtle::ConstantTimeEq;
 use tokio::net::UdpSocket;
 
 /// OID carrying the notification identifier in SNMPv2c/v3 traps (`snmpTrapOID.0`).
@@ -31,7 +35,7 @@ pub const MAX_BUFFERED_SNMP_TRAPS: usize = 1000;
 /// Maximum traps sent per HTTP batch request.
 pub const SNMP_TRAP_FLUSH_BATCH_SIZE: usize = 50;
 
-/// Configured SNMPv3 USM user allowed to authenticate incoming v3 traps/informs.
+/// Configured SNMPv3 USM user allowed to authenticate/decrypt incoming v3 traps/informs.
 #[derive(Debug, Clone)]
 pub struct SnmpV3TrapUser {
     /// USM user name (`securityName`).
@@ -40,6 +44,126 @@ pub struct SnmpV3TrapUser {
     pub security_level: SnmpSecurityLevel,
     /// Optional auth protocol + passphrase (required for `authNoPriv`/`authPriv`).
     pub auth: Option<(SnmpV3AuthProtocol, String)>,
+    /// Optional privacy protocol + passphrase (required for `authPriv`).
+    pub priv_config: Option<(SnmpV3PrivProtocol, String)>,
+    /// Optional authoritative engine ID filter (bytes).
+    pub engine_id: Option<Vec<u8>>,
+    /// Optional credential holder metadata echoed onto `SnmpTrap.signedBy`.
+    pub signed_by: Option<Value>,
+}
+
+/// Parses the `/probe/snmp-trap/receiver` JSON response into authorized [`SnmpV3TrapUser`] entries.
+///
+/// Accepts the server's `users` array (`username`/`userName`, `securityLevel`, `authProtocol`,
+/// `authKey`, `privProtocol`, `privKey`, optional `engineId`, `projectId`, `signedBy`/`heldBy`),
+/// skipping malformed entries or credentials with unrecognized protocols or missing keys.
+pub fn parse_v3_users_from_receiver_response(body: &Value) -> Vec<SnmpV3TrapUser> {
+    let Some(arr) = body.get("users").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(user_name) = obj
+            .get("username")
+            .or_else(|| obj.get("userName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+        else {
+            continue;
+        };
+        let security_level = match obj.get("securityLevel").and_then(Value::as_str) {
+            Some(raw) => match parse_snmp_v3_security_level(raw) {
+                Ok(lvl) => lvl,
+                Err(_) => continue,
+            },
+            None => SnmpSecurityLevel::NoAuthNoPriv,
+        };
+
+        let auth = if security_level == SnmpSecurityLevel::NoAuthNoPriv {
+            None
+        } else {
+            let Some(auth_key) = obj
+                .get("authKey")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            let auth_proto = match obj
+                .get("authProtocol")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match parse_snmp_v3_auth_protocol(raw) {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                },
+                None => SnmpV3AuthProtocol::Md5,
+            };
+            Some((auth_proto, auth_key))
+        };
+
+        let priv_config = if security_level != SnmpSecurityLevel::AuthPriv {
+            None
+        } else {
+            let Some(priv_key) = obj
+                .get("privKey")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            let priv_proto = match obj
+                .get("privProtocol")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match parse_snmp_v3_priv_protocol(raw) {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                },
+                None => SnmpV3PrivProtocol::Des,
+            };
+            Some((priv_proto, priv_key))
+        };
+
+        let engine_id = obj
+            .get("engineId")
+            .and_then(Value::as_str)
+            .and_then(decode_hex_engine_id);
+
+        let signed_by = obj
+            .get("signedBy")
+            .or_else(|| obj.get("heldBy"))
+            .filter(|v| v.is_object())
+            .cloned()
+            .or_else(|| {
+                obj.get("projectId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|pid| json!({ "projectIds": [pid] }))
+            });
+
+        out.push(SnmpV3TrapUser {
+            user_name,
+            security_level,
+            auth,
+            priv_config,
+            engine_id,
+            signed_by,
+        });
+    }
+    out
 }
 
 /// Maps an SNMPv1 generic-trap number (`0..=6`) and enterprise OID to its RFC 3584 v2 OID.
@@ -64,24 +188,147 @@ pub struct ParsedTrapDatagram {
     pub inform_ack_packet: Option<Vec<u8>>,
 }
 
+struct VerifiedV3Trap {
+    msg: SnmpMessage,
+    auth_key: Option<(SnmpV3AuthProtocol, Vec<u8>)>,
+    priv_key: Option<(SnmpV3PrivProtocol, Vec<u8>)>,
+    signed_by: Option<Value>,
+}
+
+fn security_level_rank(level: SnmpSecurityLevel) -> u8 {
+    match level {
+        SnmpSecurityLevel::NoAuthNoPriv => 0,
+        SnmpSecurityLevel::AuthNoPriv => 1,
+        SnmpSecurityLevel::AuthPriv => 2,
+    }
+}
+
+fn verify_and_decode_v3_trap(
+    raw_datagram: &[u8],
+    env: &SnmpV3Envelope<'_>,
+    v3_users: &HashMap<String, Vec<SnmpV3TrapUser>>,
+) -> Result<VerifiedV3Trap, String> {
+    let candidates = v3_users
+        .get(&env.user_name)
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| format!("unknown SNMPv3 trap user '{}'", env.user_name))?;
+
+    let pkt_rank = security_level_rank(env.security_level);
+    let mut last_err = format!(
+        "SNMPv3 trap verification failed for user '{}'",
+        env.user_name
+    );
+
+    for user in candidates {
+        if let Some(ref expected_eid) = user.engine_id {
+            if !expected_eid.is_empty() && expected_eid.as_slice() != env.engine_id.as_slice() {
+                last_err = "SNMPv3 trap engine ID mismatch".to_string();
+                continue;
+            }
+        }
+
+        if pkt_rank < security_level_rank(user.security_level) {
+            last_err = "SNMPv3 trap security level below user requirement".to_string();
+            continue;
+        }
+
+        let localized_auth = if env.security_level != SnmpSecurityLevel::NoAuthNoPriv {
+            if env.auth_params.is_empty() {
+                last_err = "SNMPv3 trap missing authentication digest".to_string();
+                continue;
+            }
+            let Some((alg, ref passphrase)) = user.auth else {
+                last_err = "SNMPv3 trap user missing authentication key".to_string();
+                continue;
+            };
+            let localized = localize_snmp_v3_key(passphrase, &env.engine_id, alg);
+            if !verify_snmp_v3_hmac(raw_datagram, &env.auth_params, &localized, alg) {
+                last_err = "SNMPv3 trap HMAC verification failed".to_string();
+                continue;
+            }
+            Some((alg, localized))
+        } else {
+            None
+        };
+
+        let (msg, localized_priv) = if env.security_level == SnmpSecurityLevel::AuthPriv
+            || env.msg_data_tag == 0x04
+        {
+            if env.security_level != SnmpSecurityLevel::AuthPriv || env.msg_data_tag != 0x04 {
+                last_err = "SNMPv3 authPriv trap missing encrypted ScopedPDU".to_string();
+                continue;
+            }
+            let Some((auth_alg, _)) = user.auth else {
+                last_err =
+                    "SNMPv3 trap user missing authentication protocol for privacy key".to_string();
+                continue;
+            };
+            let Some((priv_alg, ref priv_pass)) = user.priv_config else {
+                last_err = "SNMPv3 trap user missing privacy key".to_string();
+                continue;
+            };
+            let priv_key = localize_snmp_v3_priv_key(priv_pass, &env.engine_id, auth_alg, priv_alg);
+            match decode_snmp_v3_scoped_pdu(env, Some((priv_alg, &priv_key))) {
+                Ok(decoded) => (decoded, Some((priv_alg, priv_key))),
+                Err(e) => {
+                    last_err = format!("SNMPv3 trap decryption failed: {e}");
+                    continue;
+                }
+            }
+        } else {
+            match decode_snmp_v3_scoped_pdu(env, None) {
+                Ok(decoded) => (decoded, None),
+                Err(e) => {
+                    last_err = e.to_string();
+                    continue;
+                }
+            }
+        };
+
+        let signed_by = if env.security_level != SnmpSecurityLevel::NoAuthNoPriv {
+            user.signed_by.clone()
+        } else {
+            None
+        };
+
+        return Ok(VerifiedV3Trap {
+            msg,
+            auth_key: localized_auth,
+            priv_key: localized_priv,
+            signed_by,
+        });
+    }
+
+    Err(last_err)
+}
+
 /// Parses a raw SNMP v1/v2c/v3 trap or inform datagram, validating SNMPv3 USM
-/// credentials against `v3_users` when version is v3.
+/// credentials (and decrypting `authPriv` ScopedPDUs) against `v3_users` when version is v3.
 pub fn parse_trap_datagram(
     datagram: &[u8],
     source_ip: &str,
-    v3_users: &HashMap<String, SnmpV3TrapUser>,
+    v3_users: &HashMap<String, Vec<SnmpV3TrapUser>>,
 ) -> Result<ParsedTrapDatagram, String> {
-    let msg = decode_snmp_message(datagram).map_err(|e| e.to_string())?;
+    let version = peek_snmp_version(datagram).map_err(|e| e.to_string())?;
+    let (msg, v3_ack_auth, v3_ack_priv, signed_by) = if version == SnmpVersion::V3 {
+        let env = decode_snmp_v3_envelope(datagram).map_err(|e| e.to_string())?;
+        let verified = verify_and_decode_v3_trap(datagram, &env, v3_users)?;
+        (
+            verified.msg,
+            verified.auth_key,
+            verified.priv_key,
+            verified.signed_by,
+        )
+    } else {
+        let decoded = decode_snmp_message(datagram).map_err(|e| e.to_string())?;
+        (decoded, None, None, None)
+    };
+
     if !matches!(msg.pdu_tag, PDU_TRAP_V1 | PDU_TRAP_V2 | PDU_INFORM_REQUEST) {
         return Err(format!(
             "ignoring non-trap SNMP PDU tag 0x{:02x}",
             msg.pdu_tag
         ));
-    }
-
-    // The decoder attaches a USM header to every SNMPv3 message and to no other.
-    if let Some(ref usm) = msg.v3 {
-        verify_v3_trap_auth(datagram, usm, v3_users)?;
     }
 
     let is_inform = msg.pdu_tag == PDU_INFORM_REQUEST;
@@ -125,6 +372,37 @@ pub fn parse_trap_datagram(
             &msg.varbinds,
         )
         .ok()
+    } else if is_inform && msg.version == SnmpVersion::V3 {
+        if let Some(ref hdr) = msg.v3 {
+            let auth_ref = v3_ack_auth
+                .as_ref()
+                .map(|(alg, key)| (*alg, key.as_slice()));
+            let mut salt: [u8; 8] = rand::thread_rng().gen();
+            if matches!(v3_ack_priv, Some((SnmpV3PrivProtocol::Des, _))) {
+                salt[0..4].copy_from_slice(&(hdr.engine_boots as u32).to_be_bytes());
+            }
+            let priv_ref = v3_ack_priv
+                .as_ref()
+                .map(|(alg, key)| (*alg, key.as_slice(), salt));
+            encode_snmp_v3_priv_pdu_message(
+                hdr.msg_id,
+                &hdr.engine_id,
+                hdr.engine_boots,
+                hdr.engine_time,
+                &hdr.user_name,
+                &hdr.context_name,
+                auth_ref,
+                priv_ref,
+                PDU_GET_RESPONSE,
+                msg.request_id,
+                0,
+                0,
+                &msg.varbinds,
+            )
+            .ok()
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -161,57 +439,11 @@ pub fn parse_trap_datagram(
             security_name,
             security_level,
             engine_id,
+            signed_by,
             context_name,
         },
         inform_ack_packet,
     })
-}
-
-fn verify_v3_trap_auth(
-    raw_datagram: &[u8],
-    hdr: &SnmpV3Header,
-    v3_users: &HashMap<String, SnmpV3TrapUser>,
-) -> Result<(), String> {
-    let user = v3_users
-        .get(&hdr.user_name)
-        .ok_or_else(|| format!("unknown SNMPv3 trap user '{}'", hdr.user_name))?;
-
-    if user.security_level != SnmpSecurityLevel::NoAuthNoPriv
-        && hdr.security_level == SnmpSecurityLevel::NoAuthNoPriv
-    {
-        return Err("SNMPv3 trap security level below user requirement".to_string());
-    }
-
-    if hdr.security_level != SnmpSecurityLevel::NoAuthNoPriv {
-        let Some((alg, ref passphrase)) = user.auth else {
-            return Err("SNMPv3 trap user missing authentication key".to_string());
-        };
-        if hdr.auth_params.is_empty() {
-            return Err("SNMPv3 trap missing authentication digest".to_string());
-        }
-        let localized = localize_snmp_v3_key(passphrase, &hdr.engine_id, alg);
-        let zeroed = zero_first_occurrence(raw_datagram, &hdr.auth_params);
-        // HMAC accepts keys of any length, so this cannot fail; an empty digest
-        // would be rejected by the length check below anyway.
-        let expected = compute_snmp_v3_hmac(&localized, &zeroed, alg).unwrap_or_default();
-        if expected.len() != hdr.auth_params.len() || !bool::from(expected.ct_eq(&hdr.auth_params))
-        {
-            return Err("SNMPv3 trap HMAC verification failed".to_string());
-        }
-    }
-    Ok(())
-}
-
-/// Copy of `data` with the first occurrence of `needle` overwritten by zeros: the
-/// RFC 3414 form of a message whose `msgAuthenticationParameters` are blanked
-/// before its HMAC is recomputed. `data` is returned unchanged if `needle` is absent.
-fn zero_first_occurrence(data: &[u8], needle: &[u8]) -> Vec<u8> {
-    let mut out = data.to_vec();
-    let found = data.windows(needle.len()).position(|w| w == needle);
-    if let Some(slot) = found.and_then(|pos| out.get_mut(pos..pos + needle.len())) {
-        slot.fill(0);
-    }
-    out
 }
 
 /// Stateful UDP SNMP Trap & Inform receiver with per-source rate limiting and batch forwarding.
@@ -219,7 +451,7 @@ fn zero_first_occurrence(data: &[u8], needle: &[u8]) -> Vec<u8> {
 pub struct SnmpTrapReceiver {
     client: ProbeApiClient,
     limiter: Arc<PerSourceRateLimiter>,
-    v3_users: Arc<Mutex<HashMap<String, SnmpV3TrapUser>>>,
+    v3_users: Arc<Mutex<HashMap<String, Vec<SnmpV3TrapUser>>>>,
     buffer: Arc<Mutex<VecDeque<SnmpTrap>>>,
     max_buffer: usize,
     flush_batch_size: usize,
@@ -239,13 +471,19 @@ impl SnmpTrapReceiver {
         }
     }
 
-    /// Replaces the authorized SNMPv3 USM user table.
+    /// Replaces the authorized SNMPv3 USM user table, preserving multiple credentials
+    /// sharing the same `user_name` across devices or projects.
     pub fn set_v3_users(&self, users: Vec<SnmpV3TrapUser>) {
         let mut guard = self.v3_users.lock();
         guard.clear();
         for u in users {
-            guard.insert(u.user_name.clone(), u);
+            guard.entry(u.user_name.clone()).or_default().push(u);
         }
+    }
+
+    /// Returns the total number of configured SNMPv3 trap credentials across all usernames.
+    pub fn v3_user_count(&self) -> usize {
+        self.v3_users.lock().values().map(Vec::len).sum()
     }
 
     /// Current number of traps buffered awaiting batch upload.
@@ -348,7 +586,8 @@ impl SnmpTrapReceiver {
 mod tests {
     use super::*;
     use crate::monitors::snmp::{
-        encode_snmp_v1_trap, encode_snmp_v3_message, SnmpV1TrapPdu, SnmpValue, SnmpVarbind,
+        decode_snmp_message_with_priv, encode_snmp_v1_trap, encode_snmp_v3_message, SnmpV1TrapPdu,
+        SnmpValue, SnmpVarbind,
     };
     use crate::test_support::{joined, probe_client, spawn_ingest_collector};
     use axum::http::StatusCode;
@@ -414,6 +653,9 @@ mod tests {
             user_name: "trapuser".to_string(),
             security_level: SnmpSecurityLevel::AuthNoPriv,
             auth: Some((SnmpV3AuthProtocol::Sha1, "trap-auth-secret".to_string())),
+            priv_config: None,
+            engine_id: None,
+            signed_by: Some(json!({ "projectIds": ["proj-1"] })),
         }]);
 
         let udp = UdpSocket::bind("127.0.0.1:0").await?;
@@ -549,11 +791,14 @@ mod tests {
         // Downgrade rejected when user requires AuthNoPriv
         users.insert(
             "trapuser".to_string(),
-            SnmpV3TrapUser {
+            vec![SnmpV3TrapUser {
                 user_name: "trapuser".to_string(),
                 security_level: SnmpSecurityLevel::AuthNoPriv,
                 auth: None,
-            },
+                priv_config: None,
+                engine_id: None,
+                signed_by: None,
+            }],
         );
         assert!(parse_trap_datagram(&v3_noauth_pkt, "10.0.0.1", &users).is_err());
         // Auth packet when user has no auth key configured
@@ -561,21 +806,27 @@ mod tests {
         // Bad HMAC on valid user
         users.insert(
             "trapuser".to_string(),
-            SnmpV3TrapUser {
+            vec![SnmpV3TrapUser {
                 user_name: "trapuser".to_string(),
                 security_level: SnmpSecurityLevel::AuthNoPriv,
                 auth: Some((SnmpV3AuthProtocol::Sha1, "wrong-secret".to_string())),
-            },
+                priv_config: None,
+                engine_id: None,
+                signed_by: None,
+            }],
         );
         assert!(parse_trap_datagram(&v3_trap, "10.0.0.1", &users).is_err());
         // NoAuthNoPriv user allowed cleanly
         users.insert(
             "trapuser".to_string(),
-            SnmpV3TrapUser {
+            vec![SnmpV3TrapUser {
                 user_name: "trapuser".to_string(),
                 security_level: SnmpSecurityLevel::NoAuthNoPriv,
                 auth: None,
-            },
+                priv_config: None,
+                engine_id: None,
+                signed_by: None,
+            }],
         );
         assert!(parse_trap_datagram(&v3_noauth_pkt, "10.0.0.1", &users).is_ok());
         assert!(parse_trap_datagram(&v3_empty_vb, "10.0.0.1", &users).is_err());
@@ -622,11 +873,14 @@ mod tests {
         pkt[flags_at + 2] = 0x05;
         let users = HashMap::from([(
             "trapuser".to_string(),
-            SnmpV3TrapUser {
+            vec![SnmpV3TrapUser {
                 user_name: "trapuser".to_string(),
                 security_level: SnmpSecurityLevel::AuthNoPriv,
                 auth: Some((SnmpV3AuthProtocol::Sha1, "trap-auth-secret".to_string())),
-            },
+                priv_config: None,
+                engine_id: None,
+                signed_by: None,
+            }],
         )]);
         let err = parse_trap_datagram(&pkt, "10.0.0.1", &users).err();
         assert_eq!(
@@ -634,17 +888,6 @@ mod tests {
             Some("SNMPv3 trap missing authentication digest")
         );
         Ok(())
-    }
-
-    #[test]
-    fn zeroing_the_auth_digest_touches_only_its_first_occurrence() {
-        assert_eq!(
-            zero_first_occurrence(&[1, 7, 7, 2, 7, 7], &[7, 7]),
-            vec![1, 0, 0, 2, 7, 7]
-        );
-        // A digest that is not in the message leaves it unchanged, so the
-        // recomputed HMAC simply fails to match.
-        assert_eq!(zero_first_occurrence(&[1, 2, 3], &[9, 9]), vec![1, 2, 3]);
     }
 
     #[tokio::test]
@@ -692,5 +935,294 @@ mod tests {
         assert_eq!(receiver.buffered_count(), 0);
         assert_eq!(received.lock().len(), 2);
         Ok(())
+    }
+
+    #[test]
+    fn snmp_v3_trap_auth_no_priv_sha512_and_auth_priv_des_aes_and_inform_ack(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let eng = [0x80, 0x00, 0x1f, 0x88, 0x01, 0xaa, 0xbb];
+        let trap_vbs = vec![
+            SnmpVarbind {
+                oid: SNMP_TRAP_OID_VARBIND.to_string(),
+                value: SnmpValue::ObjectIdentifier("1.3.6.1.6.3.1.1.5.3".to_string()),
+            },
+            SnmpVarbind {
+                oid: "1.3.6.1.2.1.2.2.1.1.7".to_string(),
+                value: SnmpValue::Integer(7),
+            },
+        ];
+
+        // 1. authNoPriv SHA-512 trap
+        let sha512_key = localize_snmp_v3_key("sha512-trap-pass", &eng, SnmpV3AuthProtocol::Sha512);
+        let sha512_pkt = encode_snmp_v3_message(
+            11,
+            &eng,
+            4,
+            200,
+            "sha512-user",
+            "ctx-a",
+            Some((SnmpV3AuthProtocol::Sha512, &sha512_key)),
+            PDU_TRAP_V2,
+            11,
+            &trap_vbs,
+        )?;
+        let sha512_users = HashMap::from([(
+            "sha512-user".to_string(),
+            vec![SnmpV3TrapUser {
+                user_name: "sha512-user".to_string(),
+                security_level: SnmpSecurityLevel::AuthNoPriv,
+                auth: Some((SnmpV3AuthProtocol::Sha512, "sha512-trap-pass".to_string())),
+                priv_config: None,
+                engine_id: None,
+                signed_by: Some(json!({ "projectIds": ["proj-sha512"] })),
+            }],
+        )]);
+        let parsed_sha512 = parse_trap_datagram(&sha512_pkt, "10.0.1.5", &sha512_users)?;
+        assert_eq!(parsed_sha512.trap.trap_oid, "1.3.6.1.6.3.1.1.5.3");
+        assert_eq!(
+            parsed_sha512.trap.security_level,
+            Some(SnmpSecurityLevel::AuthNoPriv)
+        );
+        assert_eq!(
+            parsed_sha512.trap.signed_by,
+            Some(json!({ "projectIds": ["proj-sha512"] }))
+        );
+
+        // 2. authPriv traps + InformRequests for DES-CBC, AES-128, and AES-256
+        for (auth_alg, priv_alg) in [
+            (SnmpV3AuthProtocol::Sha1, SnmpV3PrivProtocol::Des),
+            (SnmpV3AuthProtocol::Sha512, SnmpV3PrivProtocol::Des),
+            (SnmpV3AuthProtocol::Sha256, SnmpV3PrivProtocol::Aes128),
+            (SnmpV3AuthProtocol::Sha512, SnmpV3PrivProtocol::Aes256),
+        ] {
+            let auth_key = localize_snmp_v3_key("auth-secret-xyz", &eng, auth_alg);
+            let priv_key = localize_snmp_v3_priv_key("priv-secret-xyz", &eng, auth_alg, priv_alg);
+            let salt = [0x00, 0x00, 0x00, 0x04, 0x10, 0x20, 0x30, 0x40];
+
+            let trap_pkt = encode_snmp_v3_priv_pdu_message(
+                42,
+                &eng,
+                4,
+                250,
+                "priv-user",
+                "VF:128",
+                Some((auth_alg, &auth_key)),
+                Some((priv_alg, &priv_key, salt)),
+                PDU_TRAP_V2,
+                42,
+                0,
+                0,
+                &trap_vbs,
+            )?;
+            let users = HashMap::from([(
+                "priv-user".to_string(),
+                vec![SnmpV3TrapUser {
+                    user_name: "priv-user".to_string(),
+                    security_level: SnmpSecurityLevel::AuthPriv,
+                    auth: Some((auth_alg, "auth-secret-xyz".to_string())),
+                    priv_config: Some((priv_alg, "priv-secret-xyz".to_string())),
+                    engine_id: Some(eng.to_vec()),
+                    signed_by: Some(json!({
+                        "projectIds": ["proj-priv"],
+                        "deviceIds": ["dev-1"]
+                    })),
+                }],
+            )]);
+
+            let parsed = parse_trap_datagram(&trap_pkt, "10.0.2.9", &users)?;
+            assert_eq!(parsed.trap.trap_oid, "1.3.6.1.6.3.1.1.5.3");
+            assert_eq!(
+                parsed.trap.security_level,
+                Some(SnmpSecurityLevel::AuthPriv)
+            );
+            assert_eq!(parsed.trap.context_name.as_deref(), Some("VF:128"));
+            assert_eq!(parsed.trap.varbinds.len(), 2);
+            assert_eq!(
+                parsed.trap.signed_by,
+                Some(json!({ "projectIds": ["proj-priv"], "deviceIds": ["dev-1"] }))
+            );
+
+            // InformRequest -> must return authenticated + encrypted GetResponse ACK!
+            let inform_pkt = encode_snmp_v3_priv_pdu_message(
+                99,
+                &eng,
+                4,
+                260,
+                "priv-user",
+                "VF:128",
+                Some((auth_alg, &auth_key)),
+                Some((priv_alg, &priv_key, salt)),
+                PDU_INFORM_REQUEST,
+                99,
+                0,
+                0,
+                &trap_vbs,
+            )?;
+            let parsed_inform = parse_trap_datagram(&inform_pkt, "10.0.2.9", &users)?;
+            assert_eq!(parsed_inform.trap.is_inform, Some(true));
+            let ack = parsed_inform
+                .inform_ack_packet
+                .ok_or("expected encrypted SNMPv3 Inform ACK")?;
+            let ack_env = decode_snmp_v3_envelope(&ack)?;
+            assert_eq!(ack_env.security_level, SnmpSecurityLevel::AuthPriv);
+            assert!(verify_snmp_v3_hmac(
+                &ack,
+                &ack_env.auth_params,
+                &auth_key,
+                auth_alg
+            ));
+            let ack_msg = decode_snmp_message_with_priv(&ack, Some((priv_alg, &priv_key)))?;
+            assert_eq!(ack_msg.pdu_tag, PDU_GET_RESPONSE);
+            assert_eq!(ack_msg.request_id, 99);
+            assert_eq!(ack_msg.varbinds.len(), 2);
+        }
+
+        // 3. Multi-user same username across devices/projects
+        let eng_a = [0x80, 0x00, 0x01, 0x02, 0x01];
+        let eng_b = [0x80, 0x00, 0x01, 0x02, 0x02];
+        let auth_b = localize_snmp_v3_key("pass-project-b", &eng_b, SnmpV3AuthProtocol::Sha256);
+        let priv_b = localize_snmp_v3_priv_key(
+            "priv-project-b",
+            &eng_b,
+            SnmpV3AuthProtocol::Sha256,
+            SnmpV3PrivProtocol::Aes128,
+        );
+        let pkt_b = encode_snmp_v3_priv_pdu_message(
+            55,
+            &eng_b,
+            1,
+            100,
+            "shared-user",
+            "",
+            Some((SnmpV3AuthProtocol::Sha256, &auth_b)),
+            Some((
+                SnmpV3PrivProtocol::Aes128,
+                &priv_b,
+                [1, 2, 3, 4, 5, 6, 7, 8],
+            )),
+            PDU_TRAP_V2,
+            55,
+            0,
+            0,
+            &trap_vbs,
+        )?;
+        let multi_users = HashMap::from([(
+            "shared-user".to_string(),
+            vec![
+                SnmpV3TrapUser {
+                    user_name: "shared-user".to_string(),
+                    security_level: SnmpSecurityLevel::AuthPriv,
+                    auth: Some((SnmpV3AuthProtocol::Sha256, "pass-project-a".to_string())),
+                    priv_config: Some((SnmpV3PrivProtocol::Aes128, "priv-project-a".to_string())),
+                    engine_id: Some(eng_a.to_vec()),
+                    signed_by: Some(json!({ "projectIds": ["proj-a"] })),
+                },
+                SnmpV3TrapUser {
+                    user_name: "shared-user".to_string(),
+                    security_level: SnmpSecurityLevel::AuthPriv,
+                    auth: Some((SnmpV3AuthProtocol::Sha256, "pass-project-b".to_string())),
+                    priv_config: Some((SnmpV3PrivProtocol::Aes128, "priv-project-b".to_string())),
+                    engine_id: None,
+                    signed_by: Some(json!({ "projectIds": ["proj-b"] })),
+                },
+            ],
+        )]);
+        let parsed_b = parse_trap_datagram(&pkt_b, "10.1.0.2", &multi_users)?;
+        assert_eq!(
+            parsed_b.trap.signed_by,
+            Some(json!({ "projectIds": ["proj-b"] }))
+        );
+        let wire_val = serde_json::to_value(&parsed_b.trap)?;
+        assert_eq!(wire_val["signedBy"], json!({ "projectIds": ["proj-b"] }));
+        Ok(())
+    }
+
+    #[test]
+    fn parse_v3_users_from_receiver_response_handles_server_format_and_multiple_same_username() {
+        let body = json!({
+            "probeId": "probe-1",
+            "users": [
+                {
+                    "username": "netops",
+                    "projectId": "proj-1",
+                    "securityLevel": "authPriv",
+                    "authProtocol": "SHA-512",
+                    "authKey": "auth-1",
+                    "privProtocol": "DES",
+                    "privKey": "priv-1",
+                    "engineId": "80001f8801020304"
+                },
+                {
+                    "userName": "netops",
+                    "securityLevel": "authPriv",
+                    "authProtocol": "SHA256",
+                    "authKey": "auth-2",
+                    "privProtocol": "AES-256",
+                    "privKey": "priv-2",
+                    "signedBy": { "projectIds": ["proj-2"], "deviceIds": ["dev-2"] }
+                },
+                {
+                    "username": "legacy-defaults",
+                    "projectId": "proj-3",
+                    "securityLevel": "authPriv",
+                    "authKey": "auth-3",
+                    "privKey": "priv-3"
+                },
+                // Invalid entries that must be skipped safely:
+                {
+                    "username": "bad-proto",
+                    "securityLevel": "authNoPriv",
+                    "authProtocol": "UNKNOWN-HASH",
+                    "authKey": "k"
+                },
+                {
+                    "username": "missing-priv-key",
+                    "securityLevel": "authPriv",
+                    "authProtocol": "SHA256",
+                    "authKey": "k",
+                    "privProtocol": "AES"
+                }
+            ]
+        });
+
+        let users = parse_v3_users_from_receiver_response(&body);
+        assert_eq!(users.len(), 3);
+        assert_eq!(users[0].user_name, "netops");
+        assert_eq!(
+            users[0].auth,
+            Some((SnmpV3AuthProtocol::Sha512, "auth-1".to_string()))
+        );
+        assert_eq!(
+            users[0].priv_config,
+            Some((SnmpV3PrivProtocol::Des, "priv-1".to_string()))
+        );
+        assert_eq!(
+            users[0].engine_id,
+            Some(vec![0x80, 0x00, 0x1f, 0x88, 0x01, 0x02, 0x03, 0x04])
+        );
+        assert_eq!(
+            users[0].signed_by,
+            Some(json!({ "projectIds": ["proj-1"] }))
+        );
+
+        assert_eq!(users[1].user_name, "netops");
+        assert_eq!(
+            users[1].priv_config,
+            Some((SnmpV3PrivProtocol::Aes256, "priv-2".to_string()))
+        );
+        assert_eq!(
+            users[1].signed_by,
+            Some(json!({ "projectIds": ["proj-2"], "deviceIds": ["dev-2"] }))
+        );
+
+        assert_eq!(users[2].user_name, "legacy-defaults");
+        assert_eq!(
+            users[2].auth,
+            Some((SnmpV3AuthProtocol::Md5, "auth-3".to_string()))
+        );
+        assert_eq!(
+            users[2].priv_config,
+            Some((SnmpV3PrivProtocol::Des, "priv-3".to_string()))
+        );
     }
 }

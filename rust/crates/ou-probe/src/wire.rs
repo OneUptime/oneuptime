@@ -1610,6 +1610,82 @@ pub struct SnmpTableResult {
     pub failure_cause: Option<String>,
 }
 
+/// LLDP neighbor discovered from `LLDP-MIB::lldpRemTable` (`LldpNeighbor.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LldpNeighbor {
+    /// Local port number / ifIndex (`lldpRemLocalPortNum`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_interface_index: Option<u32>,
+    /// Remote chassis identifier (`lldpRemChassisId`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_chassis_id: Option<String>,
+    /// Remote port identifier (`lldpRemPortId`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_port_id: Option<String>,
+    /// Remote system name (`lldpRemSysName`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_sys_name: Option<String>,
+    /// Remote IPv4 management address from `lldpRemManAddrTable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_ip_address: Option<String>,
+}
+
+/// CDP neighbor discovered from `CISCO-CDP-MIB::cdpCacheTable` (`CdpNeighbor.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CdpNeighbor {
+    /// Local interface index (`cdpCacheIfIndex`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_interface_index: Option<u32>,
+    /// Remote device ID (`cdpCacheDeviceId`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_device_id: Option<String>,
+    /// Remote port ID (`cdpCacheDevicePort`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_port_id: Option<String>,
+    /// Remote platform description (`cdpCachePlatform`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_platform: Option<String>,
+    /// Remote IPv4 management address (`cdpCacheAddress` when `cdpCacheAddressType == 1`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_ip_address: Option<String>,
+}
+
+/// ARP / IP-to-media entry from `IP-MIB::ipNetToMediaTable` (`ArpEntry.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArpEntry {
+    /// IPv4 address (`ipNetToMediaNetAddress`).
+    pub ip_address: String,
+    /// Colon-separated lowercase 6-octet MAC address (`ipNetToMediaPhysAddress`).
+    pub mac_address: String,
+    /// IF-MIB interface index (`ipNetToMediaIfIndex`).
+    pub interface_index: u32,
+    /// Decoded `ipNetToMediaType` (`"dynamic"`, `"static"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_type: Option<String>,
+}
+
+/// Bridge forwarding-database entry from `Q-BRIDGE-MIB` / `BRIDGE-MIB` (`FdbEntry.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FdbEntry {
+    /// Colon-separated lowercase 6-octet MAC address.
+    pub mac_address: String,
+    /// Bridge port number (`dot1qTpFdbPort` / `dot1dTpFdbPort`).
+    pub bridge_port: u32,
+    /// IF-MIB `ifIndex` resolved via `dot1dBasePortIfIndex`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface_index: Option<u32>,
+    /// VLAN / FDB ID from `Q-BRIDGE-MIB`, `None` for `BRIDGE-MIB`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vlan_id: Option<u32>,
+    /// Decoded status (`"learned"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
 /// SNMP poll response (`SnmpMonitorResponse.ts`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1634,7 +1710,7 @@ pub struct SnmpMonitorResponse {
     /// Walked interfaces if interface monitoring was requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interfaces: Option<Vec<SnmpInterface>>,
-    /// Failure message if interface walk failed.
+    /// Failure message if interface walk failed or truncated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface_walk_failure: Option<String>,
     /// System group identity.
@@ -1644,11 +1720,33 @@ pub struct SnmpMonitorResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table_results: Option<Vec<SnmpTableResult>>,
     /// Walked optical transceiver DOM readings (when `collectTransceivers` is enabled).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "transceiverResults",
+        alias = "transceivers",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub transceivers: Option<Vec<SnmpTransceiverResult>>,
+    /// MIB source that answered the transceiver walk (`"ENTITY-SENSOR-MIB"`, etc.).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transceiver_source: Option<String>,
+    /// Failure message if the optical transceiver walk failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transceiver_walk_failure: Option<String>,
     /// Optional ENTITY-MIB chassis identity (populated and cached across polls).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entity_info: Option<Value>,
+    /// LLDP neighbors discovered during interface walk (`lldpNeighbors`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lldp_neighbors: Option<Vec<LldpNeighbor>>,
+    /// CDP neighbors discovered during interface walk (`cdpNeighbors`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cdp_neighbors: Option<Vec<CdpNeighbor>>,
+    /// ARP / IP-to-media entries collected when `collectEndpoints` is enabled (`arpEntries`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arp_entries: Option<Vec<ArpEntry>>,
+    /// Forwarding-database entries collected when `collectEndpoints` is enabled (`fdbEntries`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fdb_entries: Option<Vec<FdbEntry>>,
 }
 
 /// SNMPv3 security level (`SnmpSecurityLevel.ts`).
@@ -1705,6 +1803,9 @@ pub struct SnmpTrap {
     /// SNMPv3 engine ID as uppercase hex.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine_id: Option<String>,
+    /// SNMPv3 credential holders that signed this trap (`SnmpV3CredentialHolders`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_by: Option<Value>,
     /// SNMPv3 contextName when non-empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_name: Option<String>,
