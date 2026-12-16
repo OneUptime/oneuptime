@@ -873,3 +873,367 @@ async fn code_host_webhooks_gitlab_forgejo_gitea_end_to_end_on_live_pg_valkey() 
     }
     Ok(())
 }
+
+/// A GitHub of the test's own, on a local port, for `LiveGitHubClient`: the OAuth code
+/// `good-code` administers installation 777, which reaches 150 repositories (two pages);
+/// `bad-code` administers 888, whose second page of repositories answers HTTP 502.
+mod mock_github {
+    use axum::extract::{Path, Query, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use serde_json::{json, Map, Value};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    /// The asks the mock was sent: `"GET /installation/repositories page=2 Bearer ..."`.
+    #[derive(Clone, Default)]
+    pub struct MockGitHub {
+        pub seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn bearer(headers: &HeaderMap) -> String {
+        headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    impl MockGitHub {
+        fn record(&self, line: String) {
+            if let Ok(mut seen) = self.seen.lock() {
+                seen.push(line);
+            }
+        }
+
+        pub fn seen(&self) -> Vec<String> {
+            self.seen.lock().map(|s| s.clone()).unwrap_or_default()
+        }
+
+        pub async fn serve(&self) -> Result<String, Box<dyn std::error::Error>> {
+            async fn oauth_token(
+                State(mock): State<MockGitHub>,
+                Json(body): Json<Map<String, Value>>,
+            ) -> Response {
+                let code = body.get("code").and_then(Value::as_str).unwrap_or_default();
+                mock.record(format!("POST /login/oauth/access_token code={code}"));
+                let token = match code {
+                    "good-code" => "user-good",
+                    "bad-code" => "user-bad",
+                    _ => return Json(json!({ "error": "bad_verification_code" })).into_response(),
+                };
+                Json(json!({ "access_token": token })).into_response()
+            }
+            async fn installations(
+                State(mock): State<MockGitHub>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                let auth = bearer(&headers);
+                mock.record(format!(
+                    "GET /user/installations page={} {auth}",
+                    query.get("page").map(String::as_str).unwrap_or("-")
+                ));
+                let id = match auth.as_str() {
+                    "Bearer user-good" => 777,
+                    "Bearer user-bad" => 888,
+                    _ => return StatusCode::UNAUTHORIZED.into_response(),
+                };
+                Json(json!({
+                    "total_count": 1,
+                    "installations": [
+                        { "id": id, "account": { "login": "acme", "type": "Organization" } }
+                    ]
+                }))
+                .into_response()
+            }
+            async fn token(
+                State(mock): State<MockGitHub>,
+                Path(installation_id): Path<String>,
+            ) -> Response {
+                mock.record(format!(
+                    "POST /app/installations/{installation_id}/access_tokens"
+                ));
+                Json(json!({ "token": format!("inst-{installation_id}") })).into_response()
+            }
+            async fn repositories(
+                State(mock): State<MockGitHub>,
+                Query(query): Query<HashMap<String, String>>,
+                headers: HeaderMap,
+            ) -> Response {
+                let auth = bearer(&headers);
+                let page: usize = query.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+                let per_page: usize = query
+                    .get("per_page")
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(30);
+                mock.record(format!(
+                    "GET /installation/repositories per_page={per_page} page={page} {auth}"
+                ));
+                if auth == "Bearer inst-888" && page == 2 {
+                    return (StatusCode::BAD_GATEWAY, "upstream down").into_response();
+                }
+                let total = 150;
+                let start = (page - 1) * per_page;
+                let end = (start + per_page).min(total);
+                let repos: Vec<Value> = (start..end)
+                    .map(|n| {
+                        json!({
+                            "full_name": format!("acme/service-{}", n + 1),
+                            "default_branch": "main",
+                            "html_url": format!("https://github.com/acme/service-{}", n + 1),
+                        })
+                    })
+                    .collect();
+                Json(json!({ "total_count": total, "repositories": repos })).into_response()
+            }
+
+            let router = Router::new()
+                .route("/login/oauth/access_token", post(oauth_token))
+                .route("/user/installations", get(installations))
+                .route(
+                    "/app/installations/{installation_id}/access_tokens",
+                    post(token),
+                )
+                .route("/installation/repositories", get(repositories))
+                .with_state(self.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let address = listener.local_addr()?;
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+            Ok(format!("http://{address}"))
+        }
+    }
+}
+
+/// A GitHub App private key made for the test, as PEM.
+fn test_github_app_private_key() -> Result<String, Box<dyn std::error::Error>> {
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use base64::Engine;
+    let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
+        .map_err(|_| "could not make an RSA key")?;
+    let der: Pkcs8V1Der<'static> = key.as_der().map_err(|_| "could not encode the key")?;
+    Ok(format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der.as_ref())
+    ))
+}
+
+#[tokio::test]
+async fn connecting_github_imports_every_page_of_repositories_and_a_github_error_binds_nothing(
+) -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mock = mock_github::MockGitHub::default();
+    let github_base = mock.serve().await?;
+
+    let good_project = Uuid::new_v4();
+    let bad_project = Uuid::new_v4();
+    let member_id = Uuid::new_v4();
+    let run_tag = good_project.simple().to_string();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "password", "isEmailVerified",
+           "isMasterAdmin", "isBlocked", "enableTwoFactorAuth", "version")
+           VALUES ($1, $2, 'Member', $3, 'hash', true, false, false, false, 1)"#,
+    )
+    .bind(member_id)
+    .bind(format!("gh-pages-{run_tag}@example.com"))
+    .bind(format!("gh-pages-{run_tag}"))
+    .execute(&pool)
+    .await?;
+    let resolver = Arc::new(InMemoryAuthResolver::new(JWT_SECRET));
+    for (pid, slug) in [
+        (good_project, format!("gh-good-{run_tag}")),
+        (bad_project, format!("gh-bad-{run_tag}")),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "paymentProviderPlanId", "version")
+               VALUES ($1, 'GitHub Pages Project', $2, 'price_growth_m', 1)"#,
+        )
+        .bind(pid)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+        resolver.add_project(ProjectAuthState {
+            project_id: pid.to_string(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Growth),
+            is_subscription_unpaid: false,
+            requires_sso: false,
+        });
+        resolver.set_user_tenant_permissions(
+            member_id.to_string(),
+            pid.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow("ProjectOwner")],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+    }
+    resolver.set_user_global_permissions(
+        member_id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![good_project.to_string(), bad_project.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    let member_token = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: member_id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: Some(Utc::now().timestamp() + 3600),
+    })?;
+
+    let local_cache = Arc::new(ou_cache::LocalCacheBackend::new(1_000));
+    let pg_store = Arc::new(
+        PgCoreStore::new(pool.clone())
+            .with_encryption_secret(ENCRYPTION_SECRET)
+            .with_atomic_cache(Arc::clone(&local_cache)),
+    );
+    let config = CoreDomainConfig {
+        encryption_secret: ENCRYPTION_SECRET.to_string(),
+        github_webhook_secret: Some(WEBHOOK_SECRET.to_string()),
+        host: "oneuptime.test".to_string(),
+        billing_enabled: true,
+        ..CoreDomainConfig::default()
+    };
+    let mut state = CoreDomainState::with_in_memory_providers(
+        config,
+        Arc::clone(&resolver) as Arc<dyn ou_base_api::AuthResolver>,
+        pg_store,
+    );
+    state.cache = Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>);
+    state.atomic_cache = Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>);
+    let github_app = GitHubAppConfig {
+        app_id: Some("10001".to_string()),
+        app_name: Some("OneUptime".to_string()),
+        client_id: Some("gh-client-id".to_string()),
+        client_secret: Some("gh-client-secret".to_string()),
+        private_key: Some(test_github_app_private_key()?),
+    };
+    state.github_client = Arc::new(
+        ou_domain_core::LiveGitHubClient::new(github_app.clone())
+            .with_api_base(&github_base, &github_base),
+    );
+    state.github_app = github_app;
+    let app = build_router(Arc::new(state));
+
+    // Connects `project` with the OAuth `code`, as the browser that started it; answers
+    // where the callback sends the person.
+    let connect = |project: Uuid, code: &'static str| {
+        let app = app.clone();
+        let member_token = member_token.clone();
+        async move {
+            let pid = project.to_string();
+            let (st, headers, body) = send_get(
+                &app,
+                "/api/github/connect-existing-url",
+                Some(&member_token),
+                Some(&pid),
+                None,
+            )
+            .await?;
+            assert_eq!(st, StatusCode::OK, "body={body}");
+            let cookie = extract_cookie_pair(&headers, BROWSER_BINDING_COOKIE_NAME)
+                .ok_or("missing browser binding cookie")?;
+            let oauth_state =
+                extract_query_param(body["authorizeUrl"].as_str().unwrap_or_default(), "state")
+                    .ok_or("missing state")?;
+            let (st, headers, _) = send_get(
+                &app,
+                &format!("/api/github/auth/callback?code={code}&state={oauth_state}"),
+                None,
+                None,
+                Some(&cookie),
+            )
+            .await?;
+            assert_eq!(st, StatusCode::FOUND);
+            let location = headers
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or("missing location")?
+                .to_string();
+            Ok::<String, Box<dyn std::error::Error>>(location)
+        }
+    };
+    let repository_count = |project: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                r#"SELECT COUNT(*) FROM "CodeRepository"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let bound_installation = |project: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                r#"SELECT "gitHubAppInstallationId" FROM "Project" WHERE "_id" = $1"#,
+            )
+            .bind(project)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+
+    // 1. Every page of the installation's repositories is imported: 150, not the first 100.
+    let location = connect(good_project, "good-code").await?;
+    assert_eq!(
+        location,
+        format!("http://oneuptime.test/dashboard/{good_project}/code?installation_id=777")
+    );
+    assert_eq!(
+        bound_installation(good_project).await?.as_deref(),
+        Some("777")
+    );
+    assert_eq!(repository_count(good_project).await?, 150);
+    let last: (String, String, String) = sqlx::query_as(
+        r#"SELECT "organizationName", "repositoryName", "mainBranchName" FROM "CodeRepository"
+           WHERE "projectId" = $1 AND "repositoryName" = 'service-150' AND "deletedAt" IS NULL"#,
+    )
+    .bind(good_project)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        last,
+        (
+            "acme".to_string(),
+            "service-150".to_string(),
+            "main".to_string()
+        )
+    );
+    let seen = mock.seen();
+    for expected in [
+        "GET /user/installations page=1 Bearer user-good",
+        "POST /app/installations/777/access_tokens",
+        "GET /installation/repositories per_page=100 page=1 Bearer inst-777",
+        "GET /installation/repositories per_page=100 page=2 Bearer inst-777",
+    ] {
+        assert!(
+            seen.iter().any(|line| line == expected),
+            "expected {expected:?} in {seen:?}"
+        );
+    }
+
+    // 2. GitHub fails on page 2: the person is told it could not finish, the project is
+    //    not bound, and no partial list of repositories is imported.
+    let location = connect(bad_project, "bad-code").await?;
+    assert_eq!(
+        location,
+        format!("http://oneuptime.test/dashboard/{bad_project}/code?error=could-not-finish")
+    );
+    assert_eq!(bound_installation(bad_project).await?, None);
+    assert_eq!(repository_count(bad_project).await?, 0);
+    assert!(mock
+        .seen()
+        .iter()
+        .any(|line| line == "GET /installation/repositories per_page=100 page=2 Bearer inst-888"));
+    Ok(())
+}

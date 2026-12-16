@@ -26,16 +26,16 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::{AuthResolver, ResolvedApiKey, MASTER_API_KEY_AUDIT_NAME};
 use ou_db_pg::{
-    find_table, DbError, InteractionProps, PgService, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission, UserType,
+    find_table, CreateBy, DbError, InteractionProps, PgService, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission, UserType,
 };
-use ou_schema_ir::{ch_tables, pg_tables};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::catalog::{
-    check_always_ask_writes, execute_read_with_column_retry, BackendReadError, McpCatalog,
+    check_always_ask_writes, execute_read_with_column_retry, extract_create_data,
+    extract_owners_on_create, extract_update_data, not_run_message, BackendReadError, McpCatalog,
     McpOperation, McpToolAccess, McpToolBackend, McpToolDescriptor, ToolExecutionContext,
     AVAILABLE_TOOLSETS, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT,
 };
@@ -48,6 +48,7 @@ use crate::oauth::{
 use crate::server::{
     ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore, ProjectEventAccessGuard,
 };
+use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
 /// Default global permissions granted to project API keys (matching `ou-base-api`).
 const API_KEY_GLOBAL_PERMISSIONS: [&str; 4] =
@@ -299,12 +300,11 @@ impl McpToolBackend for PgMcpBackend {
     ) -> Result<Value, String> {
         // Always-Ask Data Security writes guard
         if let Some(ref table_name) = tool.table_name {
-            let create_data = if tool.operation == McpOperation::Create {
-                crate::catalog::extract_create_data(arguments)
-            } else {
-                arguments.get("data").and_then(Value::as_object).cloned()
+            let written = match tool.operation {
+                McpOperation::Create => extract_create_data(table_name, arguments),
+                _ => extract_update_data(arguments),
             };
-            check_always_ask_writes(table_name, tool.operation, create_data.as_ref())?;
+            check_always_ask_writes(table_name, tool.operation, written.as_ref())?;
         }
 
         // Built-in discovery & helper tools
@@ -317,26 +317,10 @@ impl McpToolBackend for PgMcpBackend {
                 }));
             }
             "oneuptime_list_resources" => {
-                let pg: Vec<&str> = pg_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                let ch: Vec<&str> = ch_tables()
-                    .iter()
-                    .filter(|t| t.enable_mcp)
-                    .map(|t| t.table_name)
-                    .collect();
-                return Ok(json!({ "postgresTables": pg, "clickhouseTables": ch }));
+                return Ok(catalog.list_resources_answer());
             }
             "oneuptime_describe_resource" => {
-                let tbl = arguments
-                    .get("tableName")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "tableName is required".to_owned())?;
-                return catalog
-                    .describe_resource(tbl)
-                    .ok_or_else(|| format!("Unknown resource table '{tbl}'"));
+                return catalog.describe_resource_answer(arguments);
             }
             "oneuptime_whoami" => {
                 let mut projects: Vec<Value> = Vec::new();
@@ -416,40 +400,30 @@ impl McpToolBackend for PgMcpBackend {
                 }
                 return Ok(res);
             }
-            "search_docs" => {
-                let q = arguments.get("query").and_then(Value::as_str).unwrap_or("");
-                return Ok(json!({
-                    "query": q,
-                    "results": [{ "slug": "mcp/overview", "title": "MCP Server Overview" }]
-                }));
-            }
-            "read_docs" => {
-                let slug = arguments
-                    .get("slug")
-                    .and_then(Value::as_str)
-                    .unwrap_or("mcp/overview");
-                return Ok(json!({
-                    "slug": slug,
-                    "content": "# OneUptime Documentation\nMCP server reference."
-                }));
-            }
-            name if name.starts_with("get_public_status_page_") => {
-                return Ok(json!({
-                    "tool": name,
-                    "statusPageUrl": arguments.get("statusPageUrl").and_then(Value::as_str).unwrap_or(""),
-                    "status": "Operational"
-                }));
-            }
             _ => {}
         }
 
+        // Acknowledge, resolve and notes of incidents and alerts, and moves in a list, as the
+        // caller through `PgService` (WorkflowTools, MoveInList).
+        if is_workflow_tool(&tool.name) {
+            let props = self.build_interaction_props(tool, ctx).await?;
+            if let Some(result) = run_workflow_tool(
+                &self.service,
+                &props,
+                ctx.project_id.as_deref(),
+                ctx.is_oauth,
+                &tool.name,
+                arguments,
+            )
+            .await
+            {
+                return result;
+            }
+        }
+
+        // A tool with neither a table nor a handler above did nothing, and says so (#14465).
         let Some(ref table_name) = tool.table_name else {
-            return Ok(json!({
-                "tool": tool.name,
-                "projectId": ctx.project_id,
-                "ok": true,
-                "arguments": arguments
-            }));
+            return Err(not_run_message(&tool.name));
         };
 
         let table = find_table(table_name).ok_or_else(|| {
@@ -459,16 +433,21 @@ impl McpToolBackend for PgMcpBackend {
 
         match tool.operation {
             McpOperation::Create => {
-                let mut data = crate::catalog::extract_create_data(arguments)
+                let mut data = extract_create_data(table_name, arguments)
                     .ok_or_else(|| "data object is required".to_owned())?;
+                // An incident's or an alert's owners, beside its fields: the create asks whether
+                // the caller may add them before anything is saved (#8198).
+                let owners = extract_owners_on_create(table_name, arguments)?;
                 if let (Some(tenant_col), Some(project_id)) = (table.tenant_column, &ctx.project_id)
                 {
                     data.entry(tenant_col.to_owned())
                         .or_insert_with(|| Value::String(project_id.clone()));
                 }
+                let mut create_by = CreateBy::new(data, props);
+                create_by.misc_data_props = owners;
                 let created = self
                     .service
-                    .create(table, data, &props, Vec::new())
+                    .create_with(table, create_by)
                     .await
                     .map_err(|e| e.to_string())?;
                 Ok(Value::Object(created.record))
@@ -614,10 +593,7 @@ impl McpToolBackend for PgMcpBackend {
                     .ok_or_else(|| "id is required".to_owned())?;
                 let id = Uuid::parse_str(id_str)
                     .map_err(|_| format!("Invalid UUID '{id_str}' for {table_name}"))?;
-                let patch = arguments
-                    .get("data")
-                    .and_then(Value::as_object)
-                    .cloned()
+                let patch = extract_update_data(arguments)
                     .ok_or_else(|| "data object is required".to_owned())?;
                 let updated = self
                     .service
@@ -655,7 +631,7 @@ impl McpToolBackend for PgMcpBackend {
                 }
                 Ok(json!({ "deleted": true, "id": id.to_string() }))
             }
-            McpOperation::Custom => Ok(json!({ "ok": true })),
+            McpOperation::Custom => Err(not_run_message(&tool.name)),
         }
     }
 }
