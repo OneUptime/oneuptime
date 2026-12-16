@@ -447,16 +447,6 @@ impl MonitorExecutor {
         self.browser_runner.playwright_status()
     }
 
-    /// Returns current number of queued synthetic check waiters.
-    pub fn synthetic_waiter_count(&self) -> usize {
-        self.browser_runner.waiter_count()
-    }
-
-    /// Returns cumulative count of rejected synthetic checks.
-    pub fn synthetic_rejected_count(&self) -> u64 {
-        self.browser_runner.rejected_count()
-    }
-
     async fn trace_failed_network_path(&self, destination: &str) -> NetworkPathTrace {
         match check_budget::path_trace_timeout() {
             Some(left) => self.path_monitor.diagnose(destination, true, left).await,
