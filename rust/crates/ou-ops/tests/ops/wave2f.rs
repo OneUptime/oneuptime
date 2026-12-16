@@ -46,7 +46,7 @@ use ou_ops::offsite::{
     OffsiteDestination,
 };
 use ou_ops::rollback::{run as run_rollback, RollbackArgs};
-use ou_ops::runner::Finished;
+use ou_ops::runner::{Command, Finished, Runner, SystemRunner};
 use ou_ops::settings::{Environment, Settings};
 use ou_ops::update::{
     check_major_version_jump, merge_env_template, parse_version, run as run_update, UpdateArgs,
@@ -1024,22 +1024,89 @@ fn compose_preflight_checks_cover_host_port_proxy_registry_http2_and_log_level()
 // 4. Kubernetes Doctor
 // ============================================================================
 
+/// kubectl as the doctor finds it on PATH: a script that answers each command line it is
+/// given, exactly, writes each down, and fails on any other.
+struct FakeKubectl {
+    dir: tempfile::TempDir,
+}
+
+impl FakeKubectl {
+    /// `answers`: each command line (the words after `kubectl`), the exit code, what it
+    /// prints, and what it says on standard error.
+    fn new(answers: &[(&str, i32, &str, &str)]) -> std::io::Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        let log = dir.path().join("calls.log");
+        let mut script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in\n",
+            quoted(&log.display().to_string())
+        );
+        for (line, code, out, err) in answers {
+            script.push_str(&format!(
+                "  {})\n    printf '%s' {}\n    printf '%s' {} >&2\n    exit {code};;\n",
+                quoted(line),
+                quoted(out),
+                quoted(err)
+            ));
+        }
+        script.push_str("esac\nprintf 'unexpected kubectl call: %s\\n' \"$*\" >&2\nexit 97\n");
+        let kubectl = dir.path().join("kubectl");
+        fs::write(&kubectl, script)?;
+        fs::set_permissions(&kubectl, fs::Permissions::from_mode(0o755))?;
+        Ok(Self { dir })
+    }
+
+    /// The command lines kubectl was run with, in order.
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.path().join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// This computer's runner, with only the fake on PATH.
+    fn runner(&self) -> OnPath {
+        OnPath(self.dir.path().display().to_string())
+    }
+}
+
+/// This computer's runner, finding programs on `PATH` alone.
+struct OnPath(String);
+
+impl Runner for OnPath {
+    fn run(&self, command: &Command) -> Finished {
+        SystemRunner.run(&command.clone().env("PATH", &self.0))
+    }
+}
+
+fn ids_of(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["id"].as_str())
+        .collect()
+}
+
+const HEALTHY_ANSWER: &str = r#"oneuptime-doctor-answer:{"status":200,"body":"{\"findings\":[],\"checked\":[\"queue-workers\"],\"version\":{\"current\":\"18.7.0\"}}"}"#;
+
 #[tokio::test]
-async fn kubernetes_doctor_reports_healthy_unhealthy_and_schema_valid_json() -> TestResult {
+async fn kubernetes_doctor_stops_when_the_cluster_cannot_be_reached() -> TestResult {
     assert_eq!(logs_since_of("2d").as_deref(), Some("48h"));
     assert_eq!(logs_since_of("30m").as_deref(), Some("30m"));
     assert_eq!(logs_since_of("0h"), None);
     assert_eq!(logs_since_of("bogus"), None);
 
-    // Unreachable cluster -> exit 2
-    let down_runner = FakeRunner::new(&[(
-        "kubectl version",
-        Finished {
-            status: Some(1),
-            stderr: "The connection to the server localhost:8080 was refused".to_string(),
-            ..Finished::default()
-        },
-    )]);
+    let kubectl = FakeKubectl::new(&[
+        ("version --client=true --output=json", 0, "{}", ""),
+        ("config current-context", 0, "prod-ctx\n", ""),
+        (
+            "--context prod-ctx get --raw /version --request-timeout=10s",
+            1,
+            "",
+            "E1212 12:00:00.000000    1234 memcache.go:265] couldn't get current server API group list\nThe connection to the server 10.0.0.1:6443 was refused - did you specify the right host or port?\n",
+        ),
+    ])?;
     let mut term = Terminal::default();
     let mut console = term.console();
     let code = run_k8s_doctor(
@@ -1048,7 +1115,7 @@ async fn kubernetes_doctor_reports_healthy_unhealthy_and_schema_valid_json() -> 
             ..KubernetesDoctorArgs::default()
         },
         &mut console,
-        &down_runner,
+        &kubectl.runner(),
         noon(),
     )
     .await;
@@ -1056,17 +1123,31 @@ async fn kubernetes_doctor_reports_healthy_unhealthy_and_schema_valid_json() -> 
     let report: Value = serde_json::from_str(&term.said())?;
     assert_eq!(report["tool"], "oneuptime-doctor");
     assert_eq!(report["target"]["kind"], "kubernetes");
-    assert_eq!(report["findings"][0]["id"], "cluster-unreachable");
+    assert_eq!(report["target"]["context"], "prod-ctx");
+    assert_eq!(report["findings"], json!([]));
+    assert_eq!(
+        report["skipped"],
+        json!([{
+            "id": "cluster-unreachable",
+            "source": "host",
+            "component": "cluster",
+            "title": "The cluster of context prod-ctx cannot be reached (The connection to the server 10.0.0.1:6443 was refused - did you specify the right host or port?), so nothing could be checked",
+            "fix": "Check that its address is right and reachable from here (a VPN, a bastion), and run oneuptime doctor --kubernetes again.",
+        }])
+    );
+    assert_eq!(report["summary"], "Nothing could be checked.");
+    assert_eq!(report["exitCode"], 2);
+    assert_eq!(kubectl.calls().len(), 3);
+    Ok(())
+}
 
-    // Full unhealthy cluster with crashing pod, pending PVC, HPA at max, NotReady node, failed migrate job, logs, and in-pod health check
-    let pods_json = json!({
+#[tokio::test]
+async fn kubernetes_doctor_reports_what_stops_a_release_with_diagnose_sh_ids() -> TestResult {
+    let pods = json!({
         "items": [
             {
-                "metadata": {
-                    "name": "ou-app-0",
-                    "labels": {"appname": "oneuptime", "app": "ou-app", "app.kubernetes.io/instance": "ou"}
-                },
-                "spec": {"nodeName": "node-1"},
+                "metadata": {"name": "ou-app-0", "namespace": "oneuptime", "labels": {"appname": "oneuptime", "app": "ou-app"}},
+                "spec": {"nodeName": "node-1", "containers": [{"name": "ou-app", "env": [{"name": "HTTP_PROTOCOL", "value": "https"}]}]},
                 "status": {
                     "phase": "Running",
                     "conditions": [{"type": "Ready", "status": "True"}],
@@ -1074,10 +1155,7 @@ async fn kubernetes_doctor_reports_healthy_unhealthy_and_schema_valid_json() -> 
                 }
             },
             {
-                "metadata": {
-                    "name": "ou-probe-0",
-                    "labels": {"appname": "oneuptime", "app": "ou-probe-one"}
-                },
+                "metadata": {"name": "ou-probe-0", "namespace": "oneuptime", "labels": {"appname": "oneuptime", "app": "ou-probe-one"}},
                 "spec": {"nodeName": "node-1"},
                 "status": {
                     "phase": "Running",
@@ -1085,130 +1163,317 @@ async fn kubernetes_doctor_reports_healthy_unhealthy_and_schema_valid_json() -> 
                         "name": "ou-probe",
                         "restartCount": 6,
                         "state": {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off"}},
-                        "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137}}
+                        "lastState": {"terminated": {"reason": "OOMKilled", "exitCode": 137, "finishedAt": "2026-12-12T11:30:00Z"}}
                     }]
                 }
             }
         ]
-    });
-    let jobs_json = json!({
-        "items": [{
-            "metadata": {"name": "ou-migrate-18"},
-            "status": {"failed": 2, "succeeded": 0, "active": 0}
-        }]
-    });
-    let pvcs_json = json!({
-        "items": [{
-            "metadata": {"name": "data-postgres-0"},
-            "status": {"phase": "Pending"}
-        }]
-    });
-    let hpas_json = json!({
-        "items": [{
-            "metadata": {"name": "ou-app-hpa"},
-            "spec": {"maxReplicas": 5},
-            "status": {"currentReplicas": 5}
-        }]
-    });
-    let nodes_json = json!({
-        "items": [{
-            "metadata": {"name": "node-1"},
-            "status": {"conditions": [{"type": "Ready", "status": "False"}, {"type": "DiskPressure", "status": "True"}]}
-        }]
-    });
-    let app_health = json!({
-        "findings": [],
-        "checked": ["queue-workers"],
-        "version": {"current": "18.7.0"},
-        "host": "https://oneuptime.example.com"
-    });
+    })
+    .to_string();
+    let nodes = json!({"items": [{
+        "metadata": {"name": "node-1"},
+        "status": {"conditions": [{"type": "Ready", "status": "False"}, {"type": "DiskPressure", "status": "True"}]}
+    }]})
+    .to_string();
+    let jobs = json!({"items": [{
+        "metadata": {"name": "ou-migrate-18", "creationTimestamp": "2026-12-12T11:00:00Z"},
+        "spec": {"template": {"spec": {"containers": [{"image": "oneuptime/app:18.7.0"}]}}},
+        "status": {
+            "failed": 2,
+            "startTime": "2026-12-12T11:00:00Z",
+            "conditions": [{"type": "Failed", "status": "True", "reason": "BackoffLimitExceeded"}]
+        }
+    }]})
+    .to_string();
+    let claims = json!({"items": [{
+        "metadata": {"name": "data-ou-postgresql-0"},
+        "spec": {"accessModes": ["ReadWriteOnce"]},
+        "status": {"phase": "Pending"}
+    }]})
+    .to_string();
+    let hpas = json!({"items": [{
+        "metadata": {"name": "ou-app"},
+        "spec": {"maxReplicas": 5},
+        "status": {"currentReplicas": 5}
+    }]})
+    .to_string();
+    let chart = json!({"data": {
+        "findings.txt": "warn|ingress-class|The ingress has no class.|Set ingress.className in your Helm values.\n"
+    }})
+    .to_string();
+    let kubectl = FakeKubectl::new(&[
+        ("version --client=true --output=json", 0, "{}", ""),
+        ("config current-context", 0, "prod-ctx\n", ""),
+        ("--context prod-ctx get --raw /version --request-timeout=10s", 0, "{}", ""),
+        ("--context prod-ctx auth can-i list pods -n oneuptime", 0, "yes\n", ""),
+        ("--context prod-ctx auth can-i create pods --subresource=exec -n oneuptime", 0, "yes\n", ""),
+        ("--context prod-ctx auth can-i get pods --subresource=log -n oneuptime", 0, "yes\n", ""),
+        ("--context prod-ctx auth can-i list events -n oneuptime", 0, "yes\n", ""),
+        ("--context prod-ctx auth can-i list persistentvolumeclaims -n oneuptime", 0, "yes\n", ""),
+        ("--context prod-ctx -n oneuptime get pods -o json", 0, &pods, ""),
+        ("--context prod-ctx -n oneuptime get events -o json", 0, r#"{"items":[]}"#, ""),
+        ("--context prod-ctx get nodes -o json", 0, &nodes, ""),
+        ("--context prod-ctx -n oneuptime get jobs -l app=ou-migrate -o json", 0, &jobs, ""),
+        (
+            "--context prod-ctx -n oneuptime logs job/ou-migrate-18 --tail=30",
+            0,
+            "Error: Refusing to skip multiple major versions: upgrade one major version at a time (v16 -> v17 -> v18).\n",
+            "",
+        ),
+        ("--context prod-ctx -n oneuptime get pvc -o json", 0, &claims, ""),
+        ("--context prod-ctx get storageclass -o json", 0, r#"{"items":[{"metadata":{"name":"standard"}}]}"#, ""),
+        ("--context prod-ctx -n oneuptime get hpa -o json", 0, &hpas, ""),
+        ("--context prod-ctx -n oneuptime get configmap ou-chart-findings -o json", 0, &chart, ""),
+        (
+            "--context prod-ctx -n oneuptime exec ou-app-0 -- oneuptime in-container doctor",
+            0,
+            HEALTHY_ANSWER,
+            "",
+        ),
+        (
+            "--context prod-ctx -n oneuptime logs ou-app-0 -c ou-app --timestamps --since=1h",
+            0,
+            "2026-12-12T11:59:00.5Z INFO ok\n2026-12-12T11:59:01Z ERROR database timeout\n2026-12-12T11:59:01Z     at Pool.query\n",
+            "",
+        ),
+        (
+            "--context prod-ctx -n oneuptime logs ou-probe-0 -c ou-probe --timestamps --since=1h",
+            0,
+            "2026-12-12T11:58:00Z INFO started\n",
+            "",
+        ),
+    ])?;
 
-    let runner = FakeRunner::new(&[
-        ("kubectl version", Finished::exited(0, "{}")),
-        (
-            "kubectl config current-context",
-            Finished::exited(0, "prod-ctx\n"),
-        ),
-        (
-            "kubectl get pods",
-            Finished::exited(0, &pods_json.to_string()),
-        ),
-        ("kubectl get events", Finished::exited(0, r#"{"items":[]}"#)),
-        (
-            "kubectl logs -n oneuptime ou-probe-0 -c ou-probe --previous",
-            Finished::exited(0, "FATAL out of memory\n"),
-        ),
-        (
-            "kubectl get jobs",
-            Finished::exited(0, &jobs_json.to_string()),
-        ),
-        (
-            "kubectl logs -n oneuptime job/ou-migrate-18",
-            Finished::exited(0, "Refusing to skip multiple major versions\n"),
-        ),
-        (
-            "kubectl get pvc",
-            Finished::exited(0, &pvcs_json.to_string()),
-        ),
-        (
-            "kubectl get hpa",
-            Finished::exited(0, &hpas_json.to_string()),
-        ),
-        (
-            "kubectl get nodes",
-            Finished::exited(0, &nodes_json.to_string()),
-        ),
-        (
-            "kubectl exec -n oneuptime ou-app-0",
-            Finished::exited(0, &app_health.to_string()),
-        ),
-        (
-            "kubectl logs -n oneuptime ou-app-0 --since=1h",
-            Finished::exited(0, "INFO ok\nERROR database timeout\n    at Pool.query\n"),
-        ),
-        (
-            "kubectl logs -n oneuptime ou-probe-0 --since=1h",
-            Finished::exited(0, "INFO started\n"),
-        ),
-    ]);
-
-    let mut term2 = Terminal::default();
-    let mut console2 = term2.console();
-    let code2 = run_k8s_doctor(
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_k8s_doctor(
         &KubernetesDoctorArgs {
             namespace: Some("oneuptime".to_string()),
             json: true,
             logs: true,
             ..KubernetesDoctorArgs::default()
         },
-        &mut console2,
-        &runner,
+        &mut console,
+        &kubectl.runner(),
         noon(),
     )
     .await;
-    assert_eq!(code2, 1);
-    let rep: Value = serde_json::from_str(&term2.said())?;
-    assert_eq!(rep["target"]["namespace"], "oneuptime");
-    assert_eq!(rep["target"]["release"], "ou");
-    assert_eq!(rep["target"]["context"], "prod-ctx");
-    assert_eq!(rep["version"], "18.7.0");
-    let ids: Vec<&str> = rep["findings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f["id"].as_str())
-        .collect();
-    for expected in [
-        "pod-oom-killed",
-        "migrate-job-major-skip",
-        "pvc-pending",
-        "hpa-at-max",
-        "node-not-ready",
-        "node-pressure",
-        "component-log-errors",
-    ] {
-        assert!(ids.contains(&expected), "missing {expected} in {ids:?}");
-    }
+    assert_eq!(code, 1, "{}", term.said());
+    let report: Value = serde_json::from_str(&term.said())?;
+    assert_eq!(report["target"]["namespace"], "oneuptime");
+    assert_eq!(report["target"]["release"], "ou");
+    assert_eq!(report["target"]["context"], "prod-ctx");
+    assert_eq!(report["version"], "18.7.0");
+    assert_eq!(
+        ids_of(&report["findings"]),
+        [
+            "container-oom-killed",
+            "node-not-ready",
+            "node-disk-pressure",
+            "migrate-job-failed",
+            "volume-claim-no-default-class",
+            "autoscaling-at-max",
+            "chart-configuration-ingress-class",
+            "server-healthy",
+            "version-current",
+        ]
+    );
+    assert_eq!(report["skipped"], json!([]));
+    assert_eq!(
+        report["findings"][0]["title"],
+        "ou-probe-0: OOMKilled, its memory limit is too low (Container ou-probe, killed 30 minutes ago, restarted 6 times)"
+    );
+    assert_eq!(
+        report["findings"][3]["title"],
+        "The migrate Job ou-migrate-18 failed (BackoffLimitExceeded), so the upgrade stopped: the new release's pods wait for its migrations while the old ones keep serving. Its log says: Error: Refusing to skip multiple major versions: upgrade one major version at a time (v16 -> v17 -> v18)."
+    );
+    assert_eq!(
+        report["findings"][3]["fix"],
+        "It refused the upgrade before it migrated anything, as it skips a major version, and refuses it again each time it runs. Upgrade one major version at a time (v16 -> v17 -> v18), with the latest chart of each in turn: helm upgrade ou oneuptime/oneuptime -n oneuptime --version <chart version> --reset-then-reuse-values, and let its migrate Job finish before the next. Under Argo CD, set the chart version and sync, one major version at a time. To skip one anyway, with a backup you have checked, set migrate.allowMajorSkip: true for that upgrade."
+    );
+    assert_eq!(
+        report["findings"][4]["title"],
+        "PersistentVolumeClaim data-ou-postgresql-0 is Pending, and so is the pod that mounts it: it names no StorageClass, so it waits for the cluster's default one, and none of the cluster's classes (standard) is the default"
+    );
+    assert_eq!(
+        kubectl.calls(),
+        [
+            "version --client=true --output=json",
+            "config current-context",
+            "--context prod-ctx get --raw /version --request-timeout=10s",
+            "--context prod-ctx auth can-i list pods -n oneuptime",
+            "--context prod-ctx auth can-i create pods --subresource=exec -n oneuptime",
+            "--context prod-ctx auth can-i get pods --subresource=log -n oneuptime",
+            "--context prod-ctx auth can-i list events -n oneuptime",
+            "--context prod-ctx auth can-i list persistentvolumeclaims -n oneuptime",
+            "--context prod-ctx -n oneuptime get pods -o json",
+            "--context prod-ctx -n oneuptime get events -o json",
+            "--context prod-ctx get nodes -o json",
+            "--context prod-ctx -n oneuptime get jobs -l app=ou-migrate -o json",
+            "--context prod-ctx -n oneuptime logs job/ou-migrate-18 --tail=30",
+            "--context prod-ctx -n oneuptime get pvc -o json",
+            "--context prod-ctx get storageclass -o json",
+            "--context prod-ctx -n oneuptime get hpa -o json",
+            "--context prod-ctx -n oneuptime get configmap ou-chart-findings -o json",
+            "--context prod-ctx -n oneuptime exec ou-app-0 -- oneuptime in-container doctor",
+            "--context prod-ctx -n oneuptime logs ou-app-0 -c ou-app --timestamps --since=1h",
+            "--context prod-ctx -n oneuptime logs ou-probe-0 -c ou-probe --timestamps --since=1h",
+        ]
+    );
+
+    // The same, as a person reads it, with the errors each component logged.
+    let mut human = Terminal::default();
+    let mut console = human.console();
+    let code = run_k8s_doctor(
+        &KubernetesDoctorArgs {
+            namespace: Some("oneuptime".to_string()),
+            logs: true,
+            ..KubernetesDoctorArgs::default()
+        },
+        &mut console,
+        &kubectl.runner(),
+        noon(),
+    )
+    .await;
+    assert_eq!(code, 1);
+    let said = human.said();
+    assert!(said.starts_with(
+        "Checking OneUptime on Kubernetes: namespace oneuptime, release ou, context prod-ctx.\n  \u{2717} ou-probe-0: OOMKilled"
+    ), "{said}");
+    assert!(said.contains(
+        "\nErrors logged in the last hour:\n  ! app (1 pod): 1 error:\n        ou-app-0  2026-12-12 11:59:01 UTC  ERROR database timeout\n  \u{2713} probe-one (1 pod): no errors\n  To read the logs whole: kubectl logs -n oneuptime -l appname=oneuptime --all-containers --prefix --timestamps --since=1h --tail=-1\n"
+    ), "{said}");
+    assert!(said.ends_with(
+        "\n4 things to fix, and 3 worth a look.\nThe Kubernetes guide has more: https://oneuptime.com/docs/installation/kubernetes#troubleshooting\n"
+    ), "{said}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn kubernetes_doctor_finds_the_namespace_and_says_a_healthy_release_is_healthy() -> TestResult
+{
+    let pods = json!({"items": [{
+        "metadata": {"name": "ou-app-0", "namespace": "ou", "labels": {"appname": "oneuptime", "app": "ou-app"}},
+        "spec": {"nodeName": "node-1"},
+        "status": {
+            "phase": "Running",
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "containerStatuses": [{"name": "ou-app", "restartCount": 0, "state": {"running": {}}}]
+        }
+    }]})
+    .to_string();
+    let jobs = json!({"items": [{
+        "metadata": {"name": "ou-migrate-18", "creationTimestamp": "2026-12-12T09:50:00Z"},
+        "status": {
+            "succeeded": 1,
+            "startTime": "2026-12-12T09:50:00Z",
+            "completionTime": "2026-12-12T10:00:00Z",
+            "conditions": [{"type": "Complete", "status": "True"}]
+        }
+    }]})
+    .to_string();
+    let kubectl = FakeKubectl::new(&[
+        ("version --client=true --output=json", 0, "{}", ""),
+        (
+            "--context prod get --raw /version --request-timeout=10s",
+            0,
+            "{}",
+            "",
+        ),
+        (
+            "--context prod get pods -A -l appname=oneuptime -o json",
+            0,
+            &pods,
+            "",
+        ),
+        ("--context prod auth can-i list pods -n ou", 0, "yes\n", ""),
+        (
+            "--context prod auth can-i create pods --subresource=exec -n ou",
+            0,
+            "yes\n",
+            "",
+        ),
+        (
+            "--context prod auth can-i get pods --subresource=log -n ou",
+            0,
+            "yes\n",
+            "",
+        ),
+        (
+            "--context prod auth can-i list events -n ou",
+            0,
+            "yes\n",
+            "",
+        ),
+        (
+            "--context prod auth can-i list persistentvolumeclaims -n ou",
+            0,
+            "yes\n",
+            "",
+        ),
+        ("--context prod -n ou get pods -o json", 0, &pods, ""),
+        (
+            "--context prod -n ou get events -o json",
+            0,
+            r#"{"items":[]}"#,
+            "",
+        ),
+        (
+            "--context prod get nodes -o json",
+            0,
+            r#"{"items":[{"metadata":{"name":"node-1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}"#,
+            "",
+        ),
+        (
+            "--context prod -n ou get jobs -l app=ou-migrate -o json",
+            0,
+            &jobs,
+            "",
+        ),
+        (
+            "--context prod -n ou get pvc -o json",
+            0,
+            r#"{"items":[{"metadata":{"name":"data"},"status":{"phase":"Bound"}}]}"#,
+            "",
+        ),
+        (
+            "--context prod -n ou get hpa -o json",
+            0,
+            r#"{"items":[]}"#,
+            "",
+        ),
+        (
+            "--context prod -n ou get configmap ou-chart-findings -o json",
+            0,
+            r#"{"data":{"findings.txt":""}}"#,
+            "",
+        ),
+        (
+            "--context prod -n ou exec ou-app-0 -- oneuptime in-container doctor",
+            0,
+            HEALTHY_ANSWER,
+            "",
+        ),
+    ])?;
+    let mut term = Terminal::default();
+    let mut console = term.console();
+    let code = run_k8s_doctor(
+        &KubernetesDoctorArgs {
+            context: Some("prod".to_string()),
+            all: true,
+            ..KubernetesDoctorArgs::default()
+        },
+        &mut console,
+        &kubectl.runner(),
+        noon(),
+    )
+    .await;
+    assert_eq!(code, 0, "{}", term.said());
+    assert_eq!(
+        term.said(),
+        "Checking OneUptime on Kubernetes: namespace ou, release ou, context prod.\n  \u{2713} The migrate Job ou-migrate-18 applied its release's migrations 2 hours ago.\n  \u{2713} The chart found nothing wrong with your values when it last rendered them.\n  \u{2713} PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.\n  \u{2713} OneUptime 18.7.0.\n\nEverything looks right.\n"
+    );
+    assert_eq!(kubectl.calls().len(), 16);
     Ok(())
 }
 

@@ -21,6 +21,7 @@
 //! the issue that tracks each gap ([`not_ported`]).
 
 pub mod ai_billing;
+pub mod ai_events;
 pub mod assets;
 pub mod auth;
 pub mod boot;

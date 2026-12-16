@@ -271,6 +271,7 @@ async fn backend_api_all_thirteen_endpoints_and_same_server_redirect_guard(
             base_branch: "main".to_string(),
             title: "Fix".to_string(),
             body: "Body".to_string(),
+            ..OpenPullRequestRequest::default()
         },
     )
     .await?;
@@ -591,7 +592,7 @@ async fn workspace_guard_traversal_symlink_git_and_all_thirteen_tools(
     let (hits, err) = rt
         .execute_tool(
             "search_files",
-            &json!({ "query": "'new'" }),
+            &json!({ "pattern": "'new'", "literal": true }),
             true,
             &mut repro,
         )
@@ -620,18 +621,22 @@ async fn workspace_guard_traversal_symlink_git_and_all_thirteen_tools(
     assert!(!err);
     // 9. git (read-only allowed, mutating refused)
     let (_, err_mut) = rt
-        .execute_tool("git", &json!({ "subcommand": "push" }), true, &mut repro)
+        .execute_tool("git", &json!({ "action": "push" }), true, &mut repro)
         .await;
     assert!(err_mut);
-    let (_, err_ro) = rt
-        .execute_tool("git", &json!({ "subcommand": "status" }), true, &mut repro)
+    // A read is run (this workspace is no git repository, so git itself says so).
+    let (read_only, err_ro) = rt
+        .execute_tool("git", &json!({ "action": "status" }), true, &mut repro)
         .await;
-    assert!(!err_ro);
+    assert!(
+        !err_ro || read_only.contains("not a git repository"),
+        "{read_only}"
+    );
     // 10. run_command + 11. read_tool_output (trigger truncation > 20k chars)
     let (big_out, err) = rt
         .execute_tool(
             "run_command",
-            &json!({ "command": "python3 -c 'print(\"X\" * 25000)' 2>/dev/null || printf '%*s' 25000 '' | tr ' ' X" }),
+            &json!({ "command": "python3 -c 'print(\"X\" * 40000)' 2>/dev/null || printf '%*s' 40000 '' | tr ' ' X" }),
             true,
             &mut repro,
         )
@@ -641,18 +646,22 @@ async fn workspace_guard_traversal_symlink_git_and_all_thirteen_tools(
     let (paged, err) = rt
         .execute_tool(
             "read_tool_output",
-            &json!({ "id": "out-1", "offset": 0, "limit": 50 }),
+            &json!({ "output_id": "out-1", "pattern": "exit code" }),
             true,
             &mut repro,
         )
         .await;
     assert!(!err);
-    assert_eq!(paged.len(), 50);
+    assert_eq!(paged, "1\tExit code: 0");
     // 12. update_plan
     let (_, err) = rt
         .execute_tool(
             "update_plan",
-            &json!({ "steps": ["reproduce", "fix", "verify"] }),
+            &json!({ "plan": [
+                { "step": "reproduce", "status": "done" },
+                { "step": "fix", "status": "in_progress" },
+                { "step": "verify", "status": "pending" }
+            ] }),
             true,
             &mut repro,
         )
@@ -882,6 +891,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
         replies: Mutex::new(VecDeque::from([
             // Turn 1: Run reproduction test -> fails (Red confirmed!) + call server telemetry tool
             LlmCompletionResponse {
+                limits: None,
                 content: "Reproducing bug first.".to_string(),
                 tool_calls: vec![
                     LlmToolCall {
@@ -898,6 +908,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             },
             // Turn 2: Edit source file to fix bug
             LlmCompletionResponse {
+                limits: None,
                 content: "Applying fix.".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "c3".to_string(),
@@ -911,6 +922,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             },
             // Turn 3: Re-run reproduction test -> passes (Green confirmed!)
             LlmCompletionResponse {
+                limits: None,
                 content: "Verifying fix.".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "c4".to_string(),
@@ -920,6 +932,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
             },
             // Turn 4: Conclude
             LlmCompletionResponse {
+                limits: None,
                 content: "Fixed value.txt so check.test.sh passes.".to_string(),
                 tool_calls: Vec::new(),
             },
@@ -952,10 +965,13 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
         outcome.reproduction_status,
         FixReproductionStatus::VerifiedRedToGreen
     );
-    assert!(outcome
-        .build_verification
-        .as_ref()
-        .is_some_and(|bv| bv.passed));
+    // The run itself builds nothing: the change is verified before it is pushed.
+    assert!(outcome.build_verification.is_none());
+    let verification = agent.verify_with_repairs(&ctx, ws.path(), "Fix it").await;
+    assert_eq!(verification.status.as_str(), "Passed", "{verification:?}");
+    assert!(verification.summary.starts_with(
+        "Verified on the Runner before this pull request opened: setup → build → test all passed"
+    ));
     assert_eq!(
         outcome.pull_request_url.as_deref(),
         Some("https://github.com/acme/repo/pull/99")
@@ -986,6 +1002,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
     let loop_server = Arc::new(ScriptedCodeAgentServer {
         replies: Mutex::new(VecDeque::from([
             LlmCompletionResponse {
+                limits: None,
                 content: "try 1".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l1".to_string(),
@@ -994,6 +1011,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
                 }],
             },
             LlmCompletionResponse {
+                limits: None,
                 content: "try 2".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l2".to_string(),
@@ -1002,6 +1020,7 @@ async fn in_house_code_agent_full_red_to_green_build_verify_and_server_pr(
                 }],
             },
             LlmCompletionResponse {
+                limits: None,
                 content: "try 3".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "l3".to_string(),
@@ -1217,6 +1236,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     let nudge_server = Arc::new(ScriptedCodeAgentServer {
         replies: Mutex::new(VecDeque::from([
             LlmCompletionResponse {
+                limits: None,
                 content: "r1".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "1".to_string(),
@@ -1225,6 +1245,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
                 }],
             },
             LlmCompletionResponse {
+                limits: None,
                 content: "r2".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "2".to_string(),
@@ -1233,6 +1254,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
                 }],
             },
             LlmCompletionResponse {
+                limits: None,
                 content: "r3".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "3".to_string(),
@@ -1241,6 +1263,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
                 }],
             },
             LlmCompletionResponse {
+                limits: None,
                 content: "r4-nudge".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "4".to_string(),
@@ -1249,6 +1272,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
                 }],
             },
             LlmCompletionResponse {
+                limits: None,
                 content: "asking".to_string(),
                 tool_calls: vec![LlmToolCall {
                     id: "5".to_string(),
@@ -1278,6 +1302,7 @@ async fn code_agent_edge_paths_container_verify_exec_nudge_ask_question_and_publ
     // FixException on un-sandboxed Global Runner sets Skipped reproduction status
     let skip_server = Arc::new(ScriptedCodeAgentServer {
         replies: Mutex::new(VecDeque::from([LlmCompletionResponse {
+            limits: None,
             content: "done".to_string(),
             tool_calls: Vec::new(),
         }])),

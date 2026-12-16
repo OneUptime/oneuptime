@@ -937,8 +937,16 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
         "project": "analytics_dbt",
         "manifest": {
             "metadata": { "project_name": "analytics_dbt" },
-            "nodes": { "model.analytics.orders": { "name": "orders", "resource_type": "model" } },
-            "sources": { "source.analytics.raw": { "name": "raw", "resource_type": "source" } }
+            "nodes": {
+                "model.analytics.orders": { "unique_id": "model.analytics.orders", "name": "orders", "resource_type": "model" },
+                "test.analytics.not_null_orders_id": {
+                    "unique_id": "test.analytics.not_null_orders_id",
+                    "name": "not_null_orders_id",
+                    "resource_type": "test",
+                    "attached_node": "model.analytics.orders"
+                }
+            },
+            "sources": { "source.analytics.raw": { "unique_id": "source.analytics.raw", "name": "raw", "resource_type": "source" } }
         },
         "run_results": {
             "metadata": { "invocation_id": Uuid::new_v4().to_string(), "generated_at": t_end },
@@ -959,8 +967,12 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
         .await?;
     assert_eq!(r_dbt.status(), StatusCode::OK);
     let dbt_json = response_json(r_dbt).await?;
-    assert_eq!(dbt_json["modelsMatched"], 1);
-    assert_eq!(dbt_json["resultsRecorded"], 1);
+    // `DbtIngestSummary`, as Node answered it.
+    assert_eq!(dbt_json["projectName"], "analytics_dbt");
+    assert_eq!(dbt_json["tables"], 2);
+    assert_eq!(dbt_json["tests"], 1);
+    assert_eq!(dbt_json["run"], "COMPLETE");
+    assert_eq!(dbt_json["testResults"], 0);
     let dbt_pipeline_state: Option<String> = sqlx::query_scalar(
         r#"SELECT "lastRunState" FROM "DataPipeline" WHERE "projectId" = $1 AND "pipelineKey" = 'dbt/analytics_dbt'"#,
     )
@@ -1055,9 +1067,10 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
     any_os.write_bytes_field(1, b"linux");
     kv_os.write_bytes_field(2, &any_os.into_bytes());
 
+    // The supervisor reports where it runs as non-identifying attributes (field 2).
     let mut desc = ProtoWriter::new();
-    desc.write_bytes_field(1, &kv_host.into_bytes());
-    desc.write_bytes_field(1, &kv_os.into_bytes());
+    desc.write_bytes_field(2, &kv_host.into_bytes());
+    desc.write_bytes_field(2, &kv_os.into_bytes());
 
     let mut opamp_req = ProtoWriter::new();
     opamp_req.write_bytes_field(1, uid_uuid.as_bytes());
@@ -1141,8 +1154,8 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
     any_mac_os.write_bytes_field(1, b"darwin");
     kv_mac_os.write_bytes_field(2, &any_mac_os.into_bytes());
     let mut mac_desc = ProtoWriter::new();
-    mac_desc.write_bytes_field(1, &kv_mac_host.into_bytes());
-    mac_desc.write_bytes_field(1, &kv_mac_os.into_bytes());
+    mac_desc.write_bytes_field(2, &kv_mac_host.into_bytes());
+    mac_desc.write_bytes_field(2, &kv_mac_os.into_bytes());
     let mut mac_req = ProtoWriter::new();
     mac_req.write_bytes_field(1, fresh_uid.as_bytes());
     mac_req.write_varint_field(2, 0);
@@ -1184,7 +1197,7 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
     );
 
     let host_row = sqlx::query(
-        r#"SELECT "collectorInstanceUid", "otelCollectorStatus", "osType"
+        r#"SELECT "collectorInstanceUid", "otelCollectorStatus", "osType", "lastSeenAt"
            FROM "Host"
            WHERE "projectId" = $1 AND "hostIdentifier" = 'prod-web-01'"#,
     )
@@ -1197,12 +1210,17 @@ async fn pg_secondary_feed_store_persists_all_specialized_feeds() -> TestResult 
             .as_deref(),
         Some(uid_uuid.to_string().as_str())
     );
-    assert_eq!(
+    // A poll is not telemetry: the host is "connected" and "seen" once its data arrives
+    // (Node's `isRegisteredByCollectorManagement`).
+    assert_ne!(
         host_row
             .try_get::<Option<String>, _>("otelCollectorStatus")?
             .as_deref(),
         Some("connected")
     );
+    assert!(host_row
+        .try_get::<Option<chrono::DateTime<Utc>>, _>("lastSeenAt")?
+        .is_none());
     assert_eq!(
         host_row.try_get::<Option<String>, _>("osType")?.as_deref(),
         Some("linux")

@@ -3,9 +3,10 @@
 //! Auto-Remediation, Security AI, Code-Fix Server APIs, Billing/Usage, LLM Providers,
 //! and External MCP Servers.
 
+#[cfg(any(test, feature = "testkit"))]
+use crate::agentic::InMemoryObservabilityExecutor;
 use crate::agentic::{
-    AgenticStepRunRequest, AgenticStepRunner, InMemoryObservabilityExecutor, LlmCompletionBackend,
-    ObservabilityToolExecutor,
+    AgenticStepRunRequest, AgenticStepRunner, LlmCompletionBackend, ObservabilityToolExecutor,
 };
 use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
@@ -28,19 +29,25 @@ use crate::governance::{
     LlmLogEntry, LlmLogStatus, LlmLogStore, ProjectBillingState, ReadAudience,
     AI_ALERT_INVESTIGATION_FEATURE, AI_BALANCE_INSUFFICIENT_MESSAGE, AI_CODE_FIX_FEATURE,
     AI_DETECTION_RULE_DRAFT_FEATURE, AI_DISABLED_MESSAGE, AI_INCIDENT_CALL_SUMMARY_FEATURE,
-    AI_INCIDENT_INVESTIGATION_FEATURE, AI_INSIGHT_TRIAGE_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
+    AI_INCIDENT_INVESTIGATION_FEATURE, AI_REMEDIATION_EXECUTION_FEATURE,
     AI_SECURITY_CASE_TRIAGE_FEATURE,
 };
 use crate::investigation::{
-    release_first_responder_holds_in_pg, resolve_project_llm_provider_config,
-    run_agentic_investigation,
+    investigation_llm_backend, release_first_responder_holds_in_pg,
+    resolve_project_llm_provider_config, run_agentic_investigation,
 };
 use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
-    LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmType, SystemDnsLookup,
+    LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmError, LlmType,
+    SystemDnsLookup, INTERACTIVE_AI_GENERATION_TIMEOUT_MS,
 };
 use crate::notifications::{
     AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
+};
+use crate::project_llm_backend::ProjectLlmBackend;
+use crate::provider_test::{
+    describe_test_failure, provider_id_of, provider_test_config, provider_to_test,
+    test_llm_provider, LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE,
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::remediation::{
@@ -48,19 +55,20 @@ use crate::remediation::{
     evaluate_rules_for_alert, evaluate_rules_for_incident, is_valid_plan_fingerprint,
     post_remediation_feed, PLAN_CHANGED_MESSAGE,
 };
+use crate::service::{AiLogRequest, ProjectLlm};
 use crate::store::{
     is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
     AiPipelineStore, AiRunRecord, AppendRunEventInput, ApprovalDecisionInput,
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource, CodeFixClaimer,
     CodeFixRepositoryRecord, CodeWorkerKind, CompleteInvestigationInput,
-    CreateConversationMessageInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
-    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus, ProjectAiStore,
-    PullRequestRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    CreateConversationMessageInput, InMemoryAiPipelinesStore, LlmLogRecord,
+    LlmLogStatus as StoreLlmLogStatus, LlmProviderStore, ProjectAiStore, PullRequestRecord,
+    UpsertConversationInput, UpsertExternalMcpServerInput, CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL,
 };
 use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::toolbox::{
     build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
-    ToolCallerContext,
+    ProjectScopedToolExecutor, ToolCallerContext,
 };
 use crate::AiError;
 use async_trait::async_trait;
@@ -707,6 +715,13 @@ pub struct AiState {
     first_responder_hold_releaser: Option<Arc<dyn AiFirstResponderHoldReleaser>>,
     /// Optional read-only ClickHouse query client used by telemetry AI tools.
     clickhouse_client: Option<Arc<dyn ClickHouseQueryClient>>,
+    /// The project's AI service (Node's `AIService.executeWithLogging`): when set, every model
+    /// call of these pipelines goes through it, so it uses the provider set for the project (or
+    /// the server's), the daily limits and lane budgets, AI credits only for OneUptime's own
+    /// provider, and an AI Log row; the server's composition always sets it.
+    project_llm: Option<Arc<dyn ProjectLlm>>,
+    /// The LLM providers with their keys, for `POST /llm-provider/test`.
+    llm_provider_store: Option<Arc<dyn LlmProviderStore>>,
     /// The OneUptime GitHub App this server opens code fixes' pull requests and posts AI
     /// reviews as; without one, both are refused, saying so.
     github_app: Option<Arc<GitHubApp>>,
@@ -724,8 +739,28 @@ impl std::fmt::Debug for AiState {
             .field("has_auth_resolver", &self.auth_resolver.is_some())
             .field("has_github_app", &self.github_app.is_some())
             .field("require_auth", &self.require_auth)
+            .field("has_project_llm", &self.project_llm.is_some())
+            .field(
+                "has_closed_loop_publisher",
+                &self.closed_loop_publisher.is_some(),
+            )
+            .field("has_clickhouse_client", &self.clickhouse_client.is_some())
             .finish()
     }
+}
+
+/// The observability tools of a state without PostgreSQL: the in-memory stand-in in test
+/// builds, and an honest refusal in a server build (#14408).
+#[cfg(any(test, feature = "testkit"))]
+fn observability_executor_without_postgres() -> Arc<dyn ObservabilityToolExecutor> {
+    Arc::new(InMemoryObservabilityExecutor::with_defaults())
+}
+
+/// The observability tools of a state without PostgreSQL: the in-memory stand-in in test
+/// builds, and an honest refusal in a server build (#14408).
+#[cfg(not(any(test, feature = "testkit")))]
+fn observability_executor_without_postgres() -> Arc<dyn ObservabilityToolExecutor> {
+    Arc::new(crate::agentic::UnavailableObservabilityExecutor)
 }
 
 impl AiState {
@@ -760,8 +795,12 @@ impl AiState {
         llm_backend: Arc<dyn LlmCompletionBackend>,
         pipeline_store: Arc<dyn AiPipelineStore>,
     ) -> Self {
-        let obs: Arc<dyn ObservabilityToolExecutor> =
-            Arc::new(InMemoryObservabilityExecutor::with_defaults());
+        // On PostgreSQL the tools read the project's real records (and its telemetry once a
+        // ClickHouse client is attached), never a stand-in (#14408).
+        let obs: Arc<dyn ObservabilityToolExecutor> = match pipeline_store.pg_pool() {
+            Some(pool) => Arc::new(ProjectScopedToolExecutor::new(pool.clone(), None)),
+            None => observability_executor_without_postgres(),
+        };
         let agentic_runner = Arc::new(AgenticStepRunner::new(
             Arc::clone(&llm_backend),
             Arc::clone(&obs),
@@ -788,9 +827,31 @@ impl AiState {
             closed_loop_publisher: None,
             first_responder_hold_releaser: None,
             clickhouse_client: None,
+            project_llm: None,
+            llm_provider_store: None,
             github_app: None,
             keeps_connection_tokens_off_global_runners: false,
         }
+    }
+
+    /// Reads the LLM providers, their keys included, for `POST /llm-provider/test`.
+    pub fn with_llm_provider_store(mut self, store: Arc<dyn LlmProviderStore>) -> Self {
+        self.llm_provider_store = Some(store);
+        self
+    }
+
+    /// Sends every model call of these pipelines through the project's AI service (Node's
+    /// `AIService.executeWithLogging`): the provider set for the project or the server, Enable
+    /// AI, the daily limits and lane budgets, AI credits only for OneUptime's own provider, and
+    /// an AI Log row for each call (#14462, #14466).
+    pub fn with_project_llm(mut self, project_llm: Arc<dyn ProjectLlm>) -> Self {
+        self.project_llm = Some(project_llm);
+        self
+    }
+
+    /// Whether model calls go through the project's AI service.
+    pub fn has_project_llm(&self) -> bool {
+        self.project_llm.is_some()
     }
 
     /// Replaces the pipeline persistence store on this `AiState`.
@@ -877,8 +938,15 @@ impl AiState {
         self
     }
 
-    /// Attaches a read-only [`ClickHouseQueryClient`] so telemetry tools query live ClickHouse.
+    /// Attaches a read-only [`ClickHouseQueryClient`] so telemetry tools query live ClickHouse;
+    /// on PostgreSQL the observability tools of agentic runs read it too.
     pub fn with_clickhouse_client(mut self, client: Arc<dyn ClickHouseQueryClient>) -> Self {
+        if let Some(pool) = self.pipeline_store.pg_pool() {
+            let executor: Arc<dyn ObservabilityToolExecutor> = Arc::new(
+                ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&client))),
+            );
+            self = self.with_observability_executor(executor);
+        }
         self.clickhouse_client = Some(client);
         self
     }
@@ -942,6 +1010,15 @@ impl AiState {
         incident_id: Option<&str>,
         alert_id: Option<&str>,
     ) -> Result<(), AiError> {
+        if let Some(project_llm) = &self.project_llm {
+            // Enable AI is checked before any work starts; credits, daily limits and lane
+            // budgets are checked by the AI service at each model call, where it knows the
+            // provider (credits only for OneUptime's own) and the call's lane (#14466).
+            let project_uuid = Uuid::parse_str(project_id.trim())
+                .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+            project_llm.assert_project_ai_enabled(project_uuid).await?;
+            return Ok(());
+        }
         let now = Utc::now();
         if let (Some(live_billing), Some(project_store)) = (&self.live_billing, &self.project_store)
         {
@@ -1178,14 +1255,42 @@ impl AiState {
         incident_id: Option<&str>,
         alert_id: Option<&str>,
     ) -> Result<String, AiError> {
-        self.gate_ai_call(project_id, feature, incident_id, alert_id)
-            .await?;
-        let started_at = Utc::now();
         let safe_prompt = ToolResultSerializer::redact_and_omit_embedded_data(
             prompt,
             RedactionOptions::default(),
         )
         .text;
+        if let Some(project_llm) = &self.project_llm {
+            let project_uuid = Uuid::parse_str(project_id.trim())
+                .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+            let mut request = AiLogRequest::new(
+                project_uuid,
+                feature,
+                vec![
+                    LLMMessage::system(
+                        "You are OneUptime AI SRE assistant. Be concise and factual.",
+                    ),
+                    LLMMessage::user(safe_prompt),
+                ],
+            );
+            request.incident_id = incident_id.and_then(|id| Uuid::parse_str(id.trim()).ok());
+            request.alert_id = if request.incident_id.is_some() {
+                None
+            } else {
+                alert_id.and_then(|id| Uuid::parse_str(id.trim()).ok())
+            };
+            request.temperature = Some(0.2);
+            request.max_tokens = Some(1_024);
+            request.request_timeout_in_ms = Some(INTERACTIVE_AI_GENERATION_TIMEOUT_MS);
+            request.request_retries = Some(0);
+            request.protect_request_parameters = true;
+            request.store_error_details = false;
+            let answer = project_llm.execute_with_logging(request).await?;
+            return Ok(answer.content);
+        }
+        self.gate_ai_call(project_id, feature, incident_id, alert_id)
+            .await?;
+        let started_at = Utc::now();
         let provider_cfg = self.resolve_provider_config(project_id).await;
         let fallback_model = provider_cfg.llm_type.default_model().to_string();
         let req = LLMCompletionRequest {
@@ -1863,8 +1968,11 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         .route("/ai-insight/verdict", post(ai_insight_verdict))
         .route("/ai-insight/resolve", post(ai_insight_resolve))
         .route("/ai-insight/reopen", post(ai_insight_reopen))
-        .route("/ai-insight/triage-run", post(ai_insight_triage))
-        .route("/ai-insight/triage-try-again", post(ai_insight_triage))
+        .route("/ai-insight/triage-run", post(ai_insight_triage_run))
+        .route(
+            "/ai-insight/triage-try-again",
+            post(ai_insight_triage_try_again),
+        )
         .route(
             "/ai-insight/deploy-regression-revert",
             post(crate::insights_api::ai_insight_deploy_regression_revert),
@@ -2140,8 +2248,11 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         .route("/ai-insight/verdict", post(ai_insight_verdict))
         .route("/ai-insight/resolve", post(ai_insight_resolve))
         .route("/ai-insight/reopen", post(ai_insight_reopen))
-        .route("/ai-insight/triage-run", post(ai_insight_triage))
-        .route("/ai-insight/triage-try-again", post(ai_insight_triage))
+        .route("/ai-insight/triage-run", post(ai_insight_triage_run))
+        .route(
+            "/ai-insight/triage-try-again",
+            post(ai_insight_triage_try_again),
+        )
         .route(
             "/ai-insight/deploy-regression-revert",
             post(crate::insights_api::ai_insight_deploy_regression_revert),
@@ -2710,7 +2821,12 @@ async fn investigation_start(
     };
     let id = started_run.id;
 
-    let provider_cfg = state.resolve_provider_config(&project_id).await;
+    // With the project's AI service, the provider is the one it picks at each call.
+    let provider_cfg = if state.project_llm.is_some() {
+        ProjectLlmBackend::request_provider_config()
+    } else {
+        state.resolve_provider_config(&project_id).await
+    };
     let acting_user_uuid =
         effective_user_id(&body, caller.as_ref()).and_then(|s| Uuid::parse_str(&s).ok());
 
@@ -2725,10 +2841,22 @@ async fn investigation_start(
         Uuid::parse_str(&project_id),
         Uuid::parse_str(&subject_id),
     ) {
+        let llm_backend = match &state.project_llm {
+            Some(project_llm) => investigation_llm_backend(
+                Arc::clone(project_llm),
+                project_uuid,
+                subject_kind,
+                subject_uuid,
+                run_uuid,
+                acting_user_uuid,
+                None,
+            ),
+            None => Arc::clone(&state.llm_backend),
+        };
         match run_agentic_investigation(
             pool,
             state.clickhouse_client.clone(),
-            Arc::clone(&state.llm_backend),
+            llm_backend,
             provider_cfg,
             run_uuid,
             project_uuid,
@@ -3374,80 +3502,115 @@ async fn ai_insight_reopen(
     Ok(Json(json!({ "insightId": insight.id, "status": status })))
 }
 
-async fn ai_insight_triage(
+/// `AIInsightService.MAX_TRIAGE_RUN_EVENTS`: the newest steps of a triage the panel shows.
+const MAX_TRIAGE_RUN_EVENTS: usize = 500;
+
+/// `AiRunRefusalCode.InsightNotFoundOrNoAccess`.
+const INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE: &str =
+    "AI insight not found (or you do not have access to it).";
+
+/// Why `/ai-insight/triage-try-again` starts nothing: the triage runner is not ported.
+pub const INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE: &str =
+    "Triaging an AI insight again is not served by this OneUptime server yet.";
+
+/// The insight of `insightId`, once the caller may read it (`findAccessibleInsight`).
+async fn accessible_insight(
+    state: &AiState,
+    caller: Option<&InteractionProps>,
+    body: &Map<String, Value>,
+) -> Result<crate::store::AiInsightRecord, AiError> {
+    let insight_id = opt_str(body, "insightId")
+        .ok_or_else(|| AiError::BadData("insightId is required.".to_string()))?;
+    let insight = state
+        .pipeline_store
+        .get_insight(insight_id)
+        .await?
+        .ok_or_else(|| AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+    authorize_resource_project(
+        Some(body),
+        caller,
+        &insight.project_id,
+        PipelineAccess::Read,
+    )
+    .map_err(|_| AiError::NotFound(INSIGHT_NOT_FOUND_OR_NO_ACCESS_MESSAGE.to_string()))?;
+    Ok(insight)
+}
+
+/// A date as `BaseModel.toJSON` writes it.
+fn json_date(at: DateTime<Utc>) -> Value {
+    json!({ "_type": "DateTime", "value": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) })
+}
+
+/// `POST /ai-insight/triage-run` (Node's `AIInsightAPI`): the insight's triage run and its
+/// newest steps, read only - an insight without one answers `{ run: null, events: [] }`. It
+/// never starts a model call, however often the panel asks.
+async fn ai_insight_triage_run(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
-    let explicit_insight_id = opt_str(&body, "insightId");
-    if let Some(iid) = explicit_insight_id {
-        if let Some(insight) = state.pipeline_store.get_insight(iid).await? {
-            authorize_resource_project(
-                Some(&body),
-                caller.as_ref(),
-                &insight.project_id,
-                PipelineAccess::Write,
-            )?;
-        }
-    }
-    let insight_id = explicit_insight_id.unwrap_or("insight");
-    let triage = state
-        .generate_text(
-            &project_id,
-            AI_INSIGHT_TRIAGE_FEATURE,
-            &format!("Triage AI insight {insight_id}"),
-            None,
-            None,
-        )
-        .await?;
-    if let Some(iid) = explicit_insight_id {
-        state
-            .pipeline_store
-            .apply_insight_action(
-                iid,
-                AiInsightAction::RecordTriage {
-                    triage_ai_run_id: None,
-                    summary_markdown: triage.clone(),
-                },
-            )
-            .await?;
-    }
-    let classification = opt_str(&body, "classification").unwrap_or("code-fault");
-    if classification.eq_ignore_ascii_case("code-fault") {
-        let mut details = Map::new();
-        details.insert(
-            "insightId".to_string(),
-            Value::String(insight_id.to_string()),
-        );
-        details.insert(
-            "classification".to_string(),
-            Value::String("code-fault".to_string()),
-        );
-        state
-            .emit_closed_loop_event(ClosedLoopEventNotification {
-                event_type: "insight.code_fault".to_string(),
-                project_id,
-                service_id: opt_str(&body, "serviceId").map(ToString::to_string),
-                service_name: opt_str(&body, "serviceName").map(ToString::to_string),
-                code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
-                repository_full_name: opt_str(&body, "repositoryFullName").map(ToString::to_string),
-                pull_request_number: None,
-                pull_request_url: None,
-                severity: opt_str(&body, "severity")
-                    .map(ToString::to_string)
-                    .or_else(|| Some("medium".to_string())),
-                summary: triage.clone(),
-                details,
-                is_private_record: body
-                    .get("isPrivateRecord")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+    let insight = accessible_insight(&state, caller.as_ref(), &body).await?;
+    let empty = json!({
+        "run": null,
+        "events": [],
+        "hasEarlierEvents": false,
+        "mayTryAgain": false,
+    });
+    let Some(run_id) = insight.triage_ai_run_id.as_deref() else {
+        return Ok(Json(empty));
+    };
+    let Some(run) = state.pipeline_store.get_run(run_id).await? else {
+        return Ok(Json(empty));
+    };
+    let events = state.pipeline_store.list_run_events(&run.id).await?;
+    let has_earlier_events = events.len() > MAX_TRIAGE_RUN_EVENTS;
+    let newest = &events[events.len().saturating_sub(MAX_TRIAGE_RUN_EVENTS)..];
+    let events_json: Vec<Value> = newest
+        .iter()
+        .map(|event| {
+            json!({
+                "_id": event.id,
+                "sequence": event.sequence,
+                "eventType": event.event_type,
+                "toolName": event.tool_name,
+                "resultSummary": event.result_summary,
+                "createdAt": json_date(event.created_at),
             })
-            .await;
-    }
-    Ok(Json(json!({ "insightId": insight_id, "triage": triage })))
+        })
+        .collect();
+    Ok(Json(json!({
+        "run": {
+            "_id": run.id,
+            "status": run.status,
+            "startedAt": run.started_at.map(json_date),
+            "completedAt": run.completed_at.map(json_date),
+            "errorMessage": run.error_message,
+            "llmCallCount": run.llm_call_count,
+            "toolCallCount": run.tool_call_count,
+            "totalTokens": run.total_tokens,
+            "createdAt": json_date(run.created_at),
+        },
+        "events": events_json,
+        "hasEarlierEvents": has_earlier_events,
+        // Try again starts a new triage, which this server cannot run yet.
+        "mayTryAgain": false,
+    })))
+}
+
+/// `POST /ai-insight/triage-try-again`: refused in words, because the insight triage runner
+/// (Node's `InsightTriageRunner`) is not ported; never a model call without the insight's
+/// evidence.
+async fn ai_insight_triage_try_again(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let caller = authenticate_user(&state, &headers, Some(&body)).await?;
+    accessible_insight(&state, caller.as_ref(), &body).await?;
+    Err(AiError::BadData(
+        INSIGHT_TRIAGE_NOT_AVAILABLE_MESSAGE.to_string(),
+    ))
 }
 
 async fn exception_create_task(
@@ -5829,6 +5992,57 @@ async fn code_fix_llm_completion(
     let started_at = Utc::now();
     let messages = parse_runner_llm_messages(&body);
     let tools = parse_runner_llm_tools(&body, agent.as_ref());
+    if let Some(project_llm) = &state.project_llm {
+        // Node's `CodeFixAgentCompletion.execute`: the project's provider through the AI
+        // service, logged against the run and its incident or alert, the prompt kept out of the
+        // AI Log, embedded files kept for the coding agent, at most 16,384 output tokens a call.
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| AiError::BadData("Invalid projectId".to_string()))?;
+        let mut request = AiLogRequest::new(project_uuid, AI_CODE_FIX_FEATURE, messages);
+        request.tools = tools;
+        request.max_tokens = Some(
+            body.get("maxTokens")
+                .and_then(Value::as_u64)
+                .filter(|max| *max > 0)
+                .map_or(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL, |max| {
+                    u32::try_from(max)
+                        .unwrap_or(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL)
+                        .min(CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL)
+                }),
+        );
+        request.store_content_previews = false;
+        request.keep_embedded_data = true;
+        if let Some(run) = &run {
+            request.ai_run_id = Uuid::parse_str(run.id.trim()).ok();
+            // The provider the rule behind the run picked, when the project may use it; else
+            // the project's (`LlmProviderChoice.decideIfPicked`, `provider_for_chat`).
+            request.llm_provider_id = run
+                .llm_provider_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok());
+            request.incident_id = run
+                .triggered_by_incident_id
+                .as_deref()
+                .and_then(|id| Uuid::parse_str(id.trim()).ok());
+            if request.incident_id.is_none() {
+                request.alert_id = run
+                    .triggered_by_alert_id
+                    .as_deref()
+                    .and_then(|id| Uuid::parse_str(id.trim()).ok());
+            }
+        }
+        let answer = project_llm.execute_with_logging(request).await?;
+        if let Some(ref run) = run {
+            let _ = state
+                .pipeline_store
+                .touch_run_heartbeat(&run.id, Utc::now())
+                .await;
+        }
+        return Ok(Json(code_fix_completion_answer(
+            answer.content,
+            answer.tool_calls.unwrap_or_default(),
+        )));
+    }
     let req = LLMCompletionRequest {
         messages,
         temperature: body
@@ -5871,9 +6085,20 @@ async fn code_fix_llm_completion(
             .touch_run_heartbeat(&run.id, Utc::now())
             .await;
     }
-    let tool_calls: Vec<Value> = resp
-        .tool_calls
-        .unwrap_or_default()
+    Ok(Json(code_fix_completion_answer(
+        resp.content,
+        resp.tool_calls.unwrap_or_default(),
+    )))
+}
+
+/// The most output tokens one completion of the coding agent may ask for
+/// (`MAX_TOKENS_PER_COMPLETION_CALL`).
+const CODE_FIX_MAX_TOKENS_PER_COMPLETION_CALL: u32 = 16_384;
+
+/// The answer of `/ai-agent-data/llm-completion`: Node's `stopReason` is `tool_use` when the
+/// model asked for tools and `stop` otherwise.
+fn code_fix_completion_answer(content: String, tool_calls: Vec<LLMToolCall>) -> Value {
+    let tool_calls: Vec<Value> = tool_calls
         .into_iter()
         .map(|tc| {
             json!({
@@ -5883,26 +6108,21 @@ async fn code_fix_llm_completion(
             })
         })
         .collect();
-    let stop_reason = resp
-        .stop_reason
-        .map(|sr| serde_json::to_value(sr).unwrap_or_else(|_| json!("stop")))
-        .unwrap_or_else(|| {
-            if tool_calls.is_empty() {
-                json!("stop")
-            } else {
-                json!("tool_use")
-            }
-        });
-    Ok(Json(json!({
-        "content": resp.content,
+    let stop_reason = if tool_calls.is_empty() {
+        "stop"
+    } else {
+        "tool_use"
+    };
+    json!({
+        "content": content,
         "toolCalls": tool_calls,
         "stopReason": stop_reason,
         "message": {
             "role": "assistant",
-            "content": resp.content,
+            "content": content,
             "toolCalls": tool_calls,
         }
-    })))
+    })
 }
 
 async fn code_fix_telemetry_tools(
@@ -6079,75 +6299,43 @@ async fn llm_provider_global_llms(
     Ok(Json(json!({ "globalLlms": list })))
 }
 
+/// `POST /llm-provider/test` (Node's `LlmProviderAPI`): the provider named by `llmProviderId`,
+/// loaded with its key once the caller may change it, asked for a tool call (then a plain
+/// answer), then its Fast Model Name.
 async fn llm_provider_test(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    let is_global_provider = body
-        .get("isGlobalProvider")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if is_global_provider {
-        // NEVER trust `isGlobalProvider: true` from non-master-admin or unauthenticated callers,
-        // because global providers widen SSRF policy to allow RFC 1918 cluster addresses.
-        let is_master_admin = caller
-            .as_ref()
-            .is_some_and(|p| (p.is_root || p.is_master_admin) && !p.is_read_only_credential);
-        if !is_master_admin {
-            return Err(AiError::Forbidden(
-                "Only master administrators can test global LLM providers.".to_string(),
-            ));
-        }
-    } else {
-        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Admin)?;
-    }
-
-    let llm_type: LlmType = serde_json::from_value(
-        body.get("llmType")
-            .cloned()
-            .unwrap_or_else(|| Value::String("OpenAI".to_string())),
-    )
-    .map_err(|e| AiError::BadData(format!("invalid llmType: {e}")))?;
-
-    let cfg = LLMProviderConfig {
-        llm_type,
-        api_key: opt_str(&body, "apiKey").map(ToString::to_string),
-        base_url: opt_str(&body, "baseUrl").map(ToString::to_string),
-        model_name: opt_str(&body, "modelName").map(ToString::to_string),
-        is_global_provider,
-        request_timeout_in_seconds: body.get("requestTimeoutInSeconds").and_then(Value::as_u64),
-        azure_api_version: opt_str(&body, "azureApiVersion").map(ToString::to_string),
+    provider_id_of(&body)?;
+    let Some(store) = &state.llm_provider_store else {
+        return Err(AiError::BadData(
+            LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE.to_string(),
+        ));
     };
-    let endpoint = LLMClient::resolve_endpoint_url(&cfg)?;
-    let _pinned = validate_ssrf_url(
+    let provider = provider_to_test(store.as_ref(), caller.as_ref(), &body).await?;
+    // The address is checked before anything is sent (as since #14325): a project's provider
+    // may not reach a private, loopback or metadata address, and the model client checks it
+    // again on the pinned connection.
+    let config = provider_test_config(&provider)?;
+    let endpoint = LLMClient::resolve_endpoint_url(&config)?;
+    if let Err(refusal) = validate_ssrf_url(
         state.dns_lookup.as_ref(),
         &endpoint,
-        cfg.is_global_provider,
+        config.is_global_provider,
         "LLM provider URL",
     )
-    .await?;
-    let req = LLMCompletionRequest {
-        messages: vec![LLMMessage::user("ping")],
-        temperature: Some(0.0),
-        max_tokens: Some(16),
-        additional_params: None,
-        tools: None,
-        request_timeout_in_ms: None,
-        request_retries: Some(0),
-        protect_request_parameters: true,
-        include_provider_error_details: false,
-        prompt_cache_key: None,
-        llm_provider_config: cfg,
-    };
-    let resp = state.llm_backend.complete(&req).await?;
-    Ok(Json(json!({
-        "ok": true,
-        "endpoint": endpoint,
-        "modelName": resp.model_name,
-        "reply": resp.content
-    })))
+    .await
+    {
+        return Err(AiError::BadData(describe_test_failure(
+            &LlmError::SsrfBlocked(refusal.to_string()),
+            config.llm_type,
+        )));
+    }
+    Ok(Json(
+        test_llm_provider(state.llm_backend.as_ref(), &provider).await?,
+    ))
 }
 
 async fn external_mcp_server_test(

@@ -621,6 +621,51 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
     let task_id = format!("task-{}", Uuid::new_v4());
     let task_id_for_pending = task_id.clone();
 
+    // The repository the fix is made in: a real one the Runner clones and pushes to.
+    let git_root = TempDir::new()?;
+    let bare = git_root.path().join("app.git");
+    let seed = git_root.path().join("seed");
+    // The fix adds src/handler.ts; the repository has only its README.
+    std::fs::create_dir_all(&seed)?;
+    std::fs::write(seed.join("README.md"), "The app.\n")?;
+    for (cwd, args) in [
+        (git_root.path(), vec!["init", "--bare", "app.git"]),
+        (
+            bare.as_path(),
+            vec!["symbolic-ref", "HEAD", "refs/heads/main"],
+        ),
+        (seed.as_path(), vec!["init"]),
+        (seed.as_path(), vec!["checkout", "-b", "main"]),
+        (seed.as_path(), vec!["add", "-A"]),
+        (
+            seed.as_path(),
+            vec![
+                "-c",
+                "user.name=Seed",
+                "-c",
+                "user.email=seed@example.com",
+                "commit",
+                "-m",
+                "initial",
+            ],
+        ),
+        (
+            seed.as_path(),
+            vec!["push", bare.to_str().unwrap_or_default(), "main"],
+        ),
+    ] {
+        let out = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(&args)
+            .output()?;
+        if !out.status.success() {
+            return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
+        }
+    }
+    let repository_id = Uuid::new_v4().to_string();
+    let repository_for_route = repository_id.clone();
+    let clone_url = format!("file://{}", bare.display());
+
     let mock_router = Router::new()
         .route(
             "/runner-ingest/heartbeat",
@@ -764,6 +809,37 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
             }),
         )
         .route(
+            "/api/ai-agent-data/get-code-repositories",
+            post(move || {
+                let id = repository_for_route.clone();
+                async move {
+                    Json(json!({ "repositories": [{
+                        "id": id,
+                        "organizationName": "acme",
+                        "repositoryName": "app",
+                        "mainBranchName": "main"
+                    }] }))
+                    .into_response()
+                }
+            }),
+        )
+        .route(
+            "/api/ai-agent-data/get-repository-token",
+            post(move || {
+                let url = clone_url.clone();
+                async move {
+                    Json(json!({
+                        "token": "ghs_runtime_test_token",
+                        "repositoryUrl": url,
+                        "organizationName": "acme",
+                        "repositoryName": "app",
+                        "serverOpensPullRequest": true
+                    }))
+                    .into_response()
+                }
+            }),
+        )
+        .route(
             "/api/ai-agent-data/open-pull-request",
             post({
                 let st = Arc::clone(&mock_state);
@@ -807,9 +883,9 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let runner_handle = tokio::spawn(runtime.run_until(shutdown_rx));
 
-    // Wait up to 5 seconds for heartbeat + code-fix poll + execution + Completed report
-    // and for the runner loop to increment `completed_jobs` after reporting completion.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    // Wait for heartbeat + code-fix poll + clone, agent, push and pull request + Completed
+    // report, and for the runner loop to increment `completed_jobs` after reporting it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let completed = mock_state
             .status_updates
@@ -833,7 +909,19 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
     let statuses = mock_state.status_updates.lock().clone();
     assert!(statuses.contains(&(task_id.clone(), "InProgress".to_string())));
     assert!(statuses.contains(&(task_id.clone(), "Completed".to_string())));
-    assert_eq!(mock_state.opened_prs.lock().len(), 1);
+    {
+        let opened = mock_state.opened_prs.lock();
+        assert_eq!(opened.len(), 1);
+        // Asked for only once the fix was pushed, from Node's branch for the task.
+        let head = format!("oneuptime-fix-exception-{}", &task_id[..8]);
+        assert_eq!(opened[0]["headBranch"], json!(head));
+        assert_eq!(opened[0]["codeRepositoryId"], json!(repository_id));
+        let pushed = std::process::Command::new("git")
+            .current_dir(&bare)
+            .args(["show", &format!("{head}:src/handler.ts")])
+            .output()?;
+        assert!(String::from_utf8_lossy(&pushed.stdout).contains("x ?? ''"));
+    }
     assert!(metrics.completed_jobs.load(Ordering::Relaxed) >= 1);
 
     // Verify KEDA `/metrics/queue-size` queries the wired `code_fix_client`.

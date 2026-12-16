@@ -886,6 +886,9 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
             "Authorization".to_string(),
             "Bearer mcp-secret-tok".to_string(),
         )]),
+        oauth: None,
+        secret_values: vec!["mcp-secret-tok".to_string()],
+        is_enabled: true,
     });
 
     let app = build_router(state.clone());
@@ -1151,9 +1154,17 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     )
     .await?;
     assert_eq!(st_mclaim, StatusCode::OK);
+    // The credential the Runner's MCP proxy accepts (`McpProxyHeaders`), as Node sent it.
     assert_eq!(
-        mclaim_body["job"]["credential"]["endpoint"],
-        "http://mcp.internal:8080/mcp"
+        mclaim_body["job"]["credential"],
+        json!({
+            "credentialType": "McpProxyHeaders",
+            "headers": { "Authorization": "Bearer mcp-secret-tok" },
+        })
+    );
+    assert_eq!(
+        mclaim_body["job"]["secretValues"],
+        json!(["mcp-secret-tok"])
     );
 
     // Runner disconnect

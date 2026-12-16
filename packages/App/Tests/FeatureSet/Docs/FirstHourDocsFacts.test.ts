@@ -131,8 +131,12 @@ describe("the Quickstart's first on-call policy", () => {
   });
 
   it("finds the rule the switch added where the side menu keeps it, matching All incidents", () => {
+    expect(ONCALL_HOOKS).toMatch(
+      /registry\.register\(\s*"OnCallDutyPolicy",\s*Arc::new\(PolicyHooks\b/,
+    );
+    // It reads the switch under the key the setup sends.
     expect(ONCALL_HOOKS).toContain(
-      'registry.register("OnCallDutyPolicy", Arc::new(PolicyHooks))',
+      `const PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY: &str = "${PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY}";`,
     );
 
     // What the rule form calls a rule with no conditions.

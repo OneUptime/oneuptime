@@ -1,0 +1,586 @@
+//! Live PostgreSQL tests of what a Runner is handed for OneUptime AI's commands: Enable AI read
+//! from the project's row as a command leaves OneUptime and while its agent holds it (Node's
+//! `AiCommandKillSwitch`), and the decrypted sign-in an `McpProxy` job carries (Node's
+//! `prepareMcpProxyClaim`).
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+    Router,
+};
+use chrono::{Duration as ChronoDuration, Utc};
+use http_body_util::BodyExt as _;
+use ou_crypto::encrypt;
+use ou_db_pg::metadata::find_table;
+use ou_db_pg::props::InteractionProps;
+use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_runbook::{
+    DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, RegisteredRunner,
+    RunbookStepType, RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob, RunnerJobOrigin,
+    RunnerJobStatus, ServerSecurityConfig,
+};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const ENCRYPTION_SECRET: &str = "w5b-enable-ai-mcp-proxy-encryption-secret";
+const RUNNER_KEY: &str = "w5b-project-runner-key-0123456789";
+const CLAIM_REFUSAL: &str = "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
+const STOP_REASON: &str =
+    "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.";
+
+async fn pg_pool(
+) -> Result<Option<(ou_testkit::TestPgDatabase, PgPool)>, Box<dyn std::error::Error>> {
+    let required = std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() == Some("1");
+    match ou_db_pg::testing::fresh_pool().await {
+        Ok(Some(pair)) => Ok(Some(pair)),
+        Ok(None) if !required => Ok(None),
+        Ok(None) => Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+        Err(error) if !required => {
+            eprintln!("skipping live PG test: {error}");
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn send(
+    router: &Router,
+    uri: &str,
+    body: Value,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?,
+        )
+        .await?;
+    let status = response.status();
+    let bytes = response.into_body().collect().await?.to_bytes();
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
+}
+
+async fn seed_project(pool: &PgPool, enable_ai: bool) -> Result<Uuid, Box<dyn std::error::Error>> {
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug", "enableAi")
+           VALUES ($1, NOW(), NOW(), 1, 'Enable AI Project', $2, $3)"#,
+    )
+    .bind(project_id)
+    .bind(format!("w5b-{}", project_id.simple()))
+    .bind(enable_ai)
+    .execute(pool)
+    .await?;
+    Ok(project_id)
+}
+
+async fn set_enable_ai(pool: &PgPool, project_id: Uuid, enable_ai: bool) -> TestResult {
+    sqlx::query(r#"UPDATE "Project" SET "enableAi" = $2 WHERE "_id" = $1"#)
+        .bind(project_id)
+        .bind(enable_ai)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn server_on(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<(Arc<PgRunbookStore>, Router, Uuid), Box<dyn std::error::Error>> {
+    let store = Arc::new(
+        PgRunbookStore::new(pool.clone()).with_encryption_secrets(ENCRYPTION_SECRET, None),
+    );
+    let server = PgRunbookServerState::with_store(
+        Arc::clone(&store),
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        format!("w5b-runbook-{}:", Uuid::new_v4().simple()),
+    );
+    let runner_id = Uuid::new_v4();
+    store
+        .upsert_runner(&RegisteredRunner {
+            id: runner_id,
+            project_id: Some(project_id),
+            key: RUNNER_KEY.to_string(),
+            is_global_runner: false,
+            is_kubernetes_agent: false,
+            cluster_identifier: None,
+            capabilities: RunnerCapabilitySet {
+                can_run_runbooks: true,
+                can_run_code_fix_tasks: false,
+                can_run_ai_commands: true,
+            },
+            version: Some("18.8.0".to_string()),
+            host_info: json!({}),
+            takes_code_fixes: false,
+            connection_status: RunnerConnectionStatus::Connected,
+            last_alive: Some(Utc::now()),
+            diagnostic_log_lines: Vec::new(),
+        })
+        .await?;
+    Ok((store, server.router(), runner_id))
+}
+
+fn runner_job(
+    project_id: Uuid,
+    runner_id: Uuid,
+    origin: RunnerJobOrigin,
+    step_type: RunbookStepType,
+    payload: Value,
+) -> RunnerJob {
+    let job_id = Uuid::new_v4();
+    RunnerJob {
+        job_id,
+        project_id,
+        runbook_execution_id: None,
+        runner_id: Some(runner_id),
+        kubernetes_ai_agent_id: None,
+        resource_ai_agent_id: None,
+        cluster_identifier: None,
+        resource_identifier: None,
+        origin,
+        step_id: format!("w5b-{}", job_id.simple()),
+        step_type,
+        status: RunnerJobStatus::Pending,
+        script: "echo hello".to_string(),
+        payload,
+        secret_variable_names: Vec::new(),
+        external_mcp_server_id: None,
+        inputs: json!({}),
+        trigger: None,
+        timeout_in_ms: 30_000,
+        created_at: Utc::now(),
+        claimed_at: None,
+        lease_expires_at: None,
+        resolved_secret_values: Vec::new(),
+        result: None,
+    }
+}
+
+/// What sent an AI command: an AI run, or a remediation suggestion (an access test has neither).
+#[derive(Clone, Copy)]
+enum JobLink {
+    AiRun,
+    RemediationSuggestion,
+}
+
+/// Queues `job`, sent by `link`.
+async fn queue(
+    store: &PgRunbookStore,
+    pool: &PgPool,
+    job: &RunnerJob,
+    link: Option<JobLink>,
+) -> TestResult {
+    store
+        .upsert_job(job, None, Some(Utc::now() + ChronoDuration::minutes(10)))
+        .await?;
+    let sql = match link {
+        None => return Ok(()),
+        Some(JobLink::AiRun) => r#"UPDATE "RunnerJob" SET "aiRunId" = $2 WHERE "_id" = $1"#,
+        Some(JobLink::RemediationSuggestion) => {
+            r#"UPDATE "RunnerJob" SET "autoRemediationSuggestionId" = $2 WHERE "_id" = $1"#
+        }
+    };
+    sqlx::query(sql)
+        .bind(job.job_id)
+        .bind(Uuid::new_v4())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn claim(router: &Router, runner_id: Uuid) -> Result<Value, Box<dyn std::error::Error>> {
+    let (status, body) = send(
+        router,
+        "/runner-ingest/claim-next-job",
+        json!({
+            "agentId": runner_id.to_string(),
+            "agentKey": RUNNER_KEY,
+            "features": ["mcp-proxy"],
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(body["job"].clone())
+}
+
+async fn job_heartbeat(
+    router: &Router,
+    runner_id: Uuid,
+    job_id: Uuid,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let (status, body) = send(
+        router,
+        &format!("/runner-ingest/job/{job_id}/heartbeat"),
+        json!({ "agentId": runner_id.to_string(), "agentKey": RUNNER_KEY }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(body)
+}
+
+async fn job_status(
+    pool: &PgPool,
+    job_id: Uuid,
+) -> Result<(String, Option<String>), Box<dyn std::error::Error>> {
+    let row: (String, Option<String>) =
+        sqlx::query_as(r#"SELECT "status", "errorMessage" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(job_id)
+            .fetch_one(pool)
+            .await?;
+    Ok(row)
+}
+
+#[tokio::test]
+async fn enable_ai_read_from_the_project_holds_ai_commands_at_claim_and_while_held() -> TestResult {
+    let Some((_db, pool)) = pg_pool().await? else {
+        return Ok(());
+    };
+    let project_id = seed_project(&pool, false).await?;
+    let (store, router, runner_id) = server_on(&pool, project_id).await?;
+
+    // Enable AI off: an AI command OneUptime AI queued is failed with why, never handed out.
+    let held = runner_job(
+        project_id,
+        runner_id,
+        RunnerJobOrigin::AiInvestigation,
+        RunbookStepType::Bash,
+        json!({}),
+    );
+    queue(&store, &pool, &held, Some(JobLink::AiRun)).await?;
+    assert_eq!(claim(&router, runner_id).await?, Value::Null);
+    assert_eq!(
+        job_status(&pool, held.job_id).await?,
+        ("Failed".to_string(), Some(CLAIM_REFUSAL.to_string()))
+    );
+
+    // A Test access job (no AI run, no suggestion) is never held by Enable AI.
+    let access_test = runner_job(
+        project_id,
+        runner_id,
+        RunnerJobOrigin::AiInvestigation,
+        RunbookStepType::Bash,
+        json!({}),
+    );
+    queue(&store, &pool, &access_test, None).await?;
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(claimed["jobId"], json!(access_test.job_id));
+    let heartbeat = job_heartbeat(&router, runner_id, access_test.job_id).await?;
+    assert_eq!(heartbeat, json!({ "status": "ok" }));
+
+    // Enable AI on: a remediation command leaves, and runs while it stays on.
+    set_enable_ai(&pool, project_id, true).await?;
+    let remediation = runner_job(
+        project_id,
+        runner_id,
+        RunnerJobOrigin::AiRemediation,
+        RunbookStepType::Bash,
+        json!({}),
+    );
+    queue(
+        &store,
+        &pool,
+        &remediation,
+        Some(JobLink::RemediationSuggestion),
+    )
+    .await?;
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(claimed["jobId"], json!(remediation.job_id));
+    let heartbeat = job_heartbeat(&router, runner_id, remediation.job_id).await?;
+    assert_eq!(heartbeat, json!({ "status": "ok" }));
+
+    // Turned off while the agent holds it: the next heartbeat tells the agent to stop, and the
+    // lease is still renewed.
+    set_enable_ai(&pool, project_id, false).await?;
+    let heartbeat = job_heartbeat(&router, runner_id, remediation.job_id).await?;
+    assert_eq!(
+        heartbeat,
+        json!({ "status": "ok", "stop": true, "reason": STOP_REASON })
+    );
+    assert_eq!(job_status(&pool, remediation.job_id).await?.0, "Running");
+
+    // A runbook's own step is never held by Enable AI.
+    let runbook_step = runner_job(
+        project_id,
+        runner_id,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Bash,
+        json!({}),
+    );
+    queue(&store, &pool, &runbook_step, None).await?;
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(claimed["jobId"], json!(runbook_step.job_id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mcp_proxy_job_carries_the_decrypted_sign_in_in_the_runners_format() -> TestResult {
+    let Some((_db, pool)) = pg_pool().await? else {
+        return Ok(());
+    };
+    let project_id = seed_project(&pool, true).await?;
+    let (store, router, runner_id) = server_on(&pool, project_id).await?;
+
+    let bearer = format!("bearer-{}", Uuid::new_v4().simple());
+    let header_value = format!("header-{}", Uuid::new_v4().simple());
+    let client_secret = format!("client-{}", Uuid::new_v4().simple());
+    let insert_server = |auth_type: &'static str, is_enabled: bool| {
+        let pool = pool.clone();
+        let bearer = encrypt(&bearer, ENCRYPTION_SECRET);
+        // As Node saves them: each value encrypted, the names readable, the proxy's own
+        // metadata beside them.
+        let headers = json!({
+            "X-Api-Key": encrypt(&header_value, ENCRYPTION_SECRET),
+            "X-Empty": "",
+            "_oneuptimeRunnerProxy": { "runnerId": runner_id.to_string() },
+        });
+        let client_secret = encrypt(&client_secret, ENCRYPTION_SECRET);
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                r#"INSERT INTO "ExternalMcpServer" (
+                       "_id", "createdAt", "updatedAt", "version", "projectId", "name", "url",
+                       "authType", "bearerToken", "headers", "oauthTokenUrl", "oauthClientId",
+                       "oauthClientSecret", "oauthScope", "isEnabled"
+                   )
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3, 'http://mcp.internal:8080/mcp',
+                           $4, $5, $6, 'https://auth.internal/token', 'client-id', $7,
+                           'mcp.read', $8)"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(format!("MCP {auth_type}"))
+            .bind(auth_type)
+            .bind(bearer)
+            .bind(headers)
+            .bind(client_secret)
+            .bind(is_enabled)
+            .execute(&pool)
+            .await?;
+            Ok::<Uuid, Box<dyn std::error::Error>>(id)
+        }
+    };
+    let proxy_job = |server_id: Uuid, transport_mode: &str, is_connection_test: bool| {
+        runner_job(
+            project_id,
+            runner_id,
+            RunnerJobOrigin::Runbook,
+            RunbookStepType::McpProxy,
+            json!({
+                "serverId": server_id.to_string(),
+                "transportMode": transport_mode,
+                "isConnectionTest": is_connection_test,
+                "operation": "ListTools",
+                "requestId": Uuid::new_v4().simple().to_string(),
+            }),
+        )
+    };
+
+    // Bearer token: `Authorization: Bearer <token>`, the token kept out of the output.
+    let server = insert_server("BearerToken", true).await?;
+    let job = proxy_job(server, "PrivateHttp", false);
+    queue(&store, &pool, &job, None).await?;
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(claimed["jobId"], json!(job.job_id));
+    assert_eq!(
+        claimed["credential"],
+        json!({
+            "credentialType": "McpProxyHeaders",
+            "headers": { "Authorization": format!("Bearer {bearer}") },
+        })
+    );
+    assert_eq!(claimed["secretValues"], json!([bearer]));
+
+    // Saved headers: decrypted value by value; empty values and the proxy's metadata stay out.
+    let server = insert_server("Headers", true).await?;
+    let job = proxy_job(server, "PrivateHttp", false);
+    queue(&store, &pool, &job, None).await?;
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(
+        claimed["credential"],
+        json!({
+            "credentialType": "McpProxyHeaders",
+            "headers": { "X-Api-Key": header_value },
+        })
+    );
+    assert_eq!(claimed["secretValues"], json!([header_value]));
+
+    // OAuth client credentials: the client, its secret decrypted.
+    let server = insert_server("OAuthClientCredentials", true).await?;
+    let job = proxy_job(server, "PrivateHttp", false);
+    queue(&store, &pool, &job, None).await?;
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(
+        claimed["credential"],
+        json!({
+            "credentialType": "McpProxyHeaders",
+            "oauth": {
+                "tokenUrl": "https://auth.internal/token",
+                "clientId": "client-id",
+                "clientSecret": client_secret,
+                "scope": "mcp.read",
+            },
+        })
+    );
+    assert_eq!(claimed["secretValues"], json!([client_secret]));
+
+    // A stdio server signs in on the Runner's side: nothing is sent from here.
+    let server = insert_server("BearerToken", true).await?;
+    let job = proxy_job(server, "Stdio", false);
+    queue(&store, &pool, &job, None).await?;
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(claimed["jobId"], json!(job.job_id));
+    assert_eq!(claimed["credential"], Value::Null);
+    assert_eq!(claimed["secretValues"], json!([]));
+
+    // A disabled server, or one of another project, is never handed to the Runner.
+    let disabled = insert_server("BearerToken", true).await?;
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "isEnabled" = FALSE WHERE "_id" = $1"#)
+        .bind(disabled)
+        .execute(&pool)
+        .await?;
+    let job = proxy_job(disabled, "PrivateHttp", false);
+    queue(&store, &pool, &job, None).await?;
+    assert_eq!(claim(&router, runner_id).await?, Value::Null);
+    assert_eq!(
+        job_status(&pool, job.job_id).await?,
+        (
+            "Failed".to_string(),
+            Some(
+                "The External MCP Server is disabled, so this proxy job was not sent to the Runner."
+                    .to_string()
+            )
+        )
+    );
+    let job = proxy_job(Uuid::new_v4(), "PrivateHttp", false);
+    queue(&store, &pool, &job, None).await?;
+    assert_eq!(claim(&router, runner_id).await?, Value::Null);
+    assert_eq!(
+        job_status(&pool, job.job_id).await?.1.as_deref(),
+        Some("The External MCP Server for this proxy job was not found in this project.")
+    );
+
+    // Enable AI off: a call is held, but Test connection still goes.
+    set_enable_ai(&pool, project_id, false).await?;
+    let server = insert_server("BearerToken", true).await?;
+    let job = proxy_job(server, "PrivateHttp", false);
+    queue(&store, &pool, &job, None).await?;
+    assert_eq!(claim(&router, runner_id).await?, Value::Null);
+    assert_eq!(
+        job_status(&pool, job.job_id).await?.1.as_deref(),
+        Some(CLAIM_REFUSAL)
+    );
+    let job = proxy_job(server, "PrivateHttp", true);
+    queue(&store, &pool, &job, None).await?;
+    let claimed = claim(&router, runner_id).await?;
+    assert_eq!(claimed["jobId"], json!(job.job_id));
+    assert_eq!(
+        claimed["credential"]["headers"]["Authorization"],
+        json!(format!("Bearer {bearer}"))
+    );
+    Ok(())
+}
+
+/// A server saved through the API (the CRUD service, as the Dashboard saves one) is handed to
+/// the Runner with its token decrypted (#14466 finding 5).
+#[tokio::test]
+async fn an_mcp_server_saved_through_the_api_signs_in_with_its_own_token() -> TestResult {
+    let Some((_db, pool)) = pg_pool().await? else {
+        return Ok(());
+    };
+    let project_id = seed_project(&pool, true).await?;
+    let (store, router, runner_id) = server_on(&pool, project_id).await?;
+    let crud = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: ENCRYPTION_SECRET.to_string(),
+            hooks: PgHookRegistry::new(),
+            ..PgServiceConfig::default()
+        },
+    );
+    let table = find_table("ExternalMcpServer").ok_or("no ExternalMcpServer table")?;
+    let token = format!("api-token-{}", Uuid::new_v4().simple());
+    let mut saved_ids = Vec::new();
+    for (auth_type, sign_in) in [
+        ("BearerToken", json!({ "bearerToken": token })),
+        ("Headers", json!({ "headers": { "X-Api-Key": token } })),
+    ] {
+        let mut row = json!({
+            "projectId": project_id.to_string(),
+            "name": format!("API {auth_type}"),
+            "url": "http://mcp.internal:8080/mcp",
+            "authType": auth_type,
+        });
+        if let (Some(row), Some(sign_in)) = (row.as_object_mut(), sign_in.as_object()) {
+            row.extend(sign_in.clone());
+        }
+        let created = crud
+            .create(
+                table,
+                row.as_object().cloned().unwrap_or_default(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        let id = created
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("the saved server has an id")?;
+        saved_ids.push(Uuid::parse_str(id)?);
+    }
+
+    // The token is stored encrypted, never as it was typed.
+    let stored: Option<String> =
+        sqlx::query_scalar(r#"SELECT "bearerToken" FROM "ExternalMcpServer" WHERE "_id" = $1"#)
+            .bind(saved_ids[0])
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        stored.as_deref().is_some_and(|value| value != token),
+        "the bearer token is encrypted at rest"
+    );
+
+    for (server_id, expected_headers) in [
+        (
+            saved_ids[0],
+            json!({ "Authorization": format!("Bearer {token}") }),
+        ),
+        (saved_ids[1], json!({ "X-Api-Key": token })),
+    ] {
+        let job = runner_job(
+            project_id,
+            runner_id,
+            RunnerJobOrigin::Runbook,
+            RunbookStepType::McpProxy,
+            json!({
+                "serverId": server_id.to_string(),
+                "transportMode": "PrivateHttp",
+                "operation": "ListTools",
+                "requestId": Uuid::new_v4().simple().to_string(),
+            }),
+        );
+        queue(&store, &pool, &job, None).await?;
+        let claimed = claim(&router, runner_id).await?;
+        assert_eq!(claimed["jobId"], json!(job.job_id));
+        assert_eq!(
+            claimed["credential"],
+            json!({ "credentialType": "McpProxyHeaders", "headers": expected_headers })
+        );
+        assert_eq!(claimed["secretValues"], json!([token]));
+    }
+    Ok(())
+}
