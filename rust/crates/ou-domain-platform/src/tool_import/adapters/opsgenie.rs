@@ -1,0 +1,683 @@
+//! Opsgenie (`OpsGenieAdapter`): reads, with a key from API key management,
+//! the account's name, people (paged by offset), teams (and each team's
+//! members when the list leaves them out), schedules with their rotations,
+//! escalations, and services (paged by offset).
+
+use super::DEFAULT_ESCALATE_AFTER_IN_MINUTES;
+use crate::tool_import::http::{HttpErrorKind, ReadError, ToolImportHttpClient};
+use crate::tool_import::schedule_rules::{to_day_of_week, to_event_interval, to_time_of_day};
+use crate::tool_import::support::{
+    as_array, as_boolean, as_number, as_string, cap_records, clean_description, clean_name,
+    clean_time, create_client, encode_component, field, optional_list, to_fatal_read_error,
+    unique_strings, PeopleIndex, ReadContext, ReadSettings,
+};
+use crate::tool_import::types::{
+    note, note_with, ImportedPerson, ImportedPolicy, ImportedPolicyLevel, ImportedRestriction,
+    ImportedRotation, ImportedSchedule, ImportedService, ImportedTeam, ImportedWeeklyWindow,
+    NoteCode, NoteValue, ToolImportNote, ToolImportResourceKind as Kind, ToolImportSnapshot,
+    ToolImportSource, TOOL_IMPORT_MAX_LEVELS_PER_POLICY, TOOL_IMPORT_MAX_RECORDS_PER_KIND,
+};
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+
+const PAGE_SIZE: usize = 100;
+const KEY_ADVICE: &str = "Check that you copied the whole key, that it is a key from API key management with Read and Configuration access, and that you picked the region your Opsgenie account is in.";
+
+fn not_there(error: &crate::tool_import::http::HttpError) -> bool {
+    matches!(
+        error.kind,
+        HttpErrorKind::NotFound | HttpErrorKind::Forbidden
+    )
+}
+
+/// Reads an Opsgenie account.
+pub async fn read(
+    settings: &ReadSettings,
+    context: &ReadContext,
+) -> Result<ToolImportSnapshot, ReadError> {
+    let mut client = create_client(settings, context)?;
+    let mut snapshot = ToolImportSnapshot::empty(ToolImportSource::OpsGenie, String::new());
+    let now = context.now_ms();
+    let result: Result<(), ReadError> = async {
+        snapshot.account_name = read_account_name(&mut client).await?;
+        context.reading(Kind::Person).await;
+        let people = read_people(&mut client, &mut snapshot.notes).await;
+        snapshot.people = optional_list(Kind::Person, &mut snapshot.notes, people)?;
+        let people_index = PeopleIndex::new(&snapshot.people);
+
+        context.reading(Kind::Team).await;
+        let teams = read_teams(&mut client, &people_index, &mut snapshot.notes).await;
+        snapshot.teams = optional_list(Kind::Team, &mut snapshot.notes, teams)?;
+
+        context.reading(Kind::OnCallSchedule).await;
+        let schedules = read_schedules(&mut client, &people_index, &mut snapshot.notes, now).await;
+        snapshot.schedules = optional_list(Kind::OnCallSchedule, &mut snapshot.notes, schedules)?;
+
+        context.reading(Kind::OnCallPolicy).await;
+        let policies = read_policies(
+            &mut client,
+            &people_index,
+            &snapshot.schedules,
+            &mut snapshot.notes,
+        )
+        .await;
+        snapshot.policies = optional_list(Kind::OnCallPolicy, &mut snapshot.notes, policies)?;
+
+        context.reading(Kind::Service).await;
+        let services = read_services(&mut client, &mut snapshot.notes).await;
+        snapshot.services = optional_list(Kind::Service, &mut snapshot.notes, services)?;
+        Ok(())
+    }
+    .await;
+    result.map_err(|error| to_fatal_read_error(error, "Opsgenie", KEY_ADVICE))?;
+    let unreadable = snapshot
+        .notes
+        .iter()
+        .filter(|item| item.code == NoteCode::CouldNotRead)
+        .count();
+    if unreadable >= 5 {
+        return Err(ReadError::Read(format!(
+            "The API key could not read anything from Opsgenie. {KEY_ADVICE}"
+        )));
+    }
+    snapshot.read_at = crate::tool_import::schedule_rules::iso(
+        DateTime::from_timestamp_millis(context.now_ms()).unwrap_or_else(Utc::now),
+    );
+    Ok(snapshot)
+}
+
+async fn read_account_name(client: &mut ToolImportHttpClient) -> Result<Option<String>, ReadError> {
+    match client.get_json("/v2/account", &[]).await {
+        Ok(body) => {
+            let name = clean_name(field(field(&body, "data"), "name"), "");
+            Ok((!name.is_empty()).then_some(name))
+        }
+        Err(error) if not_there(&error) || error.kind == HttpErrorKind::Rejected => Ok(None),
+        Err(error) => Err(ReadError::Http(error)),
+    }
+}
+
+async fn read_people(
+    client: &mut ToolImportHttpClient,
+    notes: &mut Vec<ToolImportNote>,
+) -> Result<Vec<ImportedPerson>, ReadError> {
+    let mut people = Vec::new();
+    let mut offset: usize = 0;
+    let mut has_more = false;
+    loop {
+        let body = client
+            .get_json(
+                "/v2/users",
+                &[
+                    ("limit", PAGE_SIZE.to_string()),
+                    ("offset", offset.to_string()),
+                    ("sortField", "username".to_string()),
+                    ("order", "asc".to_string()),
+                ],
+            )
+            .await?;
+        let page = as_array(field(&body, "data"));
+        for user in page {
+            let source_id = as_string(field(user, "id"));
+            if source_id.is_empty() {
+                continue;
+            }
+            let email = crate::tool_import::support::clean_email(field(user, "username"));
+            people.push(ImportedPerson {
+                name: clean_name(
+                    field(user, "fullName"),
+                    email.as_deref().unwrap_or(&source_id),
+                ),
+                source_id,
+                email,
+                is_active: !as_boolean(field(user, "blocked"), false),
+                notes: Vec::new(),
+            });
+        }
+        let total = as_number(field(&body, "totalCount"));
+        let next_link = as_string(field(field(&body, "paging"), "next"));
+        offset += page.len();
+        #[allow(clippy::cast_precision_loss)]
+        let is_last_page = page.len() < PAGE_SIZE
+            || total.is_some_and(|total| offset as f64 >= total)
+            || (next_link.is_empty() && total.is_none());
+        if is_last_page {
+            break;
+        }
+        if people.len() >= TOOL_IMPORT_MAX_RECORDS_PER_KIND {
+            has_more = true;
+            break;
+        }
+    }
+    Ok(cap_records(Kind::Person, people, notes, has_more))
+}
+
+async fn read_teams(
+    client: &mut ToolImportHttpClient,
+    people: &PeopleIndex,
+    notes: &mut Vec<ToolImportNote>,
+) -> Result<Vec<ImportedTeam>, ReadError> {
+    let body = client.get_json("/v2/teams", &[]).await?;
+    let raw_teams = cap_records(
+        Kind::Team,
+        as_array(field(&body, "data")).to_vec(),
+        notes,
+        false,
+    );
+    let mut teams = Vec::new();
+    for team in &raw_teams {
+        let source_id = as_string(field(team, "id"));
+        if source_id.is_empty() {
+            continue;
+        }
+        let members: Vec<Value> = match field(team, "members") {
+            Value::Array(members) => members.clone(),
+            _ => match client
+                .get_json(
+                    &format!("/v2/teams/{}", encode_component(&source_id)),
+                    &[("identifierType", "id".to_string())],
+                )
+                .await
+            {
+                Ok(detail) => as_array(field(field(&detail, "data"), "members")).to_vec(),
+                Err(error) if not_there(&error) => Vec::new(),
+                Err(error) => return Err(ReadError::Http(error)),
+            },
+        };
+        let member_source_ids: Vec<String> = members
+            .iter()
+            .filter_map(|member| {
+                let user = field(member, "user");
+                people.find(
+                    &as_string(field(user, "id")),
+                    &as_string(field(user, "username")),
+                )
+            })
+            .collect();
+        teams.push(ImportedTeam {
+            name: clean_name(field(team, "name"), &source_id),
+            description: clean_description(field(team, "description")),
+            member_source_ids: unique_strings(member_source_ids),
+            source_id,
+            notes: Vec::new(),
+        });
+    }
+    Ok(teams)
+}
+
+async fn read_schedules(
+    client: &mut ToolImportHttpClient,
+    people: &PeopleIndex,
+    notes: &mut Vec<ToolImportNote>,
+    now: i64,
+) -> Result<Vec<ImportedSchedule>, ReadError> {
+    let body = client
+        .get_json("/v2/schedules", &[("expand", "rotation".to_string())])
+        .await?;
+    let raw_schedules = cap_records(
+        Kind::OnCallSchedule,
+        as_array(field(&body, "data")).to_vec(),
+        notes,
+        false,
+    );
+    let mut schedules = Vec::new();
+    for schedule in &raw_schedules {
+        let source_id = as_string(field(schedule, "id"));
+        if source_id.is_empty() {
+            continue;
+        }
+        let raw_rotations: Vec<Value> = match field(schedule, "rotations") {
+            Value::Array(rotations) => rotations.clone(),
+            _ => match client
+                .get_json(
+                    &format!("/v2/schedules/{}/rotations", encode_component(&source_id)),
+                    &[("scheduleIdentifierType", "id".to_string())],
+                )
+                .await
+            {
+                Ok(detail) => as_array(field(&detail, "data")).to_vec(),
+                Err(error) if not_there(&error) => Vec::new(),
+                Err(error) => return Err(ReadError::Http(error)),
+            },
+        };
+        let mut schedule_notes = Vec::new();
+        let mut rotations = Vec::new();
+        for (index, raw) in raw_rotations.iter().enumerate() {
+            if let Some(rotation) = to_rotation(raw, index, people, now, &mut schedule_notes) {
+                rotations.push(rotation);
+            }
+        }
+        let owner_team_id = as_string(field(field(schedule, "ownerTeam"), "id"));
+        let is_enabled = as_boolean(field(schedule, "enabled"), true);
+        if !is_enabled {
+            schedule_notes.push(note(NoteCode::TurnedOffInSource));
+        }
+        let timezone = as_string(field(schedule, "timezone"));
+        schedules.push(ImportedSchedule {
+            name: clean_name(field(schedule, "name"), &source_id),
+            description: clean_description(field(schedule, "description")),
+            timezone: if timezone.is_empty() {
+                "UTC".to_string()
+            } else {
+                timezone
+            },
+            is_enabled,
+            owner_team_source_ids: if owner_team_id.is_empty() {
+                Vec::new()
+            } else {
+                vec![owner_team_id]
+            },
+            rotations,
+            notes: schedule_notes,
+            source_id,
+        });
+    }
+    Ok(schedules)
+}
+
+fn to_rotation(
+    raw: &Value,
+    index: usize,
+    people: &PeopleIndex,
+    now: i64,
+    schedule_notes: &mut Vec<ToolImportNote>,
+) -> Option<ImportedRotation> {
+    let name = clean_name(field(raw, "name"), &format!("Rotation {}", index + 1));
+    let starts_at = clean_time(field(raw, "startDate"))?;
+    let ends_at = clean_time(field(raw, "endDate"));
+    if let Some(ends_at) = &ends_at {
+        let ended = DateTime::parse_from_rfc3339(ends_at)
+            .is_ok_and(|at| at.with_timezone(&Utc).timestamp_millis() <= now);
+        if ended {
+            schedule_notes.push(note_with(
+                NoteCode::RotationEnded,
+                [
+                    ("rotation", NoteValue::from(&name)),
+                    ("date", NoteValue::from(ends_at)),
+                ],
+            ));
+            return None;
+        }
+    }
+    let mut notes = Vec::new();
+    if let Some(ends_at) = &ends_at {
+        notes.push(note_with(
+            NoteCode::RotationEnds,
+            [
+                ("rotation", NoteValue::from(&name)),
+                ("date", NoteValue::from(ends_at)),
+            ],
+        ));
+    }
+    let mut participants = Vec::new();
+    let mut gaps = 0;
+    let mut non_people = 0;
+    for participant in as_array(field(raw, "participants")) {
+        match as_string(field(participant, "type"))
+            .to_lowercase()
+            .as_str()
+        {
+            "user" => {
+                if let Some(person) = people.find(
+                    &as_string(field(participant, "id")),
+                    &as_string(field(participant, "username")),
+                ) {
+                    participants.push(person);
+                }
+            }
+            "none" => gaps += 1,
+            _ => non_people += 1,
+        }
+    }
+    if gaps > 0 {
+        notes.push(note_with(
+            NoteCode::RotationGaps,
+            [("rotation", NoteValue::from(&name))],
+        ));
+    }
+    if non_people > 0 {
+        notes.push(note_with(
+            NoteCode::RotationNonPersonTurns,
+            [("rotation", NoteValue::from(&name))],
+        ));
+    }
+    let interval_type = to_event_interval(field(raw, "type")).unwrap_or("Week");
+    #[allow(clippy::cast_possible_truncation)]
+    let length = (as_number(field(raw, "length"))
+        .filter(|n| *n != 0.0)
+        .unwrap_or(1.0)
+        .floor() as i64)
+        .max(1);
+    let key = as_string(field(raw, "id"));
+    Some(ImportedRotation {
+        key: if key.is_empty() {
+            format!("rotation-{}", index + 1)
+        } else {
+            key
+        },
+        name,
+        starts_at,
+        interval_type: interval_type.to_string(),
+        interval_count: length,
+        restriction: to_restriction(field(raw, "timeRestriction")),
+        participant_source_ids: participants,
+        precedence: None,
+        notes,
+    })
+}
+
+fn to_restriction(time_restriction: &Value) -> Option<ImportedRestriction> {
+    let kind = as_string(field(time_restriction, "type")).to_lowercase();
+    let time = |entry: &Value, hour: &str, minute: &str| {
+        let hour_value = entry.get(hour)?;
+        to_time_of_day(hour_value, field(entry, minute))
+    };
+    if kind == "time-of-day" {
+        let restriction = match field(time_restriction, "restriction") {
+            Value::Null | Value::Bool(false) => as_array(field(time_restriction, "restrictions"))
+                .first()
+                .cloned()
+                .unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        let start_time = time(&restriction, "startHour", "startMin")?;
+        let end_time = time(&restriction, "endHour", "endMin")?;
+        return Some(ImportedRestriction::Daily {
+            start_time,
+            end_time,
+        });
+    }
+    if kind == "weekday-and-time-of-day" {
+        let mut windows = Vec::new();
+        for window in as_array(field(time_restriction, "restrictions")) {
+            let (Some(start_day), Some(end_day), Some(start_time), Some(end_time)) = (
+                to_day_of_week(field(window, "startDay")),
+                to_day_of_week(field(window, "endDay")),
+                time(window, "startHour", "startMin"),
+                time(window, "endHour", "endMin"),
+            ) else {
+                continue;
+            };
+            windows.push(ImportedWeeklyWindow {
+                start_day: start_day.to_string(),
+                start_time,
+                end_day: end_day.to_string(),
+                end_time,
+            });
+        }
+        return (!windows.is_empty()).then_some(ImportedRestriction::Weekly { windows });
+    }
+    None
+}
+
+async fn read_policies(
+    client: &mut ToolImportHttpClient,
+    people: &PeopleIndex,
+    schedules: &[ImportedSchedule],
+    notes: &mut Vec<ToolImportNote>,
+) -> Result<Vec<ImportedPolicy>, ReadError> {
+    let body = client.get_json("/v2/escalations", &[]).await?;
+    let raw_policies = cap_records(
+        Kind::OnCallPolicy,
+        as_array(field(&body, "data")).to_vec(),
+        notes,
+        false,
+    );
+    let mut policies = Vec::new();
+    for escalation in &raw_policies {
+        let source_id = as_string(field(escalation, "id"));
+        if source_id.is_empty() {
+            continue;
+        }
+        let mut policy_notes = Vec::new();
+        let repeat = field(escalation, "repeat");
+        #[allow(clippy::cast_possible_truncation)]
+        let repeat_times = as_number(field(repeat, "count"))
+            .unwrap_or(0.0)
+            .floor()
+            .max(0.0) as i64;
+        let repeat_wait = as_number(field(repeat, "waitInterval"));
+        let last_level_wait = match repeat_wait {
+            Some(wait) if repeat_times > 0 && wait > 0.0 => wait.ceil(),
+            _ => DEFAULT_ESCALATE_AFTER_IN_MINUTES,
+        };
+        let levels = to_levels(
+            as_array(field(escalation, "rules")),
+            people,
+            schedules,
+            &mut policy_notes,
+            last_level_wait,
+        );
+        let owner_team_id = as_string(field(field(escalation, "ownerTeam"), "id"));
+        policies.push(ImportedPolicy {
+            name: clean_name(field(escalation, "name"), &source_id),
+            description: clean_description(field(escalation, "description")),
+            owner_team_source_ids: if owner_team_id.is_empty() {
+                Vec::new()
+            } else {
+                vec![owner_team_id]
+            },
+            levels,
+            repeat_times,
+            is_unreadable: None,
+            notes: policy_notes,
+            source_id,
+        });
+    }
+    Ok(policies)
+}
+
+/// Opsgenie rules, each "page this recipient N minutes after the alert was
+/// created", as levels: rules with the same delay page together, and each
+/// level waits until the next delay.
+fn to_levels(
+    rules: &[Value],
+    people: &PeopleIndex,
+    schedules: &[ImportedSchedule],
+    notes: &mut Vec<ToolImportNote>,
+    last_level_wait_minutes: f64,
+) -> Vec<ImportedPolicyLevel> {
+    let mut by_delay: BTreeMap<i64, ImportedPolicyLevel> = BTreeMap::new();
+    let mut noted: HashSet<NoteCode> = HashSet::new();
+    let mut add_note = |code: NoteCode, notes: &mut Vec<ToolImportNote>| {
+        if noted.insert(code) {
+            notes.push(note(code));
+        }
+    };
+    for rule in rules {
+        let delay = to_minutes(field(rule, "delay"));
+        let recipient = field(rule, "recipient");
+        let kind = as_string(field(recipient, "type")).to_lowercase();
+        let notify_type = as_string(field(rule, "notifyType")).to_lowercase();
+        if as_string(field(rule, "condition")).to_lowercase() == "if-not-closed" {
+            add_note(NoteCode::PolicyWaitsForClose, notes);
+        }
+        let level = by_delay
+            .entry(delay)
+            .or_insert_with(|| ImportedPolicyLevel {
+                escalate_after_minutes: 0.0,
+                person_source_ids: Vec::new(),
+                team_source_ids: Vec::new(),
+                schedule_source_ids: Vec::new(),
+            });
+        match kind.as_str() {
+            "user" => match people.find(
+                &as_string(field(recipient, "id")),
+                &as_string(field(recipient, "username")),
+            ) {
+                Some(person) => level.person_source_ids.push(person),
+                None => add_note(NoteCode::PolicyUnknownTarget, notes),
+            },
+            "schedule" => {
+                let schedule_id = as_string(field(recipient, "id"));
+                let schedule = schedules
+                    .iter()
+                    .find(|candidate| candidate.source_id == schedule_id);
+                match schedule {
+                    Some(schedule) if notify_type == "all" => {
+                        for rotation in &schedule.rotations {
+                            level
+                                .person_source_ids
+                                .extend(rotation.participant_source_ids.iter().cloned());
+                        }
+                    }
+                    _ if !schedule_id.is_empty() => {
+                        if notify_type == "next" || notify_type == "previous" {
+                            add_note(NoteCode::PolicyNextOnCall, notes);
+                        }
+                        level.schedule_source_ids.push(schedule_id);
+                    }
+                    _ => {}
+                }
+            }
+            "team" => {
+                let team_id = as_string(field(recipient, "id"));
+                if !team_id.is_empty() {
+                    if notify_type == "admins" {
+                        add_note(NoteCode::PolicyTeamAdmins, notes);
+                    }
+                    level.team_source_ids.push(team_id);
+                }
+            }
+            _ => add_note(NoteCode::PolicyUnknownTarget, notes),
+        }
+    }
+    let delays: Vec<i64> = by_delay.keys().copied().collect();
+    if let Some(first) = delays.first().filter(|first| **first > 0) {
+        notes.push(note_with(
+            NoteCode::PolicyFirstStepWaits,
+            [("minutes", NoteValue::from(*first))],
+        ));
+    }
+    let mut levels: Vec<ImportedPolicyLevel> = delays
+        .iter()
+        .enumerate()
+        .filter_map(|(index, delay)| {
+            let level = by_delay.get(delay)?;
+            #[allow(clippy::cast_precision_loss)]
+            let escalate_after_minutes = match delays.get(index + 1) {
+                Some(next) => ((next - delay).max(1)) as f64,
+                None => last_level_wait_minutes,
+            };
+            Some(ImportedPolicyLevel {
+                escalate_after_minutes,
+                person_source_ids: unique_strings(level.person_source_ids.clone()),
+                team_source_ids: unique_strings(level.team_source_ids.clone()),
+                schedule_source_ids: unique_strings(level.schedule_source_ids.clone()),
+            })
+        })
+        .collect();
+    levels.truncate(TOOL_IMPORT_MAX_LEVELS_PER_POLICY);
+    levels
+}
+
+async fn read_services(
+    client: &mut ToolImportHttpClient,
+    notes: &mut Vec<ToolImportNote>,
+) -> Result<Vec<ImportedService>, ReadError> {
+    let mut services = Vec::new();
+    let mut offset: usize = 0;
+    let mut has_more = false;
+    loop {
+        let body = client
+            .get_json(
+                "/v1/services",
+                &[
+                    ("limit", PAGE_SIZE.to_string()),
+                    ("offset", offset.to_string()),
+                ],
+            )
+            .await?;
+        let page = as_array(field(&body, "data"));
+        for service in page {
+            let source_id = as_string(field(service, "id"));
+            if source_id.is_empty() {
+                continue;
+            }
+            let team_id = as_string(field(service, "teamId"));
+            services.push(ImportedService {
+                name: clean_name(field(service, "name"), &source_id),
+                description: clean_description(field(service, "description")),
+                owner_team_source_ids: if team_id.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![team_id]
+                },
+                is_enabled: None,
+                notes: Vec::new(),
+                source_id,
+            });
+        }
+        offset += page.len();
+        let total = as_number(field(&body, "totalCount"));
+        #[allow(clippy::cast_precision_loss)]
+        if page.len() < PAGE_SIZE || total.is_some_and(|total| offset as f64 >= total) {
+            break;
+        }
+        if services.len() >= TOOL_IMPORT_MAX_RECORDS_PER_KIND {
+            has_more = true;
+            break;
+        }
+    }
+    Ok(cap_records(Kind::Service, services, notes, has_more))
+}
+
+/// `toMinutes`: Opsgenie's `{ timeAmount, timeUnit }` as whole minutes, rounded up.
+pub fn to_minutes(delay: &Value) -> i64 {
+    let amount = as_number(field(delay, "timeAmount"))
+        .unwrap_or(0.0)
+        .max(0.0);
+    let unit = as_string(field(delay, "timeUnit")).to_lowercase();
+    let minutes = match unit.as_str() {
+        "days" => amount * 24.0 * 60.0,
+        "hours" => amount * 60.0,
+        "seconds" => amount / 60.0,
+        "miliseconds" | "milliseconds" => amount / 60000.0,
+        "micros" | "nanos" => 0.0,
+        _ => amount,
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let whole = minutes.ceil() as i64;
+    whole
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rules_with_the_same_delay_page_together() {
+        let people = PeopleIndex::new(&[ImportedPerson {
+            source_id: "u1".into(),
+            name: "Ann".into(),
+            email: Some("ann@example.com".into()),
+            is_active: true,
+            notes: Vec::new(),
+        }]);
+        let mut notes = Vec::new();
+        let levels = to_levels(
+            &[
+                json!({"delay": {"timeAmount": 0}, "recipient": {"type": "user", "id": "u1"}}),
+                json!({"delay": {"timeAmount": 0}, "recipient": {"type": "team", "id": "t1"}}),
+                json!({"delay": {"timeAmount": 10}, "recipient": {"type": "schedule", "id": "s1"}, "notifyType": "next"}),
+            ],
+            &people,
+            &[],
+            &mut notes,
+            30.0,
+        );
+        assert_eq!(levels.len(), 2);
+        assert_eq!(levels[0].escalate_after_minutes, 10.0);
+        assert_eq!(levels[0].person_source_ids, vec!["u1".to_string()]);
+        assert_eq!(levels[0].team_source_ids, vec!["t1".to_string()]);
+        assert_eq!(levels[1].schedule_source_ids, vec!["s1".to_string()]);
+        assert_eq!(levels[1].escalate_after_minutes, 30.0);
+        assert_eq!(notes, vec![note(NoteCode::PolicyNextOnCall)]);
+        assert_eq!(
+            to_minutes(&json!({"timeAmount": 90, "timeUnit": "seconds"})),
+            2
+        );
+    }
+}
