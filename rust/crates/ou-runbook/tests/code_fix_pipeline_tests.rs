@@ -506,7 +506,9 @@ async fn poll_code_fix_work_clones_branches_commits_pushes_heartbeats_and_opens_
     );
 
     // 3. Inspect the pushed commit in the real bare repository.
-    let head_branch = "oneuptime/fix-task-1234567";
+    // Node's name for a fix of an exception: the prefix and the task id's first eight
+    // characters, which the server requires the branch to end with.
+    let head_branch = "oneuptime-fix-exception-task-123";
     let committed_file = run_git_sync(&bare_repo, &["show", &format!("{head_branch}:src/lib.rs")])?;
     assert!(
         committed_file.contains("if b == 0 { 0 } else { a / b }"),

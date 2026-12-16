@@ -57,13 +57,17 @@ pub const RUNBOOK_EXECUTION_JOB_NAME: &str = "Runbook:Execute";
 /// Why an AI command is failed at claim: OneUptime AI was turned off for
 /// its project after it was queued (Node's `AI_COMMANDS_OFF_CLAIM_MESSAGE`,
 /// AiCommandKillSwitch.ts).
-const AI_COMMANDS_OFF_CLAIM_MESSAGE: &str = "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
+pub(crate) const AI_COMMANDS_OFF_CLAIM_MESSAGE: &str = "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.";
 
 /// Why an agent holding an AI command is told to stop: OneUptime AI was
 /// turned off for its project meanwhile (Node's
 /// `AI_COMMANDS_OFF_STOP_MESSAGE`, AiCommandKillSwitch.ts).
-const AI_COMMANDS_OFF_STOP_MESSAGE: &str =
+pub(crate) const AI_COMMANDS_OFF_STOP_MESSAGE: &str =
     "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.";
+
+/// Why an agent holding an AI command is told to stop when Enable AI could not be read: the
+/// switch fails closed (Node's `AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE`).
+pub(crate) const AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE: &str = "OneUptime could not confirm that OneUptime AI is on for this project (Enable AI) while its agent held this command, so it told the agent to stop.";
 
 /// Clamps a configured claim timeout into `1s..=1h`.
 pub fn clamp_claim_timeout_ms(raw_ms: Option<u64>) -> u64 {

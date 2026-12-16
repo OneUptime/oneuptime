@@ -44,6 +44,7 @@ impl CodeAgentServer for ScriptedServer {
         self.sent.lock().push(messages.to_vec());
         let next = self.replies.lock().pop_front();
         Ok(next.unwrap_or(LlmCompletionResponse {
+            limits: None,
             content: "Done.".to_string(),
             tool_calls: Vec::new(),
         }))
@@ -105,19 +106,22 @@ async fn build_verification_runs_with_the_runners_environment() -> TestResult {
         test_command: Some("test \"$CODE_AGENT_PROBE\" = visible".to_string()),
         ..context(CodeFixTaskType::FixException)
     };
-    let outcome = agent(ScriptedServer::replying([]))
-        .run(&ctx, workspace.path(), "oneuptime/fix", false)
-        .await?;
-    let report = outcome
-        .build_verification
-        .ok_or("no build verification ran")?;
-    assert!(report.passed, "{}", report.output);
+    let verification = agent(ScriptedServer::replying([]))
+        .verify_with_repairs(&ctx, workspace.path(), "Fix it")
+        .await;
+    assert_eq!(
+        verification.status.as_str(),
+        "Passed",
+        "{:?}",
+        verification.output_tail
+    );
     Ok(())
 }
 
 #[tokio::test]
 async fn a_telemetry_tool_answers_through_the_server() -> TestResult {
     let server = ScriptedServer::replying([LlmCompletionResponse {
+        limits: None,
         content: "Looking at production.".to_string(),
         tool_calls: vec![
             LlmToolCall {
@@ -159,10 +163,16 @@ async fn a_telemetry_tool_answers_through_the_server() -> TestResult {
             "backend API error: metrics are down"
         ]
     );
-    let report = outcome
-        .build_verification
-        .ok_or("no build verification ran")?;
-    assert!(report.passed);
-    assert_eq!(report.output, "");
+    // The run builds nothing itself; with no command but a blank one, verification is
+    // skipped and says why.
+    assert!(outcome.build_verification.is_none());
+    let verification = agent(ScriptedServer::replying([]))
+        .verify_with_repairs(&ctx, workspace.path(), "Fix it")
+        .await;
+    assert_eq!(verification.status.as_str(), "Skipped");
+    assert_eq!(
+        verification.summary,
+        ou_runbook::NO_COMMANDS_VERIFICATION_SUMMARY
+    );
     Ok(())
 }
