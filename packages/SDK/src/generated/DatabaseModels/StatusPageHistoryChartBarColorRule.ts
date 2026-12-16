@@ -24,7 +24,7 @@ export interface StatusPageHistoryChartBarColorRule {
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
   lastModifiedByUserId?: string | null;
-  order?: number | null;
+  order?: number;
   projectId?: string;
   statusPageId?: string;
   updatedAt?: Date | null;
@@ -107,7 +107,7 @@ export const StatusPageHistoryChartBarColorRuleDescriptor: DatabaseModelDescript
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    order: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    order: { type: "Number", sqlType: "integer", tsType: "number", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

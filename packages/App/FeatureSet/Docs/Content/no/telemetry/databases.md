@@ -711,7 +711,6 @@ Selvhostede installasjoner kan justere oppdagelsen med disse miljøvariablene p�
 
 | Variabel | Standard | Hva den styrer |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Spørringer et endepunkt trenger innenfor 15-minuttersvinduet som hver 10-minutterskjøring ser på, før spor oppretter en database for det (tilkoblingsspan som `pg.connect` teller ikke) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktive, ikke-arkiverte oppdagede databaser et prosjekt kan ha før spor, Kubernetes, Docker, Podman og collectorer slutter å opprette nye. Bare databaser som er opprettet manuelt, er unntatt; `0` slår av automatisk oppretting |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dager uten observasjon før en urørt oppdaget database arkiveres (minst 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minutter med stillhet fra collectoren før Engine metrics viser Frakoblet (minst 10): minst så lenge etter de siste dataene, og opptil omtrent 12 minutter mer (se [Livssyklus](#livssyklus-arkivering-og-oppbevaring)) |

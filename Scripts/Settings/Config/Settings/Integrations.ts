@@ -287,22 +287,6 @@ const IntegrationsSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "INBOUND_EMAIL_PROVIDER",
-      type: SettingType.Enum,
-      defaultValue: "SendGrid",
-      values: ["SendGrid"],
-      helm: "inboundEmail.provider",
-      template: {
-        value: "SendGrid",
-        isNewBlock: true,
-        comment: [
-          "Inbound Email Configuration",
-          "Required for Incoming Email Monitor feature",
-          "See documentation: https://oneuptime.com/docs/self-hosted/sendgrid-inbound-email",
-        ],
-      },
-    },
-    {
       name: "INBOUND_EMAIL_DOMAIN",
       type: SettingType.String,
       helm: "inboundEmail.domain",
