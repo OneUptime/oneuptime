@@ -5,8 +5,8 @@
 
 use crate::access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
 use crate::hooks::{
-    CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks, OnCreate,
-    OnDelete, OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
+    id_query, CountBy, CreateBy, DeleteBy, FailedStatement, FindBy, HookContext, ModelHooks,
+    OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgHooksAsModelHooks, UpdateBy,
 };
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
@@ -5793,6 +5793,113 @@ impl PgService {
             )
             .await?;
         Ok(found.is_empty())
+    }
+
+    /// Node's `findOneUpdatableById`, for what a record's page offers (`RecordAccessBuilder`):
+    /// the row `id` of `table`, read with `select`, when an update of it by its id made with
+    /// `props` would write it, and `None` when that update would write nothing - asked by the
+    /// very checks `update_by` runs before it writes (`check_update_permission`: the table's
+    /// update and read permissions and blocks, a read-only credential, the labels and owners
+    /// the caller's grants reach, the record a part is read through) and the private record
+    /// rule it holds the write to (`privacy_narrowing`), without the table's hooks. An update
+    /// the caller may not make at all is refused as `update_by` refuses it. Nothing is written.
+    pub async fn find_one_updatable_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<Option<PgRow>, DbError> {
+        let checked =
+            self.config
+                .rbac
+                .check_update_permission(table, &id_query(id), &Map::new(), props)?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
+        let branches = narrowed(checked.branches, &narrowing);
+        let rows = self
+            .read_rows_of_write(table, branches, select, (0, 1), props)
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Node's `findOneDeletableById`: `find_one_updatable_by_id`'s twin, asked of a delete by
+    /// id as `delete_by` asks it - the delete's own checks and the private record rule it holds
+    /// the delete to, without the table's hooks. Nothing is deleted.
+    pub async fn find_one_deletable_by_id(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        select: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<Option<PgRow>, DbError> {
+        let checked = self.config.rbac.check_query_permissions(
+            table,
+            &id_query(id),
+            None,
+            None,
+            props,
+            DatabaseRequestType::Delete,
+            None,
+        )?;
+        let narrowing = privacy_narrowing(table, props, ServiceRequest::Delete);
+        let branches = narrowed(checked.branches, &narrowing);
+        let rows = self
+            .read_rows_of_write(table, branches, select, (0, 1), props)
+            .await?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Node's `checkCallerMayCreate`: whether a create of `data` made with `props` would be let
+    /// through, asked without making it - the checks `create_with` runs before it writes, in its
+    /// order: the record's project and the ids its relations name, no `_id` of the caller's own,
+    /// the table's create permission and its columns (`check_create_permission`), a part going
+    /// on a private incident, alert or episode only through its owners, every record it names
+    /// held to its project - looked up here, as for a create that runs no hooks - and what the
+    /// caller's create permission reaches (`check_create_scope_of`). The table's own hooks, and
+    /// what they decide besides, are not asked. Throws what the create would throw.
+    pub async fn check_caller_may_create(
+        &self,
+        table: &'static PgTableDescriptor,
+        data: PgRow,
+        props: &InteractionProps,
+    ) -> Result<(), DbError> {
+        let mut data = data;
+        let mut fields_left_out = Vec::new();
+        enforce_tenant_relation_matches_scalar(table, &mut data, props)?;
+        fill_id_columns_from_relations(
+            table,
+            &mut data,
+            props,
+            DatabaseRequestType::Create,
+            &mut fields_left_out,
+        );
+        if !props.is_root
+            && !props.is_master_admin
+            && data.get("_id").is_some_and(|id| !id.is_null())
+        {
+            return Err(DbError::BadData(
+                "Client-supplied '_id' is not allowed on create.".to_string(),
+            ));
+        }
+        let checked =
+            self.config
+                .rbac
+                .check_create_permission(table, &data, props, fields_left_out)?;
+        let mut create_by = CreateBy {
+            data: checked.data,
+            misc_data_props: Map::new(),
+            props: props.clone(),
+            fields_left_out: checked.fields_left_out,
+        };
+        self.check_created_under_private_parent(table, &create_by, None)
+            .await?;
+        let ctx = HookContext {
+            service: self,
+            table,
+        };
+        project_references::check_create(ctx, None, &mut create_by).await?;
+        self.check_create_scope_of(table, &create_by.data, props, None)
+            .await
     }
 
     /// Of `ids`, the records of `table` in the project `props` acts in (when it acts in one)

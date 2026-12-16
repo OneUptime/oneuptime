@@ -50,9 +50,9 @@ pub use hooks::{
 };
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
 pub use owned_scope::{
-    has_owners, leaves_reads_alone, narrows_records, owned_records_condition, owned_through,
-    tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners, TableOwnedThrough,
-    OWNED_THROUGH,
+    has_owners, leaves_reads_alone, narrows_records, owned_only_team_ids, owned_records_condition,
+    owned_through, tables_owned_through, team_ids_of_owned_rows, OwnedThrough, RecordOwners,
+    TableOwnedThrough, OWNED_THROUGH,
 };
 pub use permission_refresh::{PermissionRefreshRelay, PermissionRefresher};
 pub use project_references::{
