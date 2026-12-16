@@ -2342,10 +2342,12 @@ pub(crate) async fn handle_post_address_check(
 /// (`App/API/AdminHealthActions.ts`): `POST /api/admin/health/actions/<kind>`
 /// with the fields the page sends (`INSTALLATION_HEALTH_ACTION_FIELDS`),
 /// answering `InstallationHealthActionAnswer` - `{kind, isDone, words,
-/// values}` and what the fix did. Each fix that ran is recorded in OneUptime
-/// Health > Instance Logs. The kill and end fixes are the Enterprise
-/// Edition's. A fix this release cannot run is refused, saying what to do
-/// instead, and OneUptime Health never offers it (#14399).
+/// values}` and what the fix did. As Node's `answerInstallationHealthAction`:
+/// the request read, what this server cannot run refused, then the master
+/// admin's own session confirmed it's theirs (their password again, unless
+/// they confirmed lately), then the fix run. Each fix that ran, or failed, is
+/// recorded in OneUptime Health > Instance Logs. The kill and end fixes are
+/// the Enterprise Edition's.
 pub(crate) async fn handle_post_health_action(
     State(state): State<AdminState>,
     Path(kind): Path<String>,
@@ -2384,92 +2386,77 @@ pub(crate) async fn handle_post_health_action(
         );
     }
 
-    let answer = match kind.as_str() {
-        "enable-clickhouse-pruning" => {
-            let trigger = match read_percent(payload.get("triggerPercent"), "pruning trigger") {
-                Ok(percent) => percent,
-                Err(message) => return bad_data(&headers, &message),
-            };
-            let target = match read_percent(payload.get("targetPercent"), "pruning target") {
-                Ok(percent) => percent,
-                Err(message) => return bad_data(&headers, &message),
-            };
-            if target >= trigger {
-                return bad_data(
-                    &headers,
-                    "The pruning target must be lower than the pruning trigger.",
-                );
-            }
-            turn_on_clickhouse_pruning(&state, trigger, target, user_id).await
-        }
-        "retry-failed-jobs" => {
-            let Some(queue) = payload
-                .get("queue")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|queue| is_queue_name(queue))
-            else {
-                return bad_data(
-                    &headers,
-                    "Name the queue whose failed jobs to retry, as the Background Queues page lists it.",
-                );
-            };
-            retry_failed_jobs(&state, queue).await
-        }
-        "kill-clickhouse-mutation" => {
-            let names = (
-                read_clickhouse_name(payload.get("database"), "database"),
-                read_clickhouse_name(payload.get("table"), "table"),
-                read_clickhouse_name(payload.get("mutation"), "mutation"),
-            );
-            let (database, table, mutation) = match names {
-                (Ok(database), Ok(table), Ok(mutation)) => (database, table, mutation),
-                (Err(message), _, _) | (_, Err(message), _) | (_, _, Err(message)) => {
-                    return bad_data(&headers, &message)
-                }
-            };
-            kill_clickhouse_mutation(&state, &database, &table, &mutation, user_id).await
-        }
-        "terminate-postgres-backend" => {
-            let Some(pid) = read_pid(payload.get("pid")) else {
-                return bad_data(
-                    &headers,
-                    "Name the PostgreSQL process to end by its process ID, as the PostgreSQL page lists it.",
-                );
-            };
-            terminate_postgres_backend(&state, pid, user_id).await
-        }
-        "send-test-email" => Err(ActionRefusal::BadData(SEND_TEST_EMAIL_REFUSAL.to_string())),
-        "rerun-pending-migrations" => {
-            Err(ActionRefusal::BadData(RERUN_MIGRATIONS_REFUSAL.to_string()))
-        }
-        _ => Err(ActionRefusal::BadData(
-            ADOPT_ENCRYPTION_SECRET_REFUSAL.to_string(),
-        )),
+    let request = match read_action_request(&kind, &payload) {
+        Ok(request) => request,
+        Err(message) => return bad_data(&headers, &message),
     };
 
-    match answer {
-        Ok(answer) => json_ok(answer),
-        Err(ActionRefusal::BadData(message)) => bad_data(&headers, &message),
-        Err(ActionRefusal::Failed(message)) => {
-            if kind != "retry-failed-jobs" {
-                let label = crate::health_catalogue::catalogue()
-                    .action_words
-                    .get(kind.as_str())
-                    .map(|words| words.label.clone())
-                    .unwrap_or_else(|| kind.clone());
-                record_health_action(
-                    &state,
-                    &kind,
-                    false,
-                    "failed",
-                    &[("action", label.as_str()), ("reason", message.as_str())],
-                    user_id,
-                )
-                .await;
-            }
-            server_error(&headers, &message)
+    // What this server cannot run is refused before anyone is asked for a password.
+    if let Err(message) = assert_action_runs_here(&state, &request) {
+        return bad_data(&headers, &message);
+    }
+
+    // Their password again, unless their session confirmed it's them lately.
+    if let Err(refusal) = assert_session_confirmed(&state, &principal).await {
+        return crate::answers::exception_answer_with_details(
+            refusal.code,
+            &refusal.message,
+            &refusal.details,
+            &request_id(&headers),
+        );
+    }
+
+    let answer = match request {
+        ActionRequest::EnableClickhousePruning { trigger, target } => {
+            turn_on_clickhouse_pruning(&state, trigger, target, user_id).await
         }
+        ActionRequest::SendTestEmail => send_test_email(&state, user_id).await,
+        ActionRequest::RetryFailedJobs { queue } => retry_failed_jobs(&state, &queue).await,
+        ActionRequest::RerunPendingMigrations => rerun_pending_migrations(&state, user_id).await,
+        ActionRequest::AdoptEncryptionSecret => adopt_encryption_secret(&state, user_id).await,
+        ActionRequest::KillClickhouseMutation {
+            database,
+            table,
+            mutation,
+        } => kill_clickhouse_mutation(&state, &database, &table, &mutation, user_id).await,
+        ActionRequest::TerminatePostgresBackend { pid } => {
+            terminate_postgres_backend(&state, pid, user_id).await
+        }
+    };
+
+    let refusal = match answer {
+        Ok(answer) => return json_ok(answer),
+        Err(refusal) => refusal,
+    };
+    // What failed is recorded too: a retry's failure by its own trail.
+    if kind != "retry-failed-jobs" {
+        let label = crate::health_catalogue::catalogue()
+            .action_words
+            .get(kind.as_str())
+            .map(|words| words.label.clone())
+            .unwrap_or_else(|| kind.clone());
+        let reason = crate::text::scrub_message(refusal.message());
+        record_health_action_with(
+            &state,
+            &kind,
+            false,
+            "failed",
+            &[
+                ("action", log_term(&label, false)),
+                ("reason", Value::String(reason)),
+            ],
+            user_id,
+        )
+        .await;
+    }
+    match refusal {
+        ActionRefusal::BadData(message) => bad_data(&headers, &message),
+        ActionRefusal::NotAuthenticated(message) => exception_answer(
+            ExceptionCode::NotAuthenticatedException,
+            &message,
+            &request_id(&headers),
+        ),
+        ActionRefusal::Failed(message) => server_error(&headers, &message),
     }
 }
 
@@ -2488,18 +2475,139 @@ const HEALTH_ACTION_KINDS: &[&str] = &[
 const COMMUNITY_EDITION_REFUSAL: &str =
     "This is a OneUptime Enterprise Edition feature and is not available in the Community Edition.";
 
-/// The fixes this release does not run from OneUptime Health, and what to do instead.
-const SEND_TEST_EMAIL_REFUSAL: &str = "This OneUptime release does not send the test email from OneUptime Health yet. Send one from Settings > Emails in the Admin Dashboard.";
-const RERUN_MIGRATIONS_REFUSAL: &str = "This OneUptime release does not run the migrations from OneUptime Health: they run as the server starts. Restart OneUptime (on Kubernetes, run its migrate Job again), and read its log for the migration that stops.";
-const ADOPT_ENCRYPTION_SECRET_REFUSAL: &str = "This OneUptime release does not adopt the encryption secret from OneUptime Health yet. Run it in the app's container instead: on Docker Compose, docker compose run --rm app adopt-encryption-secret --database-only --apply from the folder OneUptime was installed in (with -f compose.quickstart.yml on the standalone quickstart); on Kubernetes, kubectl exec deploy/<release>-app -n <namespace> -- oneuptime adopt-encryption-secret --database-only --apply.";
+/// Why "Run the migrations again" does not run here: a migrate Job applies them.
+pub const MIGRATIONS_APPLIED_BY_A_JOB: &str = "This server does not apply the migrations: RUN_DATABASE_MIGRATIONS_ON_BOOT is false, so a migrate Job applies them. Run the Job again, as OneUptime Health's fix says.";
 
-/// Why a fix did not run.
+/// Why adopting ENCRYPTION_SECRET did not run: PostgreSQL is not connected
+/// (`ADOPTION_REFUSED_UNCONNECTED`).
+pub const ADOPTION_REFUSED_UNCONNECTED: &str =
+    "PostgreSQL is not connected: the database's key was not changed.";
+
+/// A fix, as its request asks it (`InstallationHealthActionRequest`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActionRequest {
+    EnableClickhousePruning {
+        trigger: u8,
+        target: u8,
+    },
+    SendTestEmail,
+    RetryFailedJobs {
+        queue: String,
+    },
+    RerunPendingMigrations,
+    AdoptEncryptionSecret,
+    KillClickhouseMutation {
+        database: String,
+        table: String,
+        mutation: String,
+    },
+    TerminatePostgresBackend {
+        pid: i32,
+    },
+}
+
+/// The fix `kind` asks, with the fields of its request
+/// (`readInstallationHealthActionRequest`); what is wrong with them otherwise.
+fn read_action_request(kind: &str, payload: &Value) -> Result<ActionRequest, String> {
+    match kind {
+        "enable-clickhouse-pruning" => {
+            let trigger = read_percent(payload.get("triggerPercent"), "pruning trigger")?;
+            let target = read_percent(payload.get("targetPercent"), "pruning target")?;
+            if target >= trigger {
+                return Err(
+                    "The pruning target must be lower than the pruning trigger.".to_string(),
+                );
+            }
+            Ok(ActionRequest::EnableClickhousePruning { trigger, target })
+        }
+        "retry-failed-jobs" => payload
+            .get("queue")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|queue| is_queue_name(queue))
+            .map(|queue| ActionRequest::RetryFailedJobs {
+                queue: queue.to_string(),
+            })
+            .ok_or_else(|| {
+                "Name the queue whose failed jobs to retry, as the Background Queues page lists it."
+                    .to_string()
+            }),
+        "kill-clickhouse-mutation" => Ok(ActionRequest::KillClickhouseMutation {
+            database: read_clickhouse_name(payload.get("database"), "database")?,
+            table: read_clickhouse_name(payload.get("table"), "table")?,
+            mutation: read_clickhouse_name(payload.get("mutation"), "mutation")?,
+        }),
+        "terminate-postgres-backend" => read_pid(payload.get("pid"))
+            .map(|pid| ActionRequest::TerminatePostgresBackend { pid })
+            .ok_or_else(|| {
+                "Name the PostgreSQL process to end by its process ID, as the PostgreSQL page lists it."
+                    .to_string()
+            }),
+        "send-test-email" => Ok(ActionRequest::SendTestEmail),
+        "rerun-pending-migrations" => Ok(ActionRequest::RerunPendingMigrations),
+        "adopt-encryption-secret" => Ok(ActionRequest::AdoptEncryptionSecret),
+        other => Err(format!("OneUptime Health runs no fix named {other}.")),
+    }
+}
+
+/// Refuses what this server cannot run, before anyone is asked for a
+/// password (`assertInstallationHealthActionRunsHere`): the migrations,
+/// where a migrate Job applies them; and adopting ENCRYPTION_SECRET while a
+/// rotation is under way, which marks the database as the new key's itself.
+fn assert_action_runs_here(state: &AdminState, request: &ActionRequest) -> Result<(), String> {
+    match request {
+        ActionRequest::AdoptEncryptionSecret if state.encryption_secrets().previous().is_some() => {
+            Err(ou_ops::encryption_secret::ADOPTION_REFUSED_WHILE_ROTATING_MESSAGE.to_string())
+        }
+        ActionRequest::RerunPendingMigrations if !state.applies_migrations() => {
+            Err(MIGRATIONS_APPLIED_BY_A_JOB.to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The master admin's own session confirmed it's theirs lately
+/// (`MasterAdminAuthorization.assertSessionConfirmed`): refused otherwise, and
+/// when this server cannot ask - never a fix run unasked.
+async fn assert_session_confirmed(
+    state: &AdminState,
+    principal: &MasterAdminPrincipal,
+) -> Result<(), crate::health_actions::SessionRefusal> {
+    let Some(confirmation) = state.session_confirmation() else {
+        return Err(crate::health_actions::SessionRefusal {
+            code: ExceptionCode::ServiceUnavailableException,
+            message: crate::health_actions::SESSION_CONFIRMATION_UNAVAILABLE.to_string(),
+            details: serde_json::Map::new(),
+        });
+    };
+    confirmation
+        .assert_confirmed(
+            principal.user_id.as_deref(),
+            principal.session_id.as_deref(),
+        )
+        .await
+}
+
+/// Why a fix did not run, or failed.
 #[derive(Debug)]
 enum ActionRefusal {
-    /// The request, or this server, cannot run it.
+    /// This server cannot run it now (`BadDataException`).
     BadData(String),
+    /// It needs the master admin signed in (`NotAuthenticatedException`).
+    NotAuthenticated(String),
     /// It ran, and failed.
     Failed(String),
+}
+
+impl ActionRefusal {
+    /// What the master admin is told.
+    fn message(&self) -> &str {
+        match self {
+            Self::BadData(message) | Self::NotAuthenticated(message) | Self::Failed(message) => {
+                message
+            }
+        }
+    }
 }
 
 /// A whole number of percent from 1 to 100, as a number or as text (`readPercent`).
@@ -2773,14 +2881,56 @@ async fn terminate_postgres_backend(
 }
 
 /// Records a fix in OneUptime Health > Instance Logs and the server's log
-/// (`InstallationHealthActionAudit.record`). A record that fails is said in
-/// the server's log, and the fix's answer stands.
+/// (`InstallationHealthActionAudit.record`), with values that are text.
 async fn record_health_action(
     state: &AdminState,
     kind: &str,
     is_succeeded: bool,
     words: &str,
     values: &[(&str, &str)],
+    user_id: Option<&str>,
+) {
+    let values: Vec<(&str, Value)> = values
+        .iter()
+        .map(|(key, value)| (*key, Value::String((*value).to_string())))
+        .collect();
+    record_health_action_with(state, kind, is_succeeded, words, &values, user_id).await;
+}
+
+/// A term of Instance Logs' words, translated with the sentence it goes into
+/// (`getInstanceHealthLogTerm`): `{translatableTerm, inSentence}`.
+fn log_term(text: &str, in_sentence: bool) -> Value {
+    json!({ "translatableTerm": text, "inSentence": in_sentence })
+}
+
+/// A value of Instance Logs' words, in English (`getInstanceHealthLogEnglish`):
+/// text and numbers as they are, a term by its words.
+fn log_value_in_english(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(object) => object
+            .get("translatableTerm")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Records a fix in OneUptime Health > Instance Logs and the server's log
+/// (`InstallationHealthActionAudit.record`): its sentence of
+/// `INSTALLATION_HEALTH_ACTION_AUDIT_WORDS` with who ran it, in English in
+/// the message and the server's log, and as template and values for the
+/// reader's language; what it is about - each value that is text or a
+/// number, and the action - in its metadata. A record that fails is said in
+/// the server's log, and the fix's answer stands.
+async fn record_health_action_with(
+    state: &AdminState,
+    kind: &str,
+    is_succeeded: bool,
+    words: &str,
+    values: &[(&str, Value)],
     user_id: Option<&str>,
 ) {
     let catalogue = crate::health_catalogue::catalogue();
@@ -2803,7 +2953,7 @@ async fn record_health_action(
     };
     let mut english_values: std::collections::BTreeMap<String, String> = values
         .iter()
-        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .map(|(key, value)| ((*key).to_string(), log_value_in_english(value)))
         .collect();
     english_values.insert("who".to_string(), who_english);
     let message = crate::health_catalogue::fill_template(template, &english_values);
@@ -2824,8 +2974,10 @@ async fn record_health_action(
     let mut message_values = serde_json::Map::new();
     let mut metadata = serde_json::Map::new();
     for (key, value) in values {
-        message_values.insert((*key).to_string(), Value::String((*value).to_string()));
-        metadata.insert((*key).to_string(), Value::String((*value).to_string()));
+        message_values.insert((*key).to_string(), value.clone());
+        if value.is_string() || value.is_number() {
+            metadata.insert((*key).to_string(), value.clone());
+        }
     }
     message_values.insert("who".to_string(), who);
     metadata.insert("action".to_string(), Value::String(kind.to_string()));
@@ -2851,6 +3003,208 @@ async fn record_health_action(
     {
         tracing::error!(error = %err, "Could not record in OneUptime Health > Instance Logs that a master admin ran {kind}: the server's log above says so.");
     }
+}
+
+/// The test email, to the master admin who pressed it - never an address a
+/// request names - through the server's email settings, as Settings >
+/// Emails sends it (`sendTestEmail`): done once the mail server took it.
+async fn send_test_email(
+    state: &AdminState,
+    user_id: Option<&str>,
+) -> Result<Value, ActionRefusal> {
+    let Some(user_id) = user_id else {
+        return Err(ActionRefusal::NotAuthenticated(
+            "Sign in again to send a test email to your own address.".to_string(),
+        ));
+    };
+    let Some(pool) = state.postgres_pool() else {
+        return Err(ActionRefusal::BadData(
+            "PostgreSQL is not connected: no test email was sent.".to_string(),
+        ));
+    };
+    let Some(test_email) = state.test_email() else {
+        return Err(ActionRefusal::BadData(
+            "This server cannot send email: no test email was sent. Send one from Settings > Emails."
+                .to_string(),
+        ));
+    };
+    let email: Option<Option<String>> = sqlx::query_scalar(
+        r#"SELECT "email" FROM "User" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| ActionRefusal::Failed(format!("Your account could not be read: {err}")))?;
+    let email = email.flatten().filter(|email| !email.trim().is_empty());
+    let Some(email) = email else {
+        return Err(ActionRefusal::BadData(
+            "Your account has no email address to send the test to. Send one to any address from Settings > Emails."
+                .to_string(),
+        ));
+    };
+
+    let test_send = test_email.send_test_email(&email).await;
+    let result = test_send
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let is_done = result == "accepted";
+    let to = test_send
+        .get("to")
+        .and_then(Value::as_str)
+        .unwrap_or(&email)
+        .to_string();
+    let catalogue = crate::health_catalogue::catalogue();
+    let sent_through = test_send
+        .get("sentThrough")
+        .and_then(Value::as_str)
+        .filter(|through| !through.is_empty())
+        .map_or_else(
+            || log_term(catalogue.action_audit("theMailServer"), true),
+            |through| Value::String(through.to_string()),
+        );
+    let reason = test_send
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|message| !message.is_empty())
+        .map_or_else(
+            || log_term(catalogue.action_audit("noReason"), false),
+            |message| Value::String(message.to_string()),
+        );
+    let words = if is_done {
+        "testEmailAccepted"
+    } else if result == "not-set-up" {
+        "testEmailNotSetUp"
+    } else {
+        "testEmailRefused"
+    };
+    record_health_action_with(
+        state,
+        "send-test-email",
+        is_done,
+        words,
+        &[
+            ("email", Value::String(to.clone())),
+            ("sentThrough", sent_through),
+            ("reason", reason),
+        ],
+        Some(user_id),
+    )
+    .await;
+    let mut answer = action_answer(
+        "send-test-email",
+        is_done,
+        (!is_done).then_some("testEmailNotSent"),
+        &[("email", to.as_str())],
+    );
+    answer["testSend"] = test_send;
+    Ok(answer)
+}
+
+/// The pending migrations, run now as a start of this server runs them -
+/// under the locks every server takes for them, each asked about again under
+/// them (`rerunPendingMigrations`). Only where this server applies the
+/// migrations as it starts. Started, and answered at once: on a large
+/// database they can take hours. The Migrations page shows how they go, and
+/// a failure is recorded where it shows, as at a start.
+async fn rerun_pending_migrations(
+    state: &AdminState,
+    user_id: Option<&str>,
+) -> Result<Value, ActionRefusal> {
+    let Some(runner) = state.migrations_runner() else {
+        return Err(ActionRefusal::BadData(
+            MIGRATIONS_APPLIED_BY_A_JOB.to_string(),
+        ));
+    };
+    if !state.migration_run().start(runner) {
+        return Ok(action_answer(
+            "rerun-pending-migrations",
+            true,
+            Some("migrationsAlreadyRunning"),
+            &[],
+        ));
+    }
+    record_health_action(
+        state,
+        "rerun-pending-migrations",
+        true,
+        "migrationsStarted",
+        &[],
+        user_id,
+    )
+    .await;
+    Ok(action_answer(
+        "rerun-pending-migrations",
+        true,
+        Some("migrationsRunning"),
+        &[],
+    ))
+}
+
+/// How long the Health page's button reads stored values before it answers
+/// (`ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS`): on a large database
+/// the list may be longer, and the dry run in a terminal reads them all.
+pub const ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS: u64 = 20;
+
+/// Makes the ENCRYPTION_SECRET this server runs with the database's key
+/// (#13026, `adoptEncryptionSecret`): the database's key check written with
+/// it, and what still does not decrypt with it read - for
+/// [`ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS`] at most, so the page
+/// gets its answer - and listed in the answer. Recorded once it wrote the
+/// check; a key that already was the database's changes nothing.
+async fn adopt_encryption_secret(
+    state: &AdminState,
+    user_id: Option<&str>,
+) -> Result<Value, ActionRefusal> {
+    let Some(pool) = state.postgres_pool() else {
+        return Err(ActionRefusal::BadData(
+            ADOPTION_REFUSED_UNCONNECTED.to_string(),
+        ));
+    };
+    let secrets = state.encryption_secrets();
+    let result = ou_ops::encryption_secret::adopt_encryption_secret(
+        pool,
+        secrets.current(),
+        secrets.previous(),
+        true,
+        Some(std::time::Duration::from_secs(
+            ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS,
+        )),
+    )
+    .await
+    .map_err(ActionRefusal::Failed)?;
+    if let Some(refusal) = result.refusal {
+        return Err(ActionRefusal::BadData(refusal));
+    }
+    if result.is_written {
+        let undecryptable: u64 = result.undecryptable.iter().map(|column| column.count).sum();
+        record_health_action_with(
+            state,
+            "adopt-encryption-secret",
+            true,
+            "encryptionSecretAdopted",
+            &[("undecryptable", json!(undecryptable))],
+            user_id,
+        )
+        .await;
+    }
+    let seconds = ENCRYPTION_SECRET_ADOPTION_HEALTH_READ_SECONDS.to_string();
+    let mut answer = action_answer(
+        "adopt-encryption-secret",
+        result.is_written,
+        Some(if result.is_written {
+            "encryptionSecretAdopted"
+        } else {
+            "encryptionSecretAlreadyTheKey"
+        }),
+        &[("seconds", seconds.as_str())],
+    );
+    answer["adoption"] = json!({
+        "isWritten": result.is_written,
+        "undecryptable": result.undecryptable,
+        "isComplete": result.is_complete,
+    });
+    Ok(answer)
 }
 
 #[cfg(test)]
