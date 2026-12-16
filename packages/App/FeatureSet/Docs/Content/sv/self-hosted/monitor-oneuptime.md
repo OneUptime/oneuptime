@@ -494,6 +494,8 @@ De loggar, mätvärden, spår och resten som OneUptime tar emot för sina projek
 
 Sonderna registrerar dessa, utom mätvärdena `probe.scheduling.*`, `probe.dispatch.lag` och `probe.monitor_test.wait`, som registreras av de `app`-servrar som delar ut sondernas arbete.
 
+This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
 | `probe.monitor.check.count` | Räknare | `1` | `monitor.type`, `outcome` | Körda monitorkontroller, efter `monitor.type` och `outcome` |
