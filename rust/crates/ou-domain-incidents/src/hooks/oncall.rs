@@ -2595,7 +2595,7 @@ impl NotificationMethodHooks {
         }
         EnvSource::from_process_env()
             .ok()
-            .and_then(|e| e.get_non_empty("ENCRYPTION_SECRET"))
+            .and_then(|e| e.encryption_secret())
             .unwrap_or_default()
     }
 
@@ -2627,7 +2627,7 @@ impl NotificationMethodHooks {
 
         let mut env = EnvSource::from_process_env().unwrap_or_default();
         let enc_secret = self.effective_encryption_secret();
-        if !enc_secret.is_empty() && env.get_non_empty("ENCRYPTION_SECRET").is_none() {
+        if !enc_secret.is_empty() && env.encryption_secret().is_none() {
             env.set("ENCRYPTION_SECRET", enc_secret.clone());
         }
         let mut warnings = Vec::new();
@@ -2647,7 +2647,7 @@ impl NotificationMethodHooks {
         let mail_service = {
             let pg_cfg = PgServiceConfig {
                 encryption_secret: enc_secret,
-                previous_encryption_secret: env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+                previous_encryption_secret: env.previous_encryption_secret(),
                 ..PgServiceConfig::default()
             };
             let pg_service = Arc::new(PgService::new(

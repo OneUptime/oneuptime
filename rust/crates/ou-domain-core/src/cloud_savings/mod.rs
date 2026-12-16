@@ -48,7 +48,7 @@ pub fn engine_of(deps: &ExecutorDeps) -> Result<Engine, String> {
         deps.pool.clone(),
         Clouds::new(Arc::clone(&deps.env))?,
         deps.service.encryption_secret().to_string(),
-        deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        deps.env.previous_encryption_secret(),
         Some(deps.effective_mail_service()),
     ))
 }
