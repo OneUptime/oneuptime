@@ -84,17 +84,6 @@ const UpdateChecksSettings: SettingGroupDefinition = {
       },
     },
     {
-      name: "DISABLE_TELEMETRY_FOR_TEST_SERVER",
-      type: SettingType.Boolean,
-      description:
-        "Keeps the test server from sending its own traces, logs and metrics.",
-      isExact: true,
-      helm: "testServer.disableTelemetryCollection",
-      template: {
-        value: "true",
-      },
-    },
-    {
       name: "DISABLE_TELEMETRY_FOR_PROBE",
       type: SettingType.Boolean,
       description:
