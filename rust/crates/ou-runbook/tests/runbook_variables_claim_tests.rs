@@ -687,6 +687,7 @@ async fn live_pg_runbook_variable_store_encryption_rotation_and_claim_credential
         None,
         None,
         "rb-var-test:",
+        Arc::new(ou_cache::LocalCacheBackend::new(64)),
     );
     let router = pg_server.router();
 

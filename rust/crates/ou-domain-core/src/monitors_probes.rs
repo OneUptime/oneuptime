@@ -1,6 +1,7 @@
 //! Wave 2 (`#13740`) — `MonitorAPI`, `MonitorTemplateAPI`, `MonitorTemplateChangeAPI`,
 //! `MonitorStatusTimelineEngine`, `MonitorGroupAPI`, `ProbeAPI`, and `PacketCaptureAPI`.
 
+use crate::infra_inventory::assert_product_is_on;
 use crate::monitors_parity::{
     apply_template_fields_to_monitor_with_provenance, auto_resolve_templates_of_criteria_removed,
     auto_resolve_templates_of_templates_removed, build_group_uptime_summary,
@@ -32,6 +33,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_cache::{RenewableLockGuard, RenewableLockOptions};
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::table_permission::{
     assert_can_operate_on_table, check_model_permissions, check_table_level_permissions,
     may_reach_record, ModelPermissions, ALERT, CLOUD_RESOURCE, INCIDENT, MONITOR, MONITOR_GROUP,
@@ -1300,6 +1302,10 @@ async fn convert_query_with_ai(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    // `ServerProductRoutes.refuseWhileOff(ProductKey.Monitors)`, after the sign-in.
+    if let Some(pool) = state.store.pg_pool() {
+        assert_product_is_on(&state, pool, ProductKey::Monitors).await?;
+    }
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_member(&props, &project_id)?;
     assert_credential_can_write(&props)?;
@@ -1309,19 +1315,15 @@ async fn convert_query_with_ai(
         DatabaseRequestType::Create,
         CONVERT_QUERY_REFUSED_MESSAGE,
     )?;
-    let source_query = payload
-        .get("query")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DomainError::BadData("query is required.".to_string()))?;
-    let source_format = payload
-        .get("sourceFormat")
-        .or_else(|| payload.get("language"))
-        .and_then(Value::as_str)
-        .unwrap_or("promql");
+    // Only the query is sent for an alert rule: no dashboard variables.
     let res = state
         .ai_converter
-        .convert_query(&project_id, source_query, source_format)
+        .convert_query(
+            &project_id,
+            props.user_id.as_deref(),
+            &Value::Object(payload),
+            true,
+        )
         .await?;
     Ok(Json(res))
 }
@@ -3577,12 +3579,8 @@ async fn probe_work_status(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_credentials_present(&props)?;
-    let (is_known, refused_since) = probe_valkey::read_probe_work_status(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        state.now_ms(),
-    )
-    .await;
+    let (is_known, refused_since) =
+        probe_valkey::read_probe_work_status(state.cache.as_ref(), state.now_ms()).await;
     Ok(Json(json!({
         "isKnown": is_known,
         "refusedSince": refused_since,
@@ -3650,7 +3648,6 @@ async fn probe_device_poll_capacity(
     let (device_count, polls_due_per_minute) =
         state.store.get_probe_device_poll_demand(&probe.id).await?;
     let body = probe_valkey::compute_probe_device_poll_capacity(
-        state.valkey.as_ref(),
         state.cache.as_ref(),
         &probe,
         device_count,
@@ -3678,13 +3675,8 @@ async fn probe_self_checks(
         )],
     )
     .await?;
-    let mut body = probe_valkey::read_probe_self_checks(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        &probe.id,
-        state.now_ms(),
-    )
-    .await;
+    let mut body =
+        probe_valkey::read_probe_self_checks(state.cache.as_ref(), &probe.id, state.now_ms()).await;
     if body
         .get("replicas")
         .and_then(Value::as_array)
@@ -3715,13 +3707,9 @@ async fn probe_key_refusal(
         )],
     )
     .await?;
-    let refusal = probe_valkey::read_probe_key_refusal(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        &probe.id,
-    )
-    .await
-    .or(probe.key_refusal);
+    let refusal = probe_valkey::read_probe_key_refusal(state.cache.as_ref(), &probe.id)
+        .await
+        .or(probe.key_refusal);
     Ok(Json(json!({ "refusal": refusal })))
 }
 
@@ -3743,13 +3731,9 @@ async fn probe_recent_problems(
         )],
     )
     .await?;
-    let mut replicas = probe_valkey::read_probe_recent_problems(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        &probe.id,
-        state.now_ms(),
-    )
-    .await;
+    let mut replicas =
+        probe_valkey::read_probe_recent_problems(state.cache.as_ref(), &probe.id, state.now_ms())
+            .await;
     if replicas.is_empty() && !probe.recent_problems.is_empty() {
         replicas = probe.recent_problems;
     }
@@ -3766,13 +3750,9 @@ async fn probe_global_recent_problems(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let probe = require_global_probe(&state, &pid, "This is not a global probe.").await?;
-    let mut replicas = probe_valkey::read_probe_recent_problems(
-        state.valkey.as_ref(),
-        state.cache.as_ref(),
-        &probe.id,
-        state.now_ms(),
-    )
-    .await;
+    let mut replicas =
+        probe_valkey::read_probe_recent_problems(state.cache.as_ref(), &probe.id, state.now_ms())
+            .await;
     if replicas.is_empty() && !probe.recent_problems.is_empty() {
         replicas = probe.recent_problems;
     }

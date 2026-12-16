@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-Génère un script de complétion shell pour `bash`, `zsh` ou `fish`.
+Génère un script de complétion shell pour `bash`, `zsh`, `fish` ou `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
 
 ```bash
 oneuptime completion <shell>
@@ -496,7 +496,16 @@ oneuptime completion <shell>
 
 | Argument | Obligatoire | Ce que c'est |
 | --- | --- | --- |
-| `<shell>` | Oui | Shell cible : `bash`, `zsh` ou `fish` |
+| `<shell>` | Oui | Shell cible : `bash`, `zsh`, `fish` ou `powershell` |
+
+Load the script in your shell's startup file:
+
+| Shell | Line to add |
+| --- | --- |
+| bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
+| zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |
+| fish (`~/.config/fish/config.fish`) | `oneuptime completion fish \| source` |
+| PowerShell (`$PROFILE`) | `oneuptime completion powershell \| Out-String \| Invoke-Expression` |
 
 ### `oneuptime version`
 

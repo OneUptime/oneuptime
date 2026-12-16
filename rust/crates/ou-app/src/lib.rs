@@ -34,9 +34,11 @@ pub mod enterprise;
 pub mod features;
 pub mod frontend;
 pub mod health;
+pub mod health_actions;
 pub mod healthcheck;
 pub mod http;
 pub mod identity;
+pub mod import_query;
 pub mod incidents;
 pub mod ingest;
 pub mod keys;
@@ -65,7 +67,7 @@ use ou_runtime::{build_runtime_router, RuntimeState};
 pub use boot::{BootPolicy, BootStep};
 pub use datastores::Datastores;
 pub use edition::{Edition, EnterpriseModule};
-pub use features::{FeatureMounts, Mounted, NotMounted, Routes};
+pub use features::{FeatureMounts, Mounted, NotMounted, Routes, Wired};
 
 /// Why a server role could not be composed.
 #[derive(Debug, thiserror::Error)]
@@ -166,7 +168,15 @@ pub struct ServerInputs<'a> {
     /// server hands over: with it the server runs the Enterprise Edition,
     /// unless `ONEUPTIME_EDITION=community`. The Community build has none.
     pub enterprise: Option<Arc<dyn EnterpriseModule>>,
+    /// The pending migrations, run as this server's start runs them, which
+    /// OneUptime Health's "Run the migrations again" runs: handed over only
+    /// where the server applies the migrations as it starts
+    /// (`RUN_DATABASE_MIGRATIONS_ON_BOOT`).
+    pub migrations: Option<MigrationsRunner>,
 }
+
+/// The pending migrations, run as this server's start runs them (`ServerInputs::migrations`).
+pub use ou_admin::health_actions::MigrationsRunner;
 
 impl std::fmt::Debug for ServerInputs<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -214,6 +224,7 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
         edition,
         gate: inputs.runtime.gate().clone(),
         started: features::Started::default(),
+        migrations: inputs.migrations,
     }));
     let boot = boot::start(
         steps,

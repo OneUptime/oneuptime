@@ -1,4 +1,4 @@
-//! CI/CD, telemetry, operator, and shell-completion helpers matching
+//! CI/CD, telemetry and operator helpers matching
 //! `packages/CLI/Commands/{Deploy,Dbt,Dsym,DataCheck,CloudCost,Operator}Commands.ts` (`#13728`).
 
 use crate::error::CliError;
@@ -420,45 +420,6 @@ pub fn trim_dbt_run_results(run_results: &Value) -> Value {
     );
     out.insert("results".to_string(), Value::Array(results));
     Value::Object(out)
-}
-
-/// Generates dynamic shell completion script for `bash`, `zsh`, `fish`, or `powershell`.
-pub fn generate_completion_script(
-    shell: &str,
-    command_names: &[String],
-    context_names: &[String],
-) -> Result<(String, String), CliError> {
-    let normalized = shell.trim().to_ascii_lowercase();
-    let cmds = command_names.join(" ");
-    let ctxs = context_names.join(" ");
-    let script = match normalized.as_str() {
-        "bash" => format!(
-            "# bash completion for oneuptime\n_oneuptime_completions() {{\n  local cur=\"${{COMP_WORDS[COMP_CWORD]}}\"\n  local prev=\"${{COMP_WORDS[COMP_CWORD-1]}}\"\n  if [[ \"$prev\" == \"--context\" ]]; then\n    COMPREPLY=( $(compgen -W \"{ctxs}\" -- \"$cur\") )\n    return 0\n  fi\n  if [[ $COMP_CWORD -eq 1 ]]; then\n    COMPREPLY=( $(compgen -W \"{cmds}\" -- \"$cur\") )\n  fi\n}}\ncomplete -F _oneuptime_completions oneuptime\n"
-        ),
-        "zsh" => format!(
-            "#compdef oneuptime\n_oneuptime() {{\n  local -a commands contexts\n  commands=({cmds})\n  contexts=({ctxs})\n  _arguments '1:command:($commands)' '*::arg:->args'\n}}\ncompdef _oneuptime oneuptime\n"
-        ),
-        "fish" => {
-            let mut lines = vec!["# fish completion for oneuptime".to_string()];
-            for c in command_names {
-                lines.push(format!("complete -c oneuptime -n '__fish_use_subcommand' -a '{c}'"));
-            }
-            for ctx in context_names {
-                lines.push(format!("complete -c oneuptime -l context -xa '{ctx}'"));
-            }
-            lines.join("\n") + "\n"
-        }
-        "powershell" => format!(
-            "# PowerShell completion for oneuptime\nRegister-ArgumentCompleter -Native -CommandName oneuptime -ScriptBlock {{\n  param($wordToComplete, $commandAst, $cursorPosition)\n  @('{cmds_ps}') | Where-Object {{ $_ -like \"$wordToComplete*\" }} | ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}\n}}\n",
-            cmds_ps = command_names.join("', '")
-        ),
-        other => {
-            return Err(CliError::new(format!(
-                "Unsupported shell \"{other}\". Supported shells: bash, zsh, fish, powershell."
-            )));
-        }
-    };
-    Ok((normalized, script))
 }
 
 /// Builds a deploy / change-event payload matching `DeployCommands.ts`.
@@ -1055,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn dbt_dsym_deploy_health_and_completions() -> Result<(), Box<dyn std::error::Error>> {
+    fn dbt_dsym_deploy_and_health() -> Result<(), Box<dyn std::error::Error>> {
         // Attributes & change event
         let attrs = parse_key_value_attributes(&["env=prod".into(), "a=b=c".into()])?;
         assert_eq!(attrs.get("a").map(String::as_str), Some("b=c"));
@@ -1115,17 +1076,6 @@ mod tests {
             Some(2000)
         );
 
-        // Completions
-        for shell in ["bash", "zsh", "fish", "powershell"] {
-            let (s, text) = generate_completion_script(
-                shell,
-                &["login".into(), "incident".into()],
-                &["default".into()],
-            )?;
-            assert_eq!(s, shell);
-            assert!(text.contains("oneuptime"));
-        }
-        assert!(generate_completion_script("csh", &[], &[]).is_err());
         Ok(())
     }
 }

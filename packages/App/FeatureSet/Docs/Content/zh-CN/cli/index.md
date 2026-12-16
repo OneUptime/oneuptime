@@ -105,7 +105,7 @@ oneuptime resources
 | `oneuptime whoami` | 显示下一条命令将使用的 URL 和 API 密钥，加上 `--check` 时还显示 OneUptime 是否接受该密钥 | [认证](/docs/cli/authentication#检查-cli-将使用什么) |
 | `oneuptime doctor` | 检查凭据、服务器可达性和 CLI 版本匹配，并在使用主 API 密钥时列出服务器自身的检查发现了什么 | [命令参考](/docs/cli/command-reference#oneuptime-doctor) |
 | `oneuptime logs` | 按服务、严重级别或时间筛选查询或实时跟踪应用日志 | [命令参考](/docs/cli/command-reference#oneuptime-logs) |
-| `oneuptime completion <shell>` | 输出适用于 `bash`、`zsh` 或 `fish` 的 Shell 补全脚本 | [命令参考](/docs/cli/command-reference#oneuptime-completion) |
+| `oneuptime completion <shell>` | 输出适用于 `bash`、`zsh`、`fish` 或 `powershell` 的 Shell 补全脚本 | [命令参考](/docs/cli/command-reference#oneuptime-completion) |
 | `oneuptime deploy` | 为图表和 OneUptime AI 记录一次部署或其他变更 | [部署与变更](/docs/telemetry/change-events) |
 | `oneuptime data-checks apply` | 让项目的数据检查与你仓库中的一个文件一致 | [命令参考](/docs/cli/command-reference) |
 | `oneuptime dbt upload` | 在构建之后把 dbt 项目的产物发送到数据可观测性 | [命令参考](/docs/cli/command-reference#oneuptime-dbt-upload) |
