@@ -175,8 +175,14 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "AIAgent:FindPullRequestsToReviewInProduction" => {
                 find_pull_requests_to_review_in_production(&self.deps, &ctx.deadline).await?
             }
+            // Answering a run's GitHub thread writes as the OneUptime GitHub App: it is
+            // `ou_ai::code_fix::github_run_outcome_sweep`'s, which the server registers over
+            // this one.
             "AIAgent:ReportGitHubRunOutcomes" => {
-                report_github_run_outcomes(&self.deps, &ctx.deadline).await?
+                return Err(HandlerError::Failed(format!(
+                    "{} is run by the GitHub run outcome executor (ou_ai::code_fix::github_run_outcome_sweep), which this process did not register.",
+                    spec.name
+                )));
             }
             "AIAgent:ReviewPullRequestsInProduction" => {
                 review_pull_requests_in_production(&self.deps, &ctx.deadline).await?
@@ -1466,28 +1472,6 @@ async fn find_pull_requests_to_review_in_production(
              AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)"#,
     )
     .bind(now)
-    .fetch_one(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-/// `AIAgent:ReportGitHubRunOutcomes`: checks terminal runs linked to open PRs needing outcome sync.
-async fn report_github_run_outcomes(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
-           FROM "AIAgentTaskPullRequest" pr
-           INNER JOIN "AIRun" r ON r."_id" = pr."aiRunId" AND r."deletedAt" IS NULL
-           WHERE pr."deletedAt" IS NULL
-             AND pr."pullRequestState" = 'open'
-             AND r."status" IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')"#,
-    )
     .fetch_one(&deps.pool)
     .await
     .map_err(failed)?;
