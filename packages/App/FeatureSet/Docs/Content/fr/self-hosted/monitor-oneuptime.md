@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 Définissez-les dans `config.env`, puis lancez `npm start`. Chaque service a son propre interrupteur, et chacun vaut `true` dans `config.example.env` : un service n'envoie donc rien tant que son interrupteur ne vaut pas `false`.
 :::
@@ -85,7 +84,6 @@ Définissez-les dans `config.env`, puis lancez `npm start`. Chaque service a son
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` et `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`, qui exécute les runbooks et les corrections de code |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`, le nginx placé devant OneUptime |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`, que seules les installations de développement exécutent |
 
 OneUptime ajoute lui-même `/v1/traces`, `/v1/metrics` et `/v1/logs` au point de terminaison. Il n'envoie rien sans en-tête : écrivez chacun sous la forme `name=value`, et séparez-en plusieurs par `;`. Pour un collecteur qui ne demande aucun en-tête, comme un OpenTelemetry Collector, l'Agent Datadog ou Prometheus, définissez les en-têtes sur `none`. Au démarrage, OneUptime journalise un avertissement quand il n'envoie rien, et en donne la raison.
 
@@ -440,8 +438,6 @@ Chaque processus OneUptime enregistre celles-ci. Au format Prometheus, `process.
 | `status.dependency.check.count` | Compteur | `1` | `dependency`, `outcome` | Réponses à `/status/database`, `/status/analytics-database` et `/status/global-cache`, par `dependency` et `outcome` |
 | `oneuptime.log.count` | Compteur | `1` | `severity` | Lignes que OneUptime a journalisées, par `severity` |
 | `oneuptime.fault.count` | Compteur | `1` | `error.class`, `error.type` | Erreurs que OneUptime a rencontrées, par `error.class` et `error.type`, y compris celles que sa vue Problèmes écarte |
-| `oneuptime.process.uncaught_exception.count` | Compteur | `1` | `outcome` | Erreurs que rien n'a interceptées, par `outcome` : `exit` quand le processus se termine pour être redémarré, `kept_running` quand `EXIT_ON_UNCAUGHT_EXCEPTION=false` ou que l'erreur vient d'un socket, `shutting_down` quand il était déjà en train de s'arrêter |
-| `oneuptime.process.unhandled_rejection.count` | Compteur | `1` | — | Rejets de promesses que rien n'a traités ; le processus continue de tourner, sauf avec `EXIT_ON_UNHANDLED_REJECTION=true` |
 | `otel.sdk.processor.log.processed` | Compteur | `1` | `error.type` | Lignes de journal envoyées par OTLP ; `error.type` indique `queue_full` ou `export_failed` pour celles qui sont perdues |
 | `otel.sdk.processor.log.queue.size` | Jauge | `1` | — | Lignes de journal en attente d'envoi |
 | `otel.sdk.processor.log.queue.capacity` | Jauge | `1` | — | Le nombre maximal de lignes que contient cette file avant d'écarter les nouvelles |
@@ -494,7 +490,7 @@ Les journaux, métriques, traces et le reste que OneUptime ingère pour ses proj
 
 Les sondes enregistrent celles-ci, sauf les métriques `probe.scheduling.*`, `probe.dispatch.lag` et `probe.monitor_test.wait`, qu'enregistrent les serveurs `app` qui distribuent leur travail aux sondes.
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. A synthetic monitor check is turned away when it has waited all its time for a slot, with the `reason` `waited_too_long`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |

@@ -229,7 +229,9 @@ async fn whoami_check_json_reports_a_version_mismatch() -> TestResult {
     );
     assert_eq!(
         out.stderr,
-        format!("Warning: CLI version (18.7.0) differs from server ({SERVER_VERSION}). Run `npm install -g @oneuptime/cli@{SERVER_VERSION}`.")
+        format!(
+            "This CLI is 18.7.0, and the OneUptime it talks to is {SERVER_VERSION}. Install the CLI of your OneUptime's version, so its commands match the resources your server has: npm install -g @oneuptime/cli@{SERVER_VERSION}"
+        )
     );
     assert_eq!(
         server.bodies("POST", "/api/project/get-list"),
@@ -251,7 +253,7 @@ async fn whoami_check_json_reports_a_version_mismatch() -> TestResult {
         (
             CliExitCode::Success,
             format!(
-                "OneUptime takes this API key.\nURL: {}\nAPI Key: 5e00****00c1\nProject: Acme\nServer: {SERVER_VERSION}\nCLI: {SERVER_VERSION}",
+                "OneUptime takes this API key.\nURL:     {}\nAPI Key: 5e00****00c1\nProject: Acme ({PROJECT_ID})\nServer:  {SERVER_VERSION}\nCLI:     {SERVER_VERSION}",
                 server.url
             )
             .as_str(),
@@ -283,11 +285,11 @@ async fn doctor_fails_auth_when_the_key_is_rejected() -> TestResult {
     assert_eq!(
         out.stdout,
         format!(
-            "[PASS] credentials: Using {} (5e00****00ff)\n\
-             [PASS] reachability: Server reachable (version {SERVER_VERSION}).\n\
+            "[PASS] credentials: Using {url} (key 5e00****00ff)\n\
+             [PASS] reachability: Reachable at {url} (server {SERVER_VERSION}, CLI {SERVER_VERSION})\n\
              [FAIL] authentication: API error (400): Invalid API Key\n\
-             [SKIP] server-health: Admin health endpoint unavailable (HTTP {status}).",
-            server.url
+             [SKIP] server-health: Skipped /api/admin/health/doctor (master admin access required)",
+            url = server.url
         )
     );
 
@@ -300,14 +302,19 @@ async fn doctor_fails_auth_when_the_key_is_rejected() -> TestResult {
             None,
         )
         .await?;
+    assert!(matches!(status, 401 | 403 | 404 | 422), "{status}");
     let out = server.cli(&["doctor"]).await;
     assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
     assert_eq!(
         out.stdout.lines().skip(1).collect::<Vec<_>>(),
         [
-            format!("[PASS] reachability: Server reachable (version {SERVER_VERSION})."),
-            "[PASS] authentication: Authenticated for project \"Acme\".".to_string(),
-            format!("[SKIP] server-health: Admin health endpoint unavailable (HTTP {status})."),
+            format!(
+                "[PASS] reachability: Reachable at {} (server {SERVER_VERSION}, CLI {SERVER_VERSION})",
+                server.url
+            ),
+            format!("[PASS] authentication: Authenticated for project \"Acme\" ({PROJECT_ID})"),
+            "[SKIP] server-health: Skipped /api/admin/health/doctor (master admin access required)"
+                .to_string(),
         ]
     );
     Ok(())
@@ -372,10 +379,14 @@ async fn doctor_lists_each_server_finding_with_its_fix_and_link() -> TestResult 
         lines.get(..3),
         Some(
             [
-                format!("[PASS] credentials: Using {} (4d00****00c1)", server.url).as_str(),
-                format!("[PASS] reachability: Server reachable (version {SERVER_VERSION}).")
+                format!("[PASS] credentials: Using {} (key 4d00****00c1)", server.url).as_str(),
+                format!(
+                    "[PASS] reachability: Reachable at {} (server {SERVER_VERSION}, CLI {SERVER_VERSION})",
+                    server.url
+                )
+                .as_str(),
+                format!("[PASS] authentication: Authenticated for project \"Acme\" ({PROJECT_ID})")
                     .as_str(),
-                "[PASS] authentication: Authenticated for project \"Acme\".",
             ]
             .as_slice()
         )

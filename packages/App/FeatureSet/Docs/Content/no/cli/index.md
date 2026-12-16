@@ -77,7 +77,7 @@ Den svarer `Logged in successfully. Context "default" is now active.` På en sel
 oneuptime whoami --check
 ```
 
-`login` lagrer nøkkelen uten å spørre OneUptime om den. `--check` spør: den viser prosjektet til nøkkelen, versjonen av OneUptime-en din og CLI-ens, og hva du skal installere når de to er ulike. Avviser OneUptime nøkkelen, se [Feilsøking](/docs/cli/authentication#feilsøking).
+`login` sjekker nøkkelen hos OneUptime før den lagrer den. `--check` spør: den viser prosjektet til nøkkelen, versjonen av OneUptime-en din og CLI-ens, og hva du skal installere når de to er ulike. Avviser OneUptime nøkkelen, se [Feilsøking](/docs/cli/authentication#feilsøking).
 
 ### List hendelsene dine
 
