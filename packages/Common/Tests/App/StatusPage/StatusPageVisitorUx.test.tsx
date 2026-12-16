@@ -1,5 +1,4 @@
 import "@testing-library/jest-dom";
-import { MemoryRouter } from "react-router-dom";
 import {
   act,
   cleanup,
@@ -17,7 +16,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { Location } from "react-router-dom";
+import { Location, MemoryRouter } from "react-router-dom";
 import Route from "../../../Types/API/Route";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import URL from "../../../Types/API/URL";
