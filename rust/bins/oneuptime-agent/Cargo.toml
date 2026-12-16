@@ -16,6 +16,12 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+# The service manager's API: `run` connects to it, which a Windows service must
+# do within 30 seconds or fail with error 1053, and configure, start, stop and
+# uninstall go through it (#14469).
+[target.'cfg(windows)'.dependencies]
+windows-service.workspace = true
+
 [dev-dependencies]
 async-trait.workspace = true
 tempfile.workspace = true

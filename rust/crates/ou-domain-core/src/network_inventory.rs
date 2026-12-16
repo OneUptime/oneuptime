@@ -8630,6 +8630,10 @@ async fn cloud_metrics_collection(
     cloud_metrics_query_action(st, rid, route, headers, qp, body).await
 }
 
+/// What the form needs to show the IAM role command for a project
+/// (`AwsServerIdentity.getRoleSetup`): the project's external id, and - when this OneUptime
+/// has an AWS identity of its own that AWS takes - the principal the role must trust. An
+/// installation with none connects AWS with an access key.
 async fn cloud_aws_role_setup(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -8638,11 +8642,19 @@ async fn cloud_aws_role_setup(
     let (project_id, props, _) =
         auth_person_request(&state, &headers, qp, &Bytes::new(), false).await?;
     assert_can_operate_cloud(&props, &project_id)?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "externalId": format!("oneuptime-{project_id}"),
-        "trustPolicyPrincipal": "arn:aws:iam::123456789012:root",
-    })))
+    let external_id = crate::cloud_savings::aws::external_id_for_project(&project_id);
+    let identity = match &state.clouds {
+        Some(clouds) => clouds.aws_server_identity().await,
+        None => None,
+    };
+    Ok(Json(match identity {
+        Some(identity) => json!({
+            "isAvailable": true,
+            "trustedPrincipalArn": identity.trusted_principal_arn(),
+            "externalId": external_id,
+        }),
+        None => json!({ "isAvailable": false, "externalId": external_id }),
+    }))
 }
 
 async fn cloud_app_service_site_activity(

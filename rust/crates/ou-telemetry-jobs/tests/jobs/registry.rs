@@ -11,6 +11,7 @@ use ou_telemetry_jobs::liveness_sweeps::{
 use ou_telemetry_jobs::measurement_backfill::MEASUREMENT_BACKFILL_JOB;
 use ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::not_ported::is_not_run;
 use std::collections::BTreeSet;
 
 #[tokio::test]
@@ -34,15 +35,12 @@ async fn every_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResu
     .into_iter()
     .collect();
     assert_eq!(actual, expected);
+    // Each runs unless the not-ported register says it is not run (#14546):
+    // then it is neither scheduled nor taken.
     for name in registry.job_overrides() {
         let spec = find_job_spec(name, false).ok_or("the catalog has the job")?;
-        // A job the register lists as not ported (#14403) is neither scheduled nor reported
-        // done, whatever is registered for it; every other one runs on its executor.
-        assert_eq!(
-            registry.runs(spec),
-            !ou_workers::not_ported::is_not_run(name),
-            "{name}"
-        );
+        assert!(registry.has_executor(spec), "{name}");
+        assert_eq!(registry.runs(spec), !is_not_run(name), "{name}");
     }
     Ok(())
 }

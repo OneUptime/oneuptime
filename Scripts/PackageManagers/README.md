@@ -189,6 +189,21 @@ winget show --id OneUptime.InfrastructureAgent --versions
   depends on no server crate (`ou-kubectl-policy` holds the kubectl policy it
   shares with the Runner), so a crate that builds on Linux alone stays out of
   it (#14564).
+- The "Infrastructure Agent Service Test" workflow
+  (`.github/workflows/test.infrastructure-agent-service.yaml`) runs the agent
+  as a system service on each system it is published for, reporting to a
+  stand-in OneUptime on 127.0.0.1 (`StandInOneUptime.py`), for every pull
+  request that changes the agent or these checks (#14469):
+  - on Windows x64 and on Windows on Arm, `windows/TestMsiUpgrade.ps1`
+    installs the MSIs `BuildMsi.sh` builds for two versions, as Intune or
+    Configuration Manager does, runs `configure` and `start`, upgrades the
+    running agent, refuses the downgrade, `stop`s it and uninstalls it;
+  - on Linux (systemd) and macOS (launchd), `TestServiceLifecycle.sh` runs
+    the docs' `configure`, `start`, `status`, `logs`, `stop`, `restart` and
+    `uninstall`.
+
+  Each checks that the service verifies its secret key and sends reports its
+  host's readers filled in: host name, CPU cores, memory and disks.
 - `Tests/Ops/package-repository-e2e.sh` (Docker) publishes two releases with
   `PublishPackageRepository.sh` and runs the docs page's apt and dnf commands
   against the result on Ubuntu and Rocky Linux 8. The "Ops Config Test"

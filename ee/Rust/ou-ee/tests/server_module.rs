@@ -27,6 +27,7 @@ use ou_ee::server::{
 use ou_ee::workers::enterprise_job_catalog;
 use ou_ee::{FaultIsolatedReport, ENTERPRISE_AREAS};
 use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::not_ported::is_not_run;
 use ou_workers::ExecutorDeps;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
@@ -254,18 +255,18 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
     module.register_worker_jobs(&mut executors, &deps, &parts.env, &parts.datastores);
     assert_eq!(enterprise_job_catalog().len(), 21);
     assert_eq!(executors.extra_jobs().len(), 21);
+    // Each is registered, and runs unless the not-ported register says it is
+    // not run (#14546): then it is neither scheduled nor taken.
     for spec in enterprise_job_catalog() {
         assert!(
             executors.has_executor(spec),
             "Enterprise job {} was not registered",
             spec.name
         );
-        // A job the register lists as not ported (#14403) is neither scheduled nor reported
-        // done, whatever is registered for it; every other one runs.
         assert_eq!(
             executors.runs(spec),
-            !ou_workers::not_ported::is_not_run(spec.name),
-            "{}",
+            !is_not_run(spec.name),
+            "Enterprise job {} runs unless it is not ported",
             spec.name
         );
     }
