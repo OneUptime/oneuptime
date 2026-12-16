@@ -188,7 +188,8 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::evaluate_adaptive_autonomy(&self.deps, &ctx.deadline).await?
             }
             // AI Insight: the scan reads what only `ou-ai` has (its redaction, its
-            // detectors), so the app registers `ou_ai::insight_scan` for this job.
+            // detectors), so the app registers `ou_ai::insight_scan` for this job
+            // (`RUN_BY_A_DOMAIN_CRATE`).
             "AIInsight:ScanForInsights" => {
                 return Err(HandlerError::Failed(
                     AI_INSIGHT_SCAN_NOT_REGISTERED.to_string(),

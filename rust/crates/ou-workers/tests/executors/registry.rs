@@ -12,7 +12,6 @@ use ou_workers::catalog::{
 };
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
-use ou_workers::executors::ai_and_platform::AI_INSIGHT_SCAN_NOT_REGISTERED;
 use ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS;
 use ou_workers::not_ported::is_not_run;
 use ou_workers::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
@@ -135,20 +134,6 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     Ok(())
 }
 
-/// The jobs whose work another crate does, which the server registers over `ou-workers`'
-/// refusal, and what that refusal says.
-const REGISTERED_BY_THE_SERVER: &[(&str, &str)] = &[
-    ("AIInsight:ScanForInsights", AI_INSIGHT_SCAN_NOT_REGISTERED),
-    (
-        "CloudSavings:RunOffHoursSchedules",
-        "is run by the cloud savings executors (ou_domain_core::cloud_savings), which this process did not register.",
-    ),
-    (
-        "CloudSavings:StepActions",
-        "is run by the cloud savings executors (ou_domain_core::cloud_savings), which this process did not register.",
-    ),
-];
-
 /// Every `run_on_startup` core job completes cleanly and rapidly (<500ms) on
 /// an empty baseline PostgreSQL database with ZERO outbound internet calls,
 /// and all 351 core jobs execute against the live baseline schema without
@@ -184,22 +169,6 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
         let start = Instant::now();
         let res = registry.resolve(spec).execute(spec, &ctx).await;
         let elapsed = start.elapsed();
-
-        // The jobs the server registers another crate's executor for: without it, each says
-        // so instead of claiming work it did not do.
-        if let Some((_, refusal)) = REGISTERED_BY_THE_SERVER
-            .iter()
-            .find(|(job, _)| *job == spec.name)
-        {
-            let refused = res.err().map(|err| err.to_string()).unwrap_or_default();
-            assert!(
-                refused.contains(refusal),
-                "{} must refuse without the server's executor, got {refused:?}",
-                spec.name
-            );
-            executed += 1;
-            continue;
-        }
 
         let ok = res.map_err(|err| format!("job {} ({}) failed: {err}", spec.name, spec.domain))?;
         assert!(
