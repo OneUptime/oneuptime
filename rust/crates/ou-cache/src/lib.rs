@@ -825,7 +825,86 @@ impl ValkeyCacheBackend {
     pub fn client(&self) -> &Client {
         &self.client
     }
+
+    /// Every field of the hash at `key`, with its value (`HGETALL`); none
+    /// when no hash is there. Read with a script, which answers a flat list
+    /// whatever protocol the connection speaks.
+    pub async fn hash_entries(&self, key: &str) -> Result<HashMap<String, String>, CacheError> {
+        let flat: Vec<String> = self
+            .client
+            .eval(HGETALL_LUA, vec![key.to_string()], Vec::<String>::new())
+            .await?;
+        let mut entries = HashMap::with_capacity(flat.len() / 2);
+        let mut flat = flat.into_iter();
+        while let (Some(field), Some(value)) = (flat.next(), flat.next()) {
+            entries.insert(field, value);
+        }
+        Ok(entries)
+    }
+
+    /// Sets `field` of the hash at `key` to `value`, and the hash to expire
+    /// `ttl` after (`HSET` then `EXPIRE`, at once).
+    pub async fn hash_set_with_expiry(
+        &self,
+        key: &str,
+        field: &str,
+        value: &str,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        let _: i64 = self
+            .client
+            .eval(
+                HSET_EXPIRE_LUA,
+                vec![key.to_string()],
+                vec![
+                    field.to_string(),
+                    value.to_string(),
+                    ttl.as_secs().max(1).to_string(),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Takes `fields` out of the hash at `key` (`HDEL`): how many were there.
+    pub async fn hash_delete(&self, key: &str, fields: &[String]) -> Result<u64, CacheError> {
+        if fields.is_empty() {
+            return Ok(0);
+        }
+        let removed: i64 = self
+            .client
+            .eval(HDEL_LUA, vec![key.to_string()], fields.to_vec())
+            .await?;
+        Ok(u64::try_from(removed).unwrap_or(0))
+    }
+
+    /// The `server` section of the server's `INFO`, as it answers it: which
+    /// server it is, and its release.
+    pub async fn server_info(&self) -> Result<String, CacheError> {
+        Ok(self
+            .client
+            .custom(
+                fred::types::CustomCommand::new_static(
+                    "INFO",
+                    fred::types::ClusterHash::Random,
+                    false,
+                ),
+                vec!["server"],
+            )
+            .await?)
+    }
 }
+
+/// `HGETALL KEYS[1]`, as a flat list of fields and values.
+const HGETALL_LUA: &str = "return redis.call('HGETALL', KEYS[1])";
+
+/// `HSET KEYS[1] ARGV[1] ARGV[2]`, then `EXPIRE KEYS[1] ARGV[3]`.
+const HSET_EXPIRE_LUA: &str = "redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return 1";
+
+/// `HDEL KEYS[1]` of every field in `ARGV`.
+const HDEL_LUA: &str = "return redis.call('HDEL', KEYS[1], unpack(ARGV))";
 
 /// The client configuration for `url`. fred gives a TLS URL a connector made with
 /// `ClientConfig::builder()`, which panics in a binary holding both of rustls' crypto
