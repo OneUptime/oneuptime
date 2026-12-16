@@ -91,7 +91,7 @@ async fn member(
 }
 
 /// A route's path parameter, as the caller resolver reads it.
-fn param(name: &str, value: &str) -> HashMap<String, String> {
+pub(crate) fn param(name: &str, value: &str) -> HashMap<String, String> {
     HashMap::from([(name.to_string(), value.to_string())])
 }
 
@@ -400,7 +400,7 @@ fn in_order(repositories: Vec<Repository>, ids: &[Uuid]) -> Vec<Repository> {
 }
 
 /// `CodeTaskAPI.readIds`: up to `MAX_CODE_TASKS_PER_REQUEST` distinct UUIDs from the list.
-fn read_ids(raw: Option<&Value>) -> Result<Vec<Uuid>, DbError> {
+pub(crate) fn read_ids(raw: Option<&Value>) -> Result<Vec<Uuid>, DbError> {
     let Some(list) = raw.and_then(Value::as_array) else {
         return Err(DbError::BadData(
             "Send the tasks to read as a list of their ids.".to_string(),
@@ -509,7 +509,7 @@ pub(crate) async fn repository(
 
 /// The task the route names, read as the caller may read it, with its repository
 /// (`getReadableTask`).
-async fn readable_task(
+pub(crate) async fn readable_task(
     state: &CodeTaskApiState,
     props: &InteractionProps,
     project_id: Uuid,

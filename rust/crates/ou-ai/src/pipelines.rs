@@ -5188,28 +5188,26 @@ async fn code_fix_get_code_task_details(
     let task_id = opt_str(&body, "taskId")
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
-    let ctx = run
+    let has_request = run
         .task_context
         .as_ref()
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let repo_id = run
-        .code_repository_id
-        .as_deref()
-        .or_else(|| opt_str(&ctx, "codeRepositoryId"));
-    let repo = match repo_id {
+        .and_then(|context| context.get("request"))
+        .and_then(|request| request.get("message"))
+        .and_then(Value::as_str)
+        .is_some_and(|message| !message.trim().is_empty());
+    if !CodeFixTaskType::is_code_request(run.code_fix_task_type.as_deref()) || !has_request {
+        return Err(AiError::BadData(
+            "This task is not a request from Code.".to_string(),
+        ));
+    }
+    // The run's own repository, in its own project - never one the worker names.
+    let repo = match run.code_repository_id.as_deref() {
         Some(id) => state
             .pipeline_store
             .get_code_repository(id)
             .await?
             .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id)),
-        None => state
-            .pipeline_store
-            .list_project_code_repositories(&run.project_id)
-            .await?
-            .into_iter()
-            .next(),
+        None => None,
     }
     .ok_or_else(|| {
         AiError::BadData(
@@ -5217,13 +5215,43 @@ async fn code_fix_get_code_task_details(
                 .to_string(),
         )
     })?;
-    Ok(Json(json!({
-        "taskId": run.id,
-        "taskType": run.code_fix_task_type,
-        "title": run.title,
-        "taskContext": run.task_context.unwrap_or_else(|| json!({})),
-        "repository": serialize_repository_for_agent(&repo, agent.as_ref()),
-    })))
+    let ids = (
+        Uuid::parse_str(&run.project_id),
+        Uuid::parse_str(&run.id),
+        Uuid::parse_str(&repo.id),
+    );
+    let (Some(pool), (Ok(project_id), Ok(run_id), Ok(repository_id))) =
+        (state.pipeline_store.pg_pool(), ids)
+    else {
+        return Err(AiError::Internal(
+            "This server reads the tasks asked in Code from PostgreSQL only, so it cannot tell \
+             a Runner this one."
+                .to_string(),
+        ));
+    };
+    let db = ou_db_pg::PgService::new(
+        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+        ou_db_pg::PgServiceConfig::default(),
+    );
+    crate::code_task::brief::assert_repository_reachable(&db, project_id, run_id, repository_id)
+        .await?;
+    // The repository's own commands go with it to a project's Runner, never to a global
+    // Runner, which runs none of them.
+    let repository = match serialize_repository_for_agent(&repo, agent.as_ref()) {
+        Value::Object(repository) => repository,
+        _ => Map::new(),
+    };
+    let brief = crate::code_task::brief::build(crate::code_task::brief::BriefInput {
+        pool,
+        db: &db,
+        dashboard_url: state.dashboard_url.as_deref().unwrap_or_default(),
+        project_id,
+        run_id,
+        repository,
+        repository_id,
+    })
+    .await?;
+    Ok(Json(brief))
 }
 
 async fn code_fix_get_repository_token(
