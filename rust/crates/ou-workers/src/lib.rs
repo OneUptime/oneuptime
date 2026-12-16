@@ -47,6 +47,7 @@ pub mod executors {
     pub mod server_sending_states;
     pub mod status_page_subscribers;
     pub mod status_pages;
+    pub mod stored_checks;
     pub mod support;
     pub mod telemetry;
     pub mod user_on_call_log;

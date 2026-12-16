@@ -74,7 +74,6 @@ DISABLE_TELEMETRY_FOR_APP=false
 DISABLE_TELEMETRY_FOR_PROBE=false
 DISABLE_TELEMETRY_FOR_RUNNER=false
 DISABLE_TELEMETRY_FOR_INGRESS=false
-DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 ```
 在 `config.env` 中設定它們，然後執行 `npm start`。每個服務都有自己的開關，而在 `config.example.env` 中每個開關都是 `true`，因此在服務的開關設為 `false` 之前，它不會傳送任何東西。
 :::
@@ -85,7 +84,6 @@ DISABLE_TELEMETRY_FOR_TEST_SERVER=false
 | `DISABLE_TELEMETRY_FOR_PROBE` | `probe-1` 和 `probe-2` |
 | `DISABLE_TELEMETRY_FOR_RUNNER` | `global-runner`，它執行運行手冊和程式碼修正 |
 | `DISABLE_TELEMETRY_FOR_INGRESS` | `ingress`，位於 OneUptime 前方的 nginx |
-| `DISABLE_TELEMETRY_FOR_TEST_SERVER` | `test-server`，只有開發環境會執行它 |
 
 OneUptime 會自行在端點後面加上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs`。沒有標頭時，它不會傳送任何東西：把每個標頭寫成 `name=value`，多個標頭之間以 `;` 分隔。對於不需要標頭的收集器（例如 OpenTelemetry Collector、Datadog Agent 或 Prometheus），請把標頭設為 `none`。啟動時，如果 OneUptime 不會傳送任何東西，它會記錄一則警告並說明原因。
 
@@ -440,8 +438,6 @@ OneUptime 自己的 PostgreSQL、ClickHouse 和 Valkey。`db.system.name` 指出
 | `status.dependency.check.count` | 計數器 | `1` | `dependency`, `outcome` | 對 `/status/database`、`/status/analytics-database` 和 `/status/global-cache` 的回應，依 `dependency` 和 `outcome` 區分 |
 | `oneuptime.log.count` | 計數器 | `1` | `severity` | OneUptime 記錄的日誌行，依 `severity` 區分 |
 | `oneuptime.fault.count` | 計數器 | `1` | `error.class`, `error.type` | OneUptime 遇到的錯誤，依 `error.class` 和 `error.type` 區分，包括沒有列入其「問題」清單的錯誤 |
-| `oneuptime.process.uncaught_exception.count` | 計數器 | `1` | `outcome` | 沒有被捕捉的錯誤，依 `outcome` 區分：處理程序結束以便重新啟動時為 `exit`；`EXIT_ON_UNCAUGHT_EXCEPTION=false` 或錯誤來自通訊端時為 `kept_running`；處理程序已在停止中時為 `shutting_down` |
-| `oneuptime.process.unhandled_rejection.count` | 計數器 | `1` | — | 沒有被處理的 Promise 拒絕；除非 `EXIT_ON_UNHANDLED_REJECTION=true`，否則處理程序會繼續執行 |
 | `otel.sdk.processor.log.processed` | 計數器 | `1` | `error.type` | 透過 OTLP 傳送的日誌行；對於遺失的日誌行，`error.type` 為 `queue_full` 或 `export_failed` |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | 等待傳送的日誌行 |
 | `otel.sdk.processor.log.queue.capacity` | Gauge | `1` | — | 該佇列在開始捨棄新日誌行之前最多可保存的行數 |
@@ -494,7 +490,7 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 這些由探測器記錄，但 `probe.scheduling.*`、`probe.dispatch.lag` 和 `probe.monitor_test.wait` 指標除外，它們由把工作交給探測器的 `app` 伺服器記錄。
 
-This release records each of them but two: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time, and `probe.scheduling.reconnect.count`, as an `app` server does not yet ask a probe to reconnect. An `app` server answers a probe busy at once rather than keep its request waiting, so `probe.scheduling.waiting` and `probe.scheduling.slot_wait` stay at 0, and each refusal is `queue-full`. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
+This release records each of them but one: `probe.monitor.check.overlap.count`, as a probe does not yet keep a monitor to one check at a time. The `app` servers serve their `probe.*` metrics at `/metrics`, and do not send them over OTLP yet.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |

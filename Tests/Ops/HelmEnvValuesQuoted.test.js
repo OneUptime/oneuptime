@@ -558,16 +558,8 @@ const SETTINGS = {
   "slackApp.clientSecret": "SLACK_APP_CLIENT_SECRET",
   "gitHubApp.clientSecret": "GITHUB_APP_CLIENT_SECRET",
   "gitHubApp.webhookSecret": "GITHUB_APP_WEBHOOK_SECRET",
-  "notifications.webhooks.slack.onCreateUser":
-    "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
-  "notifications.webhooks.slack.onCreateProject":
-    "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT",
-  "notifications.webhooks.slack.onDeleteProject":
-    "NOTIFICATION_SLACK_WEBHOOK_ON_DELETED_PROJECT",
   "notifications.webhooks.slack.onSubscriptionUpdate":
     "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
-  "notifications.webhooks.slack.onAiFeedback":
-    "NOTIFICATION_SLACK_WEBHOOK_ON_AI_FEEDBACK",
   "letsEncrypt.email": "LETS_ENCRYPT_NOTIFICATION_EMAIL",
   "letsEncrypt.accountKey": "LETS_ENCRYPT_ACCOUNT_KEY",
   "sessionReplay.trustedGeoHeader": "SESSION_REPLAY_TRUSTED_GEO_HEADER",
@@ -926,7 +918,7 @@ describe("the oneuptime chart hands every credential and free-text setting to it
           "ANALYTICS_KEY",
           "BILLING_PRIVATE_KEY",
           "LETS_ENCRYPT_ACCOUNT_KEY",
-          "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_USER",
+          "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
         ]),
       );
     },
