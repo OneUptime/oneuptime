@@ -425,10 +425,16 @@ enum CollationUnit<'a> {
     Letter(u32),
 }
 
-fn collation_units(text: &str) -> Vec<CollationUnit<'_>> {
+fn collation_units(text: &str, numeric: bool) -> Vec<CollationUnit<'_>> {
     let mut units = Vec::new();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
+        if c.is_ascii_digit() && !numeric {
+            // One digit at a time, by its value.
+            units.push(CollationUnit::Number(1, &rest[..1]));
+            rest = &rest[1..];
+            continue;
+        }
         if c.is_ascii_digit() {
             let end = rest
                 .find(|c: char| !c.is_ascii_digit())
@@ -464,7 +470,28 @@ fn collation_units(text: &str) -> Vec<CollationUnit<'_>> {
 /// code point, where ICU would sort an accented one with its base letter: object
 /// names are ASCII.
 pub fn locale_compare(a: &str, b: &str) -> Ordering {
-    collation_units(a).cmp(&collation_units(b))
+    collation_units(a, true).cmp(&collation_units(b, true))
+}
+
+/// The case of each letter of a text, uppercase as `true`: ICU's third strength for
+/// the letters of ASCII.
+fn letter_cases(text: &str) -> Vec<bool> {
+    text.chars()
+        .filter(|c| c.is_alphabetic())
+        .map(char::is_uppercase)
+        .collect()
+}
+
+/// `a.localeCompare(b)` with no options, as ICU's root collation orders the names the
+/// rules sort: spaces, punctuation and symbols in ICU's order, then digits one by one
+/// (`ns-10` before `ns-9`), then letters, case aside; of texts equal so, the one whose
+/// first letter of another case is lowercase first (`web` before `Web`). Letters beyond
+/// ASCII sort after `z`, by code point, where ICU would sort an accented one with its
+/// base letter: object names are ASCII.
+pub fn locale_compare_default(a: &str, b: &str) -> Ordering {
+    collation_units(a, false)
+        .cmp(&collation_units(b, false))
+        .then_with(|| letter_cases(a).cmp(&letter_cases(b)))
 }
 
 #[cfg(test)]
@@ -661,6 +688,58 @@ mod tests {
             Ordering::Greater
         );
         assert_eq!(locale_compare("a\u{1}b", "ab"), Ordering::Equal);
+    }
+
+    #[test]
+    fn sorts_names_as_locale_compare_with_no_options_does() {
+        // As V8 sorted them with `(a, b) => a.localeCompare(b)`.
+        let mut names = vec![
+            "ns-10",
+            "ns-9",
+            "Web",
+            "web",
+            "a-b",
+            "a.b",
+            "a_b",
+            "a1",
+            "ab",
+            "aB",
+            "Ab",
+            "a",
+            "A",
+            "a b",
+            "kube-system",
+            "kube_system",
+            "default",
+        ];
+        names.sort_by(|a, b| locale_compare_default(a, b));
+        assert_eq!(
+            names,
+            [
+                "a",
+                "A",
+                "a b",
+                "a_b",
+                "a-b",
+                "a.b",
+                "a1",
+                "ab",
+                "aB",
+                "Ab",
+                "default",
+                "kube_system",
+                "kube-system",
+                "ns-10",
+                "ns-9",
+                "web",
+                "Web",
+            ]
+        );
+        assert_eq!(locale_compare_default("web", "web"), Ordering::Equal);
+        assert_eq!(
+            locale_compare_default("2026-11-19T12:00:00.000Z", "2026-11-19T11:59:59.999Z"),
+            Ordering::Greater
+        );
     }
 
     #[test]
