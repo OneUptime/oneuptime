@@ -2339,54 +2339,6 @@ pub struct ToolImportReadOutput {
     pub total_items: u64,
 }
 
-/// Pluggable external tool importer backend (`ToolImportAPI`).
-#[async_trait]
-pub trait ImporterClient: Send + Sync + fmt::Debug {
-    /// Reads resources from an external tool API using a write-only API key.
-    async fn read_from_api(
-        &self,
-        source: ToolImportSource,
-        region: Option<&str>,
-        api_key: &str,
-        api_key_id: Option<&str>,
-        api_url: Option<&str>,
-    ) -> Result<ToolImportReadOutput, String>;
-
-    /// Parses an uploaded file export (e.g., Uptime Kuma JSON).
-    async fn read_from_upload(
-        &self,
-        source: ToolImportSource,
-        file_name: &str,
-        content: &str,
-    ) -> Result<ToolImportReadOutput, String>;
-
-    /// Imports selected keys into OneUptime and returns report + outcome counts.
-    async fn import_selected(
-        &self,
-        source: ToolImportSource,
-        selected_keys: &[String],
-        invite_team_id: Option<&str>,
-    ) -> Result<(Value, ToolImportOutcomeCounts), String>;
-
-    /// Imports selected keys in the context of a specific project/run/user and
-    /// its stored preview snapshot (defaults to [`Self::import_selected`] for
-    /// in-memory or stub implementations).
-    #[allow(clippy::too_many_arguments)]
-    async fn import_selected_for_run(
-        &self,
-        _project_id: &str,
-        _run_id: &str,
-        _user_id: &str,
-        source: ToolImportSource,
-        _preview: Option<&Value>,
-        selected_keys: &[String],
-        invite_team_id: Option<&str>,
-    ) -> Result<(Value, ToolImportOutcomeCounts), String> {
-        self.import_selected(source, selected_keys, invite_team_id)
-            .await
-    }
-}
-
 /// Trait-based persistence store backing all Wave 5, Wave 6, and Phase 5.9 engines.
 /// What a store answers: its value, or why it could not give one (Node's
 /// database being unreachable answers as Node's does when it is).
@@ -4434,99 +4386,6 @@ impl HealthProbe for InMemoryHealthProbe {
     }
 }
 
-/// Reference in-memory `ImporterClient`.
-#[derive(Debug, Default)]
-pub struct InMemoryImporterClient {
-    /// Optional simulated read failure.
-    pub fail_read_message: RwLock<Option<String>>,
-    /// Optional simulated import failure.
-    pub fail_import_message: RwLock<Option<String>>,
-}
-
-#[async_trait]
-impl ImporterClient for InMemoryImporterClient {
-    async fn read_from_api(
-        &self,
-        source: ToolImportSource,
-        region: Option<&str>,
-        api_key: &str,
-        _api_key_id: Option<&str>,
-        _api_url: Option<&str>,
-    ) -> Result<ToolImportReadOutput, String> {
-        if let Some(err) = self.fail_read_message.read().clone() {
-            return Err(err);
-        }
-        if api_key.trim().is_empty() {
-            return Err("API key is required.".to_string());
-        }
-        let kinds = source.resource_kinds();
-        let items: Vec<Value> = kinds
-            .iter()
-            .enumerate()
-            .map(|(i, kind)| {
-                json!({
-                    "key": format!("{kind}:{}", i + 1),
-                    "kind": kind,
-                    "name": format!("Imported {kind} #{}", i + 1)
-                })
-            })
-            .collect();
-        Ok(ToolImportReadOutput {
-            account_name: format!("{source:?}-{}", region.unwrap_or("default")),
-            total_items: items.len() as u64,
-            preview: json!({ "items": items }),
-        })
-    }
-
-    async fn read_from_upload(
-        &self,
-        source: ToolImportSource,
-        file_name: &str,
-        content: &str,
-    ) -> Result<ToolImportReadOutput, String> {
-        if let Some(err) = self.fail_read_message.read().clone() {
-            return Err(err);
-        }
-        let parsed: Value = serde_json::from_str(content)
-            .map_err(|_| format!("Uploaded file {file_name} is not valid JSON."))?;
-        let count = parsed
-            .get("monitors")
-            .and_then(Value::as_array)
-            .map_or(1, Vec::len) as u64;
-        Ok(ToolImportReadOutput {
-            account_name: format!("{source:?}:{file_name}"),
-            total_items: count,
-            preview: json!({
-                "fileName": file_name,
-                "items": [{ "key": "monitor:1", "kind": "monitor", "name": "Uploaded Monitor" }]
-            }),
-        })
-    }
-
-    async fn import_selected(
-        &self,
-        source: ToolImportSource,
-        selected_keys: &[String],
-        invite_team_id: Option<&str>,
-    ) -> Result<(Value, ToolImportOutcomeCounts), String> {
-        if let Some(err) = self.fail_import_message.read().clone() {
-            return Err(err);
-        }
-        let created = selected_keys.len() as u64;
-        let report = json!({
-            "source": source,
-            "inviteTeamId": invite_team_id,
-            "importedKeys": selected_keys
-        });
-        let counts = ToolImportOutcomeCounts {
-            created,
-            skipped: 0,
-            failed: 0,
-        };
-        Ok((report, counts))
-    }
-}
-
 // ============================================================================
 // Top-Level Shared Platform State
 // ============================================================================
@@ -4543,8 +4402,6 @@ pub struct PlatformDomainState {
     pub oauth_provider: Arc<dyn OAuthProvider>,
     /// Health probes (`HealthProbe`).
     pub health_probe: Arc<dyn HealthProbe>,
-    /// External tool importer client (`ImporterClient`).
-    pub importer_client: Arc<dyn ImporterClient>,
     /// Separate read/submit form rate limiter (`ou-security`).
     pub form_rate_limit: FormRateLimit,
     /// Calendar feed rate limiter (`ou-security`).
@@ -4599,7 +4456,6 @@ impl PlatformDomainState {
             Arc::new(InMemoryDataSourceExecutor::default()),
             Arc::new(InMemoryOAuthProvider),
             Arc::new(InMemoryHealthProbe::default()),
-            Arc::new(InMemoryImporterClient::default()),
         )
     }
 
@@ -4610,7 +4466,6 @@ impl PlatformDomainState {
         data_source_executor: Arc<dyn DataSourceExecutor>,
         oauth_provider: Arc<dyn OAuthProvider>,
         health_probe: Arc<dyn HealthProbe>,
-        importer_client: Arc<dyn ImporterClient>,
     ) -> Self {
         let rl_store = Arc::new(InMemoryRateLimitStore::new());
         let concurrency = config.calendar_render_concurrency.max(1);
@@ -4620,7 +4475,6 @@ impl PlatformDomainState {
             data_source_executor,
             oauth_provider,
             health_probe,
-            importer_client,
             form_rate_limit: FormRateLimit::new(rl_store.clone(), FormRateLimitConfig::default()),
             calendar_rate_limit: OnCallCalendarFeedRateLimit::new(
                 rl_store.clone(),
@@ -4665,17 +4519,6 @@ impl PlatformDomainState {
             Arc::new(LiveDataSourceExecutor::from_config_and_env(&config, env));
         let oauth_provider =
             Arc::new(crate::video_call_oauth::LiveVideoCallOAuthProvider::from_env(env));
-        let mut import_warnings = Vec::new();
-        let block_private_imports = env.parse_switch(
-            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
-            is_billing_enabled,
-            false,
-            &mut import_warnings,
-        );
-        let importer_client = Arc::new(crate::live_tool_import::LiveImporterClient::for_server(
-            store.pg_pool().cloned(),
-            block_private_imports,
-        ));
         let notifier = Arc::new(LiveSubscriberNotifier::from_env(
             store.pg_pool().cloned(),
             env,
@@ -4689,7 +4532,6 @@ impl PlatformDomainState {
             data_source_executor,
             oauth_provider,
             not_served,
-            importer_client,
         )
         .with_rate_limits(rate_limits, env)
         .with_subscriber_notifier(notifier);

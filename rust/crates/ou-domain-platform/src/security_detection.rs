@@ -1,8 +1,11 @@
-//! Real Security Detection, SIEM Connectors, Threat Intel, Hunts, Watchlists,
+//! Security Detection, SIEM Connectors, Threat Intel, Hunts, Watchlists,
 //! Entity Risk Decay, Security Case Operations, and Blocklist Feed Health
-//! worker engines (`#14474` & `#14475`).
+//! worker engines (`#14474` & `#14475`). Many still read settings Node's rows
+//! do not have or do less than Node's jobs did: `ou_workers::not_ported` names
+//! those jobs with what is missing (#14511), and the server neither schedules
+//! nor runs those it says are not run.
 //!
-//! Replaces the no-op/fabricated stubs in `ou-workers/src/executors/{domain_sweeps,domain_jobs}.rs`:
+//! Registered over the stubs in `ou-workers/src/executors/{domain_sweeps,domain_jobs}.rs`:
 //! - `DetectionRules:EvaluateDetectionRules` & `EvaluateRealTime` (`#14474` Finding 1)
 //! - `SecurityEvents:PollSecurityEventConnections`, `RunSecurityEventConnection`,
 //!   `ScanLogsForSecurityEvents`, `ScanTelemetryForSecurityEvents`, `ForwardSecurityEvents` (`#14474` Finding 3)

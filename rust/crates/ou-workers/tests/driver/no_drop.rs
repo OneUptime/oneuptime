@@ -13,6 +13,7 @@ use ou_workers::catalog::{
 };
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{JobDeadline, ProcessRegistry, UnknownJobAction};
+use ou_workers::not_ported::not_ported_job;
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME};
 use ou_workers::queues::QueueName;
 use ou_workers::{
@@ -42,6 +43,8 @@ async fn a_server_schedules_only_the_jobs_it_has_executors_for() -> TestResult {
         job_name: OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
         queue: QueueName::Worker,
         schedule: Some("* * * * *"),
+        issue: None,
+        missing: None,
     }));
     assert_eq!(
         runtime
@@ -95,11 +98,16 @@ async fn queued_names(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
         .await
 }
 
-/// A job of the catalog with no executor here, queued once.
+/// A job of the catalog with no executor here, queued once, that the
+/// register of jobs not ported does not name.
 fn unported_one_off() -> Result<&'static str, &'static str> {
     all_jobs(false)
         .into_iter()
-        .find(|spec| spec.kind == JobKind::OneOff && spec.queue == QueueName::Worker)
+        .find(|spec| {
+            spec.kind == JobKind::OneOff
+                && spec.queue == QueueName::Worker
+                && not_ported_job(spec.name).is_none()
+        })
         .map(|spec| spec.name)
         .ok_or("a one-off job on Worker")
 }

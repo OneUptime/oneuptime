@@ -365,9 +365,11 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     };
 
     let db_name = format!("ou_test_w3b_{}", Uuid::new_v4().simple());
+    // Run outside the client's database: that is `oneuptime`, which a fresh ClickHouse
+    // does not have until some test makes it. The baseline runs its statements so too.
     let admin_client = ClickHouseClient::new(ClickHouseConfig::new(&ch_url))?;
     admin_client
-        .execute(&format!("CREATE DATABASE IF NOT EXISTS {db_name}"))
+        .execute_on_server(&format!("CREATE DATABASE IF NOT EXISTS {db_name}"))
         .await?;
     let target = ClusterTarget::new(&db_name, "oneuptime", None)?;
     let baseline = ClickHouseBaseline::embedded()?;
@@ -1065,7 +1067,7 @@ async fn every_compatible_and_secondary_protocol_inserts_valid_rows_into_live_cl
     );
 
     let _ = admin_client
-        .execute(&format!("DROP DATABASE IF EXISTS {db_name}"))
+        .execute_on_server(&format!("DROP DATABASE IF EXISTS {db_name}"))
         .await;
     Ok(())
 }

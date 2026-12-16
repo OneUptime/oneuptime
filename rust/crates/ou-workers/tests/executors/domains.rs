@@ -995,9 +995,17 @@ async fn owner_notifications_dispatch_and_executor_settle_postgres_rows() -> Tes
     let init = runtime
         .init_catalog(DomainExecutorRegistry::all_ported(&deps))
         .await?;
+    // Unported: the jobs `ou-domain-incidents` owns, and those the not-ported register says
+    // are not run.
     assert_eq!(
         init.catalog.unported.len(),
-        ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS.len()
+        ou_workers::catalog::core_job_catalog()
+            .iter()
+            .filter(|spec| {
+                ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name)
+                    || ou_workers::not_ported::is_not_run(spec.name)
+            })
+            .count()
     );
     runtime
         .boot(true, true, &NoopBootMigrationHooks, &[])

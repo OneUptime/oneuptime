@@ -27,6 +27,7 @@ OneUptime API의 모든 리소스는 명령이며, 450개가 넘습니다. `inci
 ## 시작하기 전에
 
 - **Node.js와 npm**: CLI를 설치할 현재 LTS 릴리스.
+- **CLI가 빌드된 컴퓨터**: glibc 2.38 이상의 x64 또는 arm64 Linux(예: Ubuntu 24.04, Debian 13, Fedora 39, RHEL 10 이후), Intel 또는 Apple 실리콘의 macOS, x64의 Windows. Alpine Linux 등 glibc가 없는 Linux 시스템은 아직 지원하지 않습니다.
 - **프로젝트의 API 키.** **프로젝트 설정 → 고급 → API 키**에서 **API 키 만들기**로 만듭니다. [API 키 만들기](/docs/api-reference/api-reference#api-키-만들기)를 참조하세요.
 - **OneUptime Cloud에서는 Growth 플랜 이상.** 프로젝트의 API 키는 이 플랜에서만 작동합니다. [플랜 미만의 API 키와 SCIM](/docs/api-reference/api-reference#플랜-미만의-api-키와-scim)을 참조하세요.
 
@@ -45,6 +46,8 @@ ONEUPTIME_URL=https://oneuptime.com bash install.sh
 npm install -g @oneuptime/cli
 oneuptime --version
 ```
+
+설치하는 동안 패키지는 컴퓨터에 맞게 빌드된 CLI를 GitHub의 OneUptime 릴리스에서 내려받고, 패키지에 든 체크섬으로 확인합니다. 프록시 뒤에서는 `HTTPS_PROXY` 또는 npm의 `https-proxy` 설정이 가리키는 프록시를 거치고, `NO_PROXY`에 나열된 호스트에는 직접 연결합니다. GitHub에 접근할 수 없다면 `ONEUPTIME_CLI_DOWNLOAD_BASE_URL`을 릴리스의 `oneuptime-cli-*` 파일이 있는 미러로, 또는 `ONEUPTIME_CLI_BINARY_PATH`를 직접 빌드한 CLI로 설정하세요.
 
 CLI는 OneUptime과 함께 릴리스되며 버전 번호가 같습니다. 자체 호스팅 OneUptime에서는 명령이 서버의 레코드와 맞도록 사용 중인 OneUptime과 같은 버전의 CLI를 설치하세요.
 

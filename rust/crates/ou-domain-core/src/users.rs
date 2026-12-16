@@ -3648,6 +3648,14 @@ async fn load_custom_channel_person(
     }
 }
 
+/// What a POST to a link of a page sent on a custom channel does.
+#[derive(Clone, Copy)]
+enum CustomChannelPageAction {
+    Acknowledge,
+    Escalate,
+    Resolve,
+}
+
 async fn custom_channel_page_action(
     State(state): State<Arc<CoreDomainState>>,
     Path((notification_id, action)): Path<(String, String)>,
@@ -3656,14 +3664,18 @@ async fn custom_channel_page_action(
 ) -> Result<Json<Value>, DomainError> {
     let nid = parse_uuid(&notification_id, "Invalid notificationId.")?;
     let normalized = action.trim().to_ascii_lowercase();
-    if !matches!(
-        normalized.as_str(),
-        "acknowledge" | "escalate" | "resolve" | "seen"
-    ) {
-        return Err(DomainError::BadData(format!(
-            "Unsupported custom notification page action '{action}'."
-        )));
-    }
+    // The three links a page on a custom channel carries (Node's
+    // `CustomChannelAction`): nothing else is an action.
+    let page_action = match normalized.as_str() {
+        "acknowledge" => CustomChannelPageAction::Acknowledge,
+        "escalate" => CustomChannelPageAction::Escalate,
+        "resolve" => CustomChannelPageAction::Resolve,
+        _ => {
+            return Err(DomainError::BadData(format!(
+                "Unknown action: {action}. Use acknowledge, escalate or resolve."
+            )))
+        }
+    };
 
     let presented_token = qp
         .get("token")
@@ -3738,21 +3750,19 @@ async fn custom_channel_page_action(
             .and_then(|u| Uuid::parse_str(u).ok())
             .or(owner_user_id);
 
-        let mut action_result = match normalized.as_str() {
-            "acknowledge" => "acknowledged",
-            "escalate" => "escalated",
-            "resolve" => "resolved",
-            _ => "seen",
+        let mut action_result = match page_action {
+            CustomChannelPageAction::Acknowledge => "acknowledged",
+            CustomChannelPageAction::Escalate => "escalated",
+            CustomChannelPageAction::Resolve => "resolved",
         };
-        let mut action_message = match normalized.as_str() {
-            "acknowledge" => "Acknowledged.",
-            "escalate" => "Escalated to the next level.",
-            "resolve" => "Resolved.",
-            _ => "Marked as seen.",
+        let mut action_message = match page_action {
+            CustomChannelPageAction::Acknowledge => "Acknowledged.",
+            CustomChannelPageAction::Escalate => "Escalated to the next level.",
+            CustomChannelPageAction::Resolve => "Resolved.",
         };
 
-        match normalized.as_str() {
-            "acknowledge" => {
+        match page_action {
+            CustomChannelPageAction::Acknowledge => {
                 let already_ack: bool = sqlx::query_scalar(
                     r#"SELECT COALESCE("isAcknowledged", false)
                        FROM "UserOnCallLogTimeline"
@@ -3886,7 +3896,7 @@ async fn custom_channel_page_action(
                     .await;
                 }
             }
-            "escalate" => {
+            CustomChannelPageAction::Escalate => {
                 sqlx::query(
                     r#"UPDATE "UserOnCallLogTimeline"
                        SET "status" = 'Passed On',
@@ -3914,7 +3924,7 @@ async fn custom_channel_page_action(
                     .await;
                 }
             }
-            "resolve" => {
+            CustomChannelPageAction::Resolve => {
                 let mut changed = 0u64;
                 if let Some(inc_id) = incident_id {
                     if let Ok(Some(res_state_id)) = sqlx::query_scalar::<_, Uuid>(
@@ -4089,17 +4099,6 @@ async fn custom_channel_page_action(
                     action_result = "alreadyResolved";
                     action_message = "Already resolved.";
                 }
-            }
-            _ => {
-                let _ = sqlx::query(
-                    r#"UPDATE "UserOnCallLogTimeline"
-                       SET "statusMessage" = COALESCE(NULLIF("statusMessage", ''), 'Seen via custom notification channel.'),
-                           "updatedAt" = now()
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(timeline_uuid)
-                .execute(pool)
-                .await;
             }
         }
         return Ok(Json(json!({
