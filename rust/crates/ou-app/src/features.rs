@@ -1535,6 +1535,12 @@ fn ai(
         ),
     );
     let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
+    let mut warnings = Vec::new();
+    let external_mcp_settings =
+        ou_ai::external_mcp::check::ExternalMcpSettings::from_env(context.env, &mut warnings);
+    for warning in &warnings {
+        tracing::warn!(key = %warning.key, "{}", warning.message);
+    }
     let mut state_builder = ou_ai::AiState::with_pipeline_store(
         default_provider,
         pipeline_billing,
@@ -1554,7 +1560,18 @@ fn ai(
     )
     .with_first_responder_hold_releaser(Arc::new(DomainAiFirstResponderHoldReleaser(
         context.datastores.postgres.clone(),
-    )));
+    )))
+    // Test connection reaches the projects' own MCP servers, directly or through their
+    // Runners (#14466).
+    .with_external_mcp_servers(
+        Arc::new(ou_ai::external_mcp::store::PgExternalMcpServerStore::new(
+            context.datastores.postgres.clone(),
+            context.database.service(),
+            keys::encryption_secret(context.env),
+            context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        )),
+        external_mcp_settings,
+    );
     if let Some(ch_client) =
         ai_clickhouse_query_client(context.env, context.datastores.clickhouse.database())
     {

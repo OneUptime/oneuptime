@@ -1083,23 +1083,14 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         .0,
         StatusCode::BAD_REQUEST
     );
+    // Test connection names a saved MCP server, never one described in the body; Node has no
+    // route that discovers one.
     assert_eq!(
         send_json(
             &app,
             Method::POST,
             "/external-mcp-server/test",
             Some(json!({"projectId": "proj-1", "url": "https://mcp.example.com/mcp"}))
-        )
-        .await?
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        send_json(
-            &app,
-            Method::POST,
-            "/external-mcp-server/test",
-            Some(json!({"projectId": "proj-1", "url": "http://169.254.169.254/latest"}))
         )
         .await?
         .0,
@@ -1116,7 +1107,7 @@ async fn all_ai_http_pipelines_and_domain_invariants() -> Result<(), Box<dyn std
         )
         .await?
         .0,
-        StatusCode::OK
+        StatusCode::NOT_FOUND
     );
 
     // Verify LlmLogStore recorded autonomous calls
