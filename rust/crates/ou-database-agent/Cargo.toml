@@ -1,0 +1,24 @@
+[package]
+name = "ou-database-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# What Data Observability reads a PostgreSQL or MySQL database with, and the
+# conversation between the server and the Database Agent beside a database
+# server (#11148): no server crates. The host agent (`oneuptime-agent`, built
+# for Linux, macOS and Windows) depends on it, so it holds only what builds
+# on every system the agent is published for.
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["mysql"] }
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+ou-testkit.workspace = true
