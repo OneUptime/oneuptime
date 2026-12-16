@@ -328,7 +328,7 @@ async fn erase_one_security_user(
     };
 
     let encryption_secret = deps.service.encryption_secret();
-    let prev_secret_owned = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let prev_secret_owned = deps.env.previous_encryption_secret();
     let prev_secret = prev_secret_owned.as_deref();
     let project_id_str = project_id.to_string();
 

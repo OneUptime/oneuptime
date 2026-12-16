@@ -422,7 +422,7 @@ impl PgLicenseStore {
         );
         cfg.is_billing_enabled = env.parse_switch("BILLING_ENABLED", false, true, &mut Vec::new());
         cfg.encryption_secret = encryption_secret(env);
-        cfg.previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        cfg.previous_encryption_secret = env.previous_encryption_secret();
         cfg.configured_marketplace = env
             .get_non_empty("ENTERPRISE_MARKETPLACE")
             .and_then(|v| parse_configured_marketplace(&v));

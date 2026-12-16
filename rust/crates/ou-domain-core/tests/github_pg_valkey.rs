@@ -418,6 +418,30 @@ async fn github_oauth_browser_binding_repo_sync_and_interactive_webhooks_work_on
     .fetch_one(&pool)
     .await?;
     assert_eq!(ai_runs_count, 1);
+    // The run carries the recipe a Runner takes it by, and what was asked where.
+    let (task_type, task_context): (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
+        r#"SELECT "codeFixTaskType", "taskContext" FROM "AIRun"
+           WHERE "projectId" = $1 AND "codeRepositoryId" = $2"#,
+    )
+    .bind(project_id)
+    .bind(api_repo_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(task_type.as_deref(), Some("GitHubIssueFix"));
+    let github = task_context
+        .as_ref()
+        .and_then(|context| context.get("github"))
+        .ok_or("the run names its GitHub conversation")?;
+    assert_eq!(github["codeRepositoryId"], json!(api_repo_id.to_string()));
+    assert_eq!(github["installationId"], json!("10043"));
+    assert_eq!(github["organizationName"], json!("beta-org"));
+    assert_eq!(github["repositoryName"], json!("api-server"));
+    assert_eq!(github["commandType"], json!("Implement"));
+    assert_eq!(github["issueNumber"], json!(42));
+    assert!(github.get("pullRequestNumber").is_none());
+    assert!(github["instruction"]
+        .as_str()
+        .is_some_and(|instruction| instruction.contains("race condition")));
 
     // Same delivery ID replayed -> duplicate-delivery (no second AIRun).
     let (st_m2, body_m2) =

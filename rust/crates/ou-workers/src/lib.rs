@@ -20,6 +20,7 @@ pub mod queue_inspector;
 pub mod queues;
 pub mod run_history;
 pub mod self_heartbeat;
+pub mod update_check;
 pub mod user_notifications;
 
 /// The executors of the catalog's jobs, organized by domain under
@@ -29,6 +30,7 @@ pub mod user_notifications;
 /// run, whatever is registered for it.
 pub mod executors {
     pub mod ai_and_platform;
+    pub mod code_fix_queue;
     pub mod domain_jobs;
     pub mod domain_sweeps;
     pub mod incidents;

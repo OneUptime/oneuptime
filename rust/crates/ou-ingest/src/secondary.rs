@@ -11,6 +11,7 @@ use crate::auth::{
     TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
+use crate::dbt::{read_dbt_manifest, DATA_CHECK_METRIC_DESCRIPTION, DATA_CHECK_METRIC_NAME};
 use crate::dsym::{
     self, DsymStoreBackend, DsymUpload, UploadedDsymPart, MAX_DSYM_FILES_PER_REQUEST,
 };
@@ -61,6 +62,7 @@ use ou_security::event_normalizer::{
 };
 use ou_telemetry::auth::{BudgetSignal, RpmDecision};
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
+use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_codec::{
     canonical_severity_text_for_number, log_severity_number_from_text, AnyValue,
     InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord, OtlpLogsRequest,
@@ -4533,10 +4535,13 @@ async fn dbt_artifacts_ingest(
     };
 
     let manifest = obj.get("manifest").and_then(Value::as_object);
-    let run_results = obj
-        .get("run_results")
-        .or_else(|| obj.get("runResults"))
-        .and_then(Value::as_object);
+    // `body["run_results"] ?? body["runResults"]`, read only when it holds results.
+    let run_results = match obj.get("run_results") {
+        None | Some(Value::Null) => obj.get("runResults"),
+        given => given,
+    }
+    .and_then(Value::as_object)
+    .filter(|results| results.get("results").is_some_and(Value::is_array));
 
     if manifest.is_none() && run_results.is_none() {
         return Err(json_refusal(
@@ -4551,7 +4556,7 @@ async fn dbt_artifacts_ingest(
         .map(|s| s.trim().chars().take(200).collect::<String>());
 
     let summary = if let Some(ref feed_store) = state.feed_store {
-        feed_store
+        let outcome = feed_store
             .record_dbt_artifacts(
                 &policy.project_id,
                 project_name.as_deref(),
@@ -4575,7 +4580,9 @@ async fn dbt_artifacts_ingest(
                         UNEXPLAINED_SERVER_ERROR_MESSAGE,
                     )
                 }
-            })?
+            })?;
+        write_dbt_test_metric_rows(&state, &policy.project_id, &outcome.metric_rows).await?;
+        outcome.summary
     } else {
         // No catalog to match against: what the manifest holds, none of it on a watched table.
         let project = manifest
@@ -4592,14 +4599,12 @@ async fn dbt_artifacts_ingest(
                 "Name the dbt project: send its manifest, or the project's name.",
             ));
         };
-        let (tables, tests) = manifest
-            .map(crate::secondary_stores::read_dbt_tables_and_tests)
-            .unwrap_or_default();
+        let read = manifest.map(read_dbt_manifest).unwrap_or_default();
         let summary = json!({
             "projectName": project,
-            "tables": tables.len(),
+            "tables": read.tables.len(),
             "matchedTables": 0,
-            "tests": tests.len(),
+            "tests": read.tests.len(),
             "matchedTests": 0,
             "testResults": 0,
             "run": Value::Null,
@@ -4609,6 +4614,37 @@ async fn dbt_artifacts_ingest(
     };
 
     Ok((StatusCode::OK, Json(summary)).into_response())
+}
+
+/// `DataCheckIngest.writeCheckMetricRows`: the values an upload's dbt tests
+/// found, written to the `Metric` table 5,000 rows to an insert, then the
+/// check metric listed in the project's metric catalog (logged, never failed).
+async fn write_dbt_test_metric_rows(
+    state: &TelemetryState,
+    project_id: &str,
+    rows: &[Value],
+) -> Result<(), Response> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    for chunk in rows.chunks(5_000) {
+        write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", chunk).await?;
+    }
+    if let Some(service) = state.otlp_service.as_ref() {
+        service
+            .service_resolver
+            .index_metrics(
+                project_id,
+                &[MetricTypeEntry {
+                    name: DATA_CHECK_METRIC_NAME.to_string(),
+                    description: Some(DATA_CHECK_METRIC_DESCRIPTION.to_string()),
+                    unit: Some(String::new()),
+                    ..Default::default()
+                }],
+            )
+            .await;
+    }
+    Ok(())
 }
 
 async fn kubernetes_cost_ingest(
