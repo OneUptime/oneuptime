@@ -2448,6 +2448,7 @@ dependencies = [
  "ou-log-redaction",
  "ou-markdown",
  "ou-model-hooks",
+ "ou-monitor",
  "ou-notifications",
  "ou-sandbox",
  "ou-schema-ir",
