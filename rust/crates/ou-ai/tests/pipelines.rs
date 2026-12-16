@@ -445,26 +445,28 @@ async fn remediation_commands_and_pull_requests_are_gated() -> TestResult {
         "command blocked by CommandPolicy: contains 'kubectl drain'"
     );
 
-    // Five open pull requests per repository at most.
-    for _ in 0..5 {
-        let (status, _) = post(
+    // A pull request is opened only for a run, on its repository's host: an ask that names
+    // neither is refused, and no pull request is made up or recorded for it.
+    for _ in 0..6 {
+        let (status, reply) = post(
             &app,
             "/api/ai-agent-data/open-pull-request",
             json!({"repository": "o/r"}),
         )
         .await?;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            reply["message"],
+            "The request names no task. Send the taskId of the run this pull request is for."
+        );
+        assert!(reply.get("pullRequestUrl").is_none(), "{reply}");
     }
-    let (status, reply) = post(
-        &app,
-        "/api/ai-agent-data/open-pull-request",
-        json!({"repository": "o/r"}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
-        reply["message"],
-        "open pull request cap reached for repository 'o/r'"
+        state
+            .pipeline_store
+            .count_open_pull_requests_for_repo(None, "o", "r")
+            .await?,
+        0
     );
     Ok(())
 }

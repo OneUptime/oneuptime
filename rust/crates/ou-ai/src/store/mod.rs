@@ -21,8 +21,8 @@ pub use pipelines::{
     AutoRemediationSuggestionUpdate, BeginInvestigationInput, CodeFixAgentSource,
     CodeFixExceptionDetails, CodeFixRepositoryRecord, CompleteInvestigationInput,
     ConversationMessageRecord, ConversationRecord, CreateConversationMessageInput,
-    OpenPullRequestInput, PullRequestRecord, SecurityCaseAiActionRecord,
-    SecurityCaseEvidenceRecord, UpsertConversationInput, UpsertExternalMcpServerInput,
+    PullRequestRecord, SecurityCaseAiActionRecord, SecurityCaseEvidenceRecord,
+    UpsertConversationInput, UpsertExternalMcpServerInput,
 };
 pub use pipelines_memory::InMemoryAiPipelinesStore;
 pub use pipelines_pg::PgAiPipelinesStore;
