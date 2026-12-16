@@ -373,13 +373,13 @@ curl https://oneuptime.com/mcp/tools
 
 This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done. They are tracked in [issue 14465](https://github.com/OneUptime/oneuptime/issues/14465).
 
-- **Setup health and Data Observability**: `get_setup_health`, `get_data_table_freshness`, `get_data_table_lineage`
+- **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
 - **AI and automation**: `list_ai_insights`, `query_ai_insights`, `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `list_auto_remediation_suggestions`, `record_deployment`, `trigger_runbook`, `trigger_workflow`
 - **Investigating**: `lookup_context`, `get_trace`, `query_traces`, `query_feature_flag_impact`, `baseline_anomaly`, `query_metrics`, `top_exceptions`, `find_code_for_exception`, `search_code`, `read_code_file`, `log_histogram`, `search_logs`, `get_profile_hotspots`, `compare_profiles`, `get_profile_function`, `recent_changes`, `get_change_details`, `query_slos`, `query_monitors`, `get_on_call_status`, `query_on_call_pages`, `query_on_call_policies`, `query_incidents`, `search_incidents`, `get_incident_timeline`, `query_alerts`, `search_alerts`, `get_alert_timeline`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`, `query_rum_applications`, `query_rum_web_vitals`, `query_runbooks`, `search_security_events`, `security_event_summary`
 
-The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, the public status page tools and the tools for incident response below work.
+The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, `get_setup_health`, the public status page tools and the tools for incident response below work.
 
 ## ابزارهای پاسخ به حادثه
 
@@ -394,7 +394,7 @@ The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delet
 
 ابزار **`oneuptime_whoami`** پروژه‌ای را که اعتبارنامهٔ شما به آن تعلق دارد (شناسه و نام آن) برمی‌گرداند. برای کلاینتی که وارد شده، همچنین می‌گوید به نام چه کسی وارد شده و آیا می‌تواند تغییری بدهد. این فراخوانی نخست خوبی است تا عامل جای خود را پیدا کند، و چون ابزارهای ساخت `projectId` را از اعتبارنامه می‌گیرند، عامل هرگز لازم نیست شناسهٔ پروژه را بفرستد.
 
-ابزار **`get_setup_health`** بررسی می‌کند چه مواردی در پروژه نادرست پیکربندی شده‌اند یا کم هستند (پایشگرهای بدون سیاست آنکال، روش‌های اعلان تأییدنشده، پراب‌های قطع‌شده، صفحات وضعیت بدون پایشگر) و راه‌حل پیشنهادی هر مورد را برمی‌گرداند. هیچ تغییری ایجاد نمی‌کند.
+ابزار **`get_setup_health`** بررسی می‌کند چه مواردی در پروژه نادرست پیکربندی شده‌اند یا کم هستند (پایشگرهای بدون سیاست آنکال، روش‌های اعلان تأییدنشده، پراب‌های قطع‌شده، صفحات وضعیت بدون پایشگر) و راه‌حل پیشنهادی هر مورد را برمی‌گرداند. هیچ تغییری ایجاد نمی‌کند. It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key. While this server does not work out every check of Setup Health yet, it refuses an answer that one of those checks would change, rather than leave the check out ([issue 14672](https://github.com/OneUptime/oneuptime/issues/14672)).
 
 ابزار **`oneuptime_call_read_tool`** هر ابزار فقط‌خواندنی پروژه را که از طریق `oneuptime_list_resources` پیدا شود — مانند `list_security_events`، `get_runbook` یا `get_data_table_lineage` — اجرا می‌کند، حتی زمانی که مستقیماً در مجموعه پیش‌فرض `core` فهرست نشده باشد. پارامتر `tool` و یک شیء اختیاری `arguments` را ارسال کنید. هیچ تغییری ایجاد نمی‌کند و ابزارهای نوشتاری را رد می‌کند؛ برای فراخوانی ابزارهای نوشتاری خارج از `core` با `?toolsets=all` یا مجموعه ابزار دامنه مربوطه متصل شوید.
 
