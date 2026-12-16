@@ -28,6 +28,7 @@ pub mod public_status_page_tools;
 mod qs;
 mod sdk_schema;
 pub mod server;
+pub mod setup_health_tool;
 pub mod telemetry_tools;
 pub mod workflow_tools;
 
@@ -128,6 +129,7 @@ pub use server::{
     MCP_EVENTS_RETRY_MS, MCP_SERVER_NAME, MCP_WEBHOOKS_WRITE_PERMISSIONS, OAUTH_REQUEST_BODY_LIMIT,
     SUPPORTED_PROTOCOL_VERSIONS,
 };
+pub use setup_health_tool::{is_setup_health_tool, GET_SETUP_HEALTH_TOOL_NAME};
 
 /// Builds the complete `ou-mcp` Axum router combining Streamable HTTP JSON-RPC 2.0,
 /// OAuth 2.1 + PKCE + DCR + CIMD, RFC 9728/8414 discovery metadata, live SSE events, and webhooks.

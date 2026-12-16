@@ -373,13 +373,13 @@ curl https://oneuptime.com/mcp/tools
 
 This server does not offer the following tools of OneUptime's MCP server yet. They are not listed, and a client that calls one by name is told that nothing was done. They are tracked in [issue 14465](https://github.com/OneUptime/oneuptime/issues/14465).
 
-- **Setup health and Data Observability**: `get_setup_health`, `get_data_table_freshness`, `get_data_table_lineage`
+- **Data Observability**: `get_data_table_freshness`, `get_data_table_lineage`
 - **Setting things up**: `set_up_website_monitoring`, `set_up_monitor`, `set_up_service_monitor`, `set_up_slo`, `apply_setup_health_fix`, `set_up_paging`, `add_to_on_call_policy`, `invite_people`, `publish_status_page`, `set_how_to_reach_me`, `add_monitors_to_status_page`, `who_is_told`
 - **Data Security**: `query_data_security_proposals`, `draft_data_security_rule`, `scrub_data_security_finding`, `judge_data_security_finding`, `change_data_security_issue`, `set_data_store_owners`, `save_data_security_rule`, `respond_on_data_store`, `fix_data_security_issue_with_ai`, `decide_data_security_proposal`
 - **AI and automation**: `list_ai_insights`, `query_ai_insights`, `get_ai_investigation`, `confirm_or_dismiss_insight`, `get_ai_outcomes`, `list_code_tasks`, `start_code_task`, `watch_pull_request_in_production`, `get_pull_request_production_verdict`, `list_auto_remediation_suggestions`, `trigger_runbook`, `trigger_workflow`
 - **Investigating**: `lookup_context`, `get_trace`, `query_traces`, `query_feature_flag_impact`, `baseline_anomaly`, `query_metrics`, `top_exceptions`, `find_code_for_exception`, `search_code`, `read_code_file`, `log_histogram`, `search_logs`, `get_profile_hotspots`, `compare_profiles`, `get_profile_function`, `recent_changes`, `get_change_details`, `query_slos`, `query_monitors`, `get_on_call_status`, `query_on_call_pages`, `query_on_call_policies`, `query_incidents`, `search_incidents`, `get_incident_timeline`, `query_alerts`, `search_alerts`, `get_alert_timeline`, `query_telemetry_resources`, `query_resource_telemetry`, `query_containers`, `query_rum_applications`, `query_rum_web_vitals`, `query_runbooks`, `search_security_events`, `security_event_summary`
 
-The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, the public status page tools, `record_deployment` and the tools for incident response below work.
+The tools for each kind of record (`create_`, `get_`, `list_`, `update_`, `delete_` and `count_`), the helpers, `oneuptime_call_read_tool`, `oneuptime_move_in_list`, `search_docs` and `read_docs`, `get_setup_health`, the public status page tools, `record_deployment` and the tools for incident response below work.
 
 ## Strumenti per la risposta agli incidenti
 
@@ -394,7 +394,7 @@ Un ciclo tipico: `list_incidents` → `acknowledge_incident` → indagare con `l
 
 Lo strumento **`oneuptime_whoami`** restituisce il progetto a cui appartengono le tue credenziali (il suo ID e il suo nome). Per un client che ha effettuato l'accesso, dice anche con quale utente è collegato e se può apportare modifiche. È una buona prima chiamata perché un agente si orienti, e poiché gli strumenti di creazione prendono `projectId` dalle credenziali, l'agente non deve mai passare un ID di progetto.
 
-Lo strumento **`get_setup_health`** verifica cosa è configurato male o manca nel progetto (monitor senza policy di reperibilità, metodi di notifica non verificati, sonde disconnesse, pagine di stato senza monitor) e restituisce la correzione consigliata per ogni riscontro. Non modifica nulla.
+Lo strumento **`get_setup_health`** verifica cosa è configurato male o manca nel progetto (monitor senza policy di reperibilità, metodi di notifica non verificati, sonde disconnesse, pagine di stato senza monitor) e restituisce la correzione consigliata per ogni riscontro. Non modifica nulla. It answers a client that signed in, as the Setup health page answers a member of the project, and refuses an API key. While this server does not work out every check of Setup Health yet, it refuses an answer that one of those checks would change, rather than leave the check out ([issue 14672](https://github.com/OneUptime/oneuptime/issues/14672)).
 
 Lo strumento **`oneuptime_call_read_tool`** esegue qualsiasi strumento di progetto in sola lettura scoperto tramite `oneuptime_list_resources` — come `list_security_events`, `get_runbook` o `get_data_table_lineage` — anche quando non è elencato direttamente nel profilo predefinito `core`. Passa `tool` e un oggetto opzionale `arguments`. Non modifica nulla e rifiuta gli strumenti di scrittura; connettiti con `?toolsets=all` o con un profilo di dominio per chiamare strumenti di scrittura fuori da `core`.
 

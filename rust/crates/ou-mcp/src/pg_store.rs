@@ -52,6 +52,7 @@ use crate::public_status_page_tools::run_public_status_page_tool;
 use crate::server::{
     ApiKeyIdentity, ApiKeyVerifier, McpAuditEntry, McpAuditStore, ProjectEventAccessGuard,
 };
+use crate::setup_health_tool::run_setup_health_tool;
 use crate::telemetry_tools::run_telemetry_tool;
 use crate::workflow_tools::{is_workflow_tool, run_workflow_tool};
 
@@ -509,6 +510,14 @@ impl McpToolBackend for PgMcpBackend {
             return result.map_err(|failure| failure.message);
         }
 
+        // The project's Setup Health findings, from their route, as the caller (WorkflowTools'
+        // get_setup_health).
+        if let Some(result) =
+            run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result.map_err(|failure| failure.message);
+        }
+
         // Logs, metrics, spans and the other telemetry, from the model's analytics route, as the
         // caller (#14465).
         if let Some(result) =
@@ -755,6 +764,12 @@ impl McpToolBackend for PgMcpBackend {
             {
                 return result;
             }
+        }
+        // Setup Health reads its route too, and a refusal keeps the route's status code and answer.
+        if let Some(result) =
+            run_setup_health_tool(self.api_client.as_deref(), ctx, &tool.name, arguments).await
+        {
+            return result;
         }
         self.execute_tool(catalog, tool, arguments, ctx)
             .await
