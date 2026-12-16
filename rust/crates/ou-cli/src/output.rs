@@ -1,7 +1,10 @@
 //! Output formatting (`json`, `yaml`, `table`, `wide`, `-q/--quiet`) and ANSI color control
-//! matching `packages/CLI/Core/OutputFormatter.ts` (`#13728`).
+//! matching `packages/CLI/Core/OutputFormatter.ts` (`#13728`). What is printed is a
+//! [`JsValue`]: an object's keys and a table's columns come in the order the server sent them,
+//! or the CLI wrote them, as `JSON.parse` and object literals kept them for Node's CLI.
 
-use serde_json::Value;
+use crate::js_value::{JsObject, JsValue};
+use std::collections::HashMap;
 
 /// Supported output formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +101,7 @@ impl DisplayOptions {
 const PRIORITY_COLUMNS: &[&str] = &["_id", "name", "title", "status", "createdAt", "updatedAt"];
 
 /// Formats a JSON value according to `DisplayOptions`.
-pub fn format_value(value: &Value, opts: DisplayOptions) -> String {
+pub fn format_value(value: &JsValue, opts: DisplayOptions) -> String {
     if opts.quiet {
         return format_quiet(value);
     }
@@ -110,16 +113,16 @@ pub fn format_value(value: &Value, opts: DisplayOptions) -> String {
     }
 }
 
-/// Pretty-prints JSON with 2-space indentation.
-pub fn format_json(value: &Value) -> String {
+/// Pretty-prints JSON with 2-space indentation, its keys in order.
+pub fn format_json(value: &JsValue) -> String {
     format!("{value:#}")
 }
 
 /// Formats quiet (`-q`) output: extracts `_id`, `id`, or `name` per item, one per line.
-pub fn format_quiet(value: &Value) -> String {
+pub fn format_quiet(value: &JsValue) -> String {
     match value {
-        Value::Null => String::new(),
-        Value::Array(items) => items
+        JsValue::Null => String::new(),
+        JsValue::Array(items) => items
             .iter()
             .filter_map(extract_quiet_item)
             .collect::<Vec<_>>()
@@ -128,13 +131,13 @@ pub fn format_quiet(value: &Value) -> String {
     }
 }
 
-fn extract_quiet_item(item: &Value) -> Option<String> {
+fn extract_quiet_item(item: &JsValue) -> Option<String> {
     match item {
-        Value::Null => None,
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Object(map) => ["_id", "id", "name"]
+        JsValue::Null => None,
+        JsValue::String(s) if !s.is_empty() => Some(s.clone()),
+        JsValue::Number(n) => Some(n.to_string()),
+        JsValue::Bool(b) => Some(b.to_string()),
+        JsValue::Object(map) => ["_id", "id", "name"]
             .into_iter()
             .filter_map(|key| map.get(key))
             .filter_map(|v| scalar_to_string(unwrap_wire_value(v)))
@@ -144,20 +147,20 @@ fn extract_quiet_item(item: &Value) -> Option<String> {
 }
 
 /// Formats a JSON value into YAML matching `OutputFormatter.ts`.
-pub fn format_yaml(value: &Value) -> String {
+pub fn format_yaml(value: &JsValue) -> String {
     let mut out = String::new();
     write_yaml(&mut out, value, 0);
     out.trim_end_matches('\n').to_string()
 }
 
-fn write_yaml(out: &mut String, value: &Value, indent: usize) {
+fn write_yaml(out: &mut String, value: &JsValue, indent: usize) {
     let pad = " ".repeat(indent);
     match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
-        Value::String(s) => write_yaml_string(out, s, indent),
-        Value::Array(items) => {
+        JsValue::Null => out.push_str("null"),
+        JsValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        JsValue::Number(n) => out.push_str(&n.to_string()),
+        JsValue::String(s) => write_yaml_string(out, s, indent),
+        JsValue::Array(items) => {
             if items.is_empty() {
                 out.push_str("[]");
                 return;
@@ -168,11 +171,11 @@ fn write_yaml(out: &mut String, value: &Value, indent: usize) {
                     out.push_str(&pad);
                 }
                 match item {
-                    Value::Object(map) if !map.is_empty() => {
+                    JsValue::Object(map) if !map.is_empty() => {
                         out.push_str("- ");
                         write_yaml_map_entries(out, map, indent + 2);
                     }
-                    Value::Array(sub) if !sub.is_empty() => {
+                    JsValue::Array(sub) if !sub.is_empty() => {
                         out.push_str("-\n");
                         out.push_str(&" ".repeat(indent + 2));
                         write_yaml(out, item, indent + 2);
@@ -184,7 +187,7 @@ fn write_yaml(out: &mut String, value: &Value, indent: usize) {
                 }
             }
         }
-        Value::Object(map) => {
+        JsValue::Object(map) => {
             if map.is_empty() {
                 out.push_str("{}");
                 return;
@@ -196,7 +199,7 @@ fn write_yaml(out: &mut String, value: &Value, indent: usize) {
 
 /// Writes `map` with its keys at column `indent`; the caller has already placed the
 /// cursor where the first key goes.
-fn write_yaml_map_entries(out: &mut String, map: &serde_json::Map<String, Value>, indent: usize) {
+fn write_yaml_map_entries(out: &mut String, map: &JsObject, indent: usize) {
     let pad = " ".repeat(indent);
     for (idx, (k, v)) in map.iter().enumerate() {
         if idx > 0 {
@@ -205,12 +208,12 @@ fn write_yaml_map_entries(out: &mut String, map: &serde_json::Map<String, Value>
         }
         write_yaml_key(out, k);
         match v {
-            Value::Object(sub) if !sub.is_empty() => {
+            JsValue::Object(sub) if !sub.is_empty() => {
                 out.push_str(":\n");
                 out.push_str(&" ".repeat(indent + 2));
                 write_yaml_map_entries(out, sub, indent + 2);
             }
-            Value::Array(sub) if !sub.is_empty() => {
+            JsValue::Array(sub) if !sub.is_empty() => {
                 out.push_str(":\n");
                 out.push_str(&" ".repeat(indent + 2));
                 write_yaml(out, v, indent + 2);
@@ -235,7 +238,7 @@ fn write_yaml_key(out: &mut String, key: &str) {
     if identifier && !is_yaml_keyword(key) {
         out.push_str(key);
     } else {
-        out.push_str(&Value::from(key).to_string());
+        out.push_str(&json_string(key));
     }
 }
 
@@ -255,10 +258,15 @@ fn write_yaml_string(out: &mut String, s: &str, indent: usize) {
         return;
     }
     if needs_yaml_quoting(s) {
-        out.push_str(&Value::from(s).to_string());
+        out.push_str(&json_string(s));
     } else {
         out.push_str(s);
     }
+}
+
+/// Text as a JSON string (`JSON.stringify(text)`).
+fn json_string(text: &str) -> String {
+    JsValue::String(text.to_string()).to_string()
 }
 
 /// Words YAML reads as a boolean, null or special float rather than as a string.
@@ -318,15 +326,15 @@ fn needs_yaml_quoting(s: &str) -> bool {
 /// Formats JSON as `formatTable` in `OutputFormatter.ts` does, for `table` and `wide`: a count
 /// as it is, one record as a table of its fields and their values, a list as a table of its
 /// records, whose columns are the first record's fields (six at most, the common ones first,
-/// unless `wide`).
-pub fn format_table(value: &Value, wide: bool, use_color: bool) -> String {
+/// unless `wide`), in the order the first record has them.
+pub fn format_table(value: &JsValue, wide: bool, use_color: bool) -> String {
     match value {
-        Value::Null => "No data returned.".to_string(),
-        Value::String(s) if s.is_empty() => "No data returned.".to_string(),
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Object(map) => {
+        JsValue::Null => "No data returned.".to_string(),
+        JsValue::String(s) if s.is_empty() => "No data returned.".to_string(),
+        JsValue::String(s) => s.clone(),
+        JsValue::Number(n) => n.to_string(),
+        JsValue::Bool(b) => b.to_string(),
+        JsValue::Object(map) => {
             // `formatSingleObject`: each field and its value, whole.
             let rows: Vec<Vec<String>> = map
                 .iter()
@@ -334,14 +342,14 @@ pub fn format_table(value: &Value, wide: bool, use_color: bool) -> String {
                 .collect();
             box_table(&[], &rows)
         }
-        Value::Array(items) => {
+        JsValue::Array(items) => {
             let Some(first) = items.first() else {
                 return "No results found.".to_string();
             };
             let Some(first) = first.as_object() else {
                 return format_json(value);
             };
-            let mut columns: Vec<&str> = first.keys().map(String::as_str).collect();
+            let mut columns: Vec<&str> = first.keys().collect();
             if !wide && columns.len() > 6 {
                 columns = PRIORITY_COLUMNS
                     .iter()
@@ -360,18 +368,24 @@ pub fn format_table(value: &Value, wide: bool, use_color: bool) -> String {
                 .iter()
                 .map(|column| cyan(column, use_color))
                 .collect();
+            // Each record's fields put in their columns in one pass over the record, as an
+            // object keeps its keys in a list: a field no column has is left out, and a column
+            // the record has no field for is empty.
+            let at: HashMap<&str, usize> = columns
+                .iter()
+                .enumerate()
+                .map(|(place, column)| (*column, place))
+                .collect();
             let rows: Vec<Vec<String>> = items
                 .iter()
                 .map(|item| {
-                    columns
-                        .iter()
-                        .map(|column| {
-                            item.as_object()
-                                .and_then(|map| map.get(*column))
-                                .map(|value| truncate_value(value, 60))
-                                .unwrap_or_default()
-                        })
-                        .collect()
+                    let mut cells = vec![String::new(); columns.len()];
+                    for (key, value) in item.as_object().into_iter().flat_map(JsObject::iter) {
+                        if let Some(cell) = at.get(key).and_then(|place| cells.get_mut(*place)) {
+                            *cell = truncate_value(value, 60);
+                        }
+                    }
+                    cells
                 })
                 .collect();
             box_table(&head, &rows)
@@ -542,12 +556,12 @@ pub fn shorten(text: &str, max: usize) -> String {
 
 /// A value in a list's cell (`truncateValue`): what [`unwrap_value_for_table`] makes of it, or
 /// its JSON, shortened to `max`.
-fn truncate_value(value: &Value, max: usize) -> String {
+fn truncate_value(value: &JsValue, max: usize) -> String {
     if value.is_null() {
         return String::new();
     }
     let text = unwrap_value_for_table(value).unwrap_or_else(|| match value {
-        Value::Object(_) | Value::Array(_) => value.to_string(),
+        JsValue::Object(_) | JsValue::Array(_) => value.to_string(),
         other => scalar_to_string(other).unwrap_or_default(),
     });
     shorten(&text, max)
@@ -555,7 +569,7 @@ fn truncate_value(value: &Value, max: usize) -> String {
 
 /// A value in a record's table (`formatSingleValue`): what [`unwrap_value_for_table`] makes of
 /// it, or its JSON, whole.
-fn format_single_value(value: &Value) -> String {
+fn format_single_value(value: &JsValue) -> String {
     if value.is_null() {
         return String::new();
     }
@@ -564,19 +578,17 @@ fn format_single_value(value: &Value) -> String {
 
 /// `unwrapPrimitive`: text, a number or a true/false, alone or in OneUptime's
 /// `{_type, value}`; a UTC time as `2026-10-14 09:12:44 UTC`.
-fn unwrap_primitive(value: &Value) -> Option<String> {
+fn unwrap_primitive(value: &JsValue) -> Option<String> {
     match value {
-        Value::String(s) => Some(format_iso_timestamp_for_table(s)),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Object(map)
-            if map.get("_type").is_some_and(Value::is_string) && map.contains_key("value") =>
-        {
-            match &map["value"] {
-                Value::Null => Some(String::new()),
-                Value::String(s) => Some(format_iso_timestamp_for_table(s)),
-                Value::Number(n) => Some(n.to_string()),
-                Value::Bool(b) => Some(b.to_string()),
+        JsValue::String(s) => Some(format_iso_timestamp_for_table(s)),
+        JsValue::Number(n) => Some(n.to_string()),
+        JsValue::Bool(b) => Some(b.to_string()),
+        JsValue::Object(map) if map.get("_type").and_then(JsValue::as_str).is_some() => {
+            match map.get("value")? {
+                JsValue::Null => Some(String::new()),
+                JsValue::String(s) => Some(format_iso_timestamp_for_table(s)),
+                JsValue::Number(n) => Some(n.to_string()),
+                JsValue::Bool(b) => Some(b.to_string()),
                 _ => None,
             }
         }
@@ -586,7 +598,7 @@ fn unwrap_primitive(value: &Value) -> Option<String> {
 
 /// `unwrapValueForTable`: a value as a table shows it, or `None` for one it shows as JSON: a
 /// list as its values, separated by commas; a related record as its name, title or ID.
-fn unwrap_value_for_table(value: &Value) -> Option<String> {
+fn unwrap_value_for_table(value: &JsValue) -> Option<String> {
     if value.is_null() {
         return Some(String::new());
     }
@@ -594,7 +606,7 @@ fn unwrap_value_for_table(value: &Value) -> Option<String> {
         return Some(direct);
     }
     match value {
-        Value::Array(items) => {
+        JsValue::Array(items) => {
             let mut parts = Vec::new();
             for item in items {
                 let unwrapped = unwrap_value_for_table(item)?;
@@ -604,7 +616,7 @@ fn unwrap_value_for_table(value: &Value) -> Option<String> {
             }
             Some(parts.join(", "))
         }
-        Value::Object(map) if map.contains_key("_id") => {
+        JsValue::Object(map) if map.contains_key("_id") => {
             let named = |key: &str| map.get(key).and_then(unwrap_primitive);
             named("name")
                 .filter(|name| !name.is_empty())
@@ -648,18 +660,18 @@ fn format_iso_timestamp_for_table(text: &str) -> String {
 }
 
 /// The value inside OneUptime's `{_type, value}`, or the value itself.
-fn unwrap_wire_value(v: &Value) -> &Value {
+fn unwrap_wire_value(v: &JsValue) -> &JsValue {
     v.as_object()
         .filter(|map| map.contains_key("_type"))
         .and_then(|map| map.get("value"))
         .unwrap_or(v)
 }
 
-fn scalar_to_string(v: &Value) -> Option<String> {
+fn scalar_to_string(v: &JsValue) -> Option<String> {
     match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
+        JsValue::String(s) => Some(s.clone()),
+        JsValue::Number(n) => Some(n.to_string()),
+        JsValue::Bool(b) => Some(b.to_string()),
         _ => None,
     }
 }
@@ -667,7 +679,12 @@ fn scalar_to_string(v: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    /// A `json!` value, its keys sorted as `serde_json` holds them.
+    fn js(value: Value) -> JsValue {
+        JsValue::from(&value)
+    }
 
     #[test]
     fn display_options_resolution() -> Result<(), Box<dyn std::error::Error>> {
@@ -726,7 +743,7 @@ mod tests {
     struct NodeTable {
         format: String,
         color: bool,
-        data: Value,
+        data: JsValue,
         text: String,
     }
 
@@ -779,7 +796,7 @@ mod tests {
 
     #[test]
     fn json_output_is_pretty_printed_with_two_spaces() -> TestResult {
-        let value = json!({"a": [1, {"b": null}]});
+        let value = js(json!({"a": [1, {"b": null}]}));
         let expected = "{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ]\n}";
         assert_eq!(format_json(&value), expected);
         assert_eq!(format_value(&value, display("json")?), expected);
@@ -789,7 +806,7 @@ mod tests {
     #[test]
     fn quiet_prints_one_identifier_per_item_like_output_formatter_ts() -> TestResult {
         let quiet = DisplayOptions::resolve(None, false, true, false, true);
-        let items = json!([
+        let items = js(json!([
             null,
             "",
             "plain-id",
@@ -802,7 +819,7 @@ mod tests {
             {"_id": [1], "name": "non-scalar-id-falls-through"},
             {"_id": {"_type": "ObjectID"}, "name": "valueless-wrapper-falls-through"},
             {"other": 1}
-        ]);
+        ]));
         assert_eq!(
             format_value(&items, quiet),
             [
@@ -818,32 +835,35 @@ mod tests {
             .join("\n")
         );
         assert_eq!(
-            format_value(&json!([{"_id": "id-1", "name": "API Down"}]), quiet),
+            format_value(&js(json!([{"_id": "id-1", "name": "API Down"}])), quiet),
             "id-1"
         );
-        assert_eq!(format_value(&json!({"id": "abc"}), quiet), "abc");
+        assert_eq!(format_value(&js(json!({"id": "abc"})), quiet), "abc");
         assert_eq!(
-            format_value(&json!({"name": {"_type": "Name", "value": "svc"}}), quiet),
+            format_value(
+                &js(json!({"name": {"_type": "Name", "value": "svc"}})),
+                quiet
+            ),
             "svc"
         );
-        assert_eq!(format_value(&json!([]), quiet), "");
-        assert_eq!(format_value(&Value::Null, quiet), "");
-        assert_eq!(format_value(&json!(42), quiet), "42");
-        assert_eq!(format_value(&json!({"other": 1}), quiet), "");
+        assert_eq!(format_value(&js(json!([])), quiet), "");
+        assert_eq!(format_value(&JsValue::Null, quiet), "");
+        assert_eq!(format_value(&js(json!(42)), quiet), "42");
+        assert_eq!(format_value(&js(json!({"other": 1})), quiet), "");
         Ok(())
     }
 
     #[test]
     fn quiet_prints_numeric_and_boolean_identifiers() {
-        assert_eq!(format_quiet(&json!({"_id": 42})), "42");
-        assert_eq!(format_quiet(&json!({"id": true})), "true");
+        assert_eq!(format_quiet(&js(json!({"_id": 42}))), "42");
+        assert_eq!(format_quiet(&js(json!({"id": true}))), "true");
     }
 
     // The YAML expectations below are what `formatYaml` in `OutputFormatter.ts` prints.
 
     #[test]
     fn yaml_matches_output_formatter_ts_for_nested_collections() -> TestResult {
-        let value = json!({
+        let value = js(json!({
             "flag": true,
             "quotedBool": "yes",
             "quotedNum": "42",
@@ -857,7 +877,7 @@ mod tests {
             "nestedObj": {"inner": {"x": 1}},
             "items": [{"name": "one", "tags": ["a", "b"]}],
             "nil": null
-        });
+        }));
         assert_eq!(
             format_value(&value, display("yaml")?),
             [
@@ -896,13 +916,13 @@ mod tests {
 
     #[test]
     fn yaml_lists_of_objects_lists_and_empty_collections() {
-        let value = json!([
+        let value = js(json!([
             {"name": "one", "nested": {"x": 1, "y": {"z": 2}}, "tags": ["a", "b"]},
             {},
             [],
             [1, [2, 3]],
             "s"
-        ]);
+        ]));
         assert_eq!(
             format_yaml(&value),
             [
@@ -926,9 +946,9 @@ mod tests {
             .join("\n")
         );
         assert_eq!(
-            format_yaml(
-                &json!({"arrOfEmptyObj": [{}], "emptyNested": [[]], "matrix": [[1, 2], [3]]})
-            ),
+            format_yaml(&js(
+                json!({"arrOfEmptyObj": [{}], "emptyNested": [[]], "matrix": [[1, 2], [3]]})
+            )),
             [
                 "arrOfEmptyObj:",
                 "  - {}",
@@ -947,12 +967,12 @@ mod tests {
 
     #[test]
     fn yaml_block_scalars_indent_two_past_their_key() {
-        let value = json!({
+        let value = js(json!({
             "items": [{"a": "x\ny"}],
             "list": [{"a": {"b": "c\nd"}}],
             "obj": {"k": "p\nq"},
             "text": "a\n\nb"
-        });
+        }));
         assert_eq!(
             format_yaml(&value),
             [
@@ -976,15 +996,15 @@ mod tests {
             ]
             .join("\n")
         );
-        assert_eq!(format_yaml(&json!("a\nb")), "|-\n  a\n  b");
-        assert_eq!(format_yaml(&json!(["x\ny\n"])), "- |\n    x\n    y");
+        assert_eq!(format_yaml(&js(json!("a\nb"))), "|-\n  a\n  b");
+        assert_eq!(format_yaml(&js(json!(["x\ny\n"]))), "- |\n    x\n    y");
     }
 
     #[test]
     fn yaml_keys_are_bare_only_when_plain_identifiers() {
-        let value = json!({
+        let value = js(json!({
             "": 6, "$ref": 3, "Null": 8, "a/b": 2, "my key": 1, "ok_key": 7, "true": 5, "x.y-z": 9
-        });
+        }));
         assert_eq!(
             format_yaml(&value),
             [
@@ -1003,7 +1023,7 @@ mod tests {
 
     #[test]
     fn yaml_quotes_strings_yaml_would_read_differently() {
-        let value = json!([
+        let value = js(json!([
             "",
             " pad",
             "*ref",
@@ -1022,7 +1042,7 @@ mod tests {
             "trailing ",
             "-.5",
             "+1"
-        ]);
+        ]));
         assert_eq!(
             format_yaml(&value),
             [
@@ -1054,7 +1074,7 @@ mod tests {
         // `OutputFormatter.ts` leaves these bare, but `- end:` reads back as a mapping and
         // U+0085 is a YAML line break, so both are quoted here.
         assert_eq!(
-            format_yaml(&json!(["end:", "c1\u{85}", "inf"])),
+            format_yaml(&js(json!(["end:", "c1\u{85}", "inf"]))),
             "- \"end:\"\n- \"c1\u{85}\"\n- \"inf\""
         );
     }

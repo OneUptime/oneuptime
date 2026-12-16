@@ -202,6 +202,10 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
         "ou-db-pg record_privacy: measurements of private incidents are hidden",
     ),
     (
+        "KubernetesCostAllocation",
+        "ou-analytics-api created_rows: a created cost row's efficiency weight and weighted efficiency are worked out from its costs",
+    ),
+    (
         "Log",
         "ou-analytics-api base_api: picked resources become the entity keys logs carry",
     ),

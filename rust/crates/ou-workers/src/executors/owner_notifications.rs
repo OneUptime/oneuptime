@@ -20,11 +20,13 @@
 //! writes feed entries, and marks source records notified ONLY after delivery
 //! succeeds (`#14089`, `#14336`, `#14407`, `#14422`).
 
+use crate::affected_resources;
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::owner_added;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::owner_dispatch::{
     all_owner_notification_jobs, build_owner_notification_probe, owner_delivery_left_alone_since,
@@ -34,25 +36,17 @@ use crate::owner_dispatch::{
 };
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
-    UserNotificationService, UserWhatsAppPayload, EVENT_AI_AGENT_OWNER_ADDED,
-    EVENT_ALERT_ADDED_TO_EPISODE, EVENT_ALERT_CREATED_OWNER, EVENT_ALERT_EPISODE_CREATED,
-    EVENT_ALERT_EPISODE_NOTE_POSTED, EVENT_ALERT_EPISODE_OWNER_ADDED,
-    EVENT_ALERT_EPISODE_STATE_CHANGED, EVENT_ALERT_NOTE_POSTED, EVENT_ALERT_OWNER_ADDED,
-    EVENT_ALERT_REMINDER, EVENT_ALERT_STATE_CHANGED, EVENT_DASHBOARD_OWNER_ADDED,
-    EVENT_DATA_ASSET_OWNER_ADDED, EVENT_DATA_PIPELINE_OWNER_ADDED, EVENT_DATA_STORE_OWNER_ADDED,
-    EVENT_INCIDENT_ADDED_TO_EPISODE, EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_EPISODE_CREATED,
-    EVENT_INCIDENT_EPISODE_NOTE_POSTED, EVENT_INCIDENT_EPISODE_OWNER_ADDED,
+    UserNotificationService, UserWhatsAppPayload, EVENT_ALERT_ADDED_TO_EPISODE,
+    EVENT_ALERT_CREATED_OWNER, EVENT_ALERT_EPISODE_CREATED, EVENT_ALERT_EPISODE_NOTE_POSTED,
+    EVENT_ALERT_EPISODE_STATE_CHANGED, EVENT_ALERT_NOTE_POSTED, EVENT_ALERT_REMINDER,
+    EVENT_ALERT_STATE_CHANGED, EVENT_INCIDENT_ADDED_TO_EPISODE, EVENT_INCIDENT_CREATED_OWNER,
+    EVENT_INCIDENT_EPISODE_CREATED, EVENT_INCIDENT_EPISODE_NOTE_POSTED,
     EVENT_INCIDENT_EPISODE_STATE_CHANGED, EVENT_INCIDENT_MEMBER_ADDED, EVENT_INCIDENT_NOTE_POSTED,
-    EVENT_INCIDENT_OWNER_ADDED, EVENT_INCIDENT_REMINDER, EVENT_INCIDENT_STATE_CHANGED,
-    EVENT_INCOMING_CALL_POLICY_OWNER_ADDED, EVENT_MONITOR_CREATED, EVENT_MONITOR_GROUP_OWNER_ADDED,
-    EVENT_MONITOR_OWNER_ADDED, EVENT_MONITOR_STATUS_CHANGED, EVENT_ON_CALL_POLICY_OWNER_ADDED,
-    EVENT_ON_CALL_SCHEDULE_OWNER_ADDED, EVENT_PROBE_OWNER_ADDED, EVENT_RUNBOOK_OWNER_ADDED,
-    EVENT_RUNNER_OWNER_ADDED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
-    EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED, EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED,
-    EVENT_SCHEDULED_MAINTENANCE_REMINDER, EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED,
-    EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED, EVENT_SLO_OWNER_ADDED,
-    EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED, EVENT_STATUS_PAGE_CREATED,
-    EVENT_STATUS_PAGE_OWNER_ADDED, EVENT_WORKFLOW_OWNER_ADDED,
+    EVENT_INCIDENT_REMINDER, EVENT_INCIDENT_STATE_CHANGED, EVENT_MONITOR_CREATED,
+    EVENT_MONITOR_STATUS_CHANGED, EVENT_SCHEDULED_MAINTENANCE_CREATED,
+    EVENT_SCHEDULED_MAINTENANCE_NOTE_POSTED, EVENT_SCHEDULED_MAINTENANCE_REMINDER,
+    EVENT_SCHEDULED_MAINTENANCE_STATE_CHANGED, EVENT_STATUS_PAGE_ANNOUNCEMENT_CREATED,
+    EVENT_STATUS_PAGE_CREATED,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -66,7 +60,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
-const BATCH_LIMIT: i64 = 500;
+pub(crate) const BATCH_LIMIT: i64 = 500;
 const FEED_DISPLAY_COLOR: &str = "#3b82f6";
 const MAX_DELIVERY_ATTEMPTS: i32 = 5;
 const EPISODE_MEMBER_EMAIL_LIMIT: usize = 20;
@@ -339,7 +333,7 @@ fn strip_leading_hash(label: &str) -> String {
     label.trim().trim_start_matches('#').to_string()
 }
 
-fn render_safe_markdown(raw: &str) -> String {
+pub(crate) fn render_safe_markdown(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -388,56 +382,13 @@ async fn load_user_locale_prefs(pool: &PgPool, user_id: Uuid) -> UserLocalePrefs
     }
 }
 
+/// The language `user_id` reads OneUptime in, when they chose one.
+pub(crate) async fn load_user_language(pool: &PgPool, user_id: Uuid) -> Option<String> {
+    load_user_locale_prefs(pool, user_id).await.language
+}
+
 fn format_user_time(dt: DateTime<Utc>, prefs: &UserLocalePrefs) -> String {
     format_time_in_user_preference(dt, prefs.timezone.as_deref(), prefs.clock_format.as_deref())
-}
-
-async fn load_incident_affected_monitors(pool: &PgPool, incident_id: Uuid) -> String {
-    let names: Vec<String> = sqlx::query_scalar(
-        r#"SELECT m."name"
-           FROM "IncidentMonitor" im
-           INNER JOIN "Monitor" m ON m."_id" = im."monitorId" AND m."deletedAt" IS NULL
-           WHERE im."incidentId" = $1
-           ORDER BY m."name" ASC"#,
-    )
-    .bind(incident_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    let cleaned: Vec<String> = names
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if cleaned.is_empty() {
-        "None".to_string()
-    } else {
-        cleaned.join(", ")
-    }
-}
-
-async fn load_scheduled_maintenance_affected_monitors(pool: &PgPool, sm_id: Uuid) -> String {
-    let names: Vec<String> = sqlx::query_scalar(
-        r#"SELECT m."name"
-           FROM "ScheduledMaintenanceMonitor" smm
-           INNER JOIN "Monitor" m ON m."_id" = smm."monitorId" AND m."deletedAt" IS NULL
-           WHERE smm."scheduledMaintenanceId" = $1
-           ORDER BY m."name" ASC"#,
-    )
-    .bind(sm_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    let cleaned: Vec<String> = names
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if cleaned.is_empty() {
-        "None".to_string()
-    } else {
-        cleaned.join(", ")
-    }
 }
 
 async fn load_declared_by(
@@ -489,7 +440,7 @@ async fn load_declared_by(
     "OneUptime".to_string()
 }
 
-fn build_whatsapp_payload(
+pub(crate) fn build_whatsapp_payload(
     template_id: WhatsAppTemplateId,
     pairs: &[(&str, String)],
 ) -> UserWhatsAppPayload {
@@ -1013,7 +964,7 @@ async fn finish_owner_feed(
     }
 }
 
-async fn mark_bool_column_true(
+pub(crate) async fn mark_bool_column_true(
     pool: &PgPool,
     table: &str,
     column: &str,
@@ -1068,7 +1019,7 @@ pub fn is_supported_owner_job(job_name: &str) -> bool {
             | "AlertEpisodeOwner:SendAlertAddedEmail"
             | "StatusPageOwner:SendAnnouncementCreatedEmail"
             | "IncidentMember:SendMemberAddedEmail"
-    ) || find_owner_added_spec_by_job(job_name).is_some()
+    ) || owner_added::find_owner_added_spec_by_job(job_name).is_some()
 }
 
 /// Runs multi-channel notification delivery for an owner-dispatched job. There
@@ -1175,12 +1126,12 @@ async fn execute_owner_job(
         }
         // --- All 40 owner-added jobs (13 explicit + 27 ResourceOwnersAdded) ---
         other => {
-            let Some(spec) = find_owner_added_spec_by_job(other) else {
+            let Some(spec) = owner_added::find_owner_added_spec_by_job(other) else {
                 return Err(HandlerError::Failed(format!(
                     "Owner notification job '{other}' has no real delivery handler; refusing to settle silently"
                 )));
             };
-            send_owner_added_for_spec(deps, spec, deadline, now).await?
+            owner_added::send_owner_added(deps, spec, deadline, now).await?
         }
     };
 
@@ -1279,7 +1230,7 @@ async fn resume_pending_owner_deliveries(
             handled = handled.saturating_add(1);
 
             let req_opt = build_resume_request(
-                &deps.pool,
+                deps,
                 &base_url,
                 &kind,
                 project_id,
@@ -1406,7 +1357,7 @@ async fn resume_pending_owner_deliveries(
 
 #[allow(clippy::too_many_arguments)]
 async fn build_resume_request(
-    pool: &PgPool,
+    deps: &ExecutorDeps,
     base_url: &str,
     kind: &str,
     project_id: Uuid,
@@ -1416,10 +1367,9 @@ async fn build_resume_request(
     is_project_owner: bool,
     now: DateTime<Utc>,
 ) -> Option<SendUserNotificationRequest> {
-    if let Some(spec) = find_owner_added_spec_by_kind(kind) {
-        return build_owner_added_request_for_resource(
-            pool,
-            base_url,
+    if let Some(spec) = owner_added::find_owner_added_spec_by_kind(kind) {
+        return owner_added::owner_added_request(
+            deps,
             spec,
             project_id,
             resource_id,
@@ -1428,6 +1378,7 @@ async fn build_resume_request(
         )
         .await;
     }
+    let pool = &deps.pool;
 
     match kind {
         "IncidentCreated" => {
@@ -1852,7 +1803,8 @@ async fn build_incident_created_request_by_id(
     let created_by_user_id: Option<Uuid> = row.try_get("createdByUserId").ok().flatten();
     let created_by_probe_id: Option<Uuid> = row.try_get("createdByProbeId").ok().flatten();
 
-    let affected_monitors = load_incident_affected_monitors(pool, incident_id).await;
+    let affected_monitors =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let declared_by = load_declared_by(pool, created_by_user_id, created_by_probe_id).await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
     let declared_at_str = format_user_time(declared_at, &prefs);
@@ -2130,7 +2082,7 @@ async fn build_alert_created_request_by_id(
                   p."name" AS "projectName",
                   st."name" AS "stateName", st."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor",
-                  m."name" AS "monitorName"
+                  m."name" AS "monitorName", a."seriesLabels"
            FROM "Alert" a
            LEFT JOIN "Project" p ON p."_id" = a."projectId" AND p."deletedAt" IS NULL
            LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
@@ -2197,6 +2149,7 @@ async fn build_alert_created_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_default();
+    let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
     let created_at = row
         .try_get::<Option<DateTime<Utc>>, _>("createdAt")
         .ok()
@@ -2230,11 +2183,16 @@ async fn build_alert_created_request_by_id(
     );
     vars.insert(
         "resourcesAffected".to_string(),
-        Value::String(if monitor_name.is_empty() {
-            "None".to_string()
-        } else {
-            monitor_name.clone()
-        }),
+        Value::String(
+            affected_resources::text_for_alert(
+                pool,
+                project_id,
+                alert_id,
+                series_labels.as_ref().and_then(Value::as_object),
+                "None",
+            )
+            .await,
+        ),
     );
     vars.insert("declaredBy".to_string(), Value::String(declared_by));
     vars.insert("declaredAt".to_string(), Value::String(declared_at_str));
@@ -3358,7 +3316,6 @@ async fn build_scheduled_maintenance_created_request_by_id(
     let starts_at: Option<DateTime<Utc>> = row.try_get("startsAt").ok().flatten();
     let ends_at: Option<DateTime<Utc>> = row.try_get("endsAt").ok().flatten();
 
-    let affected_monitors = load_scheduled_maintenance_affected_monitors(pool, sm_id).await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let view_link =
@@ -3387,10 +3344,6 @@ async fn build_scheduled_maintenance_created_request_by_id(
     vars.insert(
         "currentStateTextColor".to_string(),
         Value::String("#ffffff".to_string()),
-    );
-    vars.insert(
-        "resourcesAffected".to_string(),
-        Value::String(affected_monitors),
     );
     if let Some(s) = starts_at {
         vars.insert(
@@ -3864,7 +3817,8 @@ async fn build_incident_state_change_request_by_id(
         changed_at,
     )
     .await;
-    let affected = load_incident_affected_monitors(pool, incident_id).await;
+    let affected =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
@@ -4112,13 +4066,12 @@ async fn build_alert_state_change_request_by_id(
                   p."name" AS "projectName",
                   st."name" AS "stateName", st."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor",
-                  m."name" AS "monitorName"
+                  a."seriesLabels"
            FROM "AlertStateTimeline" tl
            INNER JOIN "Alert" a ON a."_id" = tl."alertId" AND a."deletedAt" IS NULL
            LEFT JOIN "Project" p ON p."_id" = tl."projectId" AND p."deletedAt" IS NULL
            LEFT JOIN "AlertState" st ON st."_id" = tl."alertStateId" AND st."deletedAt" IS NULL
            LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-           LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
            WHERE tl."_id" = $1 AND tl."projectId" = $2 AND tl."deletedAt" IS NULL"#,
     )
     .bind(timeline_id)
@@ -4171,11 +4124,7 @@ async fn build_alert_state_change_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let monitor_name = row
-        .try_get::<Option<String>, _>("monitorName")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "None".to_string());
+    let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
     let changed_at = row
         .try_get::<Option<DateTime<Utc>>, _>("startsAt")
         .ok()
@@ -4246,7 +4195,18 @@ async fn build_alert_state_change_request_by_id(
             Value::String(render_safe_markdown(&tl_root_cause)),
         );
     }
-    vars.insert("resourcesAffected".to_string(), Value::String(monitor_name));
+    let resources_affected = affected_resources::text_for_alert(
+        pool,
+        project_id,
+        alert_id,
+        series_labels.as_ref().and_then(Value::as_object),
+        "",
+    )
+    .await;
+    vars.insert(
+        "resourcesAffected".to_string(),
+        Value::String(resources_affected),
+    );
     vars.insert("alertSeverity".to_string(), Value::String(sev_name));
     vars.insert("alertSeverityColor".to_string(), Value::String(sev_color));
     vars.insert(
@@ -5775,7 +5735,8 @@ async fn build_incident_note_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let affected = load_incident_affected_monitors(pool, incident_id).await;
+    let affected =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let note_kind = if is_private { "Private" } else { "Public" };
@@ -6007,13 +5968,12 @@ async fn build_alert_note_request_by_id(
                   p."name" AS "projectName",
                   st."name" AS "stateName", st."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor",
-                  m."name" AS "monitorName"
+                  a."seriesLabels"
            FROM "AlertInternalNote" n
            INNER JOIN "Alert" a ON a."_id" = n."alertId" AND a."deletedAt" IS NULL
            LEFT JOIN "Project" p ON p."_id" = n."projectId" AND p."deletedAt" IS NULL
            LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
            LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-           LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
            WHERE n."_id" = $1 AND n."projectId" = $2 AND n."deletedAt" IS NULL"#,
     )
     .bind(note_id)
@@ -6061,11 +6021,7 @@ async fn build_alert_note_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let monitor_name = row
-        .try_get::<Option<String>, _>("monitorName")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "None".to_string());
+    let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let view_link = format!("{base_url}/dashboard/{project_id}/alerts/{alert_id}");
@@ -6090,7 +6046,18 @@ async fn build_alert_note_request_by_id(
         "alertSeverityTextColor".to_string(),
         Value::String("#ffffff".to_string()),
     );
-    vars.insert("resourcesAffected".to_string(), Value::String(monitor_name));
+    let resources_affected = affected_resources::text_for_alert(
+        pool,
+        project_id,
+        alert_id,
+        series_labels.as_ref().and_then(Value::as_object),
+        "None",
+    )
+    .await;
+    vars.insert(
+        "resourcesAffected".to_string(),
+        Value::String(resources_affected),
+    );
     vars.insert(
         "note".to_string(),
         Value::String(render_safe_markdown(&note_md)),
@@ -7175,7 +7142,8 @@ pub async fn build_incident_reminder_request_by_id(
         .unwrap_or(now);
 
     let open_duration = format_open_duration((now - declared_at).num_seconds());
-    let affected = load_incident_affected_monitors(pool, incident_id).await;
+    let affected =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
     let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
     let subject = format!("[Reminder] Incident {number_label} is still {state_name} - {title}");
@@ -7289,11 +7257,10 @@ pub async fn build_alert_reminder_request_by_id(
                   a."alertNumber", a."alertNumberWithPrefix", a."createdAt",
                   st."name" AS "stateName", st."color" AS "stateColor",
                   sev."name" AS "sevName", sev."color" AS "sevColor",
-                  m."name" AS "monitorName"
+                  a."seriesLabels"
            FROM "Alert" a
            LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
            LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-           LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
            WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
     )
     .bind(alert_id)
@@ -7335,11 +7302,7 @@ pub async fn build_alert_reminder_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let monitor_name = row
-        .try_get::<Option<String>, _>("monitorName")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "None".to_string());
+    let series_labels: Option<Value> = row.try_get("seriesLabels").ok().flatten();
     let created_at = row
         .try_get::<Option<DateTime<Utc>>, _>("createdAt")
         .ok()
@@ -7380,7 +7343,18 @@ pub async fn build_alert_reminder_request_by_id(
         "alertSeverityTextColor".to_string(),
         Value::String("#ffffff".to_string()),
     );
-    vars.insert("resourcesAffected".to_string(), Value::String(monitor_name));
+    let resources_affected = affected_resources::text_for_alert(
+        pool,
+        project_id,
+        alert_id,
+        series_labels.as_ref().and_then(Value::as_object),
+        "None",
+    )
+    .await;
+    vars.insert(
+        "resourcesAffected".to_string(),
+        Value::String(resources_affected),
+    );
     vars.insert(
         "createdAt".to_string(),
         Value::String(format_user_time(created_at, &prefs)),
@@ -7507,7 +7481,8 @@ pub async fn build_scheduled_maintenance_reminder_request_by_id(
         .unwrap_or(now);
 
     let open_duration = format_open_duration((now - opened_at).num_seconds());
-    let affected = load_scheduled_maintenance_affected_monitors(pool, sm_id).await;
+    let affected =
+        affected_resources::text_for_scheduled_maintenance(pool, project_id, sm_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
     let view_link =
         format!("{base_url}/dashboard/{project_id}/scheduled-maintenance-events/{sm_id}");
@@ -8661,7 +8636,8 @@ async fn build_incident_member_added_request_by_id(
         .ok()
         .flatten()
         .unwrap_or_else(|| "#ef4444".to_string());
-    let affected = load_incident_affected_monitors(pool, incident_id).await;
+    let affected =
+        affected_resources::text_for_incident(pool, project_id, incident_id, "None").await;
     let prefs = load_user_locale_prefs(pool, user_id).await;
 
     let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
@@ -8851,2098 +8827,6 @@ async fn send_incident_member_added_emails(
     Ok(processed)
 }
 
-// ============================================================================
-// GROUP F: All 40 Owner-Added Jobs (13 Explicit + 27 ResourceOwnersAdded)
-// ============================================================================
-
-#[derive(Debug, Clone, Copy)]
-enum OwnerAddedTemplate {
-    Incident,
-    Alert,
-    IncidentEpisode,
-    AlertEpisode,
-    ScheduledMaintenance,
-    Monitor,
-    StatusPage,
-    AIAgent,
-    Probe,
-    DataAsset,
-    DataPipeline,
-    DataStore,
-    GenericResource,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct OwnerAddedSpec {
-    job_name: &'static str,
-    kind: OwnerNotificationKind,
-    event_type: &'static str,
-    resource_table: &'static str,
-    owner_user_table: &'static str,
-    owner_team_table: &'static str,
-    fk_col: &'static str,
-    display_col: &'static str,
-    /// Dashboard path segment under `/dashboard/{project_id}/` (with `{id}` placeholder or static path).
-    dashboard_subpath: &'static str,
-    resource_type: &'static str,
-    resource_noun: &'static str,
-    template: OwnerAddedTemplate,
-    whatsapp_template: Option<WhatsAppTemplateId>,
-    feed_target: Option<FeedTarget>,
-    push_entity_type: Option<&'static str>,
-    /// Whether to seed a default email-on `UserNotificationSetting` row for active members
-    /// (matches Node's `ResourceOwnersAdded.ts` + SLO + Data* jobs).
-    seed_default_email_setting: bool,
-}
-
-const OWNER_ADDED_SPECS: &[OwnerAddedSpec] = &[
-    // --- 13 Explicit Owner-Added Jobs ---
-    OwnerAddedSpec {
-        job_name: "IncidentOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::IncidentOwnerAdded,
-        event_type: EVENT_INCIDENT_OWNER_ADDED,
-        resource_table: "Incident",
-        owner_user_table: "IncidentOwnerUser",
-        owner_team_table: "IncidentOwnerTeam",
-        fk_col: "incidentId",
-        display_col: "title",
-        dashboard_subpath: "incidents/{id}",
-        resource_type: "Incident",
-        resource_noun: "incident",
-        template: OwnerAddedTemplate::Incident,
-        whatsapp_template: Some(WhatsAppTemplateId::IncidentOwnerAddedNotification),
-        feed_target: Some(FeedTarget::Incident),
-        push_entity_type: Some("incident"),
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "AlertOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::AlertOwnerAdded,
-        event_type: EVENT_ALERT_OWNER_ADDED,
-        resource_table: "Alert",
-        owner_user_table: "AlertOwnerUser",
-        owner_team_table: "AlertOwnerTeam",
-        fk_col: "alertId",
-        display_col: "title",
-        dashboard_subpath: "alerts/{id}",
-        resource_type: "Alert",
-        resource_noun: "alert",
-        template: OwnerAddedTemplate::Alert,
-        whatsapp_template: Some(WhatsAppTemplateId::AlertOwnerAddedNotification),
-        feed_target: Some(FeedTarget::Alert),
-        push_entity_type: Some("alert"),
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "IncidentEpisodeOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::IncidentEpisodeOwnerAdded,
-        event_type: EVENT_INCIDENT_EPISODE_OWNER_ADDED,
-        resource_table: "IncidentEpisode",
-        owner_user_table: "IncidentEpisodeOwnerUser",
-        owner_team_table: "IncidentEpisodeOwnerTeam",
-        fk_col: "incidentEpisodeId",
-        display_col: "title",
-        dashboard_subpath: "incidents/episodes/{id}",
-        resource_type: "Incident Episode",
-        resource_noun: "incident episode",
-        template: OwnerAddedTemplate::IncidentEpisode,
-        whatsapp_template: Some(WhatsAppTemplateId::IncidentEpisodeOwnerAddedNotification),
-        feed_target: Some(FeedTarget::IncidentEpisode),
-        push_entity_type: Some("incidentEpisode"),
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "AlertEpisodeOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::AlertEpisodeOwnerAdded,
-        event_type: EVENT_ALERT_EPISODE_OWNER_ADDED,
-        resource_table: "AlertEpisode",
-        owner_user_table: "AlertEpisodeOwnerUser",
-        owner_team_table: "AlertEpisodeOwnerTeam",
-        fk_col: "alertEpisodeId",
-        display_col: "title",
-        dashboard_subpath: "alerts/episodes/{id}",
-        resource_type: "Alert Episode",
-        resource_noun: "alert episode",
-        template: OwnerAddedTemplate::AlertEpisode,
-        whatsapp_template: Some(WhatsAppTemplateId::AlertEpisodeOwnerAddedNotification),
-        feed_target: Some(FeedTarget::AlertEpisode),
-        push_entity_type: Some("alertEpisode"),
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "ScheduledMaintenanceOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::ScheduledMaintenanceOwnerAdded,
-        event_type: EVENT_SCHEDULED_MAINTENANCE_OWNER_ADDED,
-        resource_table: "ScheduledMaintenance",
-        owner_user_table: "ScheduledMaintenanceOwnerUser",
-        owner_team_table: "ScheduledMaintenanceOwnerTeam",
-        fk_col: "scheduledMaintenanceId",
-        display_col: "title",
-        dashboard_subpath: "scheduled-maintenance-events/{id}",
-        resource_type: "Scheduled Maintenance",
-        resource_noun: "scheduled maintenance event",
-        template: OwnerAddedTemplate::ScheduledMaintenance,
-        whatsapp_template: Some(WhatsAppTemplateId::ScheduledMaintenanceOwnerAddedNotification),
-        feed_target: Some(FeedTarget::ScheduledMaintenance),
-        push_entity_type: Some("scheduledMaintenance"),
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "MonitorOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::MonitorOwnerAdded,
-        event_type: EVENT_MONITOR_OWNER_ADDED,
-        resource_table: "Monitor",
-        owner_user_table: "MonitorOwnerUser",
-        owner_team_table: "MonitorOwnerTeam",
-        fk_col: "monitorId",
-        display_col: "name",
-        dashboard_subpath: "monitors/{id}",
-        resource_type: "Monitor",
-        resource_noun: "monitor",
-        template: OwnerAddedTemplate::Monitor,
-        whatsapp_template: Some(WhatsAppTemplateId::MonitorOwnerAddedNotification),
-        feed_target: Some(FeedTarget::Monitor),
-        push_entity_type: Some("monitor"),
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "StatusPageOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::StatusPageOwnerAdded,
-        event_type: EVENT_STATUS_PAGE_OWNER_ADDED,
-        resource_table: "StatusPage",
-        owner_user_table: "StatusPageOwnerUser",
-        owner_team_table: "StatusPageOwnerTeam",
-        fk_col: "statusPageId",
-        display_col: "name",
-        dashboard_subpath: "status-pages/{id}",
-        resource_type: "Status Page",
-        resource_noun: "status page",
-        template: OwnerAddedTemplate::StatusPage,
-        whatsapp_template: Some(WhatsAppTemplateId::StatusPageOwnerAddedNotification),
-        feed_target: None,
-        push_entity_type: Some("statusPage"),
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "AIAgentOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::AIAgentOwnerAdded,
-        event_type: EVENT_AI_AGENT_OWNER_ADDED,
-        resource_table: "AIAgent",
-        owner_user_table: "AIAgentOwnerUser",
-        owner_team_table: "AIAgentOwnerTeam",
-        fk_col: "aiAgentId",
-        display_col: "name",
-        dashboard_subpath: "code",
-        resource_type: "AI Agent",
-        resource_noun: "AI agent",
-        template: OwnerAddedTemplate::AIAgent,
-        whatsapp_template: Some(WhatsAppTemplateId::AIAgentOwnerAddedNotification),
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "ProbeOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::ProbeOwnerAdded,
-        event_type: EVENT_PROBE_OWNER_ADDED,
-        resource_table: "Probe",
-        owner_user_table: "ProbeOwnerUser",
-        owner_team_table: "ProbeOwnerTeam",
-        fk_col: "probeId",
-        display_col: "name",
-        dashboard_subpath: "monitors/settings/probes/{id}",
-        resource_type: "Probe",
-        resource_noun: "probe",
-        template: OwnerAddedTemplate::Probe,
-        whatsapp_template: Some(WhatsAppTemplateId::ProbeOwnerAddedNotification),
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: false,
-    },
-    OwnerAddedSpec {
-        job_name: "SloOwners:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::ServiceLevelObjectiveOwnerAdded,
-        event_type: EVENT_SLO_OWNER_ADDED,
-        resource_table: "ServiceLevelObjective",
-        owner_user_table: "ServiceLevelObjectiveOwnerUser",
-        owner_team_table: "ServiceLevelObjectiveOwnerTeam",
-        fk_col: "serviceLevelObjectiveId",
-        display_col: "name",
-        dashboard_subpath: "slos/{id}",
-        resource_type: "Service Level Objective",
-        resource_noun: "SLO",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "DataAssetOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::DataAssetOwnerAdded,
-        event_type: EVENT_DATA_ASSET_OWNER_ADDED,
-        resource_table: "DataAsset",
-        owner_user_table: "DataAssetOwnerUser",
-        owner_team_table: "DataAssetOwnerTeam",
-        fk_col: "dataAssetId",
-        display_col: "name",
-        dashboard_subpath: "data-observability/tables/{id}",
-        resource_type: "Data Table",
-        resource_noun: "data table",
-        template: OwnerAddedTemplate::DataAsset,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "DataPipelineOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::DataPipelineOwnerAdded,
-        event_type: EVENT_DATA_PIPELINE_OWNER_ADDED,
-        resource_table: "DataPipeline",
-        owner_user_table: "DataPipelineOwnerUser",
-        owner_team_table: "DataPipelineOwnerTeam",
-        fk_col: "dataPipelineId",
-        display_col: "jobName",
-        dashboard_subpath: "data-observability/pipelines/{id}",
-        resource_type: "Data Pipeline",
-        resource_noun: "data pipeline",
-        template: OwnerAddedTemplate::DataPipeline,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "DataStoreOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::DataStoreOwnerAdded,
-        event_type: EVENT_DATA_STORE_OWNER_ADDED,
-        resource_table: "DataStore",
-        owner_user_table: "DataStoreOwnerUser",
-        owner_team_table: "DataStoreOwnerTeam",
-        fk_col: "dataStoreId",
-        display_col: "name",
-        dashboard_subpath: "data-security/stores/{id}",
-        resource_type: "Data Store",
-        resource_noun: "data store",
-        template: OwnerAddedTemplate::DataStore,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    // --- 27 ResourceOwnersAdded Wrapper Jobs ---
-    OwnerAddedSpec {
-        job_name: "CephClusterOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::CephClusterOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "CephCluster",
-        owner_user_table: "CephClusterOwnerUser",
-        owner_team_table: "CephClusterOwnerTeam",
-        fk_col: "cephClusterId",
-        display_col: "name",
-        dashboard_subpath: "ceph/{id}",
-        resource_type: "Ceph Cluster",
-        resource_noun: "Ceph cluster",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "CloudResourceOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::CloudResourceOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "CloudResource",
-        owner_user_table: "CloudResourceOwnerUser",
-        owner_team_table: "CloudResourceOwnerTeam",
-        fk_col: "cloudResourceId",
-        display_col: "name",
-        dashboard_subpath: "cloud/{id}",
-        resource_type: "Cloud Resource",
-        resource_noun: "cloud resource",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "DashboardOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::DashboardOwnerAdded,
-        event_type: EVENT_DASHBOARD_OWNER_ADDED,
-        resource_table: "Dashboard",
-        owner_user_table: "DashboardOwnerUser",
-        owner_team_table: "DashboardOwnerTeam",
-        fk_col: "dashboardId",
-        display_col: "name",
-        dashboard_subpath: "dashboards/{id}",
-        resource_type: "Dashboard",
-        resource_noun: "dashboard",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "DatabaseServerOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::DatabaseServerOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "DatabaseServer",
-        owner_user_table: "DatabaseServerOwnerUser",
-        owner_team_table: "DatabaseServerOwnerTeam",
-        fk_col: "databaseServerId",
-        display_col: "name",
-        dashboard_subpath: "databases/{id}",
-        resource_type: "Database Server",
-        resource_noun: "database server",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "DockerHostOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::DockerHostOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "DockerHost",
-        owner_user_table: "DockerHostOwnerUser",
-        owner_team_table: "DockerHostOwnerTeam",
-        fk_col: "dockerHostId",
-        display_col: "name",
-        dashboard_subpath: "docker/{id}",
-        resource_type: "Docker Host",
-        resource_noun: "Docker host",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "DockerSwarmClusterOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::DockerSwarmClusterOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "DockerSwarmCluster",
-        owner_user_table: "DockerSwarmClusterOwnerUser",
-        owner_team_table: "DockerSwarmClusterOwnerTeam",
-        fk_col: "dockerSwarmClusterId",
-        display_col: "name",
-        dashboard_subpath: "docker-swarm/{id}",
-        resource_type: "Docker Swarm Cluster",
-        resource_noun: "Docker Swarm cluster",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "HostOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::HostOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "Host",
-        owner_user_table: "HostOwnerUser",
-        owner_team_table: "HostOwnerTeam",
-        fk_col: "hostId",
-        display_col: "name",
-        dashboard_subpath: "host/{id}",
-        resource_type: "Host",
-        resource_noun: "host",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "IncomingCallPolicyOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::IncomingCallPolicyOwnerAdded,
-        event_type: EVENT_INCOMING_CALL_POLICY_OWNER_ADDED,
-        resource_table: "IncomingCallPolicy",
-        owner_user_table: "IncomingCallPolicyOwnerUser",
-        owner_team_table: "IncomingCallPolicyOwnerTeam",
-        fk_col: "incomingCallPolicyId",
-        display_col: "name",
-        dashboard_subpath: "on-call-duty/incoming-call-policies/{id}",
-        resource_type: "Incoming Call Policy",
-        resource_noun: "incoming call policy",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "IoTFleetOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::IoTFleetOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "IoTFleet",
-        owner_user_table: "IoTFleetOwnerUser",
-        owner_team_table: "IoTFleetOwnerTeam",
-        fk_col: "iotFleetId",
-        display_col: "name",
-        dashboard_subpath: "iot/{id}",
-        resource_type: "IoT Fleet",
-        resource_noun: "IoT fleet",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "KubernetesClusterOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::KubernetesClusterOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "KubernetesCluster",
-        owner_user_table: "KubernetesClusterOwnerUser",
-        owner_team_table: "KubernetesClusterOwnerTeam",
-        fk_col: "kubernetesClusterId",
-        display_col: "name",
-        dashboard_subpath: "kubernetes/{id}",
-        resource_type: "Kubernetes Cluster",
-        resource_noun: "Kubernetes cluster",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "MessageQueueOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::MessageQueueOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "MessageQueue",
-        owner_user_table: "MessageQueueOwnerUser",
-        owner_team_table: "MessageQueueOwnerTeam",
-        fk_col: "messageQueueId",
-        display_col: "name",
-        dashboard_subpath: "queues/{id}",
-        resource_type: "Message Queue",
-        resource_noun: "message queue",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "MonitorGroupOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::MonitorGroupOwnerAdded,
-        event_type: EVENT_MONITOR_GROUP_OWNER_ADDED,
-        resource_table: "MonitorGroup",
-        owner_user_table: "MonitorGroupOwnerUser",
-        owner_team_table: "MonitorGroupOwnerTeam",
-        fk_col: "monitorGroupId",
-        display_col: "name",
-        dashboard_subpath: "monitor-groups/{id}",
-        resource_type: "Monitor Group",
-        resource_noun: "monitor group",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "NetworkDeviceOwner:SendOwnerAddedEmail",
-        kind: OwnerNotificationKind::NetworkDeviceOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "NetworkDevice",
-        owner_user_table: "NetworkDeviceOwnerUser",
-        owner_team_table: "NetworkDeviceOwnerTeam",
-        fk_col: "networkDeviceId",
-        display_col: "name",
-        dashboard_subpath: "network-devices/{id}",
-        resource_type: "Network Device",
-        resource_noun: "network device",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "OnCallDutyPolicyOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::OnCallDutyPolicyOwnerAdded,
-        event_type: EVENT_ON_CALL_POLICY_OWNER_ADDED,
-        resource_table: "OnCallDutyPolicy",
-        owner_user_table: "OnCallDutyPolicyOwnerUser",
-        owner_team_table: "OnCallDutyPolicyOwnerTeam",
-        fk_col: "onCallDutyPolicyId",
-        display_col: "name",
-        dashboard_subpath: "on-call-duty/policies/{id}",
-        resource_type: "On-Call Policy",
-        resource_noun: "on-call duty policy",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "OnCallDutyPolicyScheduleOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::OnCallDutyPolicyScheduleOwnerAdded,
-        event_type: EVENT_ON_CALL_SCHEDULE_OWNER_ADDED,
-        resource_table: "OnCallDutyPolicySchedule",
-        owner_user_table: "OnCallDutyPolicyScheduleOwnerUser",
-        owner_team_table: "OnCallDutyPolicyScheduleOwnerTeam",
-        fk_col: "onCallDutyPolicyScheduleId",
-        display_col: "name",
-        dashboard_subpath: "on-call-duty/schedules/{id}",
-        resource_type: "On-Call Schedule",
-        resource_noun: "on-call schedule",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "OpenStackCloudOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::OpenStackCloudOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "OpenStackCloud",
-        owner_user_table: "OpenStackCloudOwnerUser",
-        owner_team_table: "OpenStackCloudOwnerTeam",
-        fk_col: "openStackCloudId",
-        display_col: "name",
-        dashboard_subpath: "openstack/{id}",
-        resource_type: "OpenStack Cloud",
-        resource_noun: "OpenStack cloud",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "PodmanHostOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::PodmanHostOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "PodmanHost",
-        owner_user_table: "PodmanHostOwnerUser",
-        owner_team_table: "PodmanHostOwnerTeam",
-        fk_col: "podmanHostId",
-        display_col: "name",
-        dashboard_subpath: "podman/{id}",
-        resource_type: "Podman Host",
-        resource_noun: "Podman host",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "ProxmoxClusterOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::ProxmoxClusterOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "ProxmoxCluster",
-        owner_user_table: "ProxmoxClusterOwnerUser",
-        owner_team_table: "ProxmoxClusterOwnerTeam",
-        fk_col: "proxmoxClusterId",
-        display_col: "name",
-        dashboard_subpath: "proxmox/{id}",
-        resource_type: "Proxmox Cluster",
-        resource_noun: "Proxmox cluster",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "RumApplicationOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::RumApplicationOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "RumApplication",
-        owner_user_table: "RumApplicationOwnerUser",
-        owner_team_table: "RumApplicationOwnerTeam",
-        fk_col: "rumApplicationId",
-        display_col: "name",
-        dashboard_subpath: "rum/{id}",
-        resource_type: "RUM Application",
-        resource_noun: "RUM application",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "RunbookOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::RunbookOwnerAdded,
-        event_type: EVENT_RUNBOOK_OWNER_ADDED,
-        resource_table: "Runbook",
-        owner_user_table: "RunbookOwnerUser",
-        owner_team_table: "RunbookOwnerTeam",
-        fk_col: "runbookId",
-        display_col: "name",
-        dashboard_subpath: "runbooks/{id}",
-        resource_type: "Runbook",
-        resource_noun: "runbook",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "RunnerOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::RunnerOwnerAdded,
-        event_type: EVENT_RUNNER_OWNER_ADDED,
-        resource_table: "Runner",
-        owner_user_table: "RunnerOwnerUser",
-        owner_team_table: "RunnerOwnerTeam",
-        fk_col: "runnerId",
-        display_col: "name",
-        dashboard_subpath: "runbooks/runners/{id}",
-        resource_type: "Runner",
-        resource_noun: "runner",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "ServerlessFunctionOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::ServerlessFunctionOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "ServerlessFunction",
-        owner_user_table: "ServerlessFunctionOwnerUser",
-        owner_team_table: "ServerlessFunctionOwnerTeam",
-        fk_col: "serverlessFunctionId",
-        display_col: "name",
-        dashboard_subpath: "serverless/{id}",
-        resource_type: "Serverless Function",
-        resource_noun: "serverless function",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "ServiceOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::ServiceOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "Service",
-        owner_user_table: "ServiceOwnerUser",
-        owner_team_table: "ServiceOwnerTeam",
-        fk_col: "serviceId",
-        display_col: "name",
-        dashboard_subpath: "service/{id}",
-        resource_type: "Service",
-        resource_noun: "service",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "StorageArrayOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::StorageArrayOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "StorageArray",
-        owner_user_table: "StorageArrayOwnerUser",
-        owner_team_table: "StorageArrayOwnerTeam",
-        fk_col: "storageArrayId",
-        display_col: "name",
-        dashboard_subpath: "storage-arrays/{id}",
-        resource_type: "Storage Array",
-        resource_noun: "storage array",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "VMwareVCenterOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::VMwareVCenterOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "VMwareVCenter",
-        owner_user_table: "VMwareVCenterOwnerUser",
-        owner_team_table: "VMwareVCenterOwnerTeam",
-        fk_col: "vmwareVCenterId",
-        display_col: "name",
-        dashboard_subpath: "vmware/{id}",
-        resource_type: "VMware vCenter",
-        resource_noun: "VMware vCenter",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "WorkflowOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::WorkflowOwnerAdded,
-        event_type: EVENT_WORKFLOW_OWNER_ADDED,
-        resource_table: "Workflow",
-        owner_user_table: "WorkflowOwnerUser",
-        owner_team_table: "WorkflowOwnerTeam",
-        fk_col: "workflowId",
-        display_col: "name",
-        dashboard_subpath: "workflows/{id}",
-        resource_type: "Workflow",
-        resource_noun: "workflow",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-    OwnerAddedSpec {
-        job_name: "XcpNgPoolOwner:SendOwnerAddedNotification",
-        kind: OwnerNotificationKind::XcpNgPoolOwnerAdded,
-        event_type: EVENT_SERVICE_OR_INFRASTRUCTURE_OWNER_ADDED,
-        resource_table: "XcpNgPool",
-        owner_user_table: "XcpNgPoolOwnerUser",
-        owner_team_table: "XcpNgPoolOwnerTeam",
-        fk_col: "xcpNgPoolId",
-        display_col: "name",
-        dashboard_subpath: "xcp-ng/{id}",
-        resource_type: "XCP-ng Pool",
-        resource_noun: "XCP-ng pool",
-        template: OwnerAddedTemplate::GenericResource,
-        whatsapp_template: None,
-        feed_target: None,
-        push_entity_type: None,
-        seed_default_email_setting: true,
-    },
-];
-
-fn find_owner_added_spec_by_job(job_name: &str) -> Option<&'static OwnerAddedSpec> {
-    OWNER_ADDED_SPECS.iter().find(|s| s.job_name == job_name)
-}
-
-fn find_owner_added_spec_by_kind(kind: &str) -> Option<&'static OwnerAddedSpec> {
-    OWNER_ADDED_SPECS.iter().find(|s| s.kind.as_str() == kind)
-}
-
-fn format_dashboard_link(
-    base_url: &str,
-    project_id: Uuid,
-    subpath: &str,
-    resource_id: Uuid,
-) -> String {
-    let resolved = subpath.replace("{id}", &resource_id.to_string());
-    format!("{base_url}/dashboard/{project_id}/{resolved}")
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn build_owner_added_request_for_resource(
-    pool: &PgPool,
-    base_url: &str,
-    spec: &OwnerAddedSpec,
-    project_id: Uuid,
-    resource_id: Uuid,
-    user_id: Uuid,
-    team_id: Option<Uuid>,
-) -> Option<SendUserNotificationRequest> {
-    let view_link =
-        format_dashboard_link(base_url, project_id, spec.dashboard_subpath, resource_id);
-    let prefs = load_user_locale_prefs(pool, user_id).await;
-
-    let mut about = NotificationAbout {
-        project_id: Some(project_id),
-        user_id: Some(user_id),
-        team_id,
-        ..NotificationAbout::default()
-    };
-
-    match spec.template {
-        OwnerAddedTemplate::Incident => {
-            let row = sqlx::query(
-                r#"SELECT i."title", i."description", i."incidentNumber", i."incidentNumberWithPrefix",
-                          st."name" AS "stateName", st."color" AS "stateColor",
-                          sev."name" AS "sevName", sev."color" AS "sevColor"
-                   FROM "Incident" i
-                   LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId" AND st."deletedAt" IS NULL
-                   LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
-                   WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            about.incident_id = Some(resource_id);
-            let title: String = row.try_get("title").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let num = format_number_label(
-                row.try_get::<Option<String>, _>("incidentNumberWithPrefix")
-                    .ok()
-                    .flatten(),
-                row.try_get::<Option<i32>, _>("incidentNumber")
-                    .ok()
-                    .flatten(),
-            );
-            let state_name = row
-                .try_get::<Option<String>, _>("stateName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Open".to_string());
-            let state_color = row
-                .try_get::<Option<String>, _>("stateColor")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "#ef4444".to_string());
-            let sev_name = row
-                .try_get::<Option<String>, _>("sevName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Unspecified".to_string());
-            let sev_color = row
-                .try_get::<Option<String>, _>("sevColor")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "#ef4444".to_string());
-            let affected = load_incident_affected_monitors(pool, resource_id).await;
-            let subject = if team_id.is_some() {
-                format!("[Incident {num}] - Your team was added as an owner")
-            } else {
-                format!("[Incident {num}] - You have been added as an owner")
-            };
-            let mut vars = Map::new();
-            vars.insert("incidentTitle".to_string(), Value::String(title.clone()));
-            vars.insert("incidentNumber".to_string(), Value::String(num.clone()));
-            vars.insert(
-                "incidentDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert("currentState".to_string(), Value::String(state_name));
-            vars.insert("currentStateColor".to_string(), Value::String(state_color));
-            vars.insert(
-                "currentStateTextColor".to_string(),
-                Value::String("#ffffff".to_string()),
-            );
-            vars.insert("incidentSeverity".to_string(), Value::String(sev_name));
-            vars.insert(
-                "incidentSeverityColor".to_string(),
-                Value::String(sev_color),
-            );
-            vars.insert(
-                "incidentSeverityTextColor".to_string(),
-                Value::String("#ffffff".to_string()),
-            );
-            vars.insert("resourcesAffected".to_string(), Value::String(affected));
-            vars.insert(
-                "incidentViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-            set_push_entity(&mut vars, "incident", resource_id);
-
-            let whatsapp = build_whatsapp_payload(
-                WhatsAppTemplateId::IncidentOwnerAddedNotification,
-                &[
-                    ("incident_number", strip_leading_hash(&num)),
-                    ("incident_title", title.clone()),
-                    ("incident_link", view_link.clone()),
-                ],
-            );
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("IncidentOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of incident {num} ({title}). View: {view_link}"
-                ),
-                call_message: format!(
-                    "You have been added as an owner of incident {num}, {title}."
-                ),
-                push_title: subject,
-                push_body: title,
-                push_url: Some(view_link),
-                whatsapp: Some(whatsapp),
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::Alert => {
-            let row = sqlx::query(
-                r#"SELECT a."title", a."description", a."alertNumber", a."alertNumberWithPrefix",
-                          st."name" AS "stateName", st."color" AS "stateColor",
-                          sev."name" AS "sevName", sev."color" AS "sevColor",
-                          m."name" AS "monitorName"
-                   FROM "Alert" a
-                   LEFT JOIN "AlertState" st ON st."_id" = a."currentAlertStateId" AND st."deletedAt" IS NULL
-                   LEFT JOIN "AlertSeverity" sev ON sev."_id" = a."alertSeverityId" AND sev."deletedAt" IS NULL
-                   LEFT JOIN "Monitor" m ON m."_id" = a."monitorId" AND m."deletedAt" IS NULL
-                   WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            about.alert_id = Some(resource_id);
-            let title: String = row.try_get("title").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let num = format_number_label(
-                row.try_get::<Option<String>, _>("alertNumberWithPrefix")
-                    .ok()
-                    .flatten(),
-                row.try_get::<Option<i32>, _>("alertNumber").ok().flatten(),
-            );
-            let state_name = row
-                .try_get::<Option<String>, _>("stateName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Open".to_string());
-            let state_color = row
-                .try_get::<Option<String>, _>("stateColor")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "#ef4444".to_string());
-            let sev_name = row
-                .try_get::<Option<String>, _>("sevName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Unspecified".to_string());
-            let sev_color = row
-                .try_get::<Option<String>, _>("sevColor")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "#ef4444".to_string());
-            let monitor_name = row
-                .try_get::<Option<String>, _>("monitorName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "None".to_string());
-            let subject = if team_id.is_some() {
-                format!("[Alert {num}] - Your team was added as an owner")
-            } else {
-                format!("[Alert {num}] - You have been added as an owner")
-            };
-            let mut vars = Map::new();
-            vars.insert("alertTitle".to_string(), Value::String(title.clone()));
-            vars.insert("alertNumber".to_string(), Value::String(num.clone()));
-            vars.insert(
-                "alertDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert("currentState".to_string(), Value::String(state_name));
-            vars.insert("currentStateColor".to_string(), Value::String(state_color));
-            vars.insert(
-                "currentStateTextColor".to_string(),
-                Value::String("#ffffff".to_string()),
-            );
-            vars.insert("alertSeverity".to_string(), Value::String(sev_name));
-            vars.insert("alertSeverityColor".to_string(), Value::String(sev_color));
-            vars.insert(
-                "alertSeverityTextColor".to_string(),
-                Value::String("#ffffff".to_string()),
-            );
-            vars.insert("resourcesAffected".to_string(), Value::String(monitor_name));
-            vars.insert(
-                "alertViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-            set_push_entity(&mut vars, "alert", resource_id);
-
-            let whatsapp = build_whatsapp_payload(
-                WhatsAppTemplateId::AlertOwnerAddedNotification,
-                &[
-                    ("alert_number", strip_leading_hash(&num)),
-                    ("alert_title", title.clone()),
-                    ("alert_link", view_link.clone()),
-                ],
-            );
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("AlertOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of alert {num} ({title}). View: {view_link}"
-                ),
-                call_message: format!("You have been added as an owner of alert {num}, {title}."),
-                push_title: subject,
-                push_body: title,
-                push_url: Some(view_link),
-                whatsapp: Some(whatsapp),
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::IncidentEpisode | OwnerAddedTemplate::AlertEpisode => {
-            let is_incident = matches!(spec.template, OwnerAddedTemplate::IncidentEpisode);
-            let (tbl, st_tbl, st_col, sev_tbl, sev_col, tpl_name, wa_id) = if is_incident {
-                (
-                    "IncidentEpisode",
-                    "IncidentState",
-                    "currentIncidentStateId",
-                    "IncidentSeverity",
-                    "incidentSeverityId",
-                    "IncidentEpisodeOwnerAdded.hbs",
-                    WhatsAppTemplateId::IncidentEpisodeOwnerAddedNotification,
-                )
-            } else {
-                (
-                    "AlertEpisode",
-                    "AlertState",
-                    "currentAlertStateId",
-                    "AlertSeverity",
-                    "alertSeverityId",
-                    "AlertEpisodeOwnerAdded.hbs",
-                    WhatsAppTemplateId::AlertEpisodeOwnerAddedNotification,
-                )
-            };
-            let sql = format!(
-                r#"SELECT e."title", e."description", e."episodeNumber", e."episodeNumberWithPrefix",
-                          st."name" AS "stateName", st."color" AS "stateColor",
-                          sev."name" AS "sevName", sev."color" AS "sevColor"
-                   FROM "{tbl}" e
-                   LEFT JOIN "{st_tbl}" st ON st."_id" = e."{st_col}" AND st."deletedAt" IS NULL
-                   LEFT JOIN "{sev_tbl}" sev ON sev."_id" = e."{sev_col}" AND sev."deletedAt" IS NULL
-                   WHERE e."_id" = $1 AND e."projectId" = $2 AND e."deletedAt" IS NULL"#
-            );
-            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(resource_id)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()?;
-            if is_incident {
-                about.incident_episode_id = Some(resource_id);
-            } else {
-                about.alert_episode_id = Some(resource_id);
-            }
-            let title: String = row.try_get("title").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let num = format_number_label(
-                row.try_get::<Option<String>, _>("episodeNumberWithPrefix")
-                    .ok()
-                    .flatten(),
-                row.try_get::<Option<i32>, _>("episodeNumber")
-                    .ok()
-                    .flatten(),
-            );
-            let state_name = row
-                .try_get::<Option<String>, _>("stateName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Open".to_string());
-            let state_color = row
-                .try_get::<Option<String>, _>("stateColor")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "#ef4444".to_string());
-            let sev_name = row
-                .try_get::<Option<String>, _>("sevName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Unspecified".to_string());
-            let sev_color = row
-                .try_get::<Option<String>, _>("sevColor")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "#ef4444".to_string());
-            let subject = format!(
-                "[{} {num}] - You have been added as an owner",
-                spec.resource_type
-            );
-            let mut vars = Map::new();
-            vars.insert("episodeTitle".to_string(), Value::String(title.clone()));
-            vars.insert("episodeNumber".to_string(), Value::String(num.clone()));
-            vars.insert(
-                "episodeDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert("currentState".to_string(), Value::String(state_name));
-            vars.insert("currentStateColor".to_string(), Value::String(state_color));
-            vars.insert(
-                "currentStateTextColor".to_string(),
-                Value::String("#ffffff".to_string()),
-            );
-            vars.insert("episodeSeverity".to_string(), Value::String(sev_name));
-            vars.insert("episodeSeverityColor".to_string(), Value::String(sev_color));
-            vars.insert(
-                "episodeSeverityTextColor".to_string(),
-                Value::String("#ffffff".to_string()),
-            );
-            vars.insert(
-                "episodeViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-            if let Some(et) = spec.push_entity_type {
-                set_push_entity(&mut vars, et, resource_id);
-            }
-
-            let whatsapp = build_whatsapp_payload(
-                wa_id,
-                &[
-                    ("episode_number", strip_leading_hash(&num)),
-                    ("episode_title", title.clone()),
-                    ("episode_link", view_link.clone()),
-                ],
-            );
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some(tpl_name.to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of {} {num} ({title}). View: {view_link}",
-                    spec.resource_noun
-                ),
-                call_message: format!(
-                    "You have been added as an owner of {} {num}, {title}.",
-                    spec.resource_noun
-                ),
-                push_title: subject,
-                push_body: title,
-                push_url: Some(view_link),
-                whatsapp: Some(whatsapp),
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::ScheduledMaintenance => {
-            let row = sqlx::query(
-                r#"SELECT sm."title", sm."description",
-                          sm."scheduledMaintenanceNumber", sm."scheduledMaintenanceNumberWithPrefix",
-                          st."name" AS "stateName", st."color" AS "stateColor"
-                   FROM "ScheduledMaintenance" sm
-                   LEFT JOIN "ScheduledMaintenanceState" st
-                     ON st."_id" = sm."currentScheduledMaintenanceStateId" AND st."deletedAt" IS NULL
-                   WHERE sm."_id" = $1 AND sm."projectId" = $2 AND sm."deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            about.scheduled_maintenance_id = Some(resource_id);
-            let title: String = row.try_get("title").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let num = format_number_label(
-                row.try_get::<Option<String>, _>("scheduledMaintenanceNumberWithPrefix")
-                    .ok()
-                    .flatten(),
-                row.try_get::<Option<i32>, _>("scheduledMaintenanceNumber")
-                    .ok()
-                    .flatten(),
-            );
-            let state_name = row
-                .try_get::<Option<String>, _>("stateName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Scheduled".to_string());
-            let state_color = row
-                .try_get::<Option<String>, _>("stateColor")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "#3b82f6".to_string());
-            let subject =
-                format!("[Scheduled Maintenance {num}] - You have been added as an owner");
-            let mut vars = Map::new();
-            vars.insert(
-                "scheduledMaintenanceTitle".to_string(),
-                Value::String(title.clone()),
-            );
-            vars.insert(
-                "scheduledMaintenanceNumber".to_string(),
-                Value::String(num.clone()),
-            );
-            vars.insert(
-                "scheduledMaintenanceDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert("currentState".to_string(), Value::String(state_name));
-            vars.insert("currentStateColor".to_string(), Value::String(state_color));
-            vars.insert(
-                "currentStateTextColor".to_string(),
-                Value::String("#ffffff".to_string()),
-            );
-            vars.insert(
-                "scheduledMaintenanceViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-            set_push_entity(&mut vars, "scheduledMaintenance", resource_id);
-
-            let whatsapp = build_whatsapp_payload(
-                WhatsAppTemplateId::ScheduledMaintenanceOwnerAddedNotification,
-                &[
-                    ("event_number", strip_leading_hash(&num)),
-                    ("event_title", title.clone()),
-                    ("maintenance_link", view_link.clone()),
-                ],
-            );
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("ScheduledMaintenanceOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of scheduled maintenance {num} ({title}). View: {view_link}"
-                ),
-                call_message: format!(
-                    "You have been added as an owner of scheduled maintenance {num}, {title}."
-                ),
-                push_title: subject,
-                push_body: title,
-                push_url: Some(view_link),
-                whatsapp: Some(whatsapp),
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::Monitor => {
-            let row = sqlx::query(
-                r#"SELECT m."name", m."description",
-                          ms."name" AS "statusName", ms."color" AS "statusColor"
-                   FROM "Monitor" m
-                   LEFT JOIN "MonitorStatus" ms ON ms."_id" = m."currentMonitorStatusId" AND ms."deletedAt" IS NULL
-                   WHERE m."_id" = $1 AND m."projectId" = $2 AND m."deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            about.monitor_id = Some(resource_id);
-            let name: String = row.try_get("name").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let status_name = row
-                .try_get::<Option<String>, _>("statusName")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "Operational".to_string());
-            let status_color = row
-                .try_get::<Option<String>, _>("statusColor")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "#22c55e".to_string());
-            let subject = format!("[Monitor {name}] - You have been added as an owner");
-            let mut vars = Map::new();
-            vars.insert("monitorName".to_string(), Value::String(name.clone()));
-            vars.insert(
-                "monitorDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert(
-                "monitorDestination".to_string(),
-                Value::String(String::new()),
-            );
-            vars.insert("currentStatus".to_string(), Value::String(status_name));
-            vars.insert(
-                "currentStatusColor".to_string(),
-                Value::String(status_color),
-            );
-            vars.insert(
-                "currentStatusTextColor".to_string(),
-                Value::String("#ffffff".to_string()),
-            );
-            vars.insert(
-                "monitorViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-            set_push_entity(&mut vars, "monitor", resource_id);
-
-            let whatsapp = build_whatsapp_payload(
-                WhatsAppTemplateId::MonitorOwnerAddedNotification,
-                &[
-                    ("monitor_name", name.clone()),
-                    ("monitor_link", view_link.clone()),
-                ],
-            );
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("MonitorOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of monitor {name}. View: {view_link}"
-                ),
-                call_message: format!("You have been added as an owner of monitor {name}."),
-                push_title: subject,
-                push_body: name,
-                push_url: Some(view_link),
-                whatsapp: Some(whatsapp),
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::StatusPage => {
-            let row = sqlx::query(
-                r#"SELECT "name", "description" FROM "StatusPage"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            about.status_page_id = Some(resource_id);
-            let name: String = row.try_get("name").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let subject = format!("[Status Page {name}] - You have been added as an owner");
-            let mut vars = Map::new();
-            vars.insert("statusPageName".to_string(), Value::String(name.clone()));
-            vars.insert(
-                "statusPageDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert(
-                "statusPageViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-            set_push_entity(&mut vars, "statusPage", resource_id);
-
-            let whatsapp = build_whatsapp_payload(
-                WhatsAppTemplateId::StatusPageOwnerAddedNotification,
-                &[
-                    ("status_page_name", name.clone()),
-                    ("status_page_link", view_link.clone()),
-                ],
-            );
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("StatusPageOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of status page {name}. View: {view_link}"
-                ),
-                call_message: format!("You have been added as an owner of status page {name}."),
-                push_title: subject,
-                push_body: name,
-                push_url: Some(view_link),
-                whatsapp: Some(whatsapp),
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::AIAgent => {
-            let row = sqlx::query(
-                r#"SELECT "name", "description" FROM "AIAgent"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            let name: String = row.try_get("name").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let subject = format!("[AI Agent {name}] - You have been added as an owner");
-            let mut vars = Map::new();
-            vars.insert("aiAgentName".to_string(), Value::String(name.clone()));
-            vars.insert(
-                "aiAgentDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert(
-                "viewAIAgentLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-
-            let whatsapp = build_whatsapp_payload(
-                WhatsAppTemplateId::AIAgentOwnerAddedNotification,
-                &[
-                    ("ai_agent_name", name.clone()),
-                    ("ai_agent_link", view_link.clone()),
-                ],
-            );
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("AIAgentOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of AI agent {name}. View: {view_link}"
-                ),
-                call_message: format!("You have been added as an owner of AI agent {name}."),
-                push_title: subject,
-                push_body: name,
-                push_url: Some(view_link),
-                whatsapp: Some(whatsapp),
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::Probe => {
-            let row = sqlx::query(
-                r#"SELECT "name", "description" FROM "Probe"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            let name: String = row.try_get("name").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let subject = format!("[Probe {name}] - You have been added as an owner");
-            let mut vars = Map::new();
-            vars.insert("probeName".to_string(), Value::String(name.clone()));
-            vars.insert(
-                "probeDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert(
-                "viewProbeLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-
-            let whatsapp = build_whatsapp_payload(
-                WhatsAppTemplateId::ProbeOwnerAddedNotification,
-                &[
-                    ("probe_name", name.clone()),
-                    ("probe_link", view_link.clone()),
-                ],
-            );
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("ProbeOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of probe {name}. View: {view_link}"
-                ),
-                call_message: format!("You have been added as an owner of probe {name}."),
-                push_title: subject,
-                push_body: name,
-                push_url: Some(view_link),
-                whatsapp: Some(whatsapp),
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::DataAsset => {
-            let row = sqlx::query(
-                r#"SELECT "name", "description", "dataStoreName" FROM "DataAsset"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            let name: String = row.try_get("name").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let db_name = row
-                .try_get::<Option<String>, _>("dataStoreName")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let subject = format!("[Data Table {name}] - You have been added as an owner");
-            let mut vars = Map::new();
-            vars.insert("tableName".to_string(), Value::String(name.clone()));
-            vars.insert(
-                "tableDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert("databaseName".to_string(), Value::String(db_name));
-            vars.insert(
-                "tableViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("DataAssetOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of data table {name}. View: {view_link}"
-                ),
-                call_message: format!("You have been added as an owner of data table {name}."),
-                push_title: subject,
-                push_body: name,
-                push_url: Some(view_link),
-                whatsapp: None,
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::DataPipeline => {
-            let row = sqlx::query(
-                r#"SELECT COALESCE(NULLIF(TRIM("jobName"), ''), "pipelineKey") AS "name",
-                          "description", "jobNamespace"
-                   FROM "DataPipeline"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            let name: String = row.try_get("name").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let namespace = row
-                .try_get::<Option<String>, _>("jobNamespace")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let subject = format!("[Data Pipeline {name}] - You have been added as an owner");
-            let mut vars = Map::new();
-            vars.insert("pipelineName".to_string(), Value::String(name.clone()));
-            vars.insert(
-                "pipelineDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert("pipelineNamespace".to_string(), Value::String(namespace));
-            vars.insert(
-                "pipelineViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("DataPipelineOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of data pipeline {name}. View: {view_link}"
-                ),
-                call_message: format!("You have been added as an owner of data pipeline {name}."),
-                push_title: subject,
-                push_body: name,
-                push_url: Some(view_link),
-                whatsapp: None,
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::DataStore => {
-            let row = sqlx::query(
-                r#"SELECT "name", "description" FROM "DataStore"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-            )
-            .bind(resource_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()?;
-            let name: String = row.try_get("name").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let subject = format!("[Data Store {name}] - You have been added as an owner");
-            let mut vars = Map::new();
-            vars.insert("dataStoreName".to_string(), Value::String(name.clone()));
-            vars.insert(
-                "dataStoreDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert(
-                "dataStoreViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("DataStoreOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of data store {name}. View: {view_link}"
-                ),
-                call_message: format!("You have been added as an owner of data store {name}."),
-                push_title: subject,
-                push_body: name,
-                push_url: Some(view_link),
-                whatsapp: None,
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-        OwnerAddedTemplate::GenericResource => {
-            let sql = format!(
-                r#"SELECT "{display}" AS "name", "description"
-                   FROM "{tbl}"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-                display = spec.display_col,
-                tbl = spec.resource_table
-            );
-            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-                .bind(resource_id)
-                .bind(project_id)
-                .fetch_optional(pool)
-                .await
-                .ok()
-                .flatten()?;
-            let name: String = row.try_get("name").unwrap_or_default();
-            let desc_md = row
-                .try_get::<Option<String>, _>("description")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            let subject = format!(
-                "[{} {name}] - You have been added as an owner",
-                spec.resource_type
-            );
-            let mut vars = Map::new();
-            vars.insert(
-                "resourceType".to_string(),
-                Value::String(spec.resource_type.to_string()),
-            );
-            vars.insert(
-                "resourceNoun".to_string(),
-                Value::String(spec.resource_noun.to_string()),
-            );
-            vars.insert("resourceName".to_string(), Value::String(name.clone()));
-            vars.insert(
-                "resourceDescription".to_string(),
-                Value::String(render_safe_markdown(&desc_md)),
-            );
-            vars.insert(
-                "resourceViewLink".to_string(),
-                Value::String(view_link.clone()),
-            );
-            vars.insert("preheader".to_string(), Value::String(subject.clone()));
-
-            let whatsapp = spec.whatsapp_template.map(|wa_id| {
-                build_whatsapp_payload(
-                    wa_id,
-                    &[("name", name.clone()), ("link", view_link.clone())],
-                )
-            });
-
-            Some(SendUserNotificationRequest {
-                project_id,
-                user_id,
-                event_type: spec.event_type.to_string(),
-                channels: NotificationChannelsScope::All,
-                email_envelope: EmailEnvelope {
-                    subject: subject.clone(),
-                    is_subject_literal: true,
-                    template_type: Some("ResourceOwnerAdded.hbs".to_string()),
-                    vars,
-                    body: None,
-                    language: prefs.language,
-                },
-                sms_message: format!(
-                    "OneUptime: You have been added as an owner of {} {name}. View: {view_link}",
-                    spec.resource_noun
-                ),
-                call_message: format!(
-                    "You have been added as an owner of {} {name}.",
-                    spec.resource_noun
-                ),
-                push_title: subject,
-                push_body: name,
-                push_url: Some(view_link),
-                whatsapp,
-                telegram_html: None,
-                workspace_markdown: None,
-                about,
-            })
-        }
-    }
-}
-
-/// Runs any of the 40 owner-added jobs (`*OwnerUser` + `*OwnerTeam`), sending
-/// real notifications via the job's exact `EVENT_*_OWNER_ADDED` setting and
-/// marking `isOwnerNotified = TRUE` ONLY after delivery succeeds.
-async fn send_owner_added_for_spec(
-    deps: &ExecutorDeps,
-    spec: &OwnerAddedSpec,
-    deadline: &JobDeadline,
-    now: DateTime<Utc>,
-) -> Result<u64, HandlerError> {
-    let notif_service = UserNotificationService::from_executor_deps(deps);
-    let base_url = deps.public_base_url();
-    let mut processed = 0u64;
-
-    // 1. Direct user owners added
-    let user_sql = format!(
-        r#"SELECT "_id", "projectId", "{fk}" AS "resourceId", "userId"
-           FROM "{tbl}"
-           WHERE "deletedAt" IS NULL AND "isOwnerNotified" = FALSE
-           ORDER BY "createdAt" ASC
-           LIMIT $1"#,
-        fk = spec.fk_col,
-        tbl = spec.owner_user_table
-    );
-    let user_rows = sqlx::query(sqlx::AssertSqlSafe(user_sql.as_str()))
-        .bind(BATCH_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-    for row in user_rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let row_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let resource_id: Uuid = row.try_get("resourceId").map_err(failed)?;
-        let user_id: Uuid = row.try_get("userId").map_err(failed)?;
-        processed = processed.saturating_add(1);
-
-        if spec.seed_default_email_setting {
-            let _ = UserNotificationService::ensure_default_email_notification_setting(
-                &deps.pool,
-                project_id,
-                user_id,
-                spec.event_type,
-            )
-            .await;
-        }
-
-        let Some(req) = build_owner_added_request_for_resource(
-            &deps.pool,
-            &base_url,
-            spec,
-            project_id,
-            resource_id,
-            user_id,
-            None,
-        )
-        .await
-        else {
-            // Parent resource was deleted — mark owner row settled.
-            mark_bool_column_true(
-                &deps.pool,
-                spec.owner_user_table,
-                "isOwnerNotified",
-                row_id,
-                now,
-            )
-            .await?;
-            continue;
-        };
-
-        let outcome = deliver_to_owner(
-            &deps.pool,
-            &notif_service,
-            &DeliveryRowParams {
-                project_id,
-                kind: spec.kind.as_str(),
-                resource_id,
-                event_id: row_id,
-                occurrence: 1,
-                user_id,
-                is_project_owner: false,
-                writes_feed: spec.feed_target.is_some(),
-                now,
-            },
-            &req,
-        )
-        .await;
-
-        if let Some(did) = outcome.delivered_id() {
-            finish_owner_feed(
-                &deps.pool,
-                spec.feed_target,
-                project_id,
-                resource_id,
-                &[did],
-                &format!("Owner-added notification sent for {}.", spec.resource_noun),
-                now,
-            )
-            .await;
-        }
-
-        if !outcome.is_transport_failure() {
-            mark_bool_column_true(
-                &deps.pool,
-                spec.owner_user_table,
-                "isOwnerNotified",
-                row_id,
-                now,
-            )
-            .await?;
-        }
-    }
-
-    // 2. Team owners added
-    let team_sql = format!(
-        r#"SELECT "_id", "projectId", "{fk}" AS "resourceId", "teamId"
-           FROM "{tbl}"
-           WHERE "deletedAt" IS NULL AND "isOwnerNotified" = FALSE
-           ORDER BY "createdAt" ASC
-           LIMIT $1"#,
-        fk = spec.fk_col,
-        tbl = spec.owner_team_table
-    );
-    let team_rows = sqlx::query(sqlx::AssertSqlSafe(team_sql.as_str()))
-        .bind(BATCH_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-    for row in team_rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let row_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let resource_id: Uuid = row.try_get("resourceId").map_err(failed)?;
-        let team_id: Uuid = row.try_get("teamId").map_err(failed)?;
-        processed = processed.saturating_add(1);
-
-        let members: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT DISTINCT "userId" FROM "TeamMember"
-               WHERE "projectId" = $1 AND "teamId" = $2
-                 AND "hasAcceptedInvitation" = TRUE AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(team_id)
-        .fetch_all(&deps.pool)
-        .await
-        .unwrap_or_default();
-
-        let mut delivered_ids = Vec::with_capacity(members.len());
-        let mut any_failed = false;
-
-        for uid in members {
-            if spec.seed_default_email_setting {
-                let _ = UserNotificationService::ensure_default_email_notification_setting(
-                    &deps.pool,
-                    project_id,
-                    uid,
-                    spec.event_type,
-                )
-                .await;
-            }
-            let Some(req) = build_owner_added_request_for_resource(
-                &deps.pool,
-                &base_url,
-                spec,
-                project_id,
-                resource_id,
-                uid,
-                Some(team_id),
-            )
-            .await
-            else {
-                continue;
-            };
-
-            let outcome = deliver_to_owner(
-                &deps.pool,
-                &notif_service,
-                &DeliveryRowParams {
-                    project_id,
-                    kind: spec.kind.as_str(),
-                    resource_id,
-                    event_id: row_id,
-                    occurrence: 1,
-                    user_id: uid,
-                    is_project_owner: false,
-                    writes_feed: spec.feed_target.is_some(),
-                    now,
-                },
-                &req,
-            )
-            .await;
-            if outcome.is_transport_failure() {
-                any_failed = true;
-            }
-            if let Some(did) = outcome.delivered_id() {
-                delivered_ids.push(did);
-            }
-        }
-
-        if !delivered_ids.is_empty() {
-            finish_owner_feed(
-                &deps.pool,
-                spec.feed_target,
-                project_id,
-                resource_id,
-                &delivered_ids,
-                &format!(
-                    "Team owner-added notification sent to {} member(s) for {}.",
-                    delivered_ids.len(),
-                    spec.resource_noun
-                ),
-                now,
-            )
-            .await;
-        }
-
-        if !any_failed {
-            mark_bool_column_true(
-                &deps.pool,
-                spec.owner_team_table,
-                "isOwnerNotified",
-                row_id,
-                now,
-            )
-            .await?;
-        }
-    }
-
-    Ok(processed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10981,6 +8865,8 @@ mod tests {
 
     #[test]
     fn owner_added_specs_have_40_unique_entries_and_distinct_event_types() {
+        use crate::executors::owner_added::{find_owner_added_spec_by_job, OWNER_ADDED_SPECS};
+        use crate::user_notifications::{EVENT_ALERT_OWNER_ADDED, EVENT_INCIDENT_OWNER_ADDED};
         assert_eq!(OWNER_ADDED_SPECS.len(), 40);
         let job_names: HashSet<&str> = OWNER_ADDED_SPECS.iter().map(|s| s.job_name).collect();
         assert_eq!(job_names.len(), 40);

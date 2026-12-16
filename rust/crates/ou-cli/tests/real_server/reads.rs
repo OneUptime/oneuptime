@@ -1,9 +1,12 @@
 //! `list` and `get` against the real API (#14472, finding 11): the default select holds the
 //! relations a key may read, as Node's `generateAllFieldsSelect` did, so a script reading an
 //! incident's state or labels from `-o json` finds them, and dates come as Node's API wrote
-//! them.
+//! them. What `-o json` prints is what the server sent, each key where the server wrote it
+//! (#14645).
 
-use crate::support::{RealServer, TestResult, INCIDENT_1, INCIDENT_IDENTIFIED};
+use crate::support::{
+    pretty_json, raw_field, RealServer, TestResult, INCIDENT_1, INCIDENT_IDENTIFIED,
+};
 use ou_cli::CliExitCode;
 use serde_json::Value;
 
@@ -25,9 +28,22 @@ async fn get_and_list_hold_the_relations_a_key_may_read() -> TestResult {
     assert!(incident.get("labels").is_some(), "{incident}");
     // Dates as Node's API wrote them, which the docs show.
     assert_eq!(incident["createdAt"]["_type"], "DateTime", "{incident}");
+    let read = server.answers("POST", &format!("/api/incident/{INCIDENT_1}/get-item"));
+    assert_eq!(
+        get.stdout,
+        pretty_json(read.last().ok_or("the incident was read")?)
+    );
 
     let list = server.cli(&["incident", "list", "-o", "json"]).await;
     assert_eq!(list.exit_code, CliExitCode::Success, "{list:?}");
+    let listed = server.answers("POST", "/api/incident/get-list");
+    assert_eq!(
+        list.stdout,
+        pretty_json(raw_field(
+            listed.last().ok_or("the incidents were listed")?,
+            "data"
+        )?)
+    );
     let incidents: Value = serde_json::from_str(&list.stdout)?;
     let first = incidents
         .as_array()

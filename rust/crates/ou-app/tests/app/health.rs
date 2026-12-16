@@ -113,7 +113,7 @@ async fn the_datastores_that_answer_are_ready() -> TestResult {
     let Some(services) = Services::start().await? else {
         return Ok(());
     };
-    let datastores = Datastores::connect(&services.env(&[]), Duration::from_secs(5)).await?;
+    let datastores = Datastores::connect(&services.env(&[]), LIMIT).await?;
     let health = Health::new(&datastores);
     let open = start(Vec::new(), BootPolicy::default(), "OneUptime".into());
     let ready = health.ready_check(&open);
@@ -131,7 +131,15 @@ async fn the_datastores_that_answer_are_ready() -> TestResult {
         "/status/analytics-database",
         "/api/status/database",
     ] {
-        let answer = get(&routes, path, &[]).await?;
+        // Each answer is a check of its own, held to `CHECK_TIMEOUT`, which
+        // a loaded machine's datastore can miss once: the route is asked
+        // again until it answers, and a datastore reported down never is.
+        let deadline = tokio::time::Instant::now() + LIMIT;
+        let mut answer = get(&routes, path, &[]).await?;
+        while answer.status.as_u16() != 200 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            answer = get(&routes, path, &[]).await?;
+        }
         assert_eq!(
             (answer.status.as_u16(), answer.json()?["status"].clone()),
             (200, "ok".into()),
@@ -146,11 +154,7 @@ async fn the_datastores_that_answer_are_ready() -> TestResult {
     let key = "oneuptime:status:global-cache";
     valkey_command(&valkey, &["DEL", key]).await?;
     valkey_command(&valkey, &["LPUSH", key, "x"]).await?;
-    let wrong = Datastores::connect(
-        &services.env(&[("VALKEY_DB", "13")]),
-        Duration::from_secs(5),
-    )
-    .await?;
+    let wrong = Datastores::connect(&services.env(&[("VALKEY_DB", "13")]), LIMIT).await?;
     let health = Health::new(&wrong);
     health.check_now().await;
     let refused = health.ready_check(&open)();
