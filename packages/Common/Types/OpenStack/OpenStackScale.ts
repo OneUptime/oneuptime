@@ -700,8 +700,9 @@ export function getOpenStackExporterRequestsPerMinute(
  */
 
 /*
- * What TelemetryUsageBillingService bills a metric row as when ClickHouse has no size for it
- * (AVERAGE_METRIC_ROW_SIZE_IN_BYTES, whose default this is). The bill itself reads byteSize(*)
+ * What the Node.js release's TelemetryUsageBillingService billed a metric row as when ClickHouse
+ * had no size for it (the default of AVERAGE_METRIC_ROW_SIZE_IN_BYTES, which the Rust server no
+ * longer reads: it meters a fixed 256 bytes a data point, #14517). The bill itself read byteSize(*)
  * of the real rows, so this is an estimate: a series with many labels, such as an instance's,
  * costs more than this, and one with none costs less.
  */

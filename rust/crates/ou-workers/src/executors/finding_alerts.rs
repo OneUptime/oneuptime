@@ -17,9 +17,9 @@
 //!     fixing, through the channels master admins chose, and when none
 //!     takes it, tried again an hour later.
 //!
-//! What a subject of its own tells in Node (`FINDING_KINDS_TOLD_ELSEWHERE`)
-//! is left to it, and what an email of the Workers' own already told every
-//! master admin is not emailed to them again. Findings that open, stay or
+//! What a subject of its own tells (`FINDING_KINDS_TOLD_ELSEWHERE`) is left
+//! to it, and what an email of the Workers' own already told every master
+//! admin is not emailed to them again. Findings that open, stay or
 //! clear at once are told together, one message a change. What was told is
 //! kept under `GlobalConfig."serverAlertState"`'s `findings`, beside what
 //! the rest of the server keeps there, finding by finding, and forgotten a
@@ -31,9 +31,12 @@
 //! destinations they added (`server_alert_destinations`), each of which is
 //! told every finding as an event it can open an incident from and resolve.
 //!
-//! Node's subjects (the server's own channels, its probes, its background
-//! work, its datastores and backups) are not ported: their part of
-//! `serverAlertState` is kept as it is.
+//! Before the findings, the server's own subjects are told
+//! (`server_alert_subjects`): its email, SMS, calls and push, its global
+//! probes, its background work, PostgreSQL's connections and ClickHouse's
+//! disk. Node's other subjects are not told yet: what was kept of them in
+//! `serverAlertState` is kept as it is, and the findings that stand for
+//! them are told as findings until they are.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -53,7 +56,13 @@ use crate::execution::JobDeadline;
 use crate::executors::health_record::{run_with_instance_health_lease, SERVER_ALERTS_LEASE};
 use crate::executors::server_alert_destinations::{
     reach_of, read_stored_destinations, DestinationLinks, DestinationReach,
-    ServerAlertDestinationSender, TellDestinations, SERVER_ALERT_DESTINATIONS_STATE_KEY,
+    ServerAlertDestinationSender, SubjectEventMessage, TellDestinations,
+    SERVER_ALERT_DESTINATIONS_STATE_KEY,
+};
+use crate::executors::server_alert_subjects::{
+    after_sending as subject_after_sending, is_told_by_capacity_email, plan as subject_plan,
+    read_subject_signals, read_subject_states, subject_state_json, text as subject_text,
+    SubjectSignals, SubjectStates,
 };
 use crate::executors::server_sending_states::{
     read_server_sending_states, ServerSendingChannel, ServerSendingStates,
@@ -91,28 +100,19 @@ pub const FINDING_ALERTS_STATE_KEY: &str = "findings";
 /// The server setup checklist's steps: `setup-email`, `setup-backups`.
 const SETUP_FINDING_PREFIX: &str = "setup-";
 
-/// The kinds of finding a subject of its own tells in Node (`ServerAlerts`),
-/// or that are of no use to tell (`FINDING_KINDS_TOLD_ELSEWHERE`).
-pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 17] = [
-    // WhatsApp and Telegram.
-    "extended-sending-channel-failing",
-    "custom-channel-failing",
-    // The Slack and Microsoft Teams apps.
-    "workspace-app-failing",
-    "global-probe-behind",
-    "global-probe-devices-behind",
-    "global-probe-disconnected",
-    "global-runner-silent",
-    "probe-work-refused",
+/// The kinds of finding a subject of its own tells (`ServerAlerts`,
+/// `server_alert_subjects`), or that are of no use to tell
+/// (`FINDING_KINDS_TOLD_ELSEWHERE`). Node told more kinds by their subjects,
+/// which are not told here yet: WhatsApp and Telegram, the custom channels,
+/// the Slack and Teams apps, the global probes behind or stopped, the global
+/// Runners, the App replicas refusing probe work, Valkey under pressure and
+/// ClickHouse's insert backpressure. Their findings are told as findings
+/// until they are.
+pub const FINDING_KINDS_TOLD_ELSEWHERE: [&str; 5] = [
     // The background work.
     "no-queue-workers",
     "scheduled-jobs-overdue",
-    // Valkey under pressure.
-    "valkey-memory",
-    "valkey-eviction-policy",
-    "valkey-evictions",
     "postgres-connections",
-    "clickhouse-insert-backpressure",
     "clickhouse-disk",
     // Whom these reach: nothing to tell through them.
     "outage-notifications-reach-nobody",
@@ -135,14 +135,16 @@ pub enum ServerAlertCondition {
 }
 
 impl ServerAlertCondition {
-    fn name(self) -> &'static str {
+    /// Its name, as Node keeps it.
+    pub fn name(self) -> &'static str {
         match self {
             Self::Working => "working",
             Self::Failing => "failing",
         }
     }
 
-    fn read(value: Option<&Value>) -> Option<Self> {
+    /// The condition a kept value names.
+    pub fn read(value: Option<&Value>) -> Option<Self> {
         match value.and_then(Value::as_str) {
             Some("working") => Some(Self::Working),
             Some("failing") => Some(Self::Failing),
@@ -1534,6 +1536,108 @@ pub async fn tell_findings(
     }
 }
 
+/// What telling the server's own subjects did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubjectsTold {
+    /// What was told of each subject told here, to keep.
+    pub state: SubjectStates,
+    /// It changed.
+    pub has_state_changed: bool,
+    /// The messages a channel took.
+    pub messages_told: u64,
+}
+
+/// Tells master admins what the server runs on stopped, or works again
+/// (`tellMasterAdmins`, its subjects' part): each message through each of
+/// its channels in turn - each master admin's own email only when nothing
+/// else took it, and not while a capacity email of the Workers' own speaks
+/// for it - and answers the state to keep.
+pub async fn tell_subjects(
+    pool: &PgPool,
+    signals: &SubjectSignals,
+    stored: &SubjectStates,
+    settings: &ServerAlertSettings,
+    out: FindingAlertsOut<'_>,
+    destinations: &mut TellDestinations<'_>,
+    now: DateTime<Utc>,
+) -> SubjectsTold {
+    let plan = subject_plan(signals, stored, settings, now);
+    let mut state = plan.state;
+    let mut has_state_changed = plan.has_state_changed;
+    let mut messages_told = 0;
+
+    for message in &plan.messages {
+        let (title, body) = subject_text(message, out.server_name, signals, now);
+        let body = link_see_why(&body, out.health_url);
+        let mut sent_through: Vec<ServerAlertChannel> = Vec::new();
+        for channel in &message.channels {
+            let took = match channel {
+                ServerAlertChannel::Push => {
+                    out.senders.push(&title, &body, HEALTH_OVERVIEW_PATH).await
+                }
+                ServerAlertChannel::Sms => match settings.sms_number.as_deref() {
+                    Some(number) => out.senders.sms(number, &body).await,
+                    None => false,
+                },
+                ServerAlertChannel::Email => match settings.admin_notification_email.as_deref() {
+                    Some(email) => out.senders.email(email, &title, &body).await,
+                    None => false,
+                },
+                ServerAlertChannel::Destinations => {
+                    destinations
+                        .tell_subject(&SubjectEventMessage {
+                            subject: message.subject,
+                            is_working: message.condition == ServerAlertCondition::Working,
+                            is_reminder: message.is_reminder,
+                            since: message.since.as_deref(),
+                            title: &title,
+                            body: &body,
+                        })
+                        .await
+                }
+                ServerAlertChannel::MasterAdmins => {
+                    // Each master admin's own email only when nothing else took it.
+                    if !sent_through.is_empty() {
+                        continue;
+                    }
+                    // A capacity email said it to them already: told. Not a
+                    // reminder, which a capacity email says once.
+                    if !message.is_reminder
+                        && is_told_by_capacity_email(pool, message.subject, message.condition, now)
+                            .await
+                    {
+                        true
+                    } else {
+                        email_master_admins(pool, out.senders, &title, &body).await
+                    }
+                }
+            };
+            if took {
+                sent_through.push(*channel);
+            }
+        }
+
+        // The only trace that an outage reached nobody.
+        if sent_through.is_empty() {
+            tracing::warn!(
+                "Master admins could not be told that {} is {}: no channel took the message. It is tried again within the hour.",
+                message.subject.name(),
+                message.condition.name()
+            );
+        } else {
+            messages_told += 1;
+        }
+        state = subject_after_sending(&state, message, !sent_through.is_empty(), now);
+        has_state_changed = true;
+    }
+
+    SubjectsTold {
+        state,
+        has_state_changed,
+        messages_told,
+    }
+}
+
 /// Each master admin's own email, one by one: taken when any of them took it.
 async fn email_master_admins(
     pool: &PgPool,
@@ -1622,12 +1726,14 @@ pub async fn read_alert_config(pool: &PgPool) -> Result<AlertConfig, sqlx::Error
     })
 }
 
-/// `serverAlertState` with what was told of each finding, and what the
-/// alert destinations have open when any has anything - none kept when none
-/// has: every other key as it was (the subjects'), and an old list in its
-/// place made an object, as Node keeps it.
+/// `serverAlertState` with what was told of each subject told here and of
+/// each finding, and what the alert destinations have open when any has
+/// anything - none kept when none has: every other key as it was (the
+/// subjects not told here), and an old list in its place made an object, as
+/// Node keeps it.
 pub fn state_with(
     stored: Option<&Value>,
+    subjects: &SubjectStates,
     findings: &FindingAlertState,
     destinations: Option<Value>,
 ) -> Value {
@@ -1635,6 +1741,9 @@ pub fn state_with(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    for (subject, told) in subjects {
+        state.insert((*subject).to_string(), subject_state_json(told));
+    }
     state.insert(FINDING_ALERTS_STATE_KEY.to_string(), state_json(findings));
     match destinations {
         Some(destinations) => {
@@ -1662,13 +1771,30 @@ pub async fn tell_master_admins(
 
 /// [`tell_master_admins`], sending to the alert destinations through
 /// `destination_sender`: first what a destination did not take when it
-/// cleared, resolved again; then the findings, through every channel
-/// master admins chose; what was told, and what each destination has open,
-/// kept when it changed.
+/// cleared, resolved again; then what the server runs on that stopped or
+/// works again, and the findings, through every channel master admins
+/// chose; what was told, and what each destination has open, kept when it
+/// changed.
 pub async fn tell_master_admins_with(
     deps: &ExecutorDeps,
     senders: &dyn ServerAlertSenders,
     destination_sender: &ServerAlertDestinationSender,
+    now: DateTime<Utc>,
+) -> Result<u64, HandlerError> {
+    tell_master_admins_as(deps, senders, destination_sender, None, now).await
+}
+
+/// Where the subjects stand, from where the server's own channels stand,
+/// in place of reading them (Node's `clusterSignals` option).
+pub type SubjectSignalsOf = dyn Fn(ServerSendingStates) -> SubjectSignals + Send + Sync;
+
+/// [`tell_master_admins_with`], the subjects standing where `signals` says
+/// when it is given (for the tests, as Node's `clusterSignals`), else read.
+pub async fn tell_master_admins_as(
+    deps: &ExecutorDeps,
+    senders: &dyn ServerAlertSenders,
+    destination_sender: &ServerAlertDestinationSender,
+    signals: Option<&SubjectSignalsOf>,
     now: DateTime<Utc>,
 ) -> Result<u64, HandlerError> {
     let config = read_alert_config(&deps.pool).await.map_err(failed)?;
@@ -1700,6 +1826,32 @@ pub async fn tell_master_admins_with(
         .await
         .map_err(failed)?;
     let health_url = health_url_for_text(deps);
+    let out = FindingAlertsOut {
+        server_name: &server,
+        health_url: health_url.as_deref(),
+        is_enterprise_edition: deps.is_enterprise_edition,
+        senders,
+    };
+
+    // What the server runs on that stopped, or works again (`ServerAlertsUtil.plan`).
+    let signals = match signals {
+        Some(signals) => signals(sending.clone()),
+        None => {
+            read_subject_signals(&deps.pool, deps.clickhouse.as_ref(), sending.clone(), now).await
+        }
+    };
+    let subjects = tell_subjects(
+        &deps.pool,
+        &signals,
+        &read_subject_states(config.state.as_ref()),
+        &settings,
+        out,
+        &mut destinations,
+        now,
+    )
+    .await;
+
+    // What OneUptime Health finds to fix, through the same channels.
     let stored = config
         .state
         .as_ref()
@@ -1709,18 +1861,13 @@ pub async fn tell_master_admins_with(
         stored,
         &settings,
         &sending,
-        FindingAlertsOut {
-            server_name: &server,
-            health_url: health_url.as_deref(),
-            is_enterprise_edition: deps.is_enterprise_edition,
-            senders,
-        },
+        out,
         &mut destinations,
         now,
     )
     .await;
 
-    if told.has_state_changed || destinations.has_state_changed() {
+    if subjects.has_state_changed || told.has_state_changed || destinations.has_state_changed() {
         let open = destinations.has_open().then(|| destinations.to_json());
         sqlx::query(
             r#"UPDATE "GlobalConfig"
@@ -1728,12 +1875,17 @@ pub async fn tell_master_admins_with(
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(GLOBAL_CONFIG_ID)
-        .bind(state_with(config.state.as_ref(), &told.state, open))
+        .bind(state_with(
+            config.state.as_ref(),
+            &subjects.state,
+            &told.state,
+            open,
+        ))
         .execute(&deps.pool)
         .await
         .map_err(failed)?;
     }
-    Ok(told.messages_told)
+    Ok(subjects.messages_told + told.messages_told)
 }
 
 /// `ServerAlerts:TellMasterAdmins` and `ServerAlerts:Standby`: one look,
@@ -2106,20 +2258,30 @@ mod tests {
                 tried_at: None,
             })
         );
-        let kept = state_with(Some(&stored), &state, None);
+        let kept = state_with(Some(&stored), &SubjectStates::new(), &state, None);
         assert_eq!(kept["email"], stored["email"]);
         assert_eq!(kept["findings"]["clickhouse"]["triedAt"], Value::Null);
         assert!(kept["findings"].get("broken").is_none());
         assert!(kept.get(SERVER_ALERT_DESTINATIONS_STATE_KEY).is_none());
         // The list an earlier release wrote becomes Node's object.
-        let from_list = state_with(Some(&json!(["clickhouse"])), &state, None);
+        let from_list = state_with(
+            Some(&json!(["clickhouse"])),
+            &SubjectStates::new(),
+            &state,
+            None,
+        );
         assert!(from_list.is_object());
         assert_eq!(from_list["findings"]["clickhouse"]["told"], "failing");
         // What the destinations have open is kept while any has anything.
         let open = json!({"a": {"self-heartbeat": {"openedAt": "2026-12-16T09:00:00.000Z"}}});
-        let with_open = state_with(Some(&stored), &state, Some(open.clone()));
+        let with_open = state_with(
+            Some(&stored),
+            &SubjectStates::new(),
+            &state,
+            Some(open.clone()),
+        );
         assert_eq!(with_open[SERVER_ALERT_DESTINATIONS_STATE_KEY], open);
-        let closed = state_with(Some(&with_open), &state, None);
+        let closed = state_with(Some(&with_open), &SubjectStates::new(), &state, None);
         assert!(closed.get(SERVER_ALERT_DESTINATIONS_STATE_KEY).is_none());
         assert_eq!(closed["email"], stored["email"]);
     }

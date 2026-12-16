@@ -208,7 +208,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 Logg-taileren kjører da ved siden av node-collectorene, bare for podene på Windows-noder. Linux-pods beholder den billigere fillesingen, og de to deler podene etter nodens operativsystem, så ingen logglinje sendes to ganger.
 
-- **Versjonen av tailer-imaget.** Delingen som bare gjelder Windows, er innebygd i imaget `kubernetes-log-tailer`. Et eldre image ignorerer den og følger *alle* pods, så loggene til hver Linux-pod sendes to ganger. Ikke lås `logs.api.image.tag` til en versjon som er eldre enn chartets utgivelse, og hvis en node kan ha et gammelt `release`-image i hurtigbufferen, legger du til `--set logs.api.image.pullPolicy=Always` i oppgraderingen.
+- **Versjonen av tailer-imaget.** Delingen som bare gjelder Windows, er innebygd i loggtaileren, som kjører fra imaget `oneuptime/agent`. Chartet avviser verdier som fortsatt navngir imaget `kubernetes-log-tailer` som det erstattet: sett `logs.api.image.repository` til `oneuptime/agent` eller til speilet ditt av det. Ikke lås `logs.api.image.tag` til en versjon som er eldre enn chartets utgivelse, og hvis en node kan ha et gammelt `release`-image i hurtigbufferen, legger du til `--set logs.api.image.pullPolicy=Always` i oppgraderingen.
 - **Filtrering etter alvorlighetsgrad.** Med `filters.logs.minSeverity` satt blir en linje uten gjenkjennelig alvorlighetsgrad forkastet på node-collectorens vei, men beholdt på logg-tailerens - se [Filtrering etter loggalvorlighetsgrad](/docs/telemetry/kubernetes-agent#filtrering-etter-loggalvorlighetsgrad). Windows-pods kan da sende flere linjer uten nivå enn Linux-pods.
 
 ## Applikasjonsspor med eBPF
