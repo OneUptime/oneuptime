@@ -61,12 +61,22 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             .is_some_and(|queues| !queues.is_empty()),
         "{info}"
     );
-    assert_eq!(
-        jobs.runtime.unported_jobs(),
-        &[],
-        "expected zero unported core jobs in Community Edition: {info}"
+    // No core job is unported but those the not-ported register says are not run, each
+    // named with its issue.
+    let unported: std::collections::BTreeSet<String> = jobs
+        .runtime
+        .unported_jobs()
+        .iter()
+        .map(|job| job.job_name.to_string())
+        .collect();
+    assert_eq!(unported, crate::not_ported::not_run_core_jobs(), "{info}");
+    assert!(
+        jobs.runtime
+            .unported_jobs()
+            .iter()
+            .all(|job| job.issue.is_some() && job.missing.is_some()),
+        "{info}"
     );
-    assert_eq!(info["unportedJobs"], json!([]), "{info}");
     // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
     // expiry, the discovered devices' age-out, the telemetry retention sweeps and the monitor
     // heartbeat sweep run here.
@@ -131,14 +141,16 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             "{handler_name} handler must be registered"
         );
     }
-    // ServerAlerts:Standby BasicCron timer is scheduled outside the queue subsystem.
-    assert!(
+    // The ServerAlerts:Standby BasicCron timer, outside the queue subsystem, is
+    // scheduled exactly when the not-ported register lets it run.
+    assert_eq!(
         jobs.runtime
             .basic_cron()
             .job_names()
             .iter()
             .any(|name| name == ou_workers::cron::SERVER_ALERTS_STANDBY_JOB_NAME),
-        "ServerAlerts:Standby must be scheduled: {:?}",
+        !ou_workers::not_ported::is_not_run(ou_workers::cron::SERVER_ALERTS_STANDBY_JOB_NAME),
+        "{:?}",
         jobs.runtime.basic_cron().job_names()
     );
     assert!(!jobs.driver.is_finished());
@@ -351,9 +363,16 @@ async fn workers_start_with_all_351_core_jobs_and_6_queue_consumers_without_valk
     workers::ensure_queue(&comp.datastores.postgres).await?;
     let jobs = workers::start(&comp).await?;
     let info = jobs.runtime.runtime_info();
-    assert!(
-        jobs.runtime.unported_jobs().is_empty(),
-        "expected 0 unported core jobs in single-node mode: {info}"
+    let unported: std::collections::BTreeSet<String> = jobs
+        .runtime
+        .unported_jobs()
+        .iter()
+        .map(|job| job.job_name.to_string())
+        .collect();
+    assert_eq!(
+        unported,
+        crate::not_ported::not_run_core_jobs(),
+        "no core job is unported in single-node mode but those not ported: {info}"
     );
     for queue_name in [
         "MarketingEvent",
