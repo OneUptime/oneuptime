@@ -16,6 +16,8 @@
 
 pub mod cef;
 pub mod client_address_trust;
+pub mod cloud_audit_resources;
+pub mod cloudtrail;
 pub mod database_server;
 pub mod format;
 pub mod helpers;
@@ -47,8 +49,9 @@ type LogLineParser = fn(&SecurityLogLine) -> Vec<NormalizedEvent>;
 /// Kubernetes audit, CloudTrail, Google Cloud audit, Azure, OpenStack, Windows, CEF/LEEF, Palo
 /// Alto, FortiGate, Cisco ASA, SSH, sudo, web attacks; those not ported here are left out of
 /// it, never moved.
-const PARSERS: [LogLineParser; 4] = [
+const PARSERS: [LogLineParser; 5] = [
     kubernetes_audit::parse,
+    cloudtrail::parse,
     security_device::parse,
     ssh::parse,
     sudo::parse,
@@ -61,6 +64,7 @@ pub fn ported_security_log_formats() -> &'static [SecurityLogFormat] {
         SecurityLogFormat::SshSignIn,
         SecurityLogFormat::Sudo,
         SecurityLogFormat::KubernetesAudit,
+        SecurityLogFormat::AwsCloudTrail,
         SecurityLogFormat::Cef,
         SecurityLogFormat::Leef,
     ]
@@ -177,6 +181,22 @@ pub fn security_log_prefilter() -> SecurityLogPrefilter {
             "\"hostpid\":true",
             "\"hostnetwork\":true",
             "\"hostipc\":true",
+        ]),
+        ..SecurityLogPrefilterGroup::default()
+    });
+
+    // CloudTrail: errors, console sign-ins, the root user and changes.
+    groups.push(SecurityLogPrefilterGroup {
+        requires: "\"eventsource\"".to_owned(),
+        any_of: words(&[
+            "\"errorcode\"",
+            "\"consolelogin\"",
+            "\"type\":\"root\"",
+            "\"type\": \"root\"",
+            "\"readonly\":false",
+            "\"readonly\": false",
+            "\"readonly\":\"false\"",
+            "\"readonly\": \"false\"",
         ]),
         ..SecurityLogPrefilterGroup::default()
     });

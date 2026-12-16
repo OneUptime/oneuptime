@@ -1,6 +1,8 @@
 //! The security log parsers, held to Node's own suites (`packages/Common/Tests/Utils/
 //! SecurityEvent/LogParsers`) and to the events Node's parsers make of the same lines.
 
+#[path = "log_parsers/cloudtrail.rs"]
+mod cloudtrail;
 #[path = "log_parsers/common.rs"]
 mod common;
 #[path = "log_parsers/database_server.rs"]
