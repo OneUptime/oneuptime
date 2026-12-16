@@ -837,14 +837,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Limited active tests per project, checked protocol, address, fingerprint and credentials, filled them from a saved host, and woke the probe.",
-    },
-    NotPortedHook {
-        table: "HostLogSession",
-        when: &[When::Create, When::Update],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Checked Android log requests (device, duration, level, note), refused a second active one, set an expiry and settled stale requests.",
+        missing: "Checked protocol, address, fingerprint and credentials, and filled them from a saved host or its credential profile.",
     },
     NotPortedHook {
         table: "HostOwnerTeam",
@@ -966,39 +959,11 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Wrote monitor feed entries, posted to Slack and Teams, when owners were added or removed, and invited a new owner into the monitor's workspace channels.",
     },
     NotPortedHook {
-        table: "NetworkAddressName",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked and normalized the address or subnet and tidied the name, so the same address written differently gets one name.",
-    },
-    NotPortedHook {
         table: "NetworkDeviceAutoImportRule",
         when: &[When::Create, When::Update],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Validated match criteria, patterns, addresses and polling interval, checked the monitor template's type, steps and alert policies, and re-armed recent scan results.",
-    },
-    NotPortedHook {
-        table: "NetworkDeviceDiagnostic",
-        when: &[When::Create],
-        gap: Gap::NotRun,
-        issue: 14523,
-        missing: "Required a device in the project with a hostname and probe, a valid type and walk settings and no concurrent walk, set it pending and woke the probe; without it a diagnostic never runs.",
-    },
-    NotPortedHook {
-        table: "NetworkDeviceLink",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Refused linking a device to itself and required the parent to be one of the two ends, on create and update.",
-    },
-    NotPortedHook {
-        table: "NetworkEndpoint",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Marked devices as edited by a person when people changed their vendor, address or site, or created them with an API key or workflow, so age-out would not remove them.",
+        missing: "Checked that a picked monitor template's steps make a device's monitor: a Network Device template's steps, a Port template's ports, and a web template's URL with a host a device's address can take.",
     },
     NotPortedHook {
         table: "OnCallDutyPolicyExecutionLogTimeline",
@@ -1026,7 +991,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Cleaned up URL, interface, region and fingerprint, required a probe that may collect, reused the cloud's saved secret, capped running tests and woke the probe.",
+        missing: "Cleaned up URL, interface, regions and fingerprints, asked for a probe and a credential, and reused the cloud's saved credential for the address, probe and certificates it was saved for.",
     },
     NotPortedHook {
         table: "OpenStackCloudOwnerTeam",
@@ -1041,13 +1006,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         gap: Gap::NotRun,
         issue: 14522,
         missing: "Wrote an OpenStack cloud feed entry when a person was added or removed as an owner.",
-    },
-    NotPortedHook {
-        table: "PacketCapture",
-        when: &[When::Create, When::Delete],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked the probe's capability and interface, the device, filter, limits and free capture slots, reset name, status and results, and deleted the stored capture file on delete.",
     },
     NotPortedHook {
         table: "PodmanHostOwnerTeam",
@@ -1313,7 +1271,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Validated and cleaned up system type, address, user, fingerprint and password, reused the array's saved password, capped running tests and woke the probe.",
+        missing: "Validated and cleaned up platform, address, user, fingerprint and password, and reused the array's saved password for the address, probe and certificate it was saved for.",
     },
     NotPortedHook {
         table: "StorageArrayOwnerTeam",
@@ -1379,20 +1337,6 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         missing: "Announced sessions deleted through the API so every server refused their tokens at once and closed their live updates, and wrote session-end audit entries.",
     },
     NotPortedHook {
-        table: "VMwareHealthRuleOverride",
-        when: &[When::Create, When::Update],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Checked the scope and part, copied the part's names, allowed one override per target, and checked and tidied the rules for the scope.",
-    },
-    NotPortedHook {
-        table: "VMwareVCenterConnectionTest",
-        when: &[When::Create],
-        gap: Gap::Partial,
-        issue: 14523,
-        missing: "Validated address, user, fingerprint and password, reused a saved vCenter's password only for the same address, probe and certificate, capped active tests and woke the probe.",
-    },
-    NotPortedHook {
         table: "VMwareVCenterOwnerTeam",
         when: &[When::Create, When::Delete],
         gap: Gap::NotRun,
@@ -1411,7 +1355,7 @@ pub const NOT_PORTED_HOOKS: &[NotPortedHook] = &[
         when: &[When::Create],
         gap: Gap::Partial,
         issue: 14523,
-        missing: "Checked connection type, address, fingerprint and secrets, reused saved secrets, capped running tests and woke the probe.",
+        missing: "Checked connection type, address, fingerprint and secrets, and reused the connection's saved secrets.",
     },
     NotPortedHook {
         table: "XcpNgPoolOwnerTeam",

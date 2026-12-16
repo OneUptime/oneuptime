@@ -24,7 +24,7 @@ pub const VMWARE_HEALTH_PERIOD_ERROR: &str =
 
 /// What a rule is: a share from 0 to 100, an amount or rate from 0, or a wait in minutes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RuleKind {
+pub(super) enum RuleKind {
     Percent,
     Amount,
     Period,
@@ -32,7 +32,7 @@ enum RuleKind {
 
 /// `VMWARE_HEALTH_RULE_KEYS`, each with its kind (`VMWARE_HEALTH_PERCENT_RULE_KEYS`,
 /// `VMWARE_HEALTH_PERIOD_RULE_KEYS`).
-const VMWARE_HEALTH_RULES: &[(&str, RuleKind)] = &[
+pub(super) const VMWARE_HEALTH_RULES: &[(&str, RuleKind)] = &[
     ("hostCpuWarningPercent", RuleKind::Percent),
     ("hostMemoryWarningPercent", RuleKind::Percent),
     ("datastoreWarningPercent", RuleKind::Percent),
