@@ -69,7 +69,7 @@ describe("all frontend env.js routes use the hardened serializer", () => {
     expect(rustSpaSource).toContain("return self.env_js_response();");
     expect(rustAppFrontendSource).toContain('if rest == "/env.js" {');
     expect(rustAppFrontendSource).toContain(
-      "return Some(self.env_js().await);",
+      "return Some(self.env_js(frontend.carries_help_and_support()).await);",
     );
   });
 

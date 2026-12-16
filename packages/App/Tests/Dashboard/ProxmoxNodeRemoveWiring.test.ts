@@ -93,6 +93,20 @@ const RUST_NETWORK_INVENTORY: string = fs.readFileSync(
   "utf8",
 );
 
+const RUST_INFRA_INVENTORY: string = fs.readFileSync(
+  path.join(
+    COMMON_ROOT,
+    "..",
+    "..",
+    "rust",
+    "crates",
+    "ou-domain-core",
+    "src",
+    "infra_inventory.rs",
+  ),
+  "utf8",
+);
+
 const RESOURCE_MODEL: string = readCode(
   path.join(COMMON_ROOT, "Models", "DatabaseModels", "ProxmoxResource.ts"),
 );
@@ -162,7 +176,16 @@ describe("the page and the server agree on the route", () => {
     );
 
     expect(post).toContain("data: { nodeName: pveNodeName, },");
-    expect(RUST_NETWORK_INVENTORY).toContain('.get("nodeName")');
+    // The route hands the body to the inventory's own handler (13a58a4d618).
+    expect(RUST_NETWORK_INVENTORY).toContain(
+      "infra_inventory::remove_proxmox_node(&state, &cluster_id, &headers, qp, &body)",
+    );
+    expect(RUST_INFRA_INVENTORY).toContain(
+      "let node_name = read_proxmox_node_name(&payload)?;",
+    );
+    expect(
+      between(RUST_INFRA_INVENTORY, "fn read_proxmox_node_name(", "\n}\n"),
+    ).toMatch(/payload\s*\.get\("nodeName"\)/);
   });
 
   test("the name comes from the node's id (node/<name>), not its display name", () => {

@@ -1,12 +1,14 @@
 //! Verification that `DomainExecutorRegistry::all_ported(&deps)` and
 //! `register_executors` cover every core job but those `ou-domain-incidents`
-//! owns, run each but those the not-ported register says are not run
-//! (`ou_workers::not_ported`), and activate `OwnerNotifications:Dispatch`.
+//! owns and those a domain crate runs (`RUN_BY_A_DOMAIN_CRATE`), run each but
+//! those the not-ported register says are not run (`ou_workers::not_ported`),
+//! and activate `OwnerNotifications:Dispatch`.
 
 use crate::fixtures::{deps, TestResult};
 use ou_config::EnvSource;
 use ou_workers::catalog::{
-    core_job_catalog, find_job_spec, DomainExecutorRegistry, JobKind, CORE_JOB_COUNT,
+    core_job_catalog, find_job_spec, is_run_by_a_domain_crate, DomainExecutorRegistry, JobKind,
+    CORE_JOB_COUNT, RUN_BY_A_DOMAIN_CRATE,
 };
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -59,17 +61,18 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     let core = core_job_catalog();
     assert_eq!(core.len(), CORE_JOB_COUNT);
     for spec in core {
-        let is_domain_incidents_owned = REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name);
+        let is_domain_crates = REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name)
+            || is_run_by_a_domain_crate(spec.name);
         assert_eq!(
             all_ported.has_executor(spec),
-            !is_domain_incidents_owned,
+            !is_domain_crates,
             "unexpected executor registration state for core job {} (domain {})",
             spec.name,
             spec.domain
         );
         assert_eq!(
             all_ported.runs(spec),
-            !is_domain_incidents_owned && !is_not_run(spec.name),
+            !is_domain_crates && !is_not_run(spec.name),
             "core job {} runs unless it is not ported",
             spec.name
         );
@@ -89,7 +92,11 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     let unported: Vec<&str> = core
         .iter()
         .map(|spec| spec.name)
-        .filter(|name| REPLACED_BY_DOMAIN_INCIDENTS.contains(name) || is_not_run(name))
+        .filter(|name| {
+            REPLACED_BY_DOMAIN_INCIDENTS.contains(name)
+                || is_run_by_a_domain_crate(name)
+                || is_not_run(name)
+        })
         .collect();
     assert!(unported.len() > REPLACED_BY_DOMAIN_INCIDENTS.len());
     assert_eq!(
@@ -101,7 +108,10 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     assert_eq!(runtime.unported_jobs().len(), unported.len());
     let owner_jobs_not_ported = core
         .iter()
-        .filter(|spec| spec.kind == JobKind::OwnerDispatched && is_not_run(spec.name))
+        .filter(|spec| {
+            spec.kind == JobKind::OwnerDispatched
+                && (is_not_run(spec.name) || is_run_by_a_domain_crate(spec.name))
+        })
         .count();
     assert_eq!(
         report.catalog.dispatched_owner_jobs,
@@ -145,10 +155,11 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
     let mut executed = 0usize;
 
     for spec in core_job_catalog() {
-        if REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name) {
+        if REPLACED_BY_DOMAIN_INCIDENTS.contains(&spec.name) || is_run_by_a_domain_crate(spec.name)
+        {
             assert!(
                 !registry.runs(spec),
-                "replaced job {} must not have a fallback executor in ou-workers",
+                "a domain crate's job {} must not have a fallback executor in ou-workers",
                 spec.name
             );
             continue;
@@ -185,7 +196,7 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
 
     assert_eq!(
         executed,
-        CORE_JOB_COUNT - REPLACED_BY_DOMAIN_INCIDENTS.len()
+        CORE_JOB_COUNT - REPLACED_BY_DOMAIN_INCIDENTS.len() - RUN_BY_A_DOMAIN_CRATE.len()
     );
     assert_eq!(startup_count, 8);
     Ok(())
