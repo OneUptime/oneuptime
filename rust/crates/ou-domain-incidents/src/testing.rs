@@ -15,9 +15,9 @@
 
 use crate::pg::{PgIncidentsStore, PgOnCallStore};
 use crate::state::{
-    InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState, IncidentsStore, ManualClock,
-    OnCallStore, RecordingNotificationDispatcher, ReferenceAiDraftProvider,
-    ReferenceTranscriptProvider, StatusPageSummary,
+    InMemoryIncidentsStore, InMemoryOnCallStore, IncidentsDomainState, IncidentsSharedParts,
+    IncidentsStore, ManualClock, OnCallStore, RecordingNotificationDispatcher,
+    ReferenceAiDraftProvider, ReferenceTranscriptProvider, StatusPageSummary,
 };
 use chrono::Utc;
 use ou_base_api::AuthResolver;
@@ -265,6 +265,7 @@ pub fn bundle(
         dispatcher.clone(),
         encryption_secret,
         clock.clone(),
+        IncidentsSharedParts::in_process(),
     );
     (
         state,

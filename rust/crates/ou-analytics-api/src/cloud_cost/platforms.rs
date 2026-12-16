@@ -16,10 +16,12 @@ use std::sync::Arc;
 /// What AWS tags an Elastic Beanstalk environment's resources with: its name.
 pub const ELASTIC_BEANSTALK_ENVIRONMENT_TAG: &str = "elasticbeanstalk:environment-name";
 
-const ELASTIC_BEANSTALK: &str = "aws_elastic_beanstalk";
+/// Elastic Beanstalk's platform (`ManagedCloudPlatform.AwsElasticBeanstalk`): its costs are
+/// found by the tag AWS puts on what an environment runs, not by a service of its own.
+pub const ELASTIC_BEANSTALK: &str = "aws_elastic_beanstalk";
 
 /// The services each platform is billed under (`CLOUD_PLATFORM_BILLED_SERVICES`).
-fn billed_services(platform: &str) -> &'static [&'static str] {
+pub fn billed_services(platform: &str) -> &'static [&'static str] {
     match platform {
         "aws_ecs" => &["Amazon Elastic Container Service"],
         "aws_app_runner" => &["AWS App Runner"],

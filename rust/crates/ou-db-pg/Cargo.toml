@@ -41,5 +41,6 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # descriptors do not carry.
 flate2.workspace = true
 ou-testkit.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 url.workspace = true

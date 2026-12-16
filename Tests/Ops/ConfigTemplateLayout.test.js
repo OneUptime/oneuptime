@@ -41,6 +41,7 @@ const {
 } = require("../../Scripts/Install/MergeEnvTemplate");
 const {
   knownSettingNames,
+  notReadSettingOf,
   settingNameFindings,
   settingsComposeReads,
 } = require("../../Scripts/Install/ConfigSettings");
@@ -508,7 +509,25 @@ describe("a config.env made from an older copy keeps working", () => {
     const known = knownSettingNames(REPO_ROOT, new Map());
 
     expect(known).not.toBeNull();
-    expect(settingNameFindings(readSettings(FIXTURE), known)).toEqual([]);
+    /*
+     * The older copy sets settings nothing reads any more (#14400): those
+     * are named as such, and nothing else is.
+     */
+    expect(
+      settingNameFindings(readSettings(FIXTURE), known).filter((entry) => {
+        return entry.id !== "setting-no-longer-read";
+      }),
+    ).toEqual([]);
+    expect(
+      settingNameFindings(readSettings(FIXTURE), known)
+        .map((entry) => {
+          return entry.name;
+        })
+        .every((name) => {
+          return notReadSettingOf(name) !== null;
+        }),
+    ).toBe(true);
+    // The template ships each setting nothing reads empty or at its shipped value: nobody set it.
     expect(settingNameFindings(readSettings(TEMPLATE), known)).toEqual([]);
   });
 
