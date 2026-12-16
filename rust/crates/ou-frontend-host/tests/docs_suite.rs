@@ -9,10 +9,11 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ou_frontend_host::docs::{
-    DocsContentStore, DocsEngine, DocsNavGroup, DocsNavLink, DocsPlaceholderContext,
-    DocsScreenManifest,
+    load_docs_locales, render_docs_markdown, DocsContentStore, DocsEngine, DocsNavGroup,
+    DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
 };
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -659,7 +660,7 @@ async fn a_heading_is_drawn_as_the_docs_renderer_draws_it() -> TestResult {
     assert!(
         html.contains(concat!(
             r#"<h2 id="the-real-guide-code" class="docs-heading docs-h2"><span class="docs-heading__text">"#,
-            r#"The <em>real</em> <a href="/docs/de/monitor/api-monitor">guide</a> <code>code</code></span>"#,
+            r#"The <em>real</em> <a class="docs-link" href="/docs/de/monitor/api-monitor">guide</a> <code class="docs-code-inline">code</code></span>"#,
             r##"<a class="docs-anchor" href="#the-real-guide-code" aria-hidden="true" tabindex="-1">#</a></h2>"##
         )),
         "{html}"
@@ -1297,14 +1298,15 @@ async fn markdown_is_drawn_with_its_images_links_headings_and_callouts() -> Test
         "<p>Gone</p>",
         r#"<img src="plain.png" alt="Plain em alt" title="A title" class="docs-image" loading="lazy" decoding="async" />"#,
         r#"<img src="bare.png" alt="Bare" class="docs-image" loading="lazy" decoding="async" />"#,
-        r#"<a href="/docs/de/monitor/api-monitor">the API monitor</a>"#,
-        r#"<div class="docs-callout docs-callout--tip"><span class="docs-callout__label" data-docs-label="tip">Tipp</span><p>Inline tip</p></div>"#,
-        r#"<span class="docs-callout__label" data-docs-label="info">Info</span><p>Info body</p>"#,
+        r#"<a class="docs-link" href="/docs/de/monitor/api-monitor">the API monitor</a>"#,
+        r#"<div class="docs-callout docs-callout--tip"><div class="docs-callout__head">"#,
+        r#"<span class="docs-callout__label" data-docs-label="tip">Tipp</span></div><div class="docs-callout__body"><p>Inline tip</p>"#,
+        r#"<span class="docs-callout__label" data-docs-label="info">Info</span></div><div class="docs-callout__body"><p>Info body</p>"#,
         r#"data-docs-label="important">Important</span>"#,
         r#"data-docs-label="caution">Caution</span>"#,
         r#"data-docs-label="danger">Danger</span>"#,
         r#"data-docs-label="details">Details</span>"#,
-        "<blockquote>",
+        r#"<blockquote class="docs-quote">"#,
     ] {
         assert!(html.contains(expected), "{expected}\n---\n{html}");
     }
@@ -2278,5 +2280,218 @@ async fn a_page_s_translations_are_only_the_languages_it_is_written_in() -> Test
         r#"<link rel="canonical" href="https://oneuptime.test/docs/en/monitor/ping-monitor">"#
     ));
     assert!(!ping.contains("hreflang"));
+    Ok(())
+}
+
+/// Removes `<pre>...</pre>` and `<code...>...</code>` spans from rendered HTML so we can check
+/// that no raw container markers leaked into prose outside code samples.
+fn strip_code_and_pre_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while !rest.is_empty() {
+        let next_pre = rest.find("<pre");
+        let next_code = rest.find("<code");
+        let next = match (next_pre, next_code) {
+            (Some(a), Some(b)) => Some(if a <= b {
+                (a, "</pre>")
+            } else {
+                (b, "</code>")
+            }),
+            (Some(a), None) => Some((a, "</pre>")),
+            (None, Some(b)) => Some((b, "</code>")),
+            (None, None) => None,
+        };
+        let Some((pos, close_tag)) = next else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        let after_start = &rest[pos..];
+        if let Some(end_pos) = after_start.find(close_tag) {
+            rest = &after_start[end_pos + close_tag.len()..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn every_real_english_docs_page_renders_extensions_screens_placeholders_and_glossary(
+) -> TestResult {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .ok_or("repo root")?;
+    let docs_root = repo_root.join("packages/App/FeatureSet/Docs");
+    let content_root = docs_root.join("Content");
+    let static_root = docs_root.join("Static");
+    let en_root = content_root.join("en");
+    if !en_root.is_dir() {
+        return Ok(());
+    }
+
+    let screens = DocsScreenManifest::load_from_static_root(&static_root);
+    assert!(
+        screens.resolve("ingestion-keys", "en").is_some(),
+        "manifest.json should load real shots"
+    );
+    let locales = load_docs_locales(&docs_root.join("Locales"));
+    let placeholders = DocsPlaceholderContext::from_runtime();
+
+    // Runtime placeholders must be real (never sample test rows or hardcoded old 18.7.0 when VERSION is newer).
+    assert!(!placeholders
+        .role_permissions_table
+        .contains("| Owner | All |"));
+    assert!(placeholders.cli_resource_commands.lines().count() > 50);
+    assert!(placeholders
+        .azure_stream_kept_metrics
+        .contains("Microsoft.Compute/virtualMachines"));
+    assert!(placeholders.granular_permissions_table.contains("Project"));
+
+    let mut md_files: Vec<std::path::PathBuf> = Vec::new();
+    for category_entry in std::fs::read_dir(&en_root)? {
+        let cat_path = category_entry?.path();
+        if !cat_path.is_dir() {
+            continue;
+        }
+        for page_entry in std::fs::read_dir(&cat_path)? {
+            let page_path = page_entry?.path();
+            if page_path.extension().and_then(|e| e.to_str()) == Some("md") {
+                md_files.push(page_path);
+            }
+        }
+    }
+    md_files.sort();
+    assert!(
+        md_files.len() > 200,
+        "expected full docs corpus, got {}",
+        md_files.len()
+    );
+
+    let mut mermaid_count = 0usize;
+    let mut cards_count = 0usize;
+    let mut steps_count = 0usize;
+    let mut tabs_count = 0usize;
+    let mut code_copy_count = 0usize;
+    let mut screen_img_count = 0usize;
+
+    for file in &md_files {
+        let raw = std::fs::read_to_string(file)?;
+        let html = render_docs_markdown(
+            &raw,
+            "en",
+            "en",
+            &placeholders,
+            &screens,
+            locales.get("en"),
+            None,
+        );
+        let prose = strip_code_and_pre_html(&html);
+        for raw_marker in [
+            ":::cards",
+            ":::steps",
+            ":::tabs",
+            ":::details",
+            ":::note",
+            ":::tip",
+            ":::info",
+            ":::important",
+            ":::warning",
+            ":::caution",
+            ":::danger",
+            "<p>@tab ",
+            "[!NOTE]",
+            "[!TIP]",
+            "[!WARNING]",
+            "[!IMPORTANT]",
+            "[!CAUTION]",
+            "src=\"screen:",
+            "{{PROBE_IMAGE_TAG}}",
+            "{{CLI_RESOURCE_COMMANDS}}",
+            "{{AZURE_STREAM_KEPT_METRICS}}",
+            "{{PERMISSION_ROLE_TABLES}}",
+            "{{PERMISSION_GRANULAR_TABLES}}",
+            "{{IP_WHITELIST}}",
+        ] {
+            assert!(
+                !prose.contains(raw_marker),
+                "leftover marker `{raw_marker}` in rendered {}",
+                file.display()
+            );
+        }
+        if html.contains(r#"<div class="mermaid">"#) {
+            mermaid_count += 1;
+        }
+        if html.contains(r#"<div class="docs-cards">"#) {
+            cards_count += 1;
+        }
+        if html.contains(r#"class="docs-steps"#) {
+            steps_count += 1;
+        }
+        if html.contains(r#"class="docs-tabs""#) {
+            tabs_count += 1;
+        }
+        if html.contains("data-copy-code") {
+            code_copy_count += 1;
+        }
+        if html.contains(r#"class="docs-image docs-screen""#) {
+            screen_img_count += 1;
+        }
+    }
+
+    assert!(
+        mermaid_count > 50,
+        "expected mermaid diagrams, got {mermaid_count}"
+    );
+    assert!(
+        cards_count > 100,
+        "expected cards components, got {cards_count}"
+    );
+    assert!(
+        steps_count > 50,
+        "expected steps components, got {steps_count}"
+    );
+    assert!(
+        tabs_count > 10,
+        "expected tabs components, got {tabs_count}"
+    );
+    assert!(
+        code_copy_count > 100,
+        "expected code bars, got {code_copy_count}"
+    );
+    assert!(
+        screen_img_count >= 10,
+        "expected screen shots, got {screen_img_count}"
+    );
+
+    // DocsEngine::new auto-loads screens and glossary from content_root/static_root even when
+    // callers pass DocsScreenManifest::default().
+    let engine = DocsEngine::new(
+        "https://oneuptime.test",
+        nav(),
+        DocsContentStore {
+            content_root: Some(content_root),
+            static_root: Some(static_root),
+            ..DocsContentStore::default()
+        },
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        locales,
+    );
+    let glossary = engine.glossary_for("en");
+    assert!(
+        glossary.entries.len() >= 15,
+        "expected real glossary terms, got {}",
+        glossary.entries.len()
+    );
+    assert!(
+        glossary
+            .entries
+            .iter()
+            .any(|e| e.id == "monitor" && !e.definition.is_empty()),
+        "expected Monitor glossary term"
+    );
     Ok(())
 }

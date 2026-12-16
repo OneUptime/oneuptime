@@ -572,14 +572,17 @@ async fn docs_all_17_locales_markdown_redirects_search_feedback_and_glossary() -
     assert_eq!(negotiate_docs_language(None), "en");
 
     // 2. Placeholders (release vs dev 1.0.0), callouts, screen manifest, French NBSP, English anchor aliases
-    let rel_ctx = DocsPlaceholderContext::default();
+    let rel_ctx = DocsPlaceholderContext {
+        app_version: "18.8.0".to_string(),
+        ..Default::default()
+    };
     let dev_ctx = DocsPlaceholderContext {
         app_version: "1.0.0".to_string(),
         ..Default::default()
     };
     let tmpl = "tag={{PROBE_IMAGE_TAG}} ref={{RELEASE_GIT_REF}} keep={{timestamp}}";
     let rendered_rel = rel_ctx.render_placeholders(tmpl);
-    assert!(rendered_rel.contains("tag=18.7.0"));
+    assert!(rendered_rel.contains("tag=18.8.0"));
     assert!(rendered_rel.contains("keep={{timestamp}}"));
     let rendered_dev = dev_ctx.render_placeholders(tmpl);
     assert!(rendered_dev.contains("tag=release"));

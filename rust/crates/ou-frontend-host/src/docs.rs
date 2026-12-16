@@ -16,7 +16,6 @@ use axum::Router;
 use flate2::read::GzDecoder;
 use moka::future::Cache as FutureCache;
 use parking_lot::RwLock;
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -26,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
+pub mod extensions;
 pub mod translations;
 pub mod views;
 
@@ -371,6 +371,11 @@ pub struct DocsScreenManifest {
 }
 
 impl DocsScreenManifest {
+    /// Loads `images/screens/manifest.json` from a Docs `Static/` directory (`DocsScreenFiles.ts`).
+    pub fn load_from_static_root(static_root: &Path) -> Self {
+        extensions::load_screen_manifest_from_static_root(static_root)
+    }
+
     /// Resolves `shot` in `content_lang`, falling back to `"en"`.
     pub fn resolve(&self, shot: &str, content_lang: &str) -> Option<&ScreenAsset> {
         let by_lang = self.shots.get(shot)?;
@@ -406,25 +411,17 @@ pub struct DocsPlaceholderContext {
     pub role_permission_count: String,
 }
 
+impl DocsPlaceholderContext {
+    /// Builds a real runtime placeholder context from environment variables (`APP_VERSION`,
+    /// `IP_WHITELIST`), `ou-schema-ir`, and the Azure metrics catalog.
+    pub fn from_runtime() -> Self {
+        extensions::build_runtime_placeholder_context()
+    }
+}
+
 impl Default for DocsPlaceholderContext {
     fn default() -> Self {
-        Self {
-            app_version: "18.7.0".to_string(),
-            ip_whitelist: String::new(),
-            cli_resource_commands: "| Command | Resource |\n| --- | --- |\n| `monitor` | Monitor |"
-                .to_string(),
-            azure_stream_kept_metrics:
-                "| Metric | Unit |\n| --- | --- |\n| `Percentage CPU` | Percent |".to_string(),
-            role_permissions_table: "| Role | Permissions |\n| --- | --- |\n| Owner | All |"
-                .to_string(),
-            granular_permissions_table:
-                "| Permission | Key |\n| --- | --- |\n| Read Monitor | `ProjectMonitorRead` |"
-                    .to_string(),
-            scope_exempt_roles_table: "| Role |\n| --- |\n| Project Owner |".to_string(),
-            granular_permission_count: "120".to_string(),
-            permission_group_count: "20".to_string(),
-            role_permission_count: "5".to_string(),
-        }
+        Self::from_runtime()
     }
 }
 
@@ -1119,73 +1116,15 @@ fn screen_name_length(text: &str) -> usize {
     length
 }
 
-/// The UI string a callout's label is drawn with (Render.ts LABEL_KEYS) and its English
-/// default (MarkdownDocsExtensions.ts DOCS_CALLOUT_LABELS); `None` for no callout kind.
-fn callout_label_keys(kind: &str) -> Option<(&'static str, &'static str)> {
-    Some(match kind {
-        "note" => ("calloutNote", "Note"),
-        "tip" => ("calloutTip", "Tip"),
-        "info" => ("calloutInfo", "Info"),
-        "important" => ("calloutImportant", "Important"),
-        "warning" => ("calloutWarning", "Warning"),
-        "caution" => ("calloutCaution", "Caution"),
-        "danger" => ("calloutDanger", "Danger"),
-        "details" => ("detailsSummary", "Details"),
-        _ => return None,
-    })
-}
-
-/// `> [!KIND]` alerts as callouts, each labelled in the language the page is written in
-/// (Render.ts: `ui.<key>` of the content language, English when it has none).
-///
-/// Not ported yet (a follow-up): MarkdownDocsExtensions.ts's `:::` callouts, a callout's
-/// title, its icon and head/body markup, and its body drawn as Markdown (here it is one
-/// escaped paragraph).
-fn preprocess_callouts(markdown: &str, locale: Option<&DocsLocaleStrings>) -> String {
-    let mut out = String::with_capacity(markdown.len() + 64);
-    let mut lines = markdown.lines().peekable();
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim_start();
-        let callout = trimmed.strip_prefix("> [!").and_then(|after_gt| {
-            let end_bracket = after_gt.find(']')?;
-            let kind = after_gt[..end_bracket].trim().to_ascii_lowercase();
-            let (ui_key, fallback) = callout_label_keys(&kind)?;
-            Some((kind, ui_key, fallback, after_gt[end_bracket + 1..].trim()))
-        });
-        let Some((kind, ui_key, fallback, trailing)) = callout else {
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        };
-        let label = locale
-            .and_then(|l| l.ui.get(ui_key))
-            .filter(|s| !s.is_empty())
-            .map_or(fallback, String::as_str);
-        let mut body_lines = Vec::new();
-        if !trailing.is_empty() {
-            body_lines.push(trailing.to_string());
-        }
-        while let Some(stripped) = lines
-            .peek()
-            .and_then(|next_line| next_line.trim_start().strip_prefix('>'))
-        {
-            body_lines.push(stripped.trim_start().to_string());
-            lines.next();
-        }
-        out.push_str(&format!(
-            "<div class=\"docs-callout docs-callout--{kind}\"><span class=\"docs-callout__label\" data-docs-label=\"{kind}\">{}</span><p>{}</p></div>\n\n",
-            escape_html(label),
-            escape_html(&body_lines.join(" "))
-        ));
-    }
-    out
-}
-
 /// Renders docs markdown to localized HTML:
 /// - Strips line 1 H1,
 /// - Applies allow-listed `{{PLACEHOLDER}}` substitution ONLY,
+/// - Renders block components (`:::cards`, `:::steps`, `:::tabs` + `@tab`, `:::details`,
+///   `:::note/tip/info/important/warning/caution/danger`),
 /// - Renders GitHub-flavored Markdown via `pulldown-cmark` with heading slugs (`class="docs-heading docs-hN"`),
-/// - Localized callouts (`note/tip/info/important/warning/caution/danger/details`),
+///   Mermaid diagrams (`<div class="mermaid">`), code block bars with copy buttons, responsive
+///   `docs-table-wrapper` tables, `docs-link` with safe URL checks & external markers,
+///   `docs-code-inline`, and GitHub alerts (`> [!NOTE]`) with full Markdown bodies,
 /// - Resolves `screen:<shot>` images from `screens`,
 /// - Localizes in-content `/docs/...` links to `lang`,
 /// - Applies French NBSP typography when `content_lang == "fr"`,
@@ -1201,172 +1140,13 @@ pub fn render_docs_markdown(
 ) -> String {
     let stripped = strip_leading_h1_line(raw_markdown);
     let substituted = placeholders.render_placeholders(&stripped);
-    let preprocessed = preprocess_callouts(&substituted, locale_strings);
-
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-
-    let parser = Parser::new_ext(&preprocessed, options);
-    let mut html_out = String::with_capacity(preprocessed.len() * 2);
-
-    let mut in_heading: Option<u8> = None;
-    let mut heading_text = String::new();
-    let mut heading_inner_html = String::new();
-    let mut in_image: Option<(String, String)> = None;
-    let mut image_alt = String::new();
-
-    for event in parser {
-        if let Some(level) = in_heading {
-            match event {
-                Event::End(TagEnd::Heading(_)) => {
-                    // Markdown.ts renderer.heading: the heading's own Markdown in a
-                    // docs-heading__text span, and a "#" link to its anchor on h2 to h4.
-                    let anchor = slugify_heading(&heading_text);
-                    let anchor_link = if (2..=4).contains(&level) {
-                        format!(
-                            "<a class=\"docs-anchor\" href=\"#{anchor}\" aria-hidden=\"true\" tabindex=\"-1\">#</a>"
-                        )
-                    } else {
-                        String::new()
-                    };
-                    html_out.push_str(&format!(
-                        "<h{level} id=\"{anchor}\" class=\"docs-heading docs-h{level}\"><span class=\"docs-heading__text\">{heading_inner_html}</span>{anchor_link}</h{level}>\n"
-                    ));
-                    in_heading = None;
-                    heading_text.clear();
-                    heading_inner_html.clear();
-                }
-                Event::Text(t) => {
-                    heading_text.push_str(&t);
-                    heading_inner_html.push_str(&escape_html(&t));
-                }
-                Event::Code(c) => {
-                    heading_text.push_str(&c);
-                    heading_inner_html.push_str("<code>");
-                    heading_inner_html.push_str(&escape_html(&c));
-                    heading_inner_html.push_str("</code>");
-                }
-                Event::SoftBreak | Event::HardBreak => {
-                    heading_text.push(' ');
-                    heading_inner_html.push(' ');
-                }
-                // A picture in a heading is left out, as it always was here.
-                Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Image) => {}
-                Event::Start(Tag::Link {
-                    link_type,
-                    dest_url,
-                    title,
-                    id,
-                }) => {
-                    let localized = localize_docs_href(&dest_url, lang);
-                    pulldown_cmark::html::push_html(
-                        &mut heading_inner_html,
-                        std::iter::once(Event::Start(Tag::Link {
-                            link_type,
-                            dest_url: localized.into(),
-                            title,
-                            id,
-                        })),
-                    );
-                }
-                // Emphasis, strong, struck-out text, links' ends, inline HTML: as drawn.
-                other => {
-                    pulldown_cmark::html::push_html(
-                        &mut heading_inner_html,
-                        std::iter::once(other),
-                    );
-                }
-            }
-            continue;
-        }
-
-        if let Some((dest, title)) = in_image.take() {
-            match event {
-                Event::End(TagEnd::Image) => {
-                    if let Some(shot) = dest.strip_prefix("screen:") {
-                        if let Some(asset) = screens.resolve(shot, content_lang) {
-                            let title_attr = if title.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" title=\"{}\"", escape_html(&title))
-                            };
-                            html_out.push_str(&format!(
-                                "<img src=\"{}\" alt=\"{}\"{title_attr} width=\"{}\" height=\"{}\" class=\"docs-image docs-screen\" loading=\"lazy\" decoding=\"async\" />",
-                                escape_html(&asset.src),
-                                escape_html(&image_alt),
-                                asset.width,
-                                asset.height
-                            ));
-                        } else {
-                            html_out.push_str(&escape_html(&image_alt));
-                        }
-                    } else {
-                        let title_attr = if title.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" title=\"{}\"", escape_html(&title))
-                        };
-                        html_out.push_str(&format!(
-                            "<img src=\"{}\" alt=\"{}\"{title_attr} class=\"docs-image\" loading=\"lazy\" decoding=\"async\" />",
-                            escape_html(&dest),
-                            escape_html(&image_alt)
-                        ));
-                    }
-                    image_alt.clear();
-                }
-                Event::Text(t) | Event::Code(t) => {
-                    image_alt.push_str(&t);
-                    in_image = Some((dest, title));
-                }
-                _ => {
-                    in_image = Some((dest, title));
-                }
-            }
-            continue;
-        }
-
-        match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                let num = match level {
-                    HeadingLevel::H1 => 1,
-                    HeadingLevel::H2 => 2,
-                    HeadingLevel::H3 => 3,
-                    HeadingLevel::H4 => 4,
-                    HeadingLevel::H5 => 5,
-                    HeadingLevel::H6 => 6,
-                };
-                in_heading = Some(num);
-                heading_text.clear();
-                heading_inner_html.clear();
-            }
-            Event::Start(Tag::Image {
-                dest_url, title, ..
-            }) => {
-                in_image = Some((dest_url.to_string(), title.to_string()));
-                image_alt.clear();
-            }
-            Event::Start(Tag::Link {
-                link_type,
-                dest_url,
-                title,
-                id,
-            }) => {
-                let localized = localize_docs_href(&dest_url, lang);
-                let single = [Event::Start(Tag::Link {
-                    link_type,
-                    dest_url: localized.into(),
-                    title,
-                    id,
-                })];
-                pulldown_cmark::html::push_html(&mut html_out, single.into_iter());
-            }
-            other => {
-                pulldown_cmark::html::push_html(&mut html_out, std::iter::once(other));
-            }
-        }
-    }
+    let mut html_out = extensions::render_docs_markdown_extensions(
+        &substituted,
+        lang,
+        content_lang,
+        screens,
+        locale_strings,
+    );
 
     if content_lang != DEFAULT_DOCS_LANGUAGE {
         if let Some(en_raw) = english_raw_markdown {
@@ -1531,15 +1311,41 @@ pub struct DocsSearchOutlineEntry {
     pub headings: Vec<String>,
 }
 
-/// Glossary entry returned by `/docs/glossary/:lang.json`.
+/// Link to a docs page referenced by a glossary term (`Glossary.ts:DocsGlossaryLink`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocsGlossaryLink {
+    /// Link text as shown on the Glossary page.
+    pub title: String,
+    /// Localized docs URL.
+    pub url: String,
+}
+
+/// Glossary entry returned by `/docs/glossary/:lang.json` (`Glossary.ts:DocsGlossaryEntry`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DocsGlossaryEntry {
     /// Shared English anchor ID across all 17 locales.
     pub id: String,
     /// Localized term title.
     pub term: String,
+    /// Localized heading anchor in this entry's language.
+    #[serde(default)]
+    pub anchor: String,
+    /// Section (`##`) group heading in this entry's language.
+    #[serde(default)]
+    pub group: String,
     /// Definition text.
     pub definition: String,
+    /// Alternate names (`Also called: ...`).
+    #[serde(default)]
+    pub also_called: Vec<String>,
+    /// Docs pages covering this term.
+    #[serde(default)]
+    pub links: Vec<DocsGlossaryLink>,
+    /// URL of this term on the localized Glossary page.
+    #[serde(default)]
+    pub url: String,
 }
 
 /// Glossary response payload.
@@ -2371,9 +2177,39 @@ impl DocsEngine {
         nav: Vec<DocsNavGroup>,
         content: DocsContentStore,
         placeholders: DocsPlaceholderContext,
-        screens: DocsScreenManifest,
+        mut screens: DocsScreenManifest,
         locales: HashMap<String, DocsLocaleStrings>,
     ) -> Self {
+        if screens.shots.is_empty() {
+            if let Some(ref static_root) = content.static_root {
+                screens = DocsScreenManifest::load_from_static_root(static_root);
+            }
+        }
+        let glossaries = content
+            .content_root
+            .as_deref()
+            .map(extensions::load_glossaries_from_content_root)
+            .unwrap_or_default();
+
+        let has_analytics = std::env::var("ANALYTICS_KEY")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+            && std::env::var("ANALYTICS_HOST")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty());
+        let env_feedback_mode = std::env::var("DOCS_FEEDBACK_MODE")
+            .ok()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| matches!(v.as_str(), "send" | "keep" | "local"));
+        let feedback_mode = env_feedback_mode.unwrap_or_else(|| {
+            if has_analytics {
+                "send".to_string()
+            } else {
+                "local".to_string()
+            }
+        });
+        let is_search_reported = has_analytics || feedback_mode == "keep";
+
         let locales = Arc::new(locales);
         let statics = Arc::new(DocsStaticUrls::new(content.static_root.clone()));
         let views = DocsViews::new(Arc::clone(&locales), statics);
@@ -2384,11 +2220,11 @@ impl DocsEngine {
             placeholders,
             screens,
             locales,
-            glossaries: HashMap::new(),
-            feedback_mode: "local".to_string(),
-            is_search_reported: false,
+            glossaries,
+            feedback_mode,
+            is_search_reported,
             help_links_key: "default".to_string(),
-            analytics_configured: false,
+            analytics_configured: has_analytics,
             google_tag_manager: false,
             recorded_feedback: RwLock::new(Vec::new()),
             recorded_found_nothing: RwLock::new(Vec::new()),
@@ -3145,7 +2981,16 @@ async fn docs_post_feedback(
         .unwrap_or(DEFAULT_DOCS_LANGUAGE)
         .to_string();
 
-    if engine.analytics_configured {
+    if engine.analytics_configured || engine.feedback_mode == "keep" {
+        tracing::info!(
+            target: "ou_frontend_host::docs::feedback",
+            page = %page,
+            is_helpful = is_helpful,
+            reason = ?reason,
+            language = %language,
+            mode = %engine.feedback_mode,
+            "Recorded documentation page feedback"
+        );
         engine.recorded_feedback.write().push(DocsFeedbackAnswer {
             page: page.to_string(),
             is_helpful,
@@ -3189,8 +3034,16 @@ async fn docs_post_found_nothing(
         .unwrap_or(DEFAULT_DOCS_LANGUAGE)
         .to_string();
 
-    if engine.analytics_configured {
+    if engine.analytics_configured || engine.feedback_mode == "keep" {
         let scrubbed_query = scrub_search_query_pii(&trimmed);
+        tracing::info!(
+            target: "ou_frontend_host::docs::search",
+            scrubbed_query = %scrubbed_query,
+            query_length = query_length,
+            language = %language,
+            mode = %engine.feedback_mode,
+            "Recorded documentation search-found-nothing report"
+        );
         engine
             .recorded_found_nothing
             .write()

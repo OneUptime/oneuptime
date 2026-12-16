@@ -2,6 +2,7 @@
 //! 17-locale `/docs` engine, and `ou-schema-ir`-powered `/reference` APIReference
 //! (`#13756`, `#13767`).
 
+pub mod acme;
 pub mod api_reference;
 pub mod docs;
 pub mod feeds;

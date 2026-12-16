@@ -44,13 +44,17 @@ use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{resolve_url_ips, ChannelDispatcher, NotificationAbout};
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, TimeZone, Timelike, Utc,
+};
 use chrono_tz::Tz;
 use futures::stream::{self, StreamExt};
 use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
+use ou_i18n::ServerTranslator;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
+use ou_markdown::fit::convert_markdown_tables_for_slack;
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient};
@@ -62,13 +66,16 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex as TokioMutex;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 100;
 const SUBSCRIBER_BATCH_SIZE: i64 = 1000;
 const DEFAULT_SEND_CONCURRENCY: usize = 20;
+/// `SubscriberNotificationTiming.SEND_WINDOW_IN_MS` (20 minutes): stop starting
+/// new subscriber sends after 20 minutes so the 30-minute job settles cleanly.
+const SUBSCRIBER_SEND_WINDOW: Duration = Duration::from_secs(20 * 60);
 const WEBHOOK_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
 const WEBHOOK_MAX_ATTEMPTS: usize = 3;
 const EMAIL_ROLLUP_FLUSH_AFTER_MINUTES: i64 = 5;
@@ -76,6 +83,8 @@ const EMAIL_ROLLUP_EPOCH_MINUTES: i64 = 5;
 const EMAIL_ROLLUP_MAX_ITEMS_PER_BATCH: i64 = 500;
 const EMAIL_ROLLUP_MAX_ROWS_RENDERED: usize = 100;
 const EMAIL_ROLLUP_MAX_BUCKETS_PER_TICK: usize = 50;
+const EMPTY_VALUE_MARK: &str = "\u{2014}";
+const REPORT_GROUP_INDENT_PX: i64 = 16;
 
 /// Describes one of the 16 event-driven status page subscriber notification jobs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +396,8 @@ struct LoadedStatusPage {
     allow_choose_event_types: bool,
     limit_to_private_users: bool,
     allowed_email_domains: Vec<String>,
+    subscriber_timezones: Vec<String>,
+    only_show_scoped_incidents: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -406,16 +417,44 @@ struct LoadedSubscriber {
 }
 
 #[derive(Debug, Clone)]
+struct SubscriberBatch {
+    subscribers: Vec<LoadedSubscriber>,
+    rows_fetched: usize,
+    last_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct IncidentCustomFieldsPayload {
+    /// Rows for `Partials/IncidentCustomFieldRows.hbs` (only fields marked
+    /// `includeInSubscriberNotifications = true` with a non-empty value).
+    email_rows: Vec<Value>,
+    /// Key/value map for subscriber webhooks (only included fields).
+    webhook_fields: Map<String, Value>,
+    /// Plain-text values keyed by `variableKey` for ALL project custom fields.
+    plain_by_key: Map<String, Value>,
+    /// HTML-rendered values keyed by `variableKey` for ALL project custom fields.
+    html_by_key: Map<String, Value>,
+}
+
+#[derive(Debug, Clone)]
 struct EventNotificationPayload {
     project_id: Uuid,
     title: String,
-    subject: String,
+    description_markdown: String,
     summary_markdown: String,
     details_path: String,
+    incident_number: String,
+    severity_name: Option<String>,
+    severity_color: Option<String>,
     state_name: Option<String>,
     state_color: Option<String>,
-    extra_vars: Map<String, Value>,
-    webhook_data: Map<String, Value>,
+    note_markdown: Option<String>,
+    postmortem_markdown: Option<String>,
+    posted_at: Option<DateTime<Utc>>,
+    starts_at: Option<DateTime<Utc>>,
+    ends_at: Option<DateTime<Utc>>,
+    incident_labels: Vec<String>,
+    incident_custom_fields: IncidentCustomFieldsPayload,
     monitor_ids: Vec<Uuid>,
     scoped_page_ids: Option<Vec<Uuid>>,
     is_scoped_incident: bool,
@@ -425,6 +464,349 @@ struct EventNotificationPayload {
     episode_id: Option<Uuid>,
     scheduled_maintenance_id: Option<Uuid>,
     announcement_id: Option<Uuid>,
+}
+
+/// Computes a contrasting badge text color (`#000000` or `#ffffff`) for a hex
+/// background color, matching Node's `Color.shouldUseDarkText`.
+pub fn contrast_text_color(hex: &str) -> &'static str {
+    let clean = hex.trim().trim_start_matches('#');
+    let rgb = if clean.len() == 6 {
+        let r = u8::from_str_radix(&clean[0..2], 16).ok();
+        let g = u8::from_str_radix(&clean[2..4], 16).ok();
+        let b = u8::from_str_radix(&clean[4..6], 16).ok();
+        match (r, g, b) {
+            (Some(r), Some(g), Some(b)) => Some((r, g, b)),
+            _ => None,
+        }
+    } else if clean.len() == 3 {
+        let expand = |ch: &str| u8::from_str_radix(ch, 16).ok().map(|v| v * 17);
+        match (
+            expand(&clean[0..1]),
+            expand(&clean[1..2]),
+            expand(&clean[2..3]),
+        ) {
+            (Some(r), Some(g), Some(b)) => Some((r, g, b)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let Some((r, g, b)) = rgb else {
+        return "#ffffff";
+    };
+    let luminance = 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b);
+    if luminance > 186.0 {
+        "#000000"
+    } else {
+        "#ffffff"
+    }
+}
+
+fn parse_subscriber_timezones(raw: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(Value::Array(arr)) = raw {
+        for item in arr {
+            let candidate = item
+                .as_str()
+                .or_else(|| item.get("value").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(tz_str) = candidate {
+                if tz_str.parse::<Tz>().is_ok() && !out.iter().any(|existing| existing == tz_str) {
+                    out.push(tz_str.to_string());
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("UTC".to_string());
+    }
+    out
+}
+
+/// Formats `dt` in each configured status-page timezone (`subscriberTimezones`),
+/// matching Node's `OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones`
+/// (HTML `<br/>`-separated) or plain text (` / `-separated).
+pub fn format_datetime_in_timezones(
+    dt: DateTime<Utc>,
+    tz_names: &[String],
+    as_html: bool,
+) -> String {
+    let effective: Vec<&str> = if tz_names.is_empty() {
+        vec!["UTC"]
+    } else {
+        tz_names.iter().map(String::as_str).collect()
+    };
+    let mut formatted = Vec::with_capacity(effective.len());
+    for tz_name in effective {
+        let tz: Tz = tz_name.trim().parse::<Tz>().unwrap_or(chrono_tz::UTC);
+        let local = dt.with_timezone(&tz);
+        let label = format!(
+            "{} {}",
+            local.format("%b %-d, %Y, %-I:%M %p"),
+            local.format("%Z")
+        );
+        formatted.push(if as_html {
+            safe_html_escape(&label)
+        } else {
+            label
+        });
+    }
+    if as_html {
+        formatted.join("<br/>")
+    } else {
+        formatted.join(" / ")
+    }
+}
+
+/// Converts standard Markdown to Slack `mrkdwn` syntax (bold, strikethrough,
+/// headings, links, and tables) so Slack receives readable formatting rather
+/// than raw Markdown syntax.
+pub fn markdown_to_slack_mrkdwn(markdown: &str) -> String {
+    let with_tables = convert_markdown_tables_for_slack(markdown);
+    let mut lines_out = Vec::new();
+    let mut in_code_fence = false;
+
+    for line in with_tables.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_code_fence = !in_code_fence;
+            lines_out.push(line.to_string());
+            continue;
+        }
+        if in_code_fence {
+            lines_out.push(line.to_string());
+            continue;
+        }
+
+        // Convert ATX headings `# Title` -> `*Title*`.
+        let hash_count = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hash_count)
+            && trimmed
+                .as_bytes()
+                .get(hash_count)
+                .is_some_and(|&b| b == b' ')
+        {
+            let heading = trimmed[hash_count + 1..].trim();
+            let converted = convert_inline_markdown_to_slack(heading);
+            lines_out.push(format!("*{converted}*"));
+            continue;
+        }
+
+        lines_out.push(convert_inline_markdown_to_slack(line));
+    }
+
+    lines_out.join("\n")
+}
+
+fn convert_inline_markdown_to_slack(line: &str) -> String {
+    // Convert [label](url) -> <url|label>, **bold** -> *bold*, ~~strike~~ -> ~strike~.
+    let mut out = String::with_capacity(line.len() + 16);
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_code = false;
+
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            in_code = !in_code;
+            out.push('`');
+            i += 1;
+            continue;
+        }
+        if !in_code {
+            // Markdown link [label](url)
+            if bytes[i] == b'[' {
+                if let Some(rel_close_br) = line[i + 1..].find(']') {
+                    let close_br = i + 1 + rel_close_br;
+                    if bytes.get(close_br + 1) == Some(&b'(') {
+                        if let Some(rel_close_par) = line[close_br + 2..].find(')') {
+                            let close_par = close_br + 2 + rel_close_par;
+                            let label = &line[i + 1..close_br];
+                            let url = line[close_br + 2..close_par].trim();
+                            if url.starts_with("http://")
+                                || url.starts_with("https://")
+                                || url.starts_with("mailto:")
+                            {
+                                out.push('<');
+                                out.push_str(url);
+                                out.push('|');
+                                out.push_str(label);
+                                out.push('>');
+                                i = close_par + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            // **bold** -> *bold*
+            if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'*') {
+                out.push('*');
+                i += 2;
+                continue;
+            }
+            // ~~strike~~ -> ~strike~
+            if bytes[i] == b'~' && bytes.get(i + 1) == Some(&b'~') {
+                out.push('~');
+                i += 2;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Formats a single custom field value into plain text and optional HTML.
+fn format_custom_field_value(
+    value: &Value,
+    field_type: Option<&str>,
+    tz_names: &[String],
+) -> Option<(String, Option<String>)> {
+    match value {
+        Value::Null => None,
+        Value::Bool(b) => {
+            let s = if *b { "Yes" } else { "No" }.to_string();
+            Some((s, None))
+        }
+        Value::Number(n) => Some((n.to_string(), None)),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            match field_type.unwrap_or("") {
+                "Rich Text" | "RichText" | "Markdown" => {
+                    Some((trimmed.to_string(), Some(render_email_markdown(trimmed))))
+                }
+                "Long Text" | "LongText" => {
+                    let html = safe_html_escape(trimmed).replace('\n', "<br/>");
+                    Some((trimmed.to_string(), Some(html)))
+                }
+                "DateTime" | "Date Time" | "Date and Time" => {
+                    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+                        let utc = dt.with_timezone(&Utc);
+                        Some((
+                            format_datetime_in_timezones(utc, tz_names, false),
+                            Some(format_datetime_in_timezones(utc, tz_names, true)),
+                        ))
+                    } else {
+                        Some((trimmed.to_string(), None))
+                    }
+                }
+                _ => Some((trimmed.to_string(), None)),
+            }
+        }
+        Value::Array(arr) => {
+            let joined = arr
+                .iter()
+                .filter_map(value_to_string)
+                .filter(|s| !s.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if joined.is_empty() {
+                None
+            } else {
+                Some((joined, None))
+            }
+        }
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(|inner| format_custom_field_value(inner, field_type, tz_names)),
+    }
+}
+
+async fn load_incident_custom_fields_payload(
+    pool: &PgPool,
+    project_id: Uuid,
+    raw_custom_fields: Option<&Value>,
+) -> Result<IncidentCustomFieldsPayload, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "name", "variableKey", "customFieldType",
+                  COALESCE("includeInSubscriberNotifications", FALSE) AS "includeInSub"
+           FROM "IncidentCustomField"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "sortOrder" ASC NULLS LAST, "createdAt" ASC, "_id" ASC"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut payload = IncidentCustomFieldsPayload::default();
+    let cf_obj = raw_custom_fields.and_then(Value::as_object);
+    let default_tzs = vec!["UTC".to_string()];
+
+    // Preserve any raw custom field entries even when no IncidentCustomField metadata row exists.
+    if let Some(obj) = cf_obj {
+        for (k, v) in obj {
+            if let Some((plain, html_opt)) = format_custom_field_value(v, None, &default_tzs) {
+                payload.plain_by_key.insert(k.clone(), json!(plain));
+                payload.html_by_key.insert(
+                    k.clone(),
+                    json!(html_opt.unwrap_or_else(|| safe_html_escape(&plain))),
+                );
+            }
+        }
+    }
+
+    for row in rows {
+        let name: String = row.try_get("name").unwrap_or_default();
+        let var_key: Option<String> = row.try_get("variableKey").ok().flatten();
+        let field_type: Option<String> = row.try_get("customFieldType").ok().flatten();
+        let include_in_sub: bool = row.try_get("includeInSub").unwrap_or(false);
+
+        let key_name = var_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name.as_str());
+
+        let raw_val = cf_obj.and_then(|obj| {
+            obj.get(&name)
+                .or_else(|| var_key.as_deref().and_then(|vk| obj.get(vk)))
+        });
+
+        let formatted =
+            raw_val.and_then(|v| format_custom_field_value(v, field_type.as_deref(), &default_tzs));
+
+        if let Some((plain, html_opt)) = formatted {
+            if !key_name.is_empty() {
+                payload
+                    .plain_by_key
+                    .insert(key_name.to_string(), json!(plain));
+                payload.html_by_key.insert(
+                    key_name.to_string(),
+                    json!(html_opt.clone().unwrap_or_else(|| safe_html_escape(&plain))),
+                );
+            }
+            if include_in_sub {
+                let mut row_map = Map::new();
+                row_map.insert("title".to_string(), json!(name));
+                row_map.insert("plainText".to_string(), json!(plain));
+                if let Some(html) = html_opt {
+                    row_map.insert("renderedHtml".to_string(), json!(html));
+                }
+                payload.email_rows.push(Value::Object(row_map));
+                payload
+                    .webhook_fields
+                    .insert(key_name.to_string(), json!(plain));
+            }
+        } else if !key_name.is_empty() {
+            // Unset project custom fields resolve to empty string in custom templates.
+            payload
+                .plain_by_key
+                .entry(key_name.to_string())
+                .or_insert_with(|| json!(""));
+            payload
+                .html_by_key
+                .entry(key_name.to_string())
+                .or_insert_with(|| json!(""));
+        }
+    }
+
+    Ok(payload)
 }
 
 /// Compiles a plain-text custom subscriber template (`{{ key }}`) without HTML escaping.
@@ -725,11 +1107,21 @@ pub async fn run_subscriber_notification_job(
             continue;
         }
 
-        let outcome = deliver_event_to_subscribers(deps, &dispatcher, kind, &payload_opt).await;
+        let outcome =
+            deliver_event_to_subscribers(deps, &dispatcher, kind, &payload_opt, deadline, false)
+                .await;
 
         let (final_status, final_msg) = match outcome {
             Ok(ref report) => {
-                if report.total_failed > 0 {
+                if report.unreached > 0 {
+                    (
+                        "Failed",
+                        format!(
+                            "Send window ended after sending {} notification(s) ({} failed); {} subscriber(s) were not reached. Retry to finish sending.",
+                            report.total_sent, report.total_failed, report.unreached
+                        ),
+                    )
+                } else if report.total_failed > 0 {
                     (
                         "Failed",
                         format!(
@@ -805,7 +1197,8 @@ async fn check_wait_vs_skip(
                 "Scheduled maintenance is not visible on status page.",
             )
         }
-        SubscriberNotificationJobKind::AnnouncementCreated => {
+        SubscriberNotificationJobKind::AnnouncementCreated
+        | SubscriberNotificationJobKind::AnnouncementUpdated => {
             let show_at: Option<DateTime<Utc>> = sqlx::query_scalar(
                 r#"SELECT "showAnnouncementAt" FROM "StatusPageAnnouncement"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
@@ -817,6 +1210,19 @@ async fn check_wait_vs_skip(
             .flatten();
             if show_at.is_some_and(|dt| dt > now) {
                 return (true, "");
+            }
+            let page_count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "AnnouncementStatusPage" WHERE "announcementId" = $1"#,
+            )
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+            if page_count == 0 {
+                return (
+                    false,
+                    "No status pages attached to this announcement. Skipping notifications.",
+                );
             }
             (false, "Announcement is not eligible for notification.")
         }
@@ -957,8 +1363,7 @@ async fn load_event_payload(
             )
             .bind(id)
             .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+            .await?;
             if monitors.is_empty() {
                 return Ok(None);
             }
@@ -969,12 +1374,25 @@ async fn load_event_payload(
                 )
                 .bind(id)
                 .fetch_all(pool)
-                .await
-                .unwrap_or_default();
+                .await?;
                 Some(ids)
             } else {
                 None
             };
+            let incident_labels: Vec<String> = sqlx::query_scalar(
+                r#"SELECT l."name"
+                   FROM "IncidentLabel" il
+                   JOIN "Label" l ON l."_id" = il."labelId" AND l."deletedAt" IS NULL
+                   WHERE il."incidentId" = $1
+                   ORDER BY l."name" ASC"#,
+            )
+            .bind(id)
+            .fetch_all(pool)
+            .await?;
+            let raw_custom_fields: Option<Value> = r.try_get("customFields").ok().flatten();
+            let incident_custom_fields =
+                load_incident_custom_fields_payload(pool, project_id, raw_custom_fields.as_ref())
+                    .await?;
             let title: String = r.try_get("title").unwrap_or_default();
             let description: String = r
                 .try_get::<Option<String>, _>("description")
@@ -994,7 +1412,7 @@ async fn load_event_payload(
                     r.try_get::<Option<i32>, _>("incidentNumber")
                         .ok()
                         .flatten()
-                        .map_or_else(String::new, |n| format!("#{n}"))
+                        .map_or_else(String::new, |n| n.to_string())
                 });
             let already_notified: HashSet<String> =
                 if kind == SubscriberNotificationJobKind::IncidentCreated {
@@ -1016,65 +1434,25 @@ async fn load_event_payload(
             } else {
                 description.clone()
             };
-            let subject = if kind == SubscriberNotificationJobKind::IncidentPostmortemPublished {
-                format!("[Postmortem] {title}")
-            } else {
-                format!("[Incident] {title}")
-            };
-
-            let mut extra = Map::new();
-            extra.insert("incidentTitle".to_string(), json!(title));
-            extra.insert("incidentNumber".to_string(), json!(num_label));
-            extra.insert(
-                "incidentDescription".to_string(),
-                json!(render_email_markdown(&description)),
-            );
-            extra.insert(
-                "incidentPostmortem".to_string(),
-                json!(render_email_markdown(
-                    postmortem_note.as_deref().unwrap_or("")
-                )),
-            );
-            if let Some(ref sn) = state_name {
-                extra.insert("incidentState".to_string(), json!(sn));
-            }
-            if let Some(ref sc) = state_color {
-                extra.insert("incidentStateColor".to_string(), json!(sc));
-            }
-            if let Some(ref sv) = sev_name {
-                extra.insert("incidentSeverity".to_string(), json!(sv));
-            }
-            if let Some(ref svc) = sev_color {
-                extra.insert("incidentSeverityColor".to_string(), json!(svc));
-            }
-            if let Ok(Some(Value::Object(cf))) = r.try_get::<Option<Value>, _>("customFields") {
-                extra.insert("customFields".to_string(), Value::Object(cf.clone()));
-                extra.insert(
-                    "incident".to_string(),
-                    json!({ "customFields": Value::Object(cf) }),
-                );
-            }
-
-            let mut wh = Map::new();
-            wh.insert("incidentId".to_string(), json!(id.to_string()));
-            wh.insert("title".to_string(), json!(title));
-            wh.insert("description".to_string(), json!(description));
-            wh.insert("state".to_string(), json!(state_name));
-            wh.insert("severity".to_string(), json!(sev_name));
-            if let Some(pm) = postmortem_note {
-                wh.insert("postmortemNote".to_string(), json!(pm));
-            }
 
             Ok(Some(EventNotificationPayload {
                 project_id,
                 title,
-                subject,
+                description_markdown: description,
                 summary_markdown: summary_md,
                 details_path: format!("/incidents/{id}"),
+                incident_number: num_label,
+                severity_name: sev_name,
+                severity_color: sev_color,
                 state_name,
                 state_color,
-                extra_vars: extra,
-                webhook_data: wh,
+                note_markdown: None,
+                postmortem_markdown: postmortem_note,
+                posted_at: None,
+                starts_at: None,
+                ends_at: None,
+                incident_labels,
+                incident_custom_fields,
                 monitor_ids: monitors,
                 scoped_page_ids: scoped_pages,
                 is_scoped_incident: is_scoped,
@@ -1089,8 +1467,8 @@ async fn load_event_payload(
         SubscriberNotificationJobKind::IncidentNoteCreated
         | SubscriberNotificationJobKind::IncidentNoteUpdated => {
             let row = sqlx::query(
-                r#"SELECT n."incidentId", n."note",
-                          ps."name" AS "postedStateName"
+                r#"SELECT n."incidentId", n."note", n."postedAt", n."createdAt",
+                          ps."name" AS "postedStateName", ps."color" AS "postedStateColor"
                    FROM "IncidentPublicNote" n
                    LEFT JOIN "IncidentState" ps ON ps."_id" = n."postedWithIncidentStateId" AND ps."deletedAt" IS NULL
                    WHERE n."_id" = $1 AND n."deletedAt" IS NULL"#,
@@ -1105,7 +1483,17 @@ async fn load_event_payload(
                 .ok()
                 .flatten()
                 .unwrap_or_default();
+            let posted_at: Option<DateTime<Utc>> = r
+                .try_get::<Option<DateTime<Utc>>, _>("postedAt")
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    r.try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                        .ok()
+                        .flatten()
+                });
             let posted_state: Option<String> = r.try_get("postedStateName").ok().flatten();
+            let posted_state_color: Option<String> = r.try_get("postedStateColor").ok().flatten();
             let Some(mut base) = Box::pin(load_event_payload(
                 pool,
                 SubscriberNotificationJobKind::IncidentCreated,
@@ -1118,21 +1506,13 @@ async fn load_event_payload(
                 return Ok(None);
             };
             base.already_notified_pages.clear();
-            base.subject = if kind == SubscriberNotificationJobKind::IncidentNoteUpdated {
-                format!("[Incident Note Updated] {}", base.title)
-            } else {
-                format!("[Incident Update] {}", base.title)
-            };
             base.summary_markdown = note_md.clone();
-            base.extra_vars.insert(
-                "postedNote".to_string(),
-                json!(render_email_markdown(&note_md)),
-            );
+            base.note_markdown = Some(note_md);
+            base.posted_at = posted_at;
             if let Some(ps) = posted_state {
-                base.extra_vars
-                    .insert("incidentState".to_string(), json!(ps));
+                base.state_name = Some(ps);
+                base.state_color = posted_state_color;
             }
-            base.webhook_data.insert("note".to_string(), json!(note_md));
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::IncidentStateChanged => {
@@ -1161,18 +1541,8 @@ async fn load_event_payload(
                 return Ok(None);
             };
             base.already_notified_pages.clear();
-            let state_label = st_name.clone().unwrap_or_else(|| "Updated".to_string());
-            base.subject = format!("[Incident {state_label}] {}", base.title);
-            base.state_name = st_name.clone();
-            base.state_color = st_color.clone();
-            base.extra_vars
-                .insert("incidentState".to_string(), json!(state_label));
-            if let Some(c) = st_color {
-                base.extra_vars
-                    .insert("incidentStateColor".to_string(), json!(c));
-            }
-            base.webhook_data
-                .insert("state".to_string(), json!(st_name));
+            base.state_name = st_name;
+            base.state_color = st_color;
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::EpisodeCreated => {
@@ -1205,8 +1575,7 @@ async fn load_event_payload(
             )
             .bind(id)
             .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+            .await?;
             if monitors.is_empty() {
                 return Ok(None);
             }
@@ -1219,33 +1588,25 @@ async fn load_event_payload(
             let state_name: Option<String> = r.try_get("stateName").ok().flatten();
             let state_color: Option<String> = r.try_get("stateColor").ok().flatten();
             let sev_name: Option<String> = r.try_get("sevName").ok().flatten();
-            let mut extra = Map::new();
-            extra.insert("episodeTitle".to_string(), json!(title));
-            extra.insert(
-                "episodeDescription".to_string(),
-                json!(render_email_markdown(&description)),
-            );
-            if let Some(ref sn) = state_name {
-                extra.insert("episodeState".to_string(), json!(sn));
-            }
-            if let Some(ref sv) = sev_name {
-                extra.insert("episodeSeverity".to_string(), json!(sv));
-            }
-            let mut wh = Map::new();
-            wh.insert("episodeId".to_string(), json!(id.to_string()));
-            wh.insert("title".to_string(), json!(title));
-            wh.insert("description".to_string(), json!(description));
-            wh.insert("state".to_string(), json!(state_name));
+            let sev_color: Option<String> = r.try_get("sevColor").ok().flatten();
             Ok(Some(EventNotificationPayload {
                 project_id,
-                subject: format!("[Incident] {title}"),
                 title,
+                description_markdown: description.clone(),
                 summary_markdown: description,
                 details_path: format!("/incidents/{id}"),
+                incident_number: String::new(),
+                severity_name: sev_name,
+                severity_color: sev_color,
                 state_name,
                 state_color,
-                extra_vars: extra,
-                webhook_data: wh,
+                note_markdown: None,
+                postmortem_markdown: None,
+                posted_at: None,
+                starts_at: None,
+                ends_at: None,
+                incident_labels: Vec::new(),
+                incident_custom_fields: IncidentCustomFieldsPayload::default(),
                 monitor_ids: monitors,
                 scoped_page_ids: None,
                 is_scoped_incident: false,
@@ -1260,7 +1621,7 @@ async fn load_event_payload(
         SubscriberNotificationJobKind::EpisodeNoteCreated
         | SubscriberNotificationJobKind::EpisodeNoteUpdated => {
             let row = sqlx::query(
-                r#"SELECT "incidentEpisodeId", "note"
+                r#"SELECT "incidentEpisodeId", "note", "postedAt", "createdAt"
                    FROM "IncidentEpisodePublicNote"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             )
@@ -1274,6 +1635,15 @@ async fn load_event_payload(
                 .ok()
                 .flatten()
                 .unwrap_or_default();
+            let posted_at: Option<DateTime<Utc>> = r
+                .try_get::<Option<DateTime<Utc>>, _>("postedAt")
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    r.try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                        .ok()
+                        .flatten()
+                });
             let Some(mut base) = Box::pin(load_event_payload(
                 pool,
                 SubscriberNotificationJobKind::EpisodeCreated,
@@ -1285,17 +1655,9 @@ async fn load_event_payload(
             else {
                 return Ok(None);
             };
-            base.subject = if kind == SubscriberNotificationJobKind::EpisodeNoteUpdated {
-                format!("[Episode Note Updated] {}", base.title)
-            } else {
-                format!("[Episode Update] {}", base.title)
-            };
             base.summary_markdown = note_md.clone();
-            base.extra_vars.insert(
-                "postedNote".to_string(),
-                json!(render_email_markdown(&note_md)),
-            );
-            base.webhook_data.insert("note".to_string(), json!(note_md));
+            base.note_markdown = Some(note_md);
+            base.posted_at = posted_at;
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::EpisodeStateChanged => {
@@ -1323,14 +1685,8 @@ async fn load_event_payload(
             else {
                 return Ok(None);
             };
-            let label = st_name.clone().unwrap_or_else(|| "Updated".to_string());
-            base.subject = format!("[Episode {label}] {}", base.title);
-            base.state_name = st_name.clone();
+            base.state_name = st_name;
             base.state_color = st_color;
-            base.extra_vars
-                .insert("episodeState".to_string(), json!(label));
-            base.webhook_data
-                .insert("state".to_string(), json!(st_name));
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::ScheduledMaintenanceCreated => {
@@ -1359,16 +1715,14 @@ async fn load_event_payload(
             )
             .bind(id)
             .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+            .await?;
             let monitors: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT "monitorId" FROM "ScheduledMaintenanceMonitor"
                    WHERE "scheduledMaintenanceId" = $1"#,
             )
             .bind(id)
             .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+            .await?;
             if pages.is_empty() && monitors.is_empty() {
                 return Ok(None);
             }
@@ -1382,37 +1736,24 @@ async fn load_event_payload(
             let ends_at: Option<DateTime<Utc>> = r.try_get("endsAt").ok().flatten();
             let state_name: Option<String> = r.try_get("stateName").ok().flatten();
             let state_color: Option<String> = r.try_get("stateColor").ok().flatten();
-            let starts_str = starts_at.map(|dt| dt.to_rfc3339()).unwrap_or_default();
-            let mut extra = Map::new();
-            extra.insert("eventTitle".to_string(), json!(title));
-            extra.insert(
-                "eventDescription".to_string(),
-                json!(render_email_markdown(&description)),
-            );
-            extra.insert("scheduledAt".to_string(), json!(starts_str));
-            if let Some(ref sn) = state_name {
-                extra.insert("eventState".to_string(), json!(sn));
-            }
-            let mut wh = Map::new();
-            wh.insert("scheduledMaintenanceId".to_string(), json!(id.to_string()));
-            wh.insert("title".to_string(), json!(title));
-            wh.insert("description".to_string(), json!(description));
-            wh.insert(
-                "startsAt".to_string(),
-                json!(starts_at.map(|d| d.to_rfc3339())),
-            );
-            wh.insert("endsAt".to_string(), json!(ends_at.map(|d| d.to_rfc3339())));
-            wh.insert("state".to_string(), json!(state_name));
             Ok(Some(EventNotificationPayload {
                 project_id,
-                subject: format!("[Scheduled Maintenance] {title}"),
                 title,
+                description_markdown: description.clone(),
                 summary_markdown: description,
                 details_path: format!("/scheduled-events/{id}"),
+                incident_number: String::new(),
+                severity_name: None,
+                severity_color: None,
                 state_name,
                 state_color,
-                extra_vars: extra,
-                webhook_data: wh,
+                note_markdown: None,
+                postmortem_markdown: None,
+                posted_at: None,
+                starts_at,
+                ends_at,
+                incident_labels: Vec::new(),
+                incident_custom_fields: IncidentCustomFieldsPayload::default(),
                 monitor_ids: monitors,
                 scoped_page_ids: None,
                 is_scoped_incident: false,
@@ -1427,8 +1768,8 @@ async fn load_event_payload(
         SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated
         | SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated => {
             let row = sqlx::query(
-                r#"SELECT n."scheduledMaintenanceId", n."note",
-                          ps."name" AS "postedStateName"
+                r#"SELECT n."scheduledMaintenanceId", n."note", n."postedAt", n."createdAt",
+                          ps."name" AS "postedStateName", ps."color" AS "postedStateColor"
                    FROM "ScheduledMaintenancePublicNote" n
                    LEFT JOIN "ScheduledMaintenanceState" ps
                      ON ps."_id" = n."postedWithScheduledMaintenanceStateId" AND ps."deletedAt" IS NULL
@@ -1444,7 +1785,17 @@ async fn load_event_payload(
                 .ok()
                 .flatten()
                 .unwrap_or_default();
+            let posted_at: Option<DateTime<Utc>> = r
+                .try_get::<Option<DateTime<Utc>>, _>("postedAt")
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    r.try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                        .ok()
+                        .flatten()
+                });
             let posted_state: Option<String> = r.try_get("postedStateName").ok().flatten();
+            let posted_state_color: Option<String> = r.try_get("postedStateColor").ok().flatten();
             let Some(mut base) = Box::pin(load_event_payload(
                 pool,
                 SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
@@ -1456,21 +1807,13 @@ async fn load_event_payload(
             else {
                 return Ok(None);
             };
-            base.subject = if kind == SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated
-            {
-                format!("[Scheduled Maintenance Note Updated] {}", base.title)
-            } else {
-                format!("[Scheduled Maintenance Update] {}", base.title)
-            };
             base.summary_markdown = note_md.clone();
-            base.extra_vars.insert(
-                "postedNote".to_string(),
-                json!(render_email_markdown(&note_md)),
-            );
+            base.note_markdown = Some(note_md);
+            base.posted_at = posted_at;
             if let Some(ps) = posted_state {
-                base.extra_vars.insert("eventState".to_string(), json!(ps));
+                base.state_name = Some(ps);
+                base.state_color = posted_state_color;
             }
-            base.webhook_data.insert("note".to_string(), json!(note_md));
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged => {
@@ -1499,14 +1842,8 @@ async fn load_event_payload(
             else {
                 return Ok(None);
             };
-            let label = st_name.clone().unwrap_or_else(|| "Updated".to_string());
-            base.subject = format!("[Scheduled Maintenance {label}] {}", base.title);
-            base.state_name = st_name.clone();
+            base.state_name = st_name;
             base.state_color = st_color;
-            base.extra_vars
-                .insert("eventState".to_string(), json!(label));
-            base.webhook_data
-                .insert("state".to_string(), json!(st_name));
             Ok(Some(base))
         }
         SubscriberNotificationJobKind::AnnouncementCreated
@@ -1531,6 +1868,10 @@ async fn load_event_payload(
             .bind(id)
             .fetch_all(pool)
             .await?;
+            if pages.is_empty() {
+                // Announcements are always scoped strictly to the status pages picked on them.
+                return Ok(None);
+            }
             let monitors: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT "monitorId" FROM "AnnouncementMonitor"
                    WHERE "announcementId" = $1"#,
@@ -1538,44 +1879,34 @@ async fn load_event_payload(
             .bind(id)
             .fetch_all(pool)
             .await?;
-            if pages.is_empty() && monitors.is_empty() {
-                return Ok(None);
-            }
             let title: String = r.try_get("title").unwrap_or_default();
             let description: String = r
                 .try_get::<Option<String>, _>("description")
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            let subject = if kind == SubscriberNotificationJobKind::AnnouncementUpdated {
-                format!("[Announcement Updated] {title}")
-            } else {
-                format!("[Announcement] {title}")
-            };
-            let mut extra = Map::new();
-            extra.insert("announcementTitle".to_string(), json!(title));
-            extra.insert(
-                "announcementDescription".to_string(),
-                json!(render_email_markdown(&description)),
-            );
-            let mut wh = Map::new();
-            wh.insert("announcementId".to_string(), json!(id.to_string()));
-            wh.insert("title".to_string(), json!(title));
-            wh.insert("description".to_string(), json!(description));
             Ok(Some(EventNotificationPayload {
                 project_id,
                 title,
-                subject,
+                description_markdown: description.clone(),
                 summary_markdown: description,
                 details_path: format!("/announcements/{id}"),
+                incident_number: String::new(),
+                severity_name: None,
+                severity_color: None,
                 state_name: None,
                 state_color: None,
-                extra_vars: extra,
-                webhook_data: wh,
+                note_markdown: None,
+                postmortem_markdown: None,
+                posted_at: None,
+                starts_at: None,
+                ends_at: None,
+                incident_labels: Vec::new(),
+                incident_custom_fields: IncidentCustomFieldsPayload::default(),
                 monitor_ids: monitors,
                 scoped_page_ids: None,
                 is_scoped_incident: false,
-                explicit_page_ids: (!pages.is_empty()).then_some(pages),
+                explicit_page_ids: Some(pages),
                 already_notified_pages: HashSet::new(),
                 incident_id: None,
                 episode_id: None,
@@ -1591,15 +1922,16 @@ struct DeliveryReport {
     pages_attempted: u64,
     total_sent: u64,
     total_failed: u64,
+    unreached: u64,
 }
 
 async fn resolve_resources_by_page(
     pool: &PgPool,
     project_id: Uuid,
     monitor_ids: &[Uuid],
-) -> HashMap<Uuid, Vec<(Uuid, String)>> {
+) -> Result<HashMap<Uuid, Vec<(Uuid, String)>>, sqlx::Error> {
     if monitor_ids.is_empty() {
-        return HashMap::new();
+        return Ok(HashMap::new());
     }
     let rows: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
         r#"SELECT DISTINCT r."statusPageId", r."_id", r."displayName"
@@ -1619,8 +1951,7 @@ async fn resolve_resources_by_page(
     .bind(project_id)
     .bind(monitor_ids)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
 
     let mut by_page: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
     for (page_id, res_id, display_name) in rows {
@@ -1629,7 +1960,7 @@ async fn resolve_resources_by_page(
             display_name.unwrap_or_else(|| "Resource".to_string()),
         ));
     }
-    by_page
+    Ok(by_page)
 }
 
 async fn load_eligible_status_pages(
@@ -1639,9 +1970,9 @@ async fn load_eligible_status_pages(
     candidate_ids: &[Uuid],
     visibility_col: &str,
     exclude_only_scoped: bool,
-) -> Vec<LoadedStatusPage> {
+) -> Result<Vec<LoadedStatusPage>, sqlx::Error> {
     if candidate_ids.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     // Check blocked project first.
     let project_blocked: bool = sqlx::query_scalar(
@@ -1650,12 +1981,10 @@ async fn load_eligible_status_pages(
     )
     .bind(project_id)
     .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
+    .await?
     .unwrap_or(false);
     if project_blocked {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     let scoped_pred = if exclude_only_scoped {
@@ -1672,6 +2001,8 @@ async fn load_eligible_status_pages(
                   COALESCE("allowSubscribersToChooseEventTypes", FALSE) AS "allowChooseEvents",
                   COALESCE("limitSubscribersToPrivateUsers", FALSE) AS "limitPrivate",
                   "allowedSubscriberEmailDomains",
+                  "subscriberTimezones",
+                  COALESCE("onlyShowScopedIncidents", FALSE) AS "onlyShowScopedIncidents",
                   COALESCE("defaultLanguage", 'en') AS "defaultLanguage",
                   COALESCE("enableCustomSubscriberEmailNotificationFooterText", FALSE) AS "customFooterOn",
                   "subscriberEmailNotificationFooterText"
@@ -1690,8 +2021,7 @@ async fn load_eligible_status_pages(
         .bind(candidate_ids)
         .bind(project_id)
         .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        .await?;
 
     let mut pages = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1735,6 +2065,7 @@ async fn load_eligible_status_pages(
         };
         let allowed_raw: Option<String> =
             row.try_get("allowedSubscriberEmailDomains").ok().flatten();
+        let tz_raw: Option<Value> = row.try_get("subscriberTimezones").ok().flatten();
 
         pages.push(LoadedStatusPage {
             id: page_id,
@@ -1756,9 +2087,11 @@ async fn load_eligible_status_pages(
             allow_choose_event_types: row.try_get("allowChooseEvents").unwrap_or(false),
             limit_to_private_users: row.try_get("limitPrivate").unwrap_or(false),
             allowed_email_domains: parse_allowed_domains(allowed_raw.as_deref()),
+            subscriber_timezones: parse_subscriber_timezones(tz_raw.as_ref()),
+            only_show_scoped_incidents: row.try_get("onlyShowScopedIncidents").unwrap_or(false),
         });
     }
-    pages
+    Ok(pages)
 }
 
 async fn resolve_status_page_url(pool: &PgPool, base_url: &str, page_id: Uuid) -> String {
@@ -1836,7 +2169,7 @@ async fn query_subscribers_batch(
     deps: &ExecutorDeps,
     page: &LoadedStatusPage,
     after_id: Option<Uuid>,
-) -> Vec<LoadedSubscriber> {
+) -> Result<SubscriberBatch, sqlx::Error> {
     let pool = &deps.pool;
     let encryption_secret = deps
         .env
@@ -1876,14 +2209,16 @@ async fn query_subscribers_batch(
         .bind(after_id)
         .bind(SUBSCRIBER_BATCH_SIZE)
         .fetch_all(pool)
-        .await
-        .unwrap_or_default();
+        .await?;
 
-    let mut out = Vec::with_capacity(rows.len());
+    let rows_fetched = rows.len();
+    let mut last_id: Option<Uuid> = None;
+    let mut out = Vec::with_capacity(rows_fetched);
     for row in rows {
         let Ok(sub_id) = row.try_get::<Uuid, _>("_id") else {
             continue;
         };
+        last_id = Some(sub_id);
         let email: Option<String> = row
             .try_get::<Option<String>, _>("subscriberEmail")
             .ok()
@@ -1983,16 +2318,20 @@ async fn query_subscribers_batch(
                 .filter(|s| !s.trim().is_empty()),
         });
     }
-    out
+    Ok(SubscriberBatch {
+        subscribers: out,
+        rows_fetched,
+        last_id,
+    })
 }
 
 async fn load_subscriber_resource_ids(
     pool: &PgPool,
     page_id: Uuid,
     subscriber_ids: &[Uuid],
-) -> HashMap<Uuid, HashSet<Uuid>> {
+) -> Result<HashMap<Uuid, HashSet<Uuid>>, sqlx::Error> {
     if subscriber_ids.is_empty() {
-        return HashMap::new();
+        return Ok(HashMap::new());
     }
     let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
         r#"SELECT j."statusPageSubscriberId", j."statusPageResourceId"
@@ -2006,14 +2345,13 @@ async fn load_subscriber_resource_ids(
     .bind(page_id)
     .bind(subscriber_ids)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
 
     let mut map: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
     for (sub_id, res_id) in rows {
         map.entry(sub_id).or_default().insert(res_id);
     }
-    map
+    Ok(map)
 }
 
 #[derive(Debug, Clone)]
@@ -2060,15 +2398,734 @@ async fn load_custom_template(
     })
 }
 
+/// Builds BOTH the email-HTML variable map (used by default `.hbs` templates and
+/// custom email HTML bodies) AND the plain-text variable map (used by email subjects,
+/// SMS, Slack, and Microsoft Teams custom templates) from one unified `EventNotificationPayload`.
+#[allow(clippy::too_many_arguments)]
+fn build_event_template_vars(
+    kind: SubscriberNotificationJobKind,
+    page: &LoadedStatusPage,
+    payload: &EventNotificationPayload,
+    resources_names: &[String],
+    affected_status_pages: &str,
+    details_url: &str,
+    unsubscribe_url: &str,
+    translator: &ServerTranslator,
+) -> (Map<String, Value>, Map<String, Value>) {
+    let none_label = translator.translate_text("None");
+    let resources_plain = if resources_names.is_empty() {
+        none_label.clone()
+    } else {
+        resources_names.join(", ")
+    };
+    let resources_html = if resources_names.is_empty() {
+        safe_html_escape(&none_label)
+    } else {
+        resources_names
+            .iter()
+            .map(|n| safe_html_escape(n))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let desc_html = if payload.description_markdown.trim().is_empty() {
+        String::new()
+    } else {
+        render_email_markdown(&payload.description_markdown)
+    };
+    let note_plain = payload.note_markdown.as_deref().unwrap_or("").to_string();
+    let note_html = if note_plain.trim().is_empty() {
+        String::new()
+    } else {
+        render_email_markdown(&note_plain)
+    };
+    let postmortem_plain = payload
+        .postmortem_markdown
+        .as_deref()
+        .unwrap_or("")
+        .to_string();
+    let postmortem_html = if postmortem_plain.trim().is_empty() {
+        String::new()
+    } else {
+        render_email_markdown(&postmortem_plain)
+    };
+
+    let posted_at_plain = payload
+        .posted_at
+        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
+        .unwrap_or_default();
+    let posted_at_html = payload
+        .posted_at
+        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, true))
+        .unwrap_or_default();
+
+    let scheduled_start_plain = payload
+        .starts_at
+        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
+        .unwrap_or_default();
+    let scheduled_start_html = payload
+        .starts_at
+        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, true))
+        .unwrap_or_default();
+    let scheduled_end_plain = payload
+        .ends_at
+        .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
+        .unwrap_or_default();
+
+    let state_label = payload.state_name.as_deref().unwrap_or("").to_string();
+    let state_color = payload.state_color.as_deref().unwrap_or("").to_string();
+    let state_text_color = if state_color.is_empty() {
+        String::new()
+    } else {
+        contrast_text_color(&state_color).to_string()
+    };
+
+    let sev_label = payload.severity_name.as_deref().unwrap_or("").to_string();
+    let sev_color = payload.severity_color.as_deref().unwrap_or("").to_string();
+    let sev_text_color = if sev_color.is_empty() {
+        String::new()
+    } else {
+        contrast_text_color(&sev_color).to_string()
+    };
+
+    let labels_joined = payload.incident_labels.join(", ");
+
+    let email_title = match kind {
+        SubscriberNotificationJobKind::IncidentStateChanged
+        | SubscriberNotificationJobKind::EpisodeStateChanged => {
+            let effective_state = if state_label.is_empty() {
+                translator.translate_text("Updated")
+            } else {
+                state_label.clone()
+            };
+            if resources_names.is_empty() {
+                translator
+                    .translate_template("Incident is {{state}}", &[("state", &effective_state)])
+            } else {
+                translator.translate_template(
+                    "Incident on {{resources}} is {{state}}",
+                    &[("resources", &resources_plain), ("state", &effective_state)],
+                )
+            }
+        }
+        _ => payload.title.clone(),
+    };
+
+    let mut email_vars = Map::new();
+    let mut plain_vars = Map::new();
+
+    // Shared status page variables
+    for (k, v) in [
+        ("statusPageName", page.name.as_str()),
+        ("statusPageUrl", page.url.as_str()),
+        ("detailsUrl", details_url),
+        ("unsubscribeUrl", unsubscribe_url),
+        ("logoUrl", page.logo_url.as_str()),
+        (
+            "isPublicStatusPage",
+            if page.is_public { "true" } else { "false" },
+        ),
+        (
+            "subscriberEmailNotificationFooterText",
+            page.footer_text.as_str(),
+        ),
+        ("preheader", payload.title.as_str()),
+        ("emailTitle", email_title.as_str()),
+        ("affectedStatusPages", affected_status_pages),
+        ("incidentLabels", labels_joined.as_str()),
+    ] {
+        email_vars.insert(k.to_string(), json!(v));
+        plain_vars.insert(k.to_string(), json!(v));
+    }
+
+    email_vars.insert("resourcesAffected".to_string(), json!(resources_html));
+    plain_vars.insert("resourcesAffected".to_string(), json!(resources_plain));
+
+    // Note & postedAt (populated on note events + kept under postedNote alias)
+    email_vars.insert("note".to_string(), json!(note_html));
+    email_vars.insert("postedNote".to_string(), json!(note_html));
+    email_vars.insert("postedAt".to_string(), json!(posted_at_html));
+    plain_vars.insert("note".to_string(), json!(note_plain));
+    plain_vars.insert("postedNote".to_string(), json!(note_plain));
+    plain_vars.insert("postedAt".to_string(), json!(posted_at_plain));
+
+    // Incident fields
+    if payload.incident_id.is_some() {
+        for (k, v) in [
+            ("incidentTitle", payload.title.as_str()),
+            ("incidentNumber", payload.incident_number.as_str()),
+            ("incidentState", state_label.as_str()),
+            ("incidentStateColor", state_color.as_str()),
+            ("incidentStateTextColor", state_text_color.as_str()),
+            ("incidentSeverity", sev_label.as_str()),
+            ("incidentSeverityColor", sev_color.as_str()),
+            ("incidentSeverityTextColor", sev_text_color.as_str()),
+        ] {
+            if !v.is_empty()
+                || matches!(
+                    k,
+                    "incidentTitle" | "incidentNumber" | "incidentState" | "incidentSeverity"
+                )
+            {
+                email_vars.insert(k.to_string(), json!(v));
+                plain_vars.insert(k.to_string(), json!(v));
+            }
+        }
+        email_vars.insert("incidentDescription".to_string(), json!(desc_html));
+        plain_vars.insert(
+            "incidentDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+        email_vars.insert("postmortemNote".to_string(), json!(postmortem_html));
+        email_vars.insert("incidentPostmortem".to_string(), json!(postmortem_html));
+        plain_vars.insert("postmortemNote".to_string(), json!(postmortem_plain));
+        plain_vars.insert("incidentPostmortem".to_string(), json!(postmortem_plain));
+
+        if !payload.incident_custom_fields.email_rows.is_empty() {
+            email_vars.insert(
+                "customFieldRows".to_string(),
+                Value::Array(payload.incident_custom_fields.email_rows.clone()),
+            );
+        }
+        email_vars.insert(
+            "customFields".to_string(),
+            Value::Object(payload.incident_custom_fields.html_by_key.clone()),
+        );
+        email_vars.insert(
+            "incident".to_string(),
+            json!({
+                "customFields": Value::Object(payload.incident_custom_fields.html_by_key.clone())
+            }),
+        );
+        plain_vars.insert(
+            "customFields".to_string(),
+            Value::Object(payload.incident_custom_fields.plain_by_key.clone()),
+        );
+        plain_vars.insert(
+            "incident".to_string(),
+            json!({
+                "customFields": Value::Object(payload.incident_custom_fields.plain_by_key.clone())
+            }),
+        );
+    }
+
+    // Episode fields
+    if payload.episode_id.is_some() {
+        for (k, v) in [
+            ("episodeTitle", payload.title.as_str()),
+            ("episodeState", state_label.as_str()),
+            ("episodeStateColor", state_color.as_str()),
+            ("episodeStateTextColor", state_text_color.as_str()),
+            ("episodeSeverity", sev_label.as_str()),
+            ("episodeSeverityColor", sev_color.as_str()),
+            ("episodeSeverityTextColor", sev_text_color.as_str()),
+        ] {
+            if !v.is_empty() || matches!(k, "episodeTitle" | "episodeState" | "episodeSeverity") {
+                email_vars.insert(k.to_string(), json!(v));
+                plain_vars.insert(k.to_string(), json!(v));
+            }
+        }
+        email_vars.insert("episodeDescription".to_string(), json!(desc_html));
+        plain_vars.insert(
+            "episodeDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+    }
+
+    // Scheduled Maintenance fields (both default template keys & custom template keys)
+    if payload.scheduled_maintenance_id.is_some() {
+        for (k, v) in [
+            ("eventTitle", payload.title.as_str()),
+            ("scheduledMaintenanceTitle", payload.title.as_str()),
+            ("scheduledEventTitle", payload.title.as_str()),
+            ("eventState", state_label.as_str()),
+            ("scheduledMaintenanceState", state_label.as_str()),
+            ("scheduledEventState", state_label.as_str()),
+            ("eventStateColor", state_color.as_str()),
+            ("eventStateTextColor", state_text_color.as_str()),
+        ] {
+            if !v.is_empty()
+                || matches!(
+                    k,
+                    "eventTitle"
+                        | "scheduledMaintenanceTitle"
+                        | "scheduledEventTitle"
+                        | "eventState"
+                        | "scheduledMaintenanceState"
+                        | "scheduledEventState"
+                )
+            {
+                email_vars.insert(k.to_string(), json!(v));
+                plain_vars.insert(k.to_string(), json!(v));
+            }
+        }
+        email_vars.insert("eventDescription".to_string(), json!(desc_html));
+        email_vars.insert(
+            "scheduledMaintenanceDescription".to_string(),
+            json!(desc_html),
+        );
+        email_vars.insert("scheduledEventDescription".to_string(), json!(desc_html));
+        email_vars.insert("scheduledAt".to_string(), json!(scheduled_start_html));
+        email_vars.insert(
+            "scheduledStartTime".to_string(),
+            json!(scheduled_start_plain),
+        );
+        email_vars.insert("scheduledEndTime".to_string(), json!(scheduled_end_plain));
+
+        plain_vars.insert(
+            "eventDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+        plain_vars.insert(
+            "scheduledMaintenanceDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+        plain_vars.insert(
+            "scheduledEventDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+        plain_vars.insert("scheduledAt".to_string(), json!(scheduled_start_plain));
+        plain_vars.insert(
+            "scheduledStartTime".to_string(),
+            json!(scheduled_start_plain),
+        );
+        plain_vars.insert("scheduledEndTime".to_string(), json!(scheduled_end_plain));
+    }
+
+    // Announcement fields
+    if payload.announcement_id.is_some() {
+        email_vars.insert("announcementTitle".to_string(), json!(payload.title));
+        email_vars.insert("announcementDescription".to_string(), json!(desc_html));
+        plain_vars.insert("announcementTitle".to_string(), json!(payload.title));
+        plain_vars.insert(
+            "announcementDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+    }
+
+    (email_vars, plain_vars)
+}
+
+#[derive(Debug, Clone)]
+struct LocalizedDefaultCopy {
+    email_subject: String,
+    sms_body: String,
+    slack_text: String,
+    teams_title: String,
+    teams_markdown: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_localized_default_copy(
+    kind: SubscriberNotificationJobKind,
+    page: &LoadedStatusPage,
+    payload: &EventNotificationPayload,
+    resources_names: &[String],
+    details_url: &str,
+    unsubscribe_url: &str,
+    translator: &ServerTranslator,
+    is_reminder: bool,
+) -> LocalizedDefaultCopy {
+    let state = payload
+        .state_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| translator.translate_text("Updated"));
+    let severity = payload.severity_name.as_deref().unwrap_or("");
+    let none_label = translator.translate_text("None");
+    let resources_plain = if resources_names.is_empty() {
+        none_label
+    } else {
+        resources_names.join(", ")
+    };
+
+    let base_subject =
+        match kind {
+            SubscriberNotificationJobKind::IncidentCreated
+            | SubscriberNotificationJobKind::EpisodeCreated => {
+                translator.translate_template("[Incident] {{title}}", &[("title", &payload.title)])
+            }
+            SubscriberNotificationJobKind::IncidentPostmortemPublished => translator
+                .translate_template("[Postmortem] {{title}}", &[("title", &payload.title)]),
+            SubscriberNotificationJobKind::IncidentNoteCreated
+            | SubscriberNotificationJobKind::EpisodeNoteCreated => translator
+                .translate_template("[Incident Update] {{title}}", &[("title", &payload.title)]),
+            SubscriberNotificationJobKind::IncidentNoteUpdated
+            | SubscriberNotificationJobKind::EpisodeNoteUpdated => translator.translate_template(
+                "[Incident Note Updated] {{title}}",
+                &[("title", &payload.title)],
+            ),
+            SubscriberNotificationJobKind::IncidentStateChanged
+            | SubscriberNotificationJobKind::EpisodeStateChanged => translator.translate_template(
+                "[Incident {{state}}] {{title}}",
+                &[("state", &state), ("title", &payload.title)],
+            ),
+            SubscriberNotificationJobKind::ScheduledMaintenanceCreated => translator
+                .translate_template(
+                    "[Scheduled Maintenance] {{title}}",
+                    &[("title", &payload.title)],
+                ),
+            SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated => translator
+                .translate_template(
+                    "[Scheduled Maintenance Update] {{title}}",
+                    &[("title", &payload.title)],
+                ),
+            SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated => translator
+                .translate_template(
+                    "[Scheduled Maintenance Note Updated] {{title}}",
+                    &[("title", &payload.title)],
+                ),
+            SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged => translator
+                .translate_template(
+                    "[Scheduled Maintenance {{state}}] {{title}}",
+                    &[("state", &state), ("title", &payload.title)],
+                ),
+            SubscriberNotificationJobKind::AnnouncementCreated => translator
+                .translate_template("[Announcement] {{title}}", &[("title", &payload.title)]),
+            SubscriberNotificationJobKind::AnnouncementUpdated => translator.translate_template(
+                "[Announcement Updated] {{title}}",
+                &[("title", &payload.title)],
+            ),
+        };
+    let subject_with_prefix = if is_reminder {
+        format!("[Reminder] {base_subject}")
+    } else {
+        base_subject
+    };
+    let email_subject = format!("{} - {}", page.name, subject_with_prefix);
+
+    let sms_links = translator.translate_template(
+        "Details: {{detailsUrl}}. Unsub: {{unsubscribeUrl}}",
+        &[
+            ("detailsUrl", details_url),
+            ("unsubscribeUrl", unsubscribe_url),
+        ],
+    );
+    let sms_lead = match kind {
+        SubscriberNotificationJobKind::IncidentCreated
+        | SubscriberNotificationJobKind::EpisodeCreated => translator.translate_template(
+            "Incident {{title}} ({{severity}}) on {{statusPageName}}. Impact: {{resources}}.",
+            &[
+                ("title", &payload.title),
+                ("severity", severity),
+                ("statusPageName", &page.name),
+                ("resources", &resources_plain),
+            ],
+        ),
+        SubscriberNotificationJobKind::IncidentPostmortemPublished => translator
+            .translate_template(
+            "Postmortem: {{title}} ({{severity}}) on {{statusPageName}}. Impact: {{resources}}.",
+            &[
+                ("title", &payload.title),
+                ("severity", severity),
+                ("statusPageName", &page.name),
+                ("resources", &resources_plain),
+            ],
+        ),
+        SubscriberNotificationJobKind::IncidentNoteCreated
+        | SubscriberNotificationJobKind::IncidentNoteUpdated
+        | SubscriberNotificationJobKind::EpisodeNoteCreated
+        | SubscriberNotificationJobKind::EpisodeNoteUpdated => {
+            let head = translator.translate_template(
+                "Incident update: {{title}} on {{statusPageName}}.",
+                &[("title", &payload.title), ("statusPageName", &page.name)],
+            );
+            let sub = if matches!(
+                kind,
+                SubscriberNotificationJobKind::IncidentNoteUpdated
+                    | SubscriberNotificationJobKind::EpisodeNoteUpdated
+            ) {
+                translator.translate_text("A note has been updated.")
+            } else {
+                translator.translate_text("A new note is posted.")
+            };
+            format!("{head} {sub}")
+        }
+        SubscriberNotificationJobKind::IncidentStateChanged
+        | SubscriberNotificationJobKind::EpisodeStateChanged => translator.translate_template(
+            "Incident {{title}} on {{statusPageName}} is {{state}}.",
+            &[
+                ("title", &payload.title),
+                ("statusPageName", &page.name),
+                ("state", &state),
+            ],
+        ),
+        SubscriberNotificationJobKind::ScheduledMaintenanceCreated => {
+            if resources_names.is_empty() {
+                translator.translate_template(
+                    "Scheduled Maintenance: {{title}} on {{statusPageName}}.",
+                    &[("title", &payload.title), ("statusPageName", &page.name)],
+                )
+            } else {
+                translator.translate_template(
+                    "Scheduled Maintenance: {{title}} on {{statusPageName}}. Impact: {{resources}}.",
+                    &[
+                        ("title", &payload.title),
+                        ("statusPageName", &page.name),
+                        ("resources", &resources_plain),
+                    ],
+                )
+            }
+        }
+        SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated => translator
+            .translate_template(
+                "Maintenance update: {{title}} on {{statusPageName}}.",
+                &[("title", &payload.title), ("statusPageName", &page.name)],
+            ),
+        SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated => translator
+            .translate_template(
+                "Maintenance note updated: {{title}} on {{statusPageName}}.",
+                &[("title", &payload.title), ("statusPageName", &page.name)],
+            ),
+        SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged => translator
+            .translate_template(
+                "Maintenance {{title}} on {{statusPageName}} is {{state}}.",
+                &[
+                    ("title", &payload.title),
+                    ("statusPageName", &page.name),
+                    ("state", &state),
+                ],
+            ),
+        SubscriberNotificationJobKind::AnnouncementCreated => translator.translate_template(
+            "Announcement {{title}} on {{statusPageName}}.",
+            &[("title", &payload.title), ("statusPageName", &page.name)],
+        ),
+        SubscriberNotificationJobKind::AnnouncementUpdated => translator.translate_template(
+            "Announcement updated: {{title}} on {{statusPageName}}.",
+            &[("title", &payload.title), ("statusPageName", &page.name)],
+        ),
+    };
+    let sms_body = format!("{sms_lead} {sms_links}");
+
+    let view_label = translator.translate_text("View Status Page");
+    let unsub_label = translator.translate_text("Unsubscribe");
+    let resources_label = translator.translate_text("Resources Affected:");
+    let severity_label = translator.translate_text("Severity:");
+    let status_label = translator.translate_text("Status:");
+
+    let summary_slack = markdown_to_slack_mrkdwn(&payload.summary_markdown);
+    let mut slack_parts = vec![format!("*{}* — {}", page.name, subject_with_prefix)];
+    if !resources_names.is_empty() {
+        slack_parts.push(format!("*{resources_label}* {resources_plain}"));
+    }
+    if !severity.is_empty() {
+        slack_parts.push(format!("*{severity_label}* {severity}"));
+    }
+    if !state.is_empty()
+        && matches!(
+            kind,
+            SubscriberNotificationJobKind::IncidentStateChanged
+                | SubscriberNotificationJobKind::EpisodeStateChanged
+                | SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged
+        )
+    {
+        slack_parts.push(format!("*{status_label}* {state}"));
+    }
+    if !summary_slack.trim().is_empty() {
+        slack_parts.push(summary_slack);
+    }
+    slack_parts.push(format!(
+        "<{details_url}|{view_label}> | <{unsubscribe_url}|{unsub_label}>"
+    ));
+    let slack_text = slack_parts.join("\n");
+
+    let mut teams_parts = vec![format!("**{}** — {}", page.name, subject_with_prefix)];
+    if !resources_names.is_empty() {
+        teams_parts.push(format!("**{resources_label}** {resources_plain}"));
+    }
+    if !severity.is_empty() {
+        teams_parts.push(format!("**{severity_label}** {severity}"));
+    }
+    if !state.is_empty()
+        && matches!(
+            kind,
+            SubscriberNotificationJobKind::IncidentStateChanged
+                | SubscriberNotificationJobKind::EpisodeStateChanged
+                | SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged
+        )
+    {
+        teams_parts.push(format!("**{status_label}** {state}"));
+    }
+    if !payload.summary_markdown.trim().is_empty() {
+        teams_parts.push(payload.summary_markdown.clone());
+    }
+    teams_parts.push(format!(
+        "[{view_label}]({details_url}) | [{unsub_label}]({unsubscribe_url})"
+    ));
+    let teams_markdown = teams_parts.join("\n\n");
+
+    LocalizedDefaultCopy {
+        email_subject,
+        sms_body,
+        slack_text,
+        teams_title: subject_with_prefix,
+        teams_markdown,
+    }
+}
+
+/// Builds the subscriber webhook JSON payload matching Node's documented `data`
+/// fields for every event kind while keeping the concise alias fields beside them.
+fn build_subscriber_webhook_payload(
+    kind: SubscriberNotificationJobKind,
+    page: &LoadedStatusPage,
+    payload: &EventNotificationPayload,
+    resources_plain: &str,
+    details_url: &str,
+    unsubscribe_url: &str,
+) -> Value {
+    let meta = kind.meta();
+    let mut data = Map::new();
+
+    if let Some(inc_id) = payload.incident_id {
+        data.insert("incidentId".to_string(), json!(inc_id.to_string()));
+        data.insert("incidentNumber".to_string(), json!(payload.incident_number));
+        data.insert("incidentTitle".to_string(), json!(payload.title));
+        data.insert(
+            "incidentDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+        data.insert(
+            "incidentSeverity".to_string(),
+            json!(payload.severity_name.as_deref().unwrap_or("")),
+        );
+        if let Some(ref st) = payload.state_name {
+            data.insert("incidentState".to_string(), json!(st));
+        }
+        data.insert("resourcesAffected".to_string(), json!(resources_plain));
+        data.insert(
+            "customFields".to_string(),
+            Value::Object(payload.incident_custom_fields.webhook_fields.clone()),
+        );
+        if let Some(ref pm) = payload.postmortem_markdown {
+            data.insert("postmortemNote".to_string(), json!(pm));
+        }
+        if let Some(ref note) = payload.note_markdown {
+            data.insert("note".to_string(), json!(note));
+        }
+        // Keep concise alias keys beside Node's keys
+        data.insert("title".to_string(), json!(payload.title));
+        data.insert(
+            "description".to_string(),
+            json!(payload.description_markdown),
+        );
+        data.insert("state".to_string(), json!(payload.state_name));
+        data.insert("severity".to_string(), json!(payload.severity_name));
+    } else if let Some(ep_id) = payload.episode_id {
+        data.insert("episodeId".to_string(), json!(ep_id.to_string()));
+        data.insert("episodeTitle".to_string(), json!(payload.title));
+        data.insert(
+            "episodeDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+        data.insert(
+            "incidentSeverity".to_string(),
+            json!(payload.severity_name.as_deref().unwrap_or("")),
+        );
+        if let Some(ref st) = payload.state_name {
+            data.insert("incidentState".to_string(), json!(st));
+        }
+        data.insert("resourcesAffected".to_string(), json!(resources_plain));
+        if let Some(ref note) = payload.note_markdown {
+            data.insert("note".to_string(), json!(note));
+        }
+        // Keep concise alias keys beside Node's keys
+        data.insert("title".to_string(), json!(payload.title));
+        data.insert(
+            "description".to_string(),
+            json!(payload.description_markdown),
+        );
+        data.insert("state".to_string(), json!(payload.state_name));
+        data.insert("severity".to_string(), json!(payload.severity_name));
+    } else if let Some(sm_id) = payload.scheduled_maintenance_id {
+        data.insert(
+            "scheduledMaintenanceId".to_string(),
+            json!(sm_id.to_string()),
+        );
+        data.insert(
+            "scheduledMaintenanceTitle".to_string(),
+            json!(payload.title),
+        );
+        data.insert(
+            "scheduledMaintenanceDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+        if let Some(ref st) = payload.state_name {
+            data.insert("scheduledMaintenanceState".to_string(), json!(st));
+        }
+        let start_friendly = payload
+            .starts_at
+            .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
+            .unwrap_or_default();
+        let end_friendly = payload
+            .ends_at
+            .map(|dt| format_datetime_in_timezones(dt, &page.subscriber_timezones, false))
+            .unwrap_or_default();
+        data.insert("scheduledStartTime".to_string(), json!(start_friendly));
+        data.insert("scheduledEndTime".to_string(), json!(end_friendly));
+        data.insert(
+            "startsAt".to_string(),
+            json!(payload.starts_at.map(|d| d.to_rfc3339())),
+        );
+        data.insert(
+            "endsAt".to_string(),
+            json!(payload.ends_at.map(|d| d.to_rfc3339())),
+        );
+        data.insert("resourcesAffected".to_string(), json!(resources_plain));
+        if let Some(ref note) = payload.note_markdown {
+            data.insert("note".to_string(), json!(note));
+        }
+        // Keep concise alias keys beside Node's keys
+        data.insert("title".to_string(), json!(payload.title));
+        data.insert(
+            "description".to_string(),
+            json!(payload.description_markdown),
+        );
+        data.insert("state".to_string(), json!(payload.state_name));
+    } else if let Some(ann_id) = payload.announcement_id {
+        data.insert("announcementId".to_string(), json!(ann_id.to_string()));
+        data.insert("announcementTitle".to_string(), json!(payload.title));
+        data.insert(
+            "announcementDescription".to_string(),
+            json!(payload.description_markdown),
+        );
+        if !resources_plain.is_empty() {
+            data.insert("resourcesAffected".to_string(), json!(resources_plain));
+        }
+        // Keep concise alias keys beside Node's keys
+        data.insert("title".to_string(), json!(payload.title));
+        data.insert(
+            "description".to_string(),
+            json!(payload.description_markdown),
+        );
+    }
+
+    data.insert("detailsUrl".to_string(), json!(details_url));
+
+    json!({
+        "eventType": meta.webhook_event_type,
+        "statusPageId": page.id.to_string(),
+        "statusPageName": page.name,
+        "statusPageUrl": page.url,
+        "unsubscribeUrl": unsubscribe_url,
+        "data": Value::Object(data),
+    })
+}
+
 async fn deliver_event_to_subscribers(
     deps: &ExecutorDeps,
     dispatcher: &ChannelDispatcher,
     kind: SubscriberNotificationJobKind,
     payload: &EventNotificationPayload,
+    deadline: &JobDeadline,
+    is_reminder: bool,
 ) -> Result<DeliveryReport, String> {
     let meta = kind.meta();
+    let send_window_deadline = Instant::now() + SUBSCRIBER_SEND_WINDOW;
     let resources_by_page =
-        resolve_resources_by_page(&deps.pool, payload.project_id, &payload.monitor_ids).await;
+        resolve_resources_by_page(&deps.pool, payload.project_id, &payload.monitor_ids)
+            .await
+            .map_err(|e| format!("failed to resolve status page resources: {e}"))?;
 
     // Resolve candidate status page IDs according to event type & scoping rules.
     let candidate_page_ids: Vec<Uuid> = if let Some(ref explicit) = payload.explicit_page_ids {
@@ -2107,7 +3164,14 @@ async fn deliver_event_to_subscribers(
         meta.visibility_col,
         exclude_only_scoped,
     )
-    .await;
+    .await
+    .map_err(|e| format!("failed to load eligible status pages: {e}"))?;
+
+    let affected_status_pages = pages
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
 
     let mut report = DeliveryReport::default();
     let dedupe_emails: Arc<TokioMutex<HashSet<String>>> = Arc::new(TokioMutex::new(HashSet::new()));
@@ -2137,20 +3201,16 @@ async fn deliver_event_to_subscribers(
         if payload.already_notified_pages.contains(&page_id_lower) {
             continue;
         }
+        if deadline.has_passed() || Instant::now() >= send_window_deadline {
+            report.unreached = report.unreached.saturating_add(1);
+            break;
+        }
         report.pages_attempted = report.pages_attempted.saturating_add(1);
 
         let page_resources = resources_by_page.get(&page.id).cloned().unwrap_or_default();
         let affected_res_ids: HashSet<Uuid> = page_resources.iter().map(|(id, _)| *id).collect();
         let resources_names: Vec<String> = page_resources.iter().map(|(_, n)| n.clone()).collect();
-        let resources_html = if resources_names.is_empty() {
-            "None".to_string()
-        } else {
-            resources_names
-                .iter()
-                .map(|n| safe_html_escape(n))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let resources_plain = resources_names.join(", ");
 
         // Load custom SMTP server if configured on StatusPage.
         let custom_smtp_server: Option<EmailServer> =
@@ -2210,22 +3270,30 @@ async fn deliver_event_to_subscribers(
 
         let mut page_sent = 0u64;
         let mut page_failed = 0u64;
+        let mut page_unreached = 0u64;
         let mut after_id: Option<Uuid> = None;
 
         loop {
-            let batch = query_subscribers_batch(deps, page, after_id).await;
-            if batch.is_empty() {
+            let batch = query_subscribers_batch(deps, page, after_id)
+                .await
+                .map_err(|e| format!("failed to query subscribers batch: {e}"))?;
+            let rows_fetched = batch.rows_fetched;
+            after_id = batch.last_id;
+            if rows_fetched == 0 {
                 break;
             }
-            after_id = batch.last().map(|s| s.id);
-            let sub_ids: Vec<Uuid> = batch.iter().map(|s| s.id).collect();
-            let sub_res_map = if page.allow_choose_resources {
-                load_subscriber_resource_ids(&deps.pool, page.id, &sub_ids).await
+
+            let sub_ids: Vec<Uuid> = batch.subscribers.iter().map(|s| s.id).collect();
+            let sub_res_map = if page.allow_choose_resources && !sub_ids.is_empty() {
+                load_subscriber_resource_ids(&deps.pool, page.id, &sub_ids)
+                    .await
+                    .map_err(|e| format!("failed to load subscriber resources: {e}"))?
             } else {
                 HashMap::new()
             };
 
             let eligible: Vec<LoadedSubscriber> = batch
+                .subscribers
                 .into_iter()
                 .filter(|sub| {
                     if page.allow_choose_resources
@@ -2249,7 +3317,12 @@ async fn deliver_event_to_subscribers(
                 })
                 .collect();
 
-            let results: Vec<(u64, u64)> = stream::iter(eligible)
+            if deadline.has_passed() || Instant::now() >= send_window_deadline {
+                page_unreached = page_unreached.saturating_add(eligible.len().max(1) as u64);
+                break;
+            }
+
+            let results: Vec<(u64, u64, u64)> = stream::iter(eligible)
                 .map(|sub| {
                     let dedupe_emails = Arc::clone(&dedupe_emails);
                     let dedupe_phones = Arc::clone(&dedupe_phones);
@@ -2258,11 +3331,16 @@ async fn deliver_event_to_subscribers(
                     let custom_sms_tpl = custom_sms_tpl.clone();
                     let custom_slack_tpl = custom_slack_tpl.clone();
                     let custom_teams_tpl = custom_teams_tpl.clone();
-                    let resources_html = resources_html.clone();
+                    let resources_names = resources_names.clone();
+                    let resources_plain = resources_plain.clone();
+                    let affected_status_pages = affected_status_pages.clone();
                     let details_url = details_url.clone();
                     let slack_client = slack_client.clone();
                     let teams_client = teams_client.clone();
                     async move {
+                        if deadline.has_passed() || Instant::now() >= send_window_deadline {
+                            return (0, 0, 1);
+                        }
                         let mut sent = 0u64;
                         let mut failed = 0u64;
                         let unsubscribe_url = format!(
@@ -2275,22 +3353,27 @@ async fn deliver_event_to_subscribers(
                             .language
                             .clone()
                             .unwrap_or_else(|| page.default_language.clone());
-                        let mut vars = payload.extra_vars.clone();
-                        vars.insert("statusPageName".to_string(), json!(page.name));
-                        vars.insert("statusPageUrl".to_string(), json!(page.url));
-                        vars.insert("detailsUrl".to_string(), json!(details_url));
-                        vars.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
-                        vars.insert("logoUrl".to_string(), json!(page.logo_url));
-                        vars.insert(
-                            "isPublicStatusPage".to_string(),
-                            json!(if page.is_public { "true" } else { "false" }),
+                        let translator = ServerTranslator::for_reader(Some(&reader_lang));
+                        let (email_vars, plain_vars) = build_event_template_vars(
+                            kind,
+                            page,
+                            payload,
+                            &resources_names,
+                            &affected_status_pages,
+                            &details_url,
+                            &unsubscribe_url,
+                            &translator,
                         );
-                        vars.insert("resourcesAffected".to_string(), json!(resources_html));
-                        vars.insert(
-                            "subscriberEmailNotificationFooterText".to_string(),
-                            json!(page.footer_text),
+                        let copy = build_localized_default_copy(
+                            kind,
+                            page,
+                            payload,
+                            &resources_names,
+                            &details_url,
+                            &unsubscribe_url,
+                            &translator,
+                            is_reminder,
                         );
-                        vars.insert("preheader".to_string(), json!(payload.title));
 
                         let about = NotificationAbout {
                             project_id: Some(payload.project_id),
@@ -2315,24 +3398,29 @@ async fn deliver_event_to_subscribers(
                                     let safe_keys = HashSet::from([
                                         "resourcesAffected",
                                         "incidentDescription",
+                                        "postmortemNote",
                                         "incidentPostmortem",
                                         "episodeDescription",
                                         "eventDescription",
+                                        "scheduledMaintenanceDescription",
+                                        "scheduledEventDescription",
                                         "announcementDescription",
+                                        "note",
                                         "postedNote",
+                                        "postedAt",
                                         "scheduledAt",
                                         "subscriberEmailNotificationFooterText",
                                     ]);
                                     let compiled_body = compile_email_body_template(
                                         &tpl.template_body,
-                                        &vars,
+                                        &email_vars,
                                         &safe_keys,
                                     );
                                     let compiled_subj = tpl
                                         .email_subject
                                         .as_deref()
-                                        .map(|s| compile_plain_template(s, &vars))
-                                        .unwrap_or_else(|| payload.subject.clone());
+                                        .map(|s| compile_plain_template(s, &plain_vars))
+                                        .unwrap_or_else(|| copy.email_subject.clone());
                                     let mut blank_vars = Map::new();
                                     blank_vars.insert("body".to_string(), json!(compiled_body));
                                     EmailEnvelope {
@@ -2345,10 +3433,10 @@ async fn deliver_event_to_subscribers(
                                     }
                                 } else {
                                     EmailEnvelope {
-                                        subject: format!("{} - {}", page.name, payload.subject),
+                                        subject: copy.email_subject.clone(),
                                         is_subject_literal: true,
                                         template_type: Some(meta.default_hbs_template.to_string()),
-                                        vars: vars.clone(),
+                                        vars: email_vars.clone(),
                                         body: None,
                                         language: (reader_lang != "en")
                                             .then_some(reader_lang.clone()),
@@ -2368,7 +3456,7 @@ async fn deliver_event_to_subscribers(
                             }
                         }
 
-                        // 2. SMS
+                        // 2. SMS (always plain text variables, never email HTML)
                         if let Some(ref phone) = sub.phone {
                             let norm = normalize_phone_key(phone);
                             let proceed = if use_dedupe {
@@ -2378,12 +3466,9 @@ async fn deliver_event_to_subscribers(
                             };
                             if proceed {
                                 let sms_body = if let Some(ref tpl) = custom_sms_tpl {
-                                    compile_plain_template(&tpl.template_body, &vars)
+                                    compile_plain_template(&tpl.template_body, &plain_vars)
                                 } else {
-                                    format!(
-                                        "{}: {}. Details: {}. Unsub: {}",
-                                        page.name, payload.subject, details_url, unsubscribe_url
-                                    )
+                                    copy.sms_body.clone()
                                 };
                                 let out = dispatcher.send_sms(phone, &sms_body, &about).await;
                                 if out.sent {
@@ -2399,16 +3484,14 @@ async fn deliver_event_to_subscribers(
 
                         // 3. Unsigned SSRF-pinned Webhook (never deduped)
                         if let Some(ref wh_url) = sub.webhook {
-                            let mut data = payload.webhook_data.clone();
-                            data.insert("detailsUrl".to_string(), json!(details_url));
-                            let body = json!({
-                                "eventType": meta.webhook_event_type,
-                                "statusPageId": page.id.to_string(),
-                                "statusPageName": page.name,
-                                "statusPageUrl": page.url,
-                                "unsubscribeUrl": unsubscribe_url,
-                                "data": Value::Object(data),
-                            });
+                            let body = build_subscriber_webhook_payload(
+                                kind,
+                                page,
+                                payload,
+                                &resources_plain,
+                                &details_url,
+                                &unsubscribe_url,
+                            );
                             let ssrf = if sub.is_added_by_team && allow_private_team_webhooks {
                                 SsrfPolicy {
                                     allow_private_networks: true,
@@ -2424,19 +3507,15 @@ async fn deliver_event_to_subscribers(
                             }
                         }
 
-                        // 4. Slack Incoming Webhook (never deduped)
+                        // 4. Slack Incoming Webhook (never deduped; plain vars + Slack mrkdwn)
                         if let Some(ref slack_url) = sub.slack_webhook {
                             let text = if let Some(ref tpl) = custom_slack_tpl {
-                                compile_plain_template(&tpl.template_body, &vars)
+                                markdown_to_slack_mrkdwn(&compile_plain_template(
+                                    &tpl.template_body,
+                                    &plain_vars,
+                                ))
                             } else {
-                                format!(
-                                    "*{}* — {}\n{}\n<{}|View details> | <{}|Unsubscribe>",
-                                    page.name,
-                                    payload.subject,
-                                    payload.summary_markdown,
-                                    details_url,
-                                    unsubscribe_url
-                                )
+                                copy.slack_text.clone()
                             };
                             let ok = if is_valid_slack_incoming_webhook_url(slack_url) {
                                 let blocks = vec![json!({
@@ -2460,23 +3539,16 @@ async fn deliver_event_to_subscribers(
                             }
                         }
 
-                        // 5. Microsoft Teams Incoming Webhook (never deduped)
+                        // 5. Microsoft Teams Incoming Webhook (never deduped; plain vars)
                         if let Some(ref teams_url) = sub.teams_webhook {
                             let md = if let Some(ref tpl) = custom_teams_tpl {
-                                compile_plain_template(&tpl.template_body, &vars)
+                                compile_plain_template(&tpl.template_body, &plain_vars)
                             } else {
-                                format!(
-                                    "**{}** — {}\n\n{}\n\n[View details]({}) | [Unsubscribe]({})",
-                                    page.name,
-                                    payload.subject,
-                                    payload.summary_markdown,
-                                    details_url,
-                                    unsubscribe_url
-                                )
+                                copy.teams_markdown.clone()
                             };
                             let ok = if is_valid_teams_incoming_webhook_url(teams_url) {
                                 teams_client
-                                    .send_incoming_webhook(teams_url, &payload.subject, &md)
+                                    .send_incoming_webhook(teams_url, &copy.teams_title, &md)
                                     .await
                                     .is_ok()
                             } else {
@@ -2489,28 +3561,36 @@ async fn deliver_event_to_subscribers(
                             }
                         }
 
-                        (sent, failed)
+                        (sent, failed, 0)
                     }
                 })
                 .buffer_unordered(concurrency)
                 .collect()
                 .await;
 
-            for (s, f) in results {
+            for (s, f, u) in results {
                 page_sent = page_sent.saturating_add(s);
                 page_failed = page_failed.saturating_add(f);
+                page_unreached = page_unreached.saturating_add(u);
             }
 
-            if (sub_ids.len() as i64) < SUBSCRIBER_BATCH_SIZE {
+            if page_unreached > 0
+                || rows_fetched < (SUBSCRIBER_BATCH_SIZE as usize)
+                || after_id.is_none()
+            {
                 break;
             }
         }
 
         report.total_sent = report.total_sent.saturating_add(page_sent);
         report.total_failed = report.total_failed.saturating_add(page_failed);
+        report.unreached = report.unreached.saturating_add(page_unreached);
 
         // Checkpoint completed page on Incident Created so retries resume cleanly.
-        if kind == SubscriberNotificationJobKind::IncidentCreated && page_failed == 0 {
+        if kind == SubscriberNotificationJobKind::IncidentCreated
+            && page_failed == 0
+            && page_unreached == 0
+        {
             if let Some(inc_id) = payload.incident_id {
                 let _ = sqlx::query(
                     r#"UPDATE "Incident"
@@ -2737,7 +3817,7 @@ pub async fn send_scheduled_maintenance_subscriber_reminders(
         }
         processed = processed.saturating_add(1);
 
-        if let Ok(Some(mut payload)) = load_event_payload(
+        if let Ok(Some(payload)) = load_event_payload(
             &deps.pool,
             SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
             id,
@@ -2746,12 +3826,13 @@ pub async fn send_scheduled_maintenance_subscriber_reminders(
         )
         .await
         {
-            payload.subject = format!("[Reminder] {}", payload.subject);
             let delivery = deliver_event_to_subscribers(
                 deps,
                 &dispatcher,
                 SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
                 &payload,
+                deadline,
+                true,
             )
             .await;
             let (st, msg) = match delivery {
@@ -2778,16 +3859,31 @@ pub async fn send_scheduled_maintenance_subscriber_reminders(
     Ok(processed)
 }
 
-/// Computes the next calendar-aware report send time strictly after `now` in `tz_name`.
-pub fn compute_next_report_date(
-    current: DateTime<Utc>,
-    interval_json: Option<&Value>,
-    tz_name: Option<&str>,
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let tz: Tz = tz_name
-        .and_then(|s| s.trim().parse::<Tz>().ok())
-        .unwrap_or(chrono_tz::UTC);
+/// Adds `days` whole calendar days in `tz` while keeping local wall-clock time
+/// across DST transitions (matching Node's `Recurring.getOccurrence`).
+fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
+    let target_date = if days >= 0 {
+        dt.date_naive()
+            .checked_add_days(Days::new(days as u64))
+            .unwrap_or_else(|| dt.date_naive())
+    } else {
+        dt.date_naive()
+            .checked_sub_days(Days::new(days.unsigned_abs()))
+            .unwrap_or_else(|| dt.date_naive())
+    };
+    let naive = target_date.and_time(dt.time());
+    dt.timezone()
+        .from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| {
+            // Spring-forward gap: step forward 1 hour to the next valid local wall-clock time.
+            let shifted = naive + ChronoDuration::hours(1);
+            dt.timezone().from_local_datetime(&shifted).earliest()
+        })
+        .unwrap_or(dt + ChronoDuration::days(days))
+}
+
+fn parse_recurring_spec(interval_json: Option<&Value>) -> (&str, i64) {
     let val_obj = interval_json.and_then(|v| v.get("value").or(Some(v)));
     let interval_type = val_obj
         .and_then(|v| v.get("intervalType"))
@@ -2799,22 +3895,62 @@ pub fn compute_next_report_date(
         .and_then(Value::as_i64)
         .unwrap_or(1)
         .max(1);
+    (interval_type, count)
+}
 
-    let mut cursor = current.with_timezone(&tz);
+/// Computes the next calendar-aware, DST-preserving report send time strictly
+/// after `now` in `tz_name` (matching Node's `Recurring.getNextDateAfter`).
+pub fn compute_next_report_date(
+    current: DateTime<Utc>,
+    interval_json: Option<&Value>,
+    tz_name: Option<&str>,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let tz: Tz = tz_name
+        .and_then(|s| s.trim().parse::<Tz>().ok())
+        .unwrap_or(chrono_tz::UTC);
+    let (interval_type, count) = parse_recurring_spec(interval_json);
+
+    let anchor = current.with_timezone(&tz);
     let now_tz = now.with_timezone(&tz);
-    for _ in 0..1000 {
-        if cursor > now_tz {
-            return cursor.with_timezone(&Utc);
-        }
-        cursor = match interval_type {
-            "Day" | "Days" => cursor + ChronoDuration::days(count),
-            "Week" | "Weeks" => cursor + ChronoDuration::weeks(count),
-            "Month" | "Months" => add_months_tz(cursor, i32::try_from(count).unwrap_or(1)),
-            "Year" | "Years" => add_months_tz(cursor, i32::try_from(count * 12).unwrap_or(12)),
-            _ => cursor + ChronoDuration::days(7),
-        };
+    if anchor > now_tz {
+        return anchor.with_timezone(&Utc);
     }
-    now + ChronoDuration::days(7)
+
+    for step in 1..=2000i64 {
+        let candidate = match interval_type {
+            "Hour" | "Hours" => anchor + ChronoDuration::hours(count.saturating_mul(step)),
+            "Day" | "Days" => add_calendar_days_tz(anchor, count.saturating_mul(step)),
+            "Week" | "Weeks" => {
+                add_calendar_days_tz(anchor, count.saturating_mul(step).saturating_mul(7))
+            }
+            "Month" | "Months" => add_months_tz(
+                anchor,
+                i32::try_from(count.saturating_mul(step)).unwrap_or(1),
+            ),
+            "Year" | "Years" => add_months_tz(
+                anchor,
+                i32::try_from(count.saturating_mul(step).saturating_mul(12)).unwrap_or(12),
+            ),
+            _ => add_calendar_days_tz(anchor, step.saturating_mul(7)),
+        };
+        if candidate > now_tz {
+            return candidate.with_timezone(&Utc);
+        }
+    }
+    add_calendar_days_tz(now_tz, 7).with_timezone(&Utc)
+}
+
+/// Computes `sendNextReportBy` when a status page enables or reschedules reports
+/// (for use by StatusPage create/update hooks, matching Node's `StatusPageService.ts`).
+pub fn compute_initial_next_report_date(
+    report_start_date_time: Option<DateTime<Utc>>,
+    interval_json: Option<&Value>,
+    tz_name: Option<&str>,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let anchor = report_start_date_time.unwrap_or(now);
+    compute_next_report_date(anchor, interval_json, tz_name, now)
 }
 
 fn add_months_tz(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
@@ -2829,6 +3965,10 @@ fn add_months_tz(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
     dt.timezone()
         .from_local_datetime(&naive)
         .earliest()
+        .or_else(|| {
+            let shifted = naive + ChronoDuration::hours(1);
+            dt.timezone().from_local_datetime(&shifted).earliest()
+        })
         .unwrap_or(dt + ChronoDuration::days(i64::from(months) * 30))
 }
 
@@ -2845,6 +3985,302 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     }
 }
 
+/// Resolved reporting window for a status page email report (port of Node's
+/// `Common/Utils/StatusPage/ReportPeriod.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusPageReportPeriod {
+    /// Inclusive window start in UTC.
+    pub start_date: DateTime<Utc>,
+    /// Inclusive window end in UTC.
+    pub end_date: DateTime<Utc>,
+    /// Whole days spanned by the period (`>= 1`).
+    pub number_of_days: i64,
+    /// Canonical IANA timezone name used for boundaries & labels.
+    pub timezone: String,
+    /// `"Rolling"` or `"PreviousCalendarPeriod"`.
+    pub period_type: String,
+    /// Calendar interval type when `PreviousCalendarPeriod`.
+    pub interval_type: Option<String>,
+    /// Calendar interval count when `PreviousCalendarPeriod`.
+    pub interval_count: i64,
+    /// Formatted start date in `timezone` (e.g. `"Jul 1, 2026"`).
+    pub report_start_date: String,
+    /// Formatted end date in `timezone` (e.g. `"Jul 31, 2026"`).
+    pub report_end_date: String,
+    /// Formatted date range (e.g. `"Jul 1, 2026 – Jul 31, 2026"`).
+    pub report_dates: String,
+    /// Human-readable English period name (e.g. `"July 2026"` or `"the last 30 days"`).
+    pub period_name: String,
+}
+
+impl StatusPageReportPeriod {
+    /// Returns the localized period name for `translator` (matching Node's
+    /// `StatusPageReportText.getPeriodTexts`).
+    pub fn localized_period_name(&self, translator: &ServerTranslator) -> String {
+        if self.period_type == "Rolling" {
+            return if self.number_of_days == 1 {
+                translator.translate_text("the last day")
+            } else {
+                translator.translate_plural(
+                    "the last day",
+                    "the last {{count}} days",
+                    self.number_of_days,
+                    &[],
+                )
+            };
+        }
+        if self.interval_count == 1 {
+            let tz: Tz = self.timezone.parse::<Tz>().unwrap_or(chrono_tz::UTC);
+            let local_start = self.start_date.with_timezone(&tz);
+            match self.interval_type.as_deref() {
+                Some("Month" | "Months") => return local_start.format("%B %Y").to_string(),
+                Some("Year" | "Years") => return local_start.format("%Y").to_string(),
+                Some("Week" | "Weeks") => {
+                    return translator.translate_template(
+                        "the week of {{date}}",
+                        &[("date", &self.report_start_date)],
+                    );
+                }
+                Some("Day" | "Days") => return self.report_start_date.clone(),
+                _ => {}
+            }
+        }
+        self.report_dates.clone()
+    }
+}
+
+fn start_of_local_midnight(tz: Tz, date: NaiveDate) -> DateTime<Tz> {
+    let naive = date
+        .and_hms_opt(0, 0, 0)
+        .unwrap_or_else(|| date.and_time(chrono::NaiveTime::MIN));
+    tz.from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| {
+            let shifted = naive + ChronoDuration::hours(1);
+            tz.from_local_datetime(&shifted).earliest()
+        })
+        .unwrap_or_else(|| Utc::now().with_timezone(&tz))
+}
+
+/// Resolves the exact reporting period for a status page report, matching Node's
+/// `StatusPageReportPeriodUtil.getReportPeriod` (`ReportPeriod.ts`).
+pub fn resolve_status_page_report_period(
+    period_type_raw: Option<&str>,
+    interval_json: Option<&Value>,
+    report_data_in_days: Option<i32>,
+    tz_name: Option<&str>,
+    sent_at: DateTime<Utc>,
+) -> StatusPageReportPeriod {
+    let tz: Tz = tz_name
+        .and_then(|s| s.trim().parse::<Tz>().ok())
+        .unwrap_or(chrono_tz::UTC);
+    let tz_str = tz.name().to_string();
+    let is_previous_calendar = period_type_raw.is_some_and(|raw| {
+        let norm = raw.trim().to_ascii_lowercase().replace(' ', "");
+        norm == "previouscalendarperiod"
+    });
+
+    let (start_date, end_date, number_of_days, period_type, interval_type, interval_count) =
+        if is_previous_calendar {
+            let (itype, icount) = parse_recurring_spec(interval_json);
+            let local_sent = sent_at.with_timezone(&tz);
+            let end_exclusive_tz = match itype {
+                "Hour" | "Hours" => {
+                    let naive = local_sent
+                        .date_naive()
+                        .and_hms_opt(local_sent.hour(), 0, 0)
+                        .unwrap_or_else(|| local_sent.naive_local());
+                    tz.from_local_datetime(&naive)
+                        .earliest()
+                        .unwrap_or(local_sent)
+                }
+                "Day" | "Days" => start_of_local_midnight(tz, local_sent.date_naive()),
+                "Week" | "Weeks" => {
+                    let days_since_monday = i64::from(local_sent.weekday().num_days_from_monday());
+                    let monday = local_sent
+                        .date_naive()
+                        .checked_sub_days(Days::new(days_since_monday as u64))
+                        .unwrap_or_else(|| local_sent.date_naive());
+                    start_of_local_midnight(tz, monday)
+                }
+                "Month" | "Months" => {
+                    let first = NaiveDate::from_ymd_opt(local_sent.year(), local_sent.month(), 1)
+                        .unwrap_or_else(|| local_sent.date_naive());
+                    start_of_local_midnight(tz, first)
+                }
+                "Year" | "Years" => {
+                    let jan1 = NaiveDate::from_ymd_opt(local_sent.year(), 1, 1)
+                        .unwrap_or_else(|| local_sent.date_naive());
+                    start_of_local_midnight(tz, jan1)
+                }
+                _ => start_of_local_midnight(tz, local_sent.date_naive()),
+            };
+            let start_tz = match itype {
+                "Hour" | "Hours" => end_exclusive_tz - ChronoDuration::hours(icount),
+                "Day" | "Days" => add_calendar_days_tz(end_exclusive_tz, -icount),
+                "Week" | "Weeks" => add_calendar_days_tz(end_exclusive_tz, -icount * 7),
+                "Month" | "Months" => {
+                    add_months_tz(end_exclusive_tz, -i32::try_from(icount).unwrap_or(1))
+                }
+                "Year" | "Years" => {
+                    add_months_tz(end_exclusive_tz, -i32::try_from(icount * 12).unwrap_or(12))
+                }
+                _ => add_calendar_days_tz(end_exclusive_tz, -icount * 7),
+            };
+            let start_utc = start_tz.with_timezone(&Utc);
+            let end_exclusive_utc = end_exclusive_tz.with_timezone(&Utc);
+            let end_utc = end_exclusive_utc - ChronoDuration::milliseconds(1);
+            let days = (((end_exclusive_utc - start_utc).num_milliseconds() as f64)
+                / (86_400_000.0))
+                .round()
+                .max(1.0) as i64;
+            (
+                start_utc,
+                end_utc,
+                days,
+                "PreviousCalendarPeriod".to_string(),
+                Some(itype.to_string()),
+                icount,
+            )
+        } else {
+            let days = i64::from(report_data_in_days.filter(|&d| d >= 1).unwrap_or(30));
+            let start_utc = sent_at - ChronoDuration::days(days);
+            (start_utc, sent_at, days, "Rolling".to_string(), None, 1)
+        };
+
+    let report_start_date = start_date
+        .with_timezone(&tz)
+        .format("%b %-d, %Y")
+        .to_string();
+    let report_end_date = end_date.with_timezone(&tz).format("%b %-d, %Y").to_string();
+    let report_dates = format!("{report_start_date} \u{2013} {report_end_date}");
+    let mut period = StatusPageReportPeriod {
+        start_date,
+        end_date,
+        number_of_days,
+        timezone: tz_str,
+        period_type,
+        interval_type,
+        interval_count,
+        report_start_date,
+        report_end_date,
+        report_dates,
+        period_name: String::new(),
+    };
+    let en = ServerTranslator::for_reader(Some("en"));
+    period.period_name = period.localized_period_name(&en);
+    period
+}
+
+/// Computes the union duration in seconds of possibly overlapping `[start, end]` intervals.
+pub fn merge_time_intervals_secs(intervals: &[(DateTime<Utc>, DateTime<Utc>)]) -> f64 {
+    if intervals.is_empty() {
+        return 0.0;
+    }
+    let mut sorted: Vec<(DateTime<Utc>, DateTime<Utc>)> =
+        intervals.iter().copied().filter(|(s, e)| e > s).collect();
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    sorted.sort_by_key(|(s, _)| *s);
+    let mut total_ms: i64 = 0;
+    let mut cur_start = sorted[0].0;
+    let mut cur_end = sorted[0].1;
+    for (s, e) in sorted.into_iter().skip(1) {
+        if s <= cur_end {
+            if e > cur_end {
+                cur_end = e;
+            }
+        } else {
+            total_ms = total_ms.saturating_add((cur_end - cur_start).num_milliseconds());
+            cur_start = s;
+            cur_end = e;
+        }
+    }
+    total_ms = total_ms.saturating_add((cur_end - cur_start).num_milliseconds());
+    (total_ms as f64) / 1000.0
+}
+
+fn precision_decimals(precision: Option<&str>) -> usize {
+    match precision.unwrap_or("") {
+        "99% (No Decimal)" => 0,
+        "99.9% (One Decimal)" => 1,
+        "99.999% (Three Decimal)" => 3,
+        _ => 2,
+    }
+}
+
+fn round_uptime_percent(covered_secs: f64, downtime_secs: f64, decimals: usize) -> Option<f64> {
+    if covered_secs <= 0.0 {
+        return None;
+    }
+    let clamped_down = downtime_secs.clamp(0.0, covered_secs);
+    let raw = ((covered_secs - clamped_down) / covered_secs * 100.0).clamp(0.0, 100.0);
+    let factor = 10_f64.powi(decimals as i32);
+    Some((raw * factor).round() / factor)
+}
+
+fn format_uptime_percent(pct: f64, decimals: usize) -> String {
+    format!("{pct:.decimals$}%")
+}
+
+fn downtime_minutes_ceil(downtime_secs: f64) -> i64 {
+    let ms = (downtime_secs.max(0.0) * 1000.0).round();
+    (ms / 60_000.0).ceil() as i64
+}
+
+fn format_downtime_minutes(total_minutes: i64) -> String {
+    let mins_clamped = total_minutes.max(0);
+    let days = mins_clamped / (24 * 60);
+    let hours = (mins_clamped % (24 * 60)) / 60;
+    let mins = mins_clamped % 60;
+    let mut parts = Vec::new();
+    if days > 0 {
+        parts.push(format!(
+            "{days}\u{00a0}{}",
+            if days == 1 { "day" } else { "days" }
+        ));
+    }
+    if hours > 0 {
+        parts.push(format!(
+            "{hours}\u{00a0}{}",
+            if hours == 1 { "hour" } else { "hours" }
+        ));
+    }
+    parts.push(format!(
+        "{mins}\u{00a0}{}",
+        if mins == 1 { "minute" } else { "minutes" }
+    ));
+    parts.join(", ")
+}
+
+#[derive(Debug, Clone)]
+struct ReportTimelineSpan {
+    status_id: Uuid,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+struct ReportResourceData {
+    display_name: String,
+    status_page_group_id: Option<Uuid>,
+    monitor_ids: Vec<Uuid>,
+    uptime_percent: Option<f64>,
+    uptime_percent_as_string: String,
+    downtime_secs: f64,
+    downtime_display: String,
+    total_incident_count: i64,
+    not_monitored_key: Option<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+struct ReportGroupRow {
+    id: Uuid,
+    name: String,
+    parent_id: Option<Uuid>,
+}
+
 /// Job #17: `StatusPage:SendReportToSubscribers`.
 pub async fn send_status_page_reports(
     deps: &ExecutorDeps,
@@ -2857,7 +4293,8 @@ pub async fn send_status_page_reports(
     let rows = sqlx::query(
         r#"SELECT sp."_id", sp."projectId", sp."sendNextReportBy",
                   sp."reportRecurringInterval", sp."reportDataInDays",
-                  sp."reportPeriodType", sp."reportTimezone"
+                  sp."reportPeriodType", sp."reportTimezone",
+                  COALESCE(sp."sendSubscriberNotifications", TRUE) AS "sendSubNotif"
            FROM "StatusPage" sp
            JOIN "Project" p ON p."_id" = sp."projectId" AND p."deletedAt" IS NULL
            WHERE sp."deletedAt" IS NULL
@@ -2877,6 +4314,12 @@ pub async fn send_status_page_reports(
 
     let dispatcher = ChannelDispatcher::from_executor_deps(deps);
     let base_url = deps.public_base_url();
+    let concurrency = deps
+        .env
+        .get_non_empty("SUBSCRIBER_NOTIFICATION_SEND_CONCURRENCY")
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_SEND_CONCURRENCY);
     let mut processed = 0u64;
 
     for row in rows {
@@ -2887,13 +4330,10 @@ pub async fn send_status_page_reports(
         let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
         let current_due: DateTime<Utc> = row.try_get("sendNextReportBy").unwrap_or(now);
         let interval: Option<Value> = row.try_get("reportRecurringInterval").ok().flatten();
-        let data_in_days: i32 = row
-            .try_get::<Option<i32>, _>("reportDataInDays")
-            .ok()
-            .flatten()
-            .filter(|&d| d > 0)
-            .unwrap_or(30);
+        let data_in_days: Option<i32> = row.try_get("reportDataInDays").ok().flatten();
+        let period_type: Option<String> = row.try_get("reportPeriodType").ok().flatten();
         let tz_name: Option<String> = row.try_get("reportTimezone").ok().flatten();
+        let send_sub_notif: bool = row.try_get("sendSubNotif").unwrap_or(true);
         let next_due =
             compute_next_report_date(current_due, interval.as_ref(), tz_name.as_deref(), now);
 
@@ -2917,6 +4357,10 @@ pub async fn send_status_page_reports(
         }
         processed = processed.saturating_add(1);
 
+        if !send_sub_notif {
+            continue;
+        }
+
         let pages = load_eligible_status_pages(
             &deps.pool,
             &base_url,
@@ -2925,13 +4369,24 @@ pub async fn send_status_page_reports(
             "isReportEnabled",
             false,
         )
-        .await;
+        .await
+        .map_err(failed)?;
         let Some(page) = pages.first() else {
             continue;
         };
 
-        let start_at = now - ChronoDuration::days(i64::from(data_in_days));
-        let report_vars = build_status_page_report_vars(&deps.pool, page, start_at, now).await;
+        let period = Arc::new(resolve_status_page_report_period(
+            period_type.as_deref(),
+            interval.as_ref(),
+            data_in_days,
+            tz_name.as_deref(),
+            now,
+        ));
+        let report_data = Arc::new(
+            build_status_page_report_data(&deps.pool, page, &period)
+                .await
+                .map_err(failed)?,
+        );
 
         let custom_smtp_server = match (page.smtp_config_id, dispatcher.mail_service()) {
             (Some(smtp_id), Some(mail)) => mail
@@ -2954,63 +4409,124 @@ pub async fn send_status_page_reports(
             None
         };
 
+        let mut report_vars_by_lang: HashMap<String, (Map<String, Value>, String)> = HashMap::new();
         let mut after_id: Option<Uuid> = None;
+
         loop {
-            let batch = query_subscribers_batch(deps, page, after_id).await;
-            if batch.is_empty() {
+            if deadline.has_passed() {
                 break;
             }
-            after_id = batch.last().map(|s| s.id);
-            let batch_len = batch.len() as i64;
-            for sub in batch {
-                let Some(ref to_email) = sub.email else {
-                    continue;
-                };
-                let unsubscribe_url = format!(
-                    "{}/unsubscribe/{}-{}",
-                    page.url.trim_end_matches('/'),
-                    sub.id.to_string().to_ascii_lowercase(),
-                    sub.unsubscribe_token
-                );
-                let mut vars = report_vars.clone();
-                vars.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
-                let default_subject = format!("{} - Status Report", page.name);
-                let envelope = if let Some(ref tpl) = custom_tpl {
-                    EmailEnvelope {
-                        subject: tpl
-                            .email_subject
-                            .clone()
-                            .unwrap_or_else(|| default_subject.clone()),
-                        is_subject_literal: tpl.email_subject.is_none(),
-                        template_type: None,
-                        vars,
-                        body: Some(tpl.template_body.clone()),
-                        language: None,
-                    }
-                } else {
-                    let lang = sub
-                        .language
-                        .clone()
-                        .unwrap_or_else(|| page.default_language.clone());
-                    EmailEnvelope {
-                        subject: default_subject,
-                        is_subject_literal: true,
-                        template_type: Some("StatusPageSubscriberReport.hbs".to_string()),
-                        vars,
-                        body: None,
-                        language: (lang != "en").then_some(lang),
-                    }
-                };
-                let about = NotificationAbout {
-                    project_id: Some(project_id),
-                    status_page_id: Some(page_id),
-                    ..NotificationAbout::default()
-                };
-                let _ = dispatcher
-                    .send_email(to_email, envelope, &about, custom_smtp_server.clone())
-                    .await;
+            let batch = query_subscribers_batch(deps, page, after_id)
+                .await
+                .map_err(failed)?;
+            let rows_fetched = batch.rows_fetched;
+            after_id = batch.last_id;
+            if rows_fetched == 0 {
+                break;
             }
-            if batch_len < SUBSCRIBER_BATCH_SIZE {
+
+            // Pre-build one report vars map per reader language appearing in this batch.
+            for sub in &batch.subscribers {
+                if sub.email.is_none() {
+                    continue;
+                }
+                let lang = sub
+                    .language
+                    .clone()
+                    .unwrap_or_else(|| page.default_language.clone());
+                report_vars_by_lang.entry(lang.clone()).or_insert_with(|| {
+                    let translator = ServerTranslator::for_reader(Some(&lang));
+                    let vars = report_data.to_template_vars(page, &period, &translator);
+                    let subj = translator.translate_template(
+                        "[Report] {{statusPageName}}",
+                        &[("statusPageName", &page.name)],
+                    );
+                    (vars, subj)
+                });
+            }
+
+            let lang_cache = Arc::new(report_vars_by_lang.clone());
+            let email_subs: Vec<LoadedSubscriber> = batch
+                .subscribers
+                .into_iter()
+                .filter(|s| s.email.is_some())
+                .collect();
+
+            stream::iter(email_subs)
+                .map(|sub| {
+                    let lang_cache = Arc::clone(&lang_cache);
+                    let period = Arc::clone(&period);
+                    let report_data = Arc::clone(&report_data);
+                    let custom_tpl = custom_tpl.clone();
+                    let custom_smtp_server = custom_smtp_server.clone();
+                    let dispatcher = dispatcher.clone();
+                    async move {
+                        if deadline.has_passed() {
+                            return;
+                        }
+                        let Some(ref to_email) = sub.email else {
+                            return;
+                        };
+                        let unsubscribe_url = format!(
+                            "{}/unsubscribe/{}-{}",
+                            page.url.trim_end_matches('/'),
+                            sub.id.to_string().to_ascii_lowercase(),
+                            sub.unsubscribe_token
+                        );
+                        let lang = sub
+                            .language
+                            .clone()
+                            .unwrap_or_else(|| page.default_language.clone());
+                        let (mut vars, default_subject) =
+                            lang_cache.get(&lang).cloned().unwrap_or_else(|| {
+                                let tr = ServerTranslator::for_reader(Some(&lang));
+                                (
+                                    report_data.to_template_vars(page, &period, &tr),
+                                    tr.translate_template(
+                                        "[Report] {{statusPageName}}",
+                                        &[("statusPageName", &page.name)],
+                                    ),
+                                )
+                            });
+                        vars.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
+
+                        let envelope = if let Some(ref tpl) = custom_tpl {
+                            EmailEnvelope {
+                                subject: tpl
+                                    .email_subject
+                                    .clone()
+                                    .unwrap_or_else(|| default_subject.clone()),
+                                is_subject_literal: tpl.email_subject.is_none(),
+                                template_type: None,
+                                vars,
+                                body: Some(tpl.template_body.clone()),
+                                language: None,
+                            }
+                        } else {
+                            EmailEnvelope {
+                                subject: default_subject,
+                                is_subject_literal: true,
+                                template_type: Some("StatusPageSubscriberReport.hbs".to_string()),
+                                vars,
+                                body: None,
+                                language: (lang != "en").then_some(lang),
+                            }
+                        };
+                        let about = NotificationAbout {
+                            project_id: Some(project_id),
+                            status_page_id: Some(page_id),
+                            ..NotificationAbout::default()
+                        };
+                        let _ = dispatcher
+                            .send_email(to_email, envelope, &about, custom_smtp_server)
+                            .await;
+                    }
+                })
+                .buffer_unordered(concurrency)
+                .collect::<Vec<()>>()
+                .await;
+
+            if rows_fetched < (SUBSCRIBER_BATCH_SIZE as usize) || after_id.is_none() {
                 break;
             }
         }
@@ -3019,158 +4535,685 @@ pub async fn send_status_page_reports(
     Ok(processed)
 }
 
-async fn build_status_page_report_vars(
+#[derive(Debug, Clone)]
+struct ComputedStatusPageReport {
+    total_resources: usize,
+    total_incidents: i64,
+    has_uptime: bool,
+    average_uptime_percent: String,
+    total_downtime_display: String,
+    has_groups: bool,
+    resources: Vec<ReportResourceData>,
+    groups: Vec<ReportGroupRow>,
+    group_metrics: HashMap<Uuid, ComputedGroupMetrics>,
+}
+
+#[derive(Debug, Clone)]
+struct ComputedGroupMetrics {
+    total_resources: usize,
+    uptime_percent_as_string: String,
+    downtime_display: String,
+    total_incident_count: i64,
+}
+
+impl ComputedStatusPageReport {
+    fn to_template_vars(
+        &self,
+        page: &LoadedStatusPage,
+        period: &StatusPageReportPeriod,
+        translator: &ServerTranslator,
+    ) -> Map<String, Value> {
+        let mut resource_values = Vec::with_capacity(self.resources.len());
+        let mut group_by_id: HashMap<Uuid, &ReportGroupRow> = HashMap::new();
+        for g in &self.groups {
+            group_by_id.insert(g.id, g);
+        }
+
+        let mut resources_by_group: HashMap<Uuid, Vec<Value>> = HashMap::new();
+        let mut ungrouped_resources: Vec<Value> = Vec::new();
+
+        for res in &self.resources {
+            let group_name = res
+                .status_page_group_id
+                .and_then(|gid| group_by_id.get(&gid))
+                .map(|g| g.name.clone())
+                .unwrap_or_default();
+            let mut item = Map::new();
+            item.insert("isGroup".to_string(), json!(false));
+            item.insert("name".to_string(), json!(res.display_name));
+            item.insert("resourceName".to_string(), json!(res.display_name));
+            item.insert("groupName".to_string(), json!(group_name));
+            item.insert("depth".to_string(), json!(0));
+            item.insert("indentInPixels".to_string(), json!(0));
+            item.insert(
+                "uptimePercentAsString".to_string(),
+                json!(res.uptime_percent_as_string),
+            );
+            item.insert(
+                "downtimeInHoursAndMinutes".to_string(),
+                json!(res.downtime_display),
+            );
+            item.insert(
+                "totalIncidentCount".to_string(),
+                json!(res.total_incident_count),
+            );
+            if let Some(key) = res.not_monitored_key {
+                item.insert(
+                    "notMonitoredText".to_string(),
+                    json!(translator.translate_text(key)),
+                );
+            }
+            let item_val = Value::Object(item);
+            resource_values.push(item_val.clone());
+
+            match res.status_page_group_id {
+                Some(gid) if group_by_id.contains_key(&gid) => {
+                    resources_by_group.entry(gid).or_default().push(item_val);
+                }
+                _ => ungrouped_resources.push(item_val),
+            }
+        }
+
+        // Build cycle-safe group tree & flattened render rows (matching StatusPageReportTreeUtil).
+        let mut children_by_parent: HashMap<Option<Uuid>, Vec<Uuid>> = HashMap::new();
+        for g in &self.groups {
+            let parent = g.parent_id.filter(|pid| group_by_id.contains_key(pid));
+            children_by_parent.entry(parent).or_default().push(g.id);
+        }
+
+        let mut rows: Vec<Value> = ungrouped_resources.clone();
+        let mut visited: HashSet<Uuid> = HashSet::new();
+
+        #[allow(clippy::too_many_arguments)]
+        fn push_group_rows(
+            gid: Uuid,
+            depth: i64,
+            group_by_id: &HashMap<Uuid, &ReportGroupRow>,
+            group_metrics: &HashMap<Uuid, ComputedGroupMetrics>,
+            resources_by_group: &HashMap<Uuid, Vec<Value>>,
+            children_by_parent: &HashMap<Option<Uuid>, Vec<Uuid>>,
+            visited: &mut HashSet<Uuid>,
+            rows: &mut Vec<Value>,
+        ) {
+            if !visited.insert(gid) {
+                return;
+            }
+            let Some(group) = group_by_id.get(&gid) else {
+                return;
+            };
+            let metrics = group_metrics.get(&gid);
+            rows.push(json!({
+                "isGroup": true,
+                "name": group.name,
+                "depth": depth,
+                "indentInPixels": depth * REPORT_GROUP_INDENT_PX,
+                "totalResources": metrics.map_or(0, |m| m.total_resources),
+                "uptimePercentAsString": metrics.map_or(EMPTY_VALUE_MARK, |m| m.uptime_percent_as_string.as_str()),
+                "downtimeInHoursAndMinutes": metrics.map_or(EMPTY_VALUE_MARK, |m| m.downtime_display.as_str()),
+                "totalIncidentCount": metrics.map_or(0, |m| m.total_incident_count),
+            }));
+            if let Some(group_res) = resources_by_group.get(&gid) {
+                for r in group_res {
+                    let mut r_obj = r.clone();
+                    if let Some(map) = r_obj.as_object_mut() {
+                        map.insert("depth".to_string(), json!(depth + 1));
+                        map.insert(
+                            "indentInPixels".to_string(),
+                            json!((depth + 1) * REPORT_GROUP_INDENT_PX),
+                        );
+                    }
+                    rows.push(r_obj);
+                }
+            }
+            if let Some(sub_ids) = children_by_parent.get(&Some(gid)) {
+                for sub_id in sub_ids {
+                    push_group_rows(
+                        *sub_id,
+                        depth + 1,
+                        group_by_id,
+                        group_metrics,
+                        resources_by_group,
+                        children_by_parent,
+                        visited,
+                        rows,
+                    );
+                }
+            }
+        }
+
+        if let Some(roots) = children_by_parent.get(&None) {
+            for root_id in roots {
+                push_group_rows(
+                    *root_id,
+                    0,
+                    &group_by_id,
+                    &self.group_metrics,
+                    &resources_by_group,
+                    &children_by_parent,
+                    &mut visited,
+                    &mut rows,
+                );
+            }
+        }
+        // Promote any cyclic groups so none silently disappear.
+        for g in &self.groups {
+            if !visited.contains(&g.id) {
+                push_group_rows(
+                    g.id,
+                    0,
+                    &group_by_id,
+                    &self.group_metrics,
+                    &resources_by_group,
+                    &children_by_parent,
+                    &mut visited,
+                    &mut rows,
+                );
+            }
+        }
+
+        let period_name = period.localized_period_name(translator);
+        let mut vars = build_status_page_report_template_vars(
+            page,
+            &period_name,
+            &period.report_start_date,
+            &period.report_end_date,
+            &self.average_uptime_percent,
+            &self.total_downtime_display,
+            self.total_incidents,
+            self.total_resources > 0,
+            self.has_uptime,
+            resource_values,
+            rows,
+        );
+        if let Some(Value::Object(ref mut rep)) = vars.get_mut("report") {
+            rep.insert("reportDates".to_string(), json!(period.report_dates));
+            rep.insert("reportTimezone".to_string(), json!(period.timezone));
+            rep.insert("hasGroups".to_string(), json!(self.has_groups));
+        }
+        vars
+    }
+}
+
+async fn build_status_page_report_data(
     pool: &PgPool,
     page: &LoadedStatusPage,
-    start_at: DateTime<Utc>,
-    end_at: DateTime<Utc>,
-) -> Map<String, Value> {
-    let total_secs = (end_at - start_at).num_seconds().max(1) as f64;
-    let downtime_status_ids: Vec<Uuid> = sqlx::query_scalar(
+    period: &StatusPageReportPeriod,
+) -> Result<ComputedStatusPageReport, sqlx::Error> {
+    let start_at = period.start_date;
+    let end_at = period.end_date;
+
+    let downtime_status_ids: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
         r#"SELECT "monitorStatusId" FROM "StatusPageDownMonitorStatus"
            WHERE "statusPageId" = $1"#,
     )
     .bind(page.id)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?
+    .into_iter()
+    .collect();
 
-    let resource_rows: Vec<(Uuid, Option<String>, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT "_id", "displayName", "monitorId"
+    let resource_rows = sqlx::query(
+        r#"SELECT "_id", "displayName", "monitorId", "monitorGroupId",
+                  "statusPageGroupId", "uptimePercentPrecision"
            FROM "StatusPageResource"
            WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
            ORDER BY "order" ASC, "_id" ASC"#,
     )
     .bind(page.id)
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
 
-    let mut report_resources: Vec<Value> = Vec::new();
-    let mut report_rows: Vec<Value> = Vec::new();
-    let mut total_incident_count: i64 = 0;
-    let mut uptime_sum: f64 = 0.0;
-    let mut measured_count: usize = 0;
-    let mut total_down_secs: f64 = 0.0;
+    if resource_rows.is_empty() {
+        return Ok(ComputedStatusPageReport {
+            total_resources: 0,
+            total_incidents: 0,
+            has_uptime: false,
+            average_uptime_percent: EMPTY_VALUE_MARK.to_string(),
+            total_downtime_display: EMPTY_VALUE_MARK.to_string(),
+            has_groups: false,
+            resources: Vec::new(),
+            groups: Vec::new(),
+            group_metrics: HashMap::new(),
+        });
+    }
 
-    for (_res_id, display_name, monitor_id_opt) in &resource_rows {
-        let name = display_name
-            .clone()
+    let group_rows_db: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "_id", "name", "parentStatusPageGroupId"
+           FROM "StatusPageGroup"
+           WHERE "statusPageId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" ASC, "_id" ASC"#,
+    )
+    .bind(page.id)
+    .fetch_all(pool)
+    .await?;
+    let groups: Vec<ReportGroupRow> = group_rows_db
+        .into_iter()
+        .map(|(id, name, parent_id)| ReportGroupRow {
+            id,
+            name,
+            parent_id,
+        })
+        .collect();
+
+    // Expand monitor groups referenced by StatusPageResources.
+    let mut monitor_group_ids: Vec<Uuid> = Vec::new();
+    for r in &resource_rows {
+        if let Ok(Some(mgid)) = r.try_get::<Option<Uuid>, _>("monitorGroupId") {
+            if !monitor_group_ids.contains(&mgid) {
+                monitor_group_ids.push(mgid);
+            }
+        }
+    }
+    let mut monitors_in_group: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    if !monitor_group_ids.is_empty() {
+        let mgr_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            r#"SELECT "monitorGroupId", "monitorId"
+               FROM "MonitorGroupResource"
+               WHERE "monitorGroupId" = ANY($1::uuid[])
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&monitor_group_ids)
+        .fetch_all(pool)
+        .await?;
+        for (mgid, mid) in mgr_rows {
+            monitors_in_group.entry(mgid).or_default().push(mid);
+        }
+    }
+
+    // Collect every distinct monitor ID across direct resources and monitor groups.
+    let mut all_monitor_ids: Vec<Uuid> = Vec::new();
+    let mut all_monitor_set: HashSet<Uuid> = HashSet::new();
+    let mut resource_monitor_lists: Vec<Vec<Uuid>> = Vec::with_capacity(resource_rows.len());
+    for r in &resource_rows {
+        let mut mids: Vec<Uuid> = Vec::new();
+        if let Ok(Some(mid)) = r.try_get::<Option<Uuid>, _>("monitorId") {
+            mids.push(mid);
+        }
+        if let Ok(Some(mgid)) = r.try_get::<Option<Uuid>, _>("monitorGroupId") {
+            if let Some(members) = monitors_in_group.get(&mgid) {
+                for &m in members {
+                    if !mids.contains(&m) {
+                        mids.push(m);
+                    }
+                }
+            }
+        }
+        for &m in &mids {
+            if all_monitor_set.insert(m) {
+                all_monitor_ids.push(m);
+            }
+        }
+        resource_monitor_lists.push(mids);
+    }
+
+    // Fetch monitor firstMeasuredAt + monitorType so unmeasured monitors distinguish
+    // "Not monitored yet" vs "Not monitored".
+    let mut monitor_measured_by_end: HashMap<Uuid, bool> = HashMap::new();
+    if !all_monitor_ids.is_empty() {
+        let mon_meta: Vec<(Uuid, Option<String>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "_id", "monitorType", "firstMeasuredAt"
+               FROM "Monitor"
+               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&all_monitor_ids)
+        .fetch_all(pool)
+        .await?;
+        for (mid, mtype, first_measured) in mon_meta {
+            let was_checked =
+                mtype.as_deref() == Some("Manual") || first_measured.is_some_and(|ts| ts <= end_at);
+            monitor_measured_by_end.insert(mid, was_checked);
+        }
+    }
+
+    // Query uncapped MonitorStatusTimeline spans using Node's exact `getTimelineSourceCtes` logic.
+    let mut spans_by_monitor: HashMap<Uuid, Vec<ReportTimelineSpan>> = HashMap::new();
+    if !all_monitor_ids.is_empty() {
+        let timeline_rows = sqlx::query(
+            r#"WITH measured AS (
+                 SELECT m."_id" AS monitor_id,
+                        CASE
+                          WHEN m."monitorType" IS NULL
+                            OR m."monitorType" = 'Manual'
+                            OR NOT EXISTS (
+                              SELECT 1
+                              FROM "DataMigrations" dm
+                              WHERE dm."name" = 'BackfillMonitorFirstMeasuredAtForUptimeHistory'
+                                AND dm."executed" = true
+                                AND dm."deletedAt" IS NULL
+                            )
+                            THEN '-infinity'::timestamptz
+                          ELSE COALESCE(m."firstMeasuredAt", 'infinity'::timestamptz)
+                        END AS measured_from
+                 FROM "Monitor" m
+                 WHERE m."_id" = ANY($1::uuid[])
+               ),
+               src AS (
+                 SELECT t."monitorId" AS "monitorId",
+                        t."monitorStatusId" AS "monitorStatusId",
+                        GREATEST(
+                          COALESCE(t."startsAt", t."createdAt"),
+                          $2,
+                          CASE
+                            WHEN COALESCE(t."isMonitoringOff", false)
+                              OR COALESCE(t."startsAt", t."createdAt")
+                                 >= COALESCE(mf.measured_from, '-infinity'::timestamptz)
+                              THEN '-infinity'::timestamptz
+                            WHEN EXISTS (
+                              SELECT 1
+                              FROM "MonitorStatus" ms
+                              WHERE ms."_id" = t."monitorStatusId"
+                                AND ms."isOperationalState" IS TRUE
+                                AND ms."isOfflineState" IS NOT TRUE
+                            ) THEN mf.measured_from
+                            ELSE '-infinity'::timestamptz
+                          END
+                        ) AS "clampedStart",
+                        LEAST(
+                          COALESCE(
+                            t."endsAt",
+                            LEAD(COALESCE(t."startsAt", t."createdAt")) OVER (
+                              PARTITION BY t."monitorId"
+                              ORDER BY COALESCE(t."startsAt", t."createdAt") ASC,
+                                       t."endsAt" ASC NULLS LAST,
+                                       t."_id" ASC
+                            ),
+                            $3
+                          ),
+                          $3
+                        ) AS "clampedEnd",
+                        COALESCE(t."isMonitoringOff", false) AS "isMonitoringOff"
+                 FROM "MonitorStatusTimeline" t
+                 LEFT JOIN measured mf ON mf.monitor_id = t."monitorId"
+                 WHERE t."deletedAt" IS NULL
+                   AND t."monitorId" = ANY($1::uuid[])
+                   AND COALESCE(t."startsAt", t."createdAt") < $3
+                   AND (t."endsAt" IS NULL OR t."endsAt" > $2)
+               )
+               SELECT "monitorId", "monitorStatusId", "clampedStart", "clampedEnd"
+               FROM src
+               WHERE "clampedEnd" > "clampedStart"
+                 AND "isMonitoringOff" = FALSE
+               ORDER BY "monitorId" ASC, "clampedStart" ASC"#,
+        )
+        .bind(&all_monitor_ids)
+        .bind(start_at)
+        .bind(end_at)
+        .fetch_all(pool)
+        .await?;
+
+        for tr in timeline_rows {
+            let monitor_id: Uuid = tr.try_get("monitorId")?;
+            let status_id: Uuid = tr.try_get("monitorStatusId")?;
+            let starts_at: DateTime<Utc> = tr.try_get("clampedStart")?;
+            let ends_at: DateTime<Utc> = tr.try_get("clampedEnd")?;
+            if ends_at > starts_at {
+                spans_by_monitor
+                    .entry(monitor_id)
+                    .or_default()
+                    .push(ReportTimelineSpan {
+                        status_id,
+                        starts_at,
+                        ends_at,
+                    });
+            }
+        }
+    }
+
+    // Load all visible, non-private incidents scoped to this status page in `[start_at, end_at]`.
+    let mut incidents_by_monitor: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+    let mut page_incidents: HashSet<Uuid> = HashSet::new();
+    if !all_monitor_ids.is_empty() {
+        let inc_rows: Vec<(Uuid, Uuid)> = if page.only_show_scoped_incidents {
+            sqlx::query_as(
+                r#"SELECT DISTINCT i."_id", im."monitorId"
+                   FROM "Incident" i
+                   JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
+                   JOIN "IncidentStatusPage" isp
+                     ON isp."incidentId" = i."_id" AND isp."statusPageId" = $5
+                   WHERE i."projectId" = $1
+                     AND i."deletedAt" IS NULL
+                     AND i."isVisibleOnStatusPage" = TRUE
+                     AND COALESCE(i."isPrivate", FALSE) = FALSE
+                     AND COALESCE(i."isScopedToStatusPages", FALSE) = TRUE
+                     AND i."createdAt" >= $2
+                     AND i."createdAt" <= $3
+                     AND im."monitorId" = ANY($4::uuid[])"#,
+            )
+            .bind(page.project_id)
+            .bind(start_at)
+            .bind(end_at)
+            .bind(&all_monitor_ids)
+            .bind(page.id)
+            .fetch_all(pool)
+            .await?
+        } else {
+            sqlx::query_as(
+                r#"SELECT DISTINCT i."_id", im."monitorId"
+                   FROM "Incident" i
+                   JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
+                   WHERE i."projectId" = $1
+                     AND i."deletedAt" IS NULL
+                     AND i."isVisibleOnStatusPage" = TRUE
+                     AND COALESCE(i."isPrivate", FALSE) = FALSE
+                     AND (
+                         COALESCE(i."isScopedToStatusPages", FALSE) = FALSE
+                         OR EXISTS (
+                             SELECT 1 FROM "IncidentStatusPage" isp
+                             WHERE isp."incidentId" = i."_id" AND isp."statusPageId" = $5
+                         )
+                     )
+                     AND i."createdAt" >= $2
+                     AND i."createdAt" <= $3
+                     AND im."monitorId" = ANY($4::uuid[])"#,
+            )
+            .bind(page.project_id)
+            .bind(start_at)
+            .bind(end_at)
+            .bind(&all_monitor_ids)
+            .bind(page.id)
+            .fetch_all(pool)
+            .await?
+        };
+        for (inc_id, mon_id) in inc_rows {
+            page_incidents.insert(inc_id);
+            incidents_by_monitor
+                .entry(mon_id)
+                .or_default()
+                .insert(inc_id);
+        }
+    }
+
+    let merged_totals_for = |mids: &[Uuid]| -> (f64, f64) {
+        let mut covered = Vec::new();
+        let mut down = Vec::new();
+        for mid in mids {
+            if let Some(spans) = spans_by_monitor.get(mid) {
+                for sp in spans {
+                    covered.push((sp.starts_at, sp.ends_at));
+                    if downtime_status_ids.contains(&sp.status_id) {
+                        down.push((sp.starts_at, sp.ends_at));
+                    }
+                }
+            }
+        }
+        (
+            merge_time_intervals_secs(&covered),
+            merge_time_intervals_secs(&down),
+        )
+    };
+
+    let incident_count_for = |mids: &[Uuid]| -> i64 {
+        let mut distinct = HashSet::new();
+        for mid in mids {
+            if let Some(set) = incidents_by_monitor.get(mid) {
+                distinct.extend(set.iter().copied());
+            }
+        }
+        distinct.len() as i64
+    };
+
+    let mut resources: Vec<ReportResourceData> = Vec::with_capacity(resource_rows.len());
+    let mut measured_uptimes: Vec<f64> = Vec::new();
+    let mut resource_downtimes: Vec<f64> = Vec::with_capacity(resource_rows.len());
+
+    for (idx, row) in resource_rows.iter().enumerate() {
+        let display_name: String = row
+            .try_get::<Option<String>, _>("displayName")
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "Resource".to_string());
-        let (uptime_str, downtime_str, not_monitored_text) =
-            if let Some(monitor_id) = monitor_id_opt {
-                let down_secs: f64 = if downtime_status_ids.is_empty() {
-                    0.0
-                } else {
-                    sqlx::query_scalar::<_, Option<f64>>(
-                        r#"SELECT COALESCE(SUM(
-                           EXTRACT(EPOCH FROM (
-                               LEAST(COALESCE("endsAt", $3), $3) - GREATEST("startsAt", $2)
-                           ))
-                       ), 0)::float8
-                       FROM "MonitorStatusTimeline"
-                       WHERE "monitorId" = $1
-                         AND "deletedAt" IS NULL
-                         AND "monitorStatusId" = ANY($4::uuid[])
-                         AND "startsAt" < $3
-                         AND COALESCE("endsAt", $3) > $2"#,
-                    )
-                    .bind(monitor_id)
-                    .bind(start_at)
-                    .bind(end_at)
-                    .bind(&downtime_status_ids)
-                    .fetch_one(pool)
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or(0.0)
-                    .max(0.0)
-                };
-                let clamped_down = down_secs.min(total_secs);
-                let up_pct = ((total_secs - clamped_down) / total_secs * 100.0).clamp(0.0, 100.0);
-                uptime_sum += up_pct;
-                measured_count += 1;
-                total_down_secs += clamped_down;
-                let down_mins = (clamped_down / 60.0).round() as i64;
-                let hrs = down_mins / 60;
-                let mins = down_mins % 60;
-                (format!("{up_pct:.2}%"), format!("{hrs}h {mins}m"), None)
-            } else {
+        let status_page_group_id: Option<Uuid> = row.try_get("statusPageGroupId").ok().flatten();
+        let precision_str: Option<String> = row.try_get("uptimePercentPrecision").ok().flatten();
+        let decimals = precision_decimals(precision_str.as_deref());
+        let mids = &resource_monitor_lists[idx];
+
+        let (covered_secs, downtime_secs) = merged_totals_for(mids);
+        let uptime_percent = round_uptime_percent(covered_secs, downtime_secs, decimals);
+        let inc_count = incident_count_for(mids);
+
+        let (uptime_str, downtime_display, not_monitored_key, effective_down) =
+            if let Some(pct) = uptime_percent {
+                measured_uptimes.push(pct);
                 (
-                    "\u{2014}".to_string(),
-                    "\u{2014}".to_string(),
-                    Some("Not monitored"),
+                    format_uptime_percent(pct, decimals),
+                    format_downtime_minutes(downtime_minutes_ceil(downtime_secs)),
+                    None,
+                    downtime_secs,
+                )
+            } else {
+                let not_monitored = if mids.is_empty() {
+                    Some("Not monitored")
+                } else {
+                    let any_checked = mids
+                        .iter()
+                        .any(|m| monitor_measured_by_end.get(m).copied().unwrap_or(false));
+                    if any_checked {
+                        Some("Not monitored")
+                    } else {
+                        Some("Not monitored yet")
+                    }
+                };
+                (
+                    EMPTY_VALUE_MARK.to_string(),
+                    EMPTY_VALUE_MARK.to_string(),
+                    not_monitored,
+                    0.0,
                 )
             };
 
-        let mut item = Map::new();
-        item.insert("isGroup".to_string(), json!(false));
-        item.insert("name".to_string(), json!(name));
-        item.insert("depth".to_string(), json!(0));
-        item.insert("indentInPixels".to_string(), json!(0));
-        item.insert("uptimePercentAsString".to_string(), json!(uptime_str));
-        item.insert("downtimeInHoursAndMinutes".to_string(), json!(downtime_str));
-        item.insert("totalIncidentCount".to_string(), json!(0));
-        if let Some(txt) = not_monitored_text {
-            item.insert("notMonitoredText".to_string(), json!(txt));
-        }
-        let item_val = Value::Object(item);
-        report_resources.push(item_val.clone());
-        report_rows.push(item_val);
+        resource_downtimes.push(effective_down);
+        resources.push(ReportResourceData {
+            display_name,
+            status_page_group_id,
+            monitor_ids: mids.clone(),
+            uptime_percent,
+            uptime_percent_as_string: uptime_str,
+            downtime_secs: effective_down,
+            downtime_display,
+            total_incident_count: inc_count,
+            not_monitored_key,
+        });
     }
 
-    let monitor_ids: Vec<Uuid> = resource_rows
-        .iter()
-        .filter_map(|(_, _, mid)| *mid)
-        .collect();
-    if !monitor_ids.is_empty() {
-        total_incident_count = sqlx::query_scalar::<_, i64>(
-            r#"SELECT COUNT(DISTINCT i."_id")
-               FROM "Incident" i
-               JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
-               WHERE i."projectId" = $1
-                 AND i."deletedAt" IS NULL
-                 AND i."isVisibleOnStatusPage" = TRUE
-                 AND COALESCE(i."isPrivate", FALSE) = FALSE
-                 AND i."createdAt" >= $2
-                 AND i."createdAt" <= $3
-                 AND im."monitorId" = ANY($4::uuid[])"#,
-        )
-        .bind(page.project_id)
-        .bind(start_at)
-        .bind(end_at)
-        .bind(&monitor_ids)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-    }
-
-    let has_resources = !resource_rows.is_empty();
-    let has_uptime = measured_count > 0;
-    let avg_uptime_str = if has_uptime {
-        format!("{:.2}%", uptime_sum / (measured_count as f64))
+    let has_uptime = !measured_uptimes.is_empty();
+    let average_uptime_percent = if has_uptime {
+        let avg = measured_uptimes.iter().sum::<f64>() / (measured_uptimes.len() as f64);
+        format!("{avg:.2}%")
     } else {
-        "\u{2014}".to_string()
+        EMPTY_VALUE_MARK.to_string()
     };
-    let total_down_mins = (total_down_secs / 60.0).round() as i64;
-    let total_downtime_str = format!("{}h {}m", total_down_mins / 60, total_down_mins % 60);
-    let report_start_date = start_at.format("%b %-d, %Y").to_string();
-    let report_end_date = end_at.format("%b %-d, %Y").to_string();
-    let report_period_name = format!("{report_start_date} \u{2013} {report_end_date}");
 
-    build_status_page_report_template_vars(
-        page,
-        &report_period_name,
-        &report_start_date,
-        &report_end_date,
-        &avg_uptime_str,
-        &total_downtime_str,
-        total_incident_count,
-        has_resources,
+    let (_, merged_page_down) = merged_totals_for(&all_monitor_ids);
+    let page_down_secs = resource_downtimes
+        .iter()
+        .copied()
+        .fold(merged_page_down, f64::max);
+    let total_downtime_display = if has_uptime {
+        format_downtime_minutes(downtime_minutes_ceil(page_down_secs))
+    } else {
+        EMPTY_VALUE_MARK.to_string()
+    };
+
+    // Compute rolled-up metrics for every StatusPageGroup (including descendants).
+    let mut children_map: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for g in &groups {
+        if let Some(pid) = g.parent_id {
+            children_map.entry(pid).or_default().push(g.id);
+        }
+    }
+    let mut group_metrics: HashMap<Uuid, ComputedGroupMetrics> = HashMap::new();
+    for g in &groups {
+        let mut subtree: HashSet<Uuid> = HashSet::new();
+        let mut stack = vec![g.id];
+        while let Some(cur) = stack.pop() {
+            if subtree.insert(cur) {
+                if let Some(kids) = children_map.get(&cur) {
+                    stack.extend(kids.iter().copied());
+                }
+            }
+        }
+        let mut sub_res_count = 0usize;
+        let mut sub_uptimes: Vec<f64> = Vec::new();
+        let mut sub_down_max: f64 = 0.0;
+        let mut sub_monitors: Vec<Uuid> = Vec::new();
+        let mut sub_mon_set: HashSet<Uuid> = HashSet::new();
+
+        for res in &resources {
+            if res
+                .status_page_group_id
+                .is_some_and(|gid| subtree.contains(&gid))
+            {
+                sub_res_count += 1;
+                if let Some(pct) = res.uptime_percent {
+                    sub_uptimes.push(pct);
+                }
+                sub_down_max = sub_down_max.max(res.downtime_secs);
+                for &m in &res.monitor_ids {
+                    if sub_mon_set.insert(m) {
+                        sub_monitors.push(m);
+                    }
+                }
+            }
+        }
+
+        let (_, merged_sub_down) = merged_totals_for(&sub_monitors);
+        let group_down = merged_sub_down.max(sub_down_max);
+        let group_has_uptime = !sub_uptimes.is_empty();
+        let group_uptime_str = if group_has_uptime {
+            let avg = sub_uptimes.iter().sum::<f64>() / (sub_uptimes.len() as f64);
+            format!("{avg:.2}%")
+        } else {
+            EMPTY_VALUE_MARK.to_string()
+        };
+        let group_down_display = if group_has_uptime {
+            format_downtime_minutes(downtime_minutes_ceil(group_down))
+        } else {
+            EMPTY_VALUE_MARK.to_string()
+        };
+
+        group_metrics.insert(
+            g.id,
+            ComputedGroupMetrics {
+                total_resources: sub_res_count,
+                uptime_percent_as_string: group_uptime_str,
+                downtime_display: group_down_display,
+                total_incident_count: incident_count_for(&sub_monitors),
+            },
+        );
+    }
+
+    Ok(ComputedStatusPageReport {
+        total_resources: resources.len(),
+        total_incidents: page_incidents.len() as i64,
         has_uptime,
-        report_resources,
-        report_rows,
-    )
+        average_uptime_percent,
+        total_downtime_display,
+        has_groups: !groups.is_empty(),
+        resources,
+        groups,
+        group_metrics,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3188,6 +5231,7 @@ fn build_status_page_report_template_vars(
     report_rows: Vec<Value>,
 ) -> Map<String, Value> {
     let total_resources = report_resources.len();
+    let report_dates = format!("{report_start_date} \u{2013} {report_end_date}");
     let mut vars = Map::new();
     vars.insert("statusPageName".to_string(), json!(page.name));
     vars.insert("statusPageUrl".to_string(), json!(page.url));
@@ -3212,6 +5256,7 @@ fn build_status_page_report_template_vars(
     vars.insert(
         "report".to_string(),
         json!({
+            "reportDates": report_dates,
             "reportPeriodName": report_period_name,
             "averageUptimePercent": average_uptime_percent,
             "reportStartDate": report_start_date,
@@ -4294,6 +6339,8 @@ mod tests {
             allow_choose_event_types: true,
             limit_to_private_users: false,
             allowed_email_domains: Vec::new(),
+            subscriber_timezones: vec!["UTC".to_string()],
+            only_show_scoped_incidents: false,
         };
         let row = json!({
             "isGroup": false,
@@ -4416,5 +6463,1147 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn all_15_subscriber_hbs_templates_render_with_complete_content_and_colors(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let page = LoadedStatusPage {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            name: "Acme Status".to_string(),
+            is_public: true,
+            url: "https://status.acme.test".to_string(),
+            logo_url: String::new(),
+            footer_text: "Acme footer.".to_string(),
+            default_language: "en".to_string(),
+            smtp_config_id: None,
+            call_sms_config_id: None,
+            send_subscriber_notifications: true,
+            allow_choose_resources: false,
+            allow_choose_event_types: false,
+            limit_to_private_users: false,
+            allowed_email_domains: Vec::new(),
+            subscriber_timezones: vec!["America/New_York".to_string(), "UTC".to_string()],
+            only_show_scoped_incidents: false,
+        };
+        let dt = Utc
+            .with_ymd_and_hms(2026, 12, 20, 2, 0, 0)
+            .single()
+            .ok_or("invalid dt")?;
+        let en = ServerTranslator::for_reader(Some("en"));
+        let resources = vec!["API Gateway".to_string(), "Checkout".to_string()];
+
+        let mut cf_payload = IncidentCustomFieldsPayload::default();
+        cf_payload.email_rows.push(json!({
+            "title": "Customer Impact",
+            "plainText": "EU region only",
+        }));
+        cf_payload
+            .webhook_fields
+            .insert("region".to_string(), json!("eu-west-1"));
+        cf_payload
+            .plain_by_key
+            .insert("region".to_string(), json!("eu-west-1"));
+        cf_payload
+            .html_by_key
+            .insert("region".to_string(), json!("eu-west-1"));
+
+        let cases: Vec<(
+            SubscriberNotificationJobKind,
+            EventNotificationPayload,
+            &[&str],
+        )> = vec![
+            (
+                SubscriberNotificationJobKind::IncidentCreated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Database Failover".to_string(),
+                    description_markdown: "**Primary** node failed over".to_string(),
+                    summary_markdown: "**Primary** node failed over".to_string(),
+                    details_path: "/incidents/1".to_string(),
+                    incident_number: "42".to_string(),
+                    severity_name: Some("Critical".to_string()),
+                    severity_color: Some("#ef4444".to_string()),
+                    state_name: Some("Investigating".to_string()),
+                    state_color: Some("#f59e0b".to_string()),
+                    note_markdown: None,
+                    postmortem_markdown: None,
+                    posted_at: None,
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: vec!["prod".to_string(), "tier-1".to_string()],
+                    incident_custom_fields: cf_payload.clone(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: Some(Uuid::new_v4()),
+                    episode_id: None,
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &[
+                    "Database Failover",
+                    "Critical",
+                    "#ef4444",
+                    "EU region only",
+                    "Primary",
+                ],
+            ),
+            (
+                SubscriberNotificationJobKind::IncidentPostmortemPublished,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Database Failover".to_string(),
+                    description_markdown: "Desc".to_string(),
+                    summary_markdown: "Root cause was disk saturation".to_string(),
+                    details_path: "/incidents/1".to_string(),
+                    incident_number: "42".to_string(),
+                    severity_name: Some("Critical".to_string()),
+                    severity_color: Some("#ef4444".to_string()),
+                    state_name: Some("Resolved".to_string()),
+                    state_color: Some("#10b981".to_string()),
+                    note_markdown: None,
+                    postmortem_markdown: Some("Root cause was **disk saturation**.".to_string()),
+                    posted_at: None,
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: vec!["prod".to_string()],
+                    incident_custom_fields: cf_payload.clone(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: Some(Uuid::new_v4()),
+                    episode_id: None,
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &["Database Failover", "disk saturation", "EU region only"],
+            ),
+            (
+                SubscriberNotificationJobKind::IncidentNoteCreated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Database Failover".to_string(),
+                    description_markdown: "Desc".to_string(),
+                    summary_markdown: "Mitigation deployed".to_string(),
+                    details_path: "/incidents/1".to_string(),
+                    incident_number: "42".to_string(),
+                    severity_name: Some("Critical".to_string()),
+                    severity_color: Some("#ef4444".to_string()),
+                    state_name: Some("Identified".to_string()),
+                    state_color: Some("#3b82f6".to_string()),
+                    note_markdown: Some("Mitigation deployed in **eu-west-1**.".to_string()),
+                    postmortem_markdown: None,
+                    posted_at: Some(dt),
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: vec!["prod".to_string()],
+                    incident_custom_fields: cf_payload.clone(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: Some(Uuid::new_v4()),
+                    episode_id: None,
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &[
+                    "Database Failover",
+                    "Mitigation deployed",
+                    "Identified",
+                    "EU region only",
+                ],
+            ),
+            (
+                SubscriberNotificationJobKind::IncidentNoteUpdated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Database Failover".to_string(),
+                    description_markdown: "Desc".to_string(),
+                    summary_markdown: "Revised mitigation note".to_string(),
+                    details_path: "/incidents/1".to_string(),
+                    incident_number: "42".to_string(),
+                    severity_name: Some("Critical".to_string()),
+                    severity_color: Some("#ef4444".to_string()),
+                    state_name: Some("Identified".to_string()),
+                    state_color: Some("#3b82f6".to_string()),
+                    note_markdown: Some("Revised mitigation note text".to_string()),
+                    postmortem_markdown: None,
+                    posted_at: Some(dt),
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: cf_payload.clone(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: Some(Uuid::new_v4()),
+                    episode_id: None,
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &["Revised mitigation note text", "EU region only"],
+            ),
+            (
+                SubscriberNotificationJobKind::IncidentStateChanged,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Database Failover".to_string(),
+                    description_markdown: "Desc".to_string(),
+                    summary_markdown: "Desc".to_string(),
+                    details_path: "/incidents/1".to_string(),
+                    incident_number: "42".to_string(),
+                    severity_name: Some("Critical".to_string()),
+                    severity_color: Some("#ef4444".to_string()),
+                    state_name: Some("Resolved".to_string()),
+                    state_color: Some("#10b981".to_string()),
+                    note_markdown: None,
+                    postmortem_markdown: None,
+                    posted_at: None,
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: cf_payload.clone(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: Some(Uuid::new_v4()),
+                    episode_id: None,
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &[
+                    "Incident on API Gateway, Checkout is Resolved",
+                    "#10b981",
+                    "EU region only",
+                ],
+            ),
+            (
+                SubscriberNotificationJobKind::EpisodeCreated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Regional Latency".to_string(),
+                    description_markdown: "Multiple APIs slow".to_string(),
+                    summary_markdown: "Multiple APIs slow".to_string(),
+                    details_path: "/incidents/2".to_string(),
+                    incident_number: String::new(),
+                    severity_name: Some("Major".to_string()),
+                    severity_color: Some("#f97316".to_string()),
+                    state_name: Some("Investigating".to_string()),
+                    state_color: Some("#f59e0b".to_string()),
+                    note_markdown: None,
+                    postmortem_markdown: None,
+                    posted_at: None,
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: Some(Uuid::new_v4()),
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &["Regional Latency", "Major", "#f97316", "Multiple APIs slow"],
+            ),
+            (
+                SubscriberNotificationJobKind::EpisodeNoteCreated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Regional Latency".to_string(),
+                    description_markdown: "Desc".to_string(),
+                    summary_markdown: "Episode note body".to_string(),
+                    details_path: "/incidents/2".to_string(),
+                    incident_number: String::new(),
+                    severity_name: Some("Major".to_string()),
+                    severity_color: Some("#f97316".to_string()),
+                    state_name: None,
+                    state_color: None,
+                    note_markdown: Some("Episode note body here".to_string()),
+                    postmortem_markdown: None,
+                    posted_at: Some(dt),
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: Some(Uuid::new_v4()),
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &["Regional Latency", "Episode note body here"],
+            ),
+            (
+                SubscriberNotificationJobKind::EpisodeNoteUpdated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Regional Latency".to_string(),
+                    description_markdown: "Desc".to_string(),
+                    summary_markdown: "Episode note updated".to_string(),
+                    details_path: "/incidents/2".to_string(),
+                    incident_number: String::new(),
+                    severity_name: Some("Major".to_string()),
+                    severity_color: Some("#f97316".to_string()),
+                    state_name: None,
+                    state_color: None,
+                    note_markdown: Some("Episode updated note body".to_string()),
+                    postmortem_markdown: None,
+                    posted_at: Some(dt),
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: Some(Uuid::new_v4()),
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &["Regional Latency", "Episode updated note body"],
+            ),
+            (
+                SubscriberNotificationJobKind::EpisodeStateChanged,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Regional Latency".to_string(),
+                    description_markdown: "Desc".to_string(),
+                    summary_markdown: "Desc".to_string(),
+                    details_path: "/incidents/2".to_string(),
+                    incident_number: String::new(),
+                    severity_name: Some("Major".to_string()),
+                    severity_color: Some("#f97316".to_string()),
+                    state_name: Some("Resolved".to_string()),
+                    state_color: Some("#10b981".to_string()),
+                    note_markdown: None,
+                    postmortem_markdown: None,
+                    posted_at: None,
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: Some(Uuid::new_v4()),
+                    scheduled_maintenance_id: None,
+                    announcement_id: None,
+                },
+                &["Incident on API Gateway, Checkout is Resolved", "#10b981"],
+            ),
+            (
+                SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Cluster Upgrade".to_string(),
+                    description_markdown: "Planned upgrade".to_string(),
+                    summary_markdown: "Planned upgrade".to_string(),
+                    details_path: "/scheduled-events/3".to_string(),
+                    incident_number: String::new(),
+                    severity_name: None,
+                    severity_color: None,
+                    state_name: Some("Scheduled".to_string()),
+                    state_color: Some("#3b82f6".to_string()),
+                    note_markdown: None,
+                    postmortem_markdown: None,
+                    posted_at: None,
+                    starts_at: Some(dt),
+                    ends_at: Some(dt + ChronoDuration::hours(2)),
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: None,
+                    scheduled_maintenance_id: Some(Uuid::new_v4()),
+                    announcement_id: None,
+                },
+                &["Cluster Upgrade", "EST", "UTC", "Planned upgrade"],
+            ),
+            (
+                SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Cluster Upgrade".to_string(),
+                    description_markdown: "Planned upgrade".to_string(),
+                    summary_markdown: "Maintenance note".to_string(),
+                    details_path: "/scheduled-events/3".to_string(),
+                    incident_number: String::new(),
+                    severity_name: None,
+                    severity_color: None,
+                    state_name: Some("Ongoing".to_string()),
+                    state_color: Some("#f59e0b".to_string()),
+                    note_markdown: Some("Upgrade is 50% complete".to_string()),
+                    postmortem_markdown: None,
+                    posted_at: Some(dt),
+                    starts_at: Some(dt),
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: None,
+                    scheduled_maintenance_id: Some(Uuid::new_v4()),
+                    announcement_id: None,
+                },
+                &["Cluster Upgrade", "Upgrade is 50% complete", "Ongoing"],
+            ),
+            (
+                SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Cluster Upgrade".to_string(),
+                    description_markdown: "Planned upgrade".to_string(),
+                    summary_markdown: "Updated maintenance note".to_string(),
+                    details_path: "/scheduled-events/3".to_string(),
+                    incident_number: String::new(),
+                    severity_name: None,
+                    severity_color: None,
+                    state_name: Some("Ongoing".to_string()),
+                    state_color: Some("#f59e0b".to_string()),
+                    note_markdown: Some("Upgrade is 90% complete".to_string()),
+                    postmortem_markdown: None,
+                    posted_at: Some(dt),
+                    starts_at: Some(dt),
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: None,
+                    scheduled_maintenance_id: Some(Uuid::new_v4()),
+                    announcement_id: None,
+                },
+                &["Cluster Upgrade", "Upgrade is 90% complete"],
+            ),
+            (
+                SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "Cluster Upgrade".to_string(),
+                    description_markdown: "Planned upgrade".to_string(),
+                    summary_markdown: "Planned upgrade".to_string(),
+                    details_path: "/scheduled-events/3".to_string(),
+                    incident_number: String::new(),
+                    severity_name: None,
+                    severity_color: None,
+                    state_name: Some("Completed".to_string()),
+                    state_color: Some("#10b981".to_string()),
+                    note_markdown: None,
+                    postmortem_markdown: None,
+                    posted_at: None,
+                    starts_at: Some(dt),
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: None,
+                    scheduled_maintenance_id: Some(Uuid::new_v4()),
+                    announcement_id: None,
+                },
+                &["Cluster Upgrade", "Completed", "#10b981"],
+            ),
+            (
+                SubscriberNotificationJobKind::AnnouncementCreated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "New EU Region".to_string(),
+                    description_markdown: "EU region is now live!".to_string(),
+                    summary_markdown: "EU region is now live!".to_string(),
+                    details_path: "/announcements/4".to_string(),
+                    incident_number: String::new(),
+                    severity_name: None,
+                    severity_color: None,
+                    state_name: None,
+                    state_color: None,
+                    note_markdown: None,
+                    postmortem_markdown: None,
+                    posted_at: None,
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: None,
+                    scheduled_maintenance_id: None,
+                    announcement_id: Some(Uuid::new_v4()),
+                },
+                &["New EU Region", "EU region is now live!"],
+            ),
+            (
+                SubscriberNotificationJobKind::AnnouncementUpdated,
+                EventNotificationPayload {
+                    project_id: page.project_id,
+                    title: "New EU Region".to_string(),
+                    description_markdown: "Updated launch schedule".to_string(),
+                    summary_markdown: "Updated launch schedule".to_string(),
+                    details_path: "/announcements/4".to_string(),
+                    incident_number: String::new(),
+                    severity_name: None,
+                    severity_color: None,
+                    state_name: None,
+                    state_color: None,
+                    note_markdown: None,
+                    postmortem_markdown: None,
+                    posted_at: None,
+                    starts_at: None,
+                    ends_at: None,
+                    incident_labels: Vec::new(),
+                    incident_custom_fields: IncidentCustomFieldsPayload::default(),
+                    monitor_ids: Vec::new(),
+                    scoped_page_ids: None,
+                    is_scoped_incident: false,
+                    explicit_page_ids: None,
+                    already_notified_pages: HashSet::new(),
+                    incident_id: None,
+                    episode_id: None,
+                    scheduled_maintenance_id: None,
+                    announcement_id: Some(Uuid::new_v4()),
+                },
+                &["New EU Region", "Updated launch schedule"],
+            ),
+        ];
+
+        assert_eq!(
+            cases.len(),
+            15,
+            "all 15 Subscriber*.hbs templates must be tested"
+        );
+        for (kind, payload, expected_snippets) in cases {
+            let (email_vars, plain_vars) = build_event_template_vars(
+                kind,
+                &page,
+                &payload,
+                &resources,
+                "Acme Status",
+                "https://status.acme.test/details",
+                "https://status.acme.test/unsub",
+                &en,
+            );
+            let html = render_email_template(
+                kind.meta().default_hbs_template,
+                &Value::Object(email_vars),
+            )?;
+            for snippet in expected_snippets {
+                assert!(
+                    html.contains(snippet),
+                    "template {} missing expected snippet {snippet:?}:\n{html}",
+                    kind.meta().default_hbs_template
+                );
+            }
+            // Plain vars must never contain rendered HTML tags for SMS/Slack/Teams custom templates
+            if let Some(note_plain) = plain_vars.get("note").and_then(Value::as_str) {
+                assert!(
+                    !note_plain.contains("<p>"),
+                    "plain note var must not contain HTML for {kind:?}: {note_plain}"
+                );
+            }
+            if let Some(desc_plain) = plain_vars
+                .get("incidentDescription")
+                .and_then(Value::as_str)
+            {
+                assert!(
+                    !desc_plain.contains("<p>"),
+                    "plain description var must not contain HTML for {kind:?}: {desc_plain}"
+                );
+            }
+            // No raw RFC 3339 timestamps in scheduledAt
+            if let Some(sched) = plain_vars.get("scheduledAt").and_then(Value::as_str) {
+                assert!(
+                    !sched.contains("+00:00"),
+                    "scheduledAt must be formatted in subscriberTimezones, got {sched}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn webhook_payloads_match_node_documented_contract_golden(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let page = LoadedStatusPage {
+            id: Uuid::parse_str("11111111-1111-4111-8111-111111111111")?,
+            project_id: Uuid::new_v4(),
+            name: "Acme Status".to_string(),
+            is_public: true,
+            url: "https://status.acme.test".to_string(),
+            logo_url: String::new(),
+            footer_text: String::new(),
+            default_language: "en".to_string(),
+            smtp_config_id: None,
+            call_sms_config_id: None,
+            send_subscriber_notifications: true,
+            allow_choose_resources: false,
+            allow_choose_event_types: false,
+            limit_to_private_users: false,
+            allowed_email_domains: Vec::new(),
+            subscriber_timezones: vec!["UTC".to_string()],
+            only_show_scoped_incidents: false,
+        };
+        let mut cf = IncidentCustomFieldsPayload::default();
+        cf.webhook_fields
+            .insert("region".to_string(), json!("us-east-1"));
+
+        let inc_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222")?;
+        let inc_payload = EventNotificationPayload {
+            project_id: page.project_id,
+            title: "Checkout Outage".to_string(),
+            description_markdown: "Checkout returns 500".to_string(),
+            summary_markdown: "Checkout returns 500".to_string(),
+            details_path: format!("/incidents/{inc_id}"),
+            incident_number: "99".to_string(),
+            severity_name: Some("Critical".to_string()),
+            severity_color: Some("#ef4444".to_string()),
+            state_name: Some("Investigating".to_string()),
+            state_color: Some("#f59e0b".to_string()),
+            note_markdown: None,
+            postmortem_markdown: Some("Postmortem details".to_string()),
+            posted_at: None,
+            starts_at: None,
+            ends_at: None,
+            incident_labels: Vec::new(),
+            incident_custom_fields: cf,
+            monitor_ids: Vec::new(),
+            scoped_page_ids: None,
+            is_scoped_incident: false,
+            explicit_page_ids: None,
+            already_notified_pages: HashSet::new(),
+            incident_id: Some(inc_id),
+            episode_id: None,
+            scheduled_maintenance_id: None,
+            announcement_id: None,
+        };
+        let wh = build_subscriber_webhook_payload(
+            SubscriberNotificationJobKind::IncidentPostmortemPublished,
+            &page,
+            &inc_payload,
+            "Checkout API",
+            "https://status.acme.test/incidents/22222222-2222-4222-8222-222222222222",
+            "https://status.acme.test/unsubscribe/sub-tok",
+        );
+        assert_eq!(wh["eventType"], "IncidentPostmortemPublished");
+        assert_eq!(wh["data"]["incidentId"], inc_id.to_string());
+        assert_eq!(wh["data"]["incidentNumber"], "99");
+        assert_eq!(wh["data"]["incidentTitle"], "Checkout Outage");
+        assert_eq!(wh["data"]["incidentDescription"], "Checkout returns 500");
+        assert_eq!(wh["data"]["incidentSeverity"], "Critical");
+        assert_eq!(wh["data"]["incidentState"], "Investigating");
+        assert_eq!(wh["data"]["resourcesAffected"], "Checkout API");
+        assert_eq!(wh["data"]["postmortemNote"], "Postmortem details");
+        assert_eq!(wh["data"]["customFields"]["region"], "us-east-1");
+        assert_eq!(
+            wh["data"]["detailsUrl"],
+            "https://status.acme.test/incidents/22222222-2222-4222-8222-222222222222"
+        );
+        // Concise aliases preserved alongside Node's keys
+        assert_eq!(wh["data"]["title"], "Checkout Outage");
+
+        let ep_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333")?;
+        let ep_payload = EventNotificationPayload {
+            incident_id: None,
+            episode_id: Some(ep_id),
+            ..inc_payload.clone()
+        };
+        let ep_wh = build_subscriber_webhook_payload(
+            SubscriberNotificationJobKind::EpisodeCreated,
+            &page,
+            &ep_payload,
+            "Checkout API",
+            "https://status.acme.test/incidents/ep",
+            "https://status.acme.test/unsub",
+        );
+        assert_eq!(ep_wh["data"]["episodeId"], ep_id.to_string());
+        assert_eq!(ep_wh["data"]["episodeTitle"], "Checkout Outage");
+        assert_eq!(ep_wh["data"]["episodeDescription"], "Checkout returns 500");
+        assert_eq!(ep_wh["data"]["incidentSeverity"], "Critical");
+        assert_eq!(ep_wh["data"]["incidentState"], "Investigating");
+        assert_eq!(ep_wh["data"]["resourcesAffected"], "Checkout API");
+
+        let sm_id = Uuid::parse_str("44444444-4444-4444-8444-444444444444")?;
+        let dt = Utc
+            .with_ymd_and_hms(2026, 12, 20, 2, 0, 0)
+            .single()
+            .ok_or("invalid dt")?;
+        let sm_payload = EventNotificationPayload {
+            incident_id: None,
+            scheduled_maintenance_id: Some(sm_id),
+            starts_at: Some(dt),
+            ends_at: Some(dt + ChronoDuration::hours(1)),
+            ..inc_payload
+        };
+        let sm_wh = build_subscriber_webhook_payload(
+            SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
+            &page,
+            &sm_payload,
+            "Checkout API",
+            "https://status.acme.test/scheduled-events/sm",
+            "https://status.acme.test/unsub",
+        );
+        assert_eq!(sm_wh["data"]["scheduledMaintenanceId"], sm_id.to_string());
+        assert_eq!(
+            sm_wh["data"]["scheduledMaintenanceTitle"],
+            "Checkout Outage"
+        );
+        assert_eq!(
+            sm_wh["data"]["scheduledMaintenanceDescription"],
+            "Checkout returns 500"
+        );
+        assert_eq!(sm_wh["data"]["scheduledMaintenanceState"], "Investigating");
+        assert_eq!(sm_wh["data"]["resourcesAffected"], "Checkout API");
+        assert!(sm_wh["data"]["scheduledStartTime"]
+            .as_str()
+            .is_some_and(|s| s.contains("Dec 20, 2026")));
+        Ok(())
+    }
+
+    #[test]
+    fn report_period_and_dst_safe_schedule_match_node() -> Result<(), Box<dyn std::error::Error>> {
+        // 1. DST spring-forward in America/New_York (2026-03-08 02:00 jumps to 03:00):
+        // A daily 09:00 EST report on Mar 7 must land at 09:00 EDT on Mar 8 (13:00 UTC, NOT 14:00 UTC).
+        let ny: Tz = "America/New_York".parse()?;
+        let mar7_9am_est = ny
+            .with_ymd_and_hms(2026, 3, 7, 9, 0, 0)
+            .single()
+            .ok_or("mar7")?
+            .with_timezone(&Utc);
+        let daily = json!({ "intervalType": "Day", "intervalCount": { "value": 1 } });
+        let next = compute_next_report_date(
+            mar7_9am_est,
+            Some(&daily),
+            Some("America/New_York"),
+            mar7_9am_est,
+        );
+        let next_local = next.with_timezone(&ny);
+        assert_eq!(next_local.month(), 3);
+        assert_eq!(next_local.day(), 8);
+        assert_eq!(
+            next_local.hour(),
+            9,
+            "local wall-clock hour must stay 09:00 across DST"
+        );
+        assert_eq!(next_local.minute(), 0);
+
+        // 2. PreviousCalendarPeriod monthly report sent on Aug 1 2026 02:00 UTC in America/New_York
+        // is actually Jul 31 22:00 EDT -> previous full calendar month in NY is June 2026!
+        // Sent on Aug 1 2026 10:00 UTC (Aug 1 06:00 EDT) -> previous full calendar month is July 2026!
+        let aug1_morning_utc = Utc
+            .with_ymd_and_hms(2026, 8, 1, 10, 0, 0)
+            .single()
+            .ok_or("aug1")?;
+        let monthly = json!({ "intervalType": "Month", "intervalCount": { "value": 1 } });
+        let period = resolve_status_page_report_period(
+            Some("PreviousCalendarPeriod"),
+            Some(&monthly),
+            Some(30),
+            Some("America/New_York"),
+            aug1_morning_utc,
+        );
+        assert_eq!(period.period_name, "July 2026");
+        assert_eq!(period.report_start_date, "Jul 1, 2026");
+        assert_eq!(period.report_end_date, "Jul 31, 2026");
+        assert_eq!(period.report_dates, "Jul 1, 2026 \u{2013} Jul 31, 2026");
+        assert_eq!(period.timezone, "America/New_York");
+
+        // 3. French translation of rolling period + Slack mrkdwn conversion
+        let rolling = resolve_status_page_report_period(
+            Some("Rolling"),
+            None,
+            Some(7),
+            Some("Europe/Paris"),
+            aug1_morning_utc,
+        );
+        let fr = ServerTranslator::for_reader(Some("fr"));
+        let fr_period = rolling.localized_period_name(&fr);
+        assert_ne!(
+            fr_period, "the last 7 days",
+            "French period should translate: {fr_period}"
+        );
+        assert_eq!(
+            markdown_to_slack_mrkdwn("## Outage\nSee [status](https://status.acme.test) **now**."),
+            "*Outage*\nSee <https://status.acme.test|status> *now*."
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_pg_announcements_and_grouped_reports_with_monitor_groups_and_incidents(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let (pg_service, mail_service, sent_emails) = recording_mail_service(&pool);
+        let cache: Arc<dyn ou_cache::CacheBackend> =
+            Arc::new(ou_cache::LocalCacheBackend::new(128));
+        let deps =
+            ExecutorDeps::new(pool.clone(), pg_service, cache).with_mail_service(mail_service);
+        let now = Utc::now();
+
+        let project_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+               VALUES ($1, 1, 'Wave4 Report Co', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("w4-rep-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+
+        // Two status pages: picked page (page_a) and unpicked page (page_b)
+        let page_a = Uuid::new_v4();
+        let page_b = Uuid::new_v4();
+        for (pid, name) in [(page_a, "Primary Status"), (page_b, "Secondary Status")] {
+            sqlx::query(
+                r#"INSERT INTO "StatusPage"
+                   ("_id", "version", "projectId", "name", "slug", "isPublicStatusPage",
+                    "enableEmailSubscribers", "sendSubscriberNotifications",
+                    "showAnnouncementsOnStatusPage", "showIncidentsOnStatusPage",
+                    "isReportEnabled", "sendNextReportBy", "reportDataInDays",
+                    "reportPeriodType", "reportTimezone", "reportRecurringInterval")
+                   VALUES ($1, 1, $2, $3, $4, TRUE, TRUE, TRUE, TRUE, TRUE,
+                           TRUE, $5, 7, 'Rolling', 'UTC', '{"intervalType":"Week","intervalCount":{"value":1}}'::jsonb)"#,
+            )
+            .bind(pid)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("sp-{}", pid.simple()))
+            .bind(now - ChronoDuration::minutes(2))
+            .execute(&pool)
+            .await?;
+        }
+
+        // Subscribers on both pages
+        let sub_a = Uuid::new_v4();
+        let sub_b = Uuid::new_v4();
+        for (sid, pid, email) in [
+            (sub_a, page_a, "sub-a@wave4.test"),
+            (sub_b, page_b, "sub-b@wave4.test"),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "StatusPageSubscriber"
+                   ("_id", "version", "projectId", "statusPageId", "subscriberEmail",
+                    "isSubscriptionConfirmed", "isUnsubscribed",
+                    "isSubscribedToAllResources", "isSubscribedToAllEventTypes")
+                   VALUES ($1, 1, $2, $3, $4, TRUE, FALSE, TRUE, TRUE)"#,
+            )
+            .bind(sid)
+            .bind(project_id)
+            .bind(pid)
+            .bind(email)
+            .execute(&pool)
+            .await?;
+        }
+
+        // 1. Announcement attached ONLY to page_a (via AnnouncementStatusPage."announcementId")
+        let ann_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "StatusPageAnnouncement"
+               ("_id", "version", "projectId", "title", "description", "showAnnouncementAt",
+                "shouldStatusPageSubscribersBeNotified", "subscriberNotificationStatus")
+               VALUES ($1, 1, $2, 'Q4 Upgrade Window', 'Details of Q4 upgrade', $3, TRUE, 'Pending')"#,
+        )
+        .bind(ann_id)
+        .bind(project_id)
+        .bind(now - ChronoDuration::minutes(5))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "AnnouncementStatusPage" ("announcementId", "statusPageId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(ann_id)
+        .bind(page_a)
+        .execute(&pool)
+        .await?;
+
+        let ann_processed = run_subscriber_notification_job(
+            &deps,
+            &JobDeadline::none(),
+            SubscriberNotificationJobKind::AnnouncementCreated,
+        )
+        .await?;
+        assert_eq!(ann_processed, 1);
+        let ann_status: String = sqlx::query_scalar(
+            r#"SELECT "subscriberNotificationStatus" FROM "StatusPageAnnouncement" WHERE "_id" = $1"#,
+        )
+        .bind(ann_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            ann_status, "Success",
+            "announcement must reach subscribers on picked status page (never Skipped)"
+        );
+        {
+            let emails = sent_emails.lock().await;
+            assert_eq!(emails.len(), 1, "only page_a subscriber should be emailed");
+            assert_eq!(emails[0].0, "sub-a@wave4.test");
+            assert!(emails[0].1.contains("Q4 Upgrade Window"), "{}", emails[0].1);
+        }
+
+        // 2. Grouped report with a MonitorGroup (2 monitors with overlapping downtime) + StatusPageGroup + Incident
+        let mon_ok = Uuid::new_v4();
+        let mon_down = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus"
+               ("_id", "version", "projectId", "name", "slug", "color", "isOperationalState", "priority")
+               VALUES ($1, 1, $3, 'Operational', 'op', '#00ff00', TRUE, 1),
+                      ($2, 1, $3, 'Offline', 'off', '#ff0000', FALSE, 2)"#,
+        )
+        .bind(mon_ok)
+        .bind(mon_down)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageDownMonitorStatus" ("statusPageId", "monitorStatusId")
+               VALUES ($1, $2)"#,
+        )
+        .bind(page_a)
+        .bind(mon_down)
+        .execute(&pool)
+        .await?;
+
+        let m1 = Uuid::new_v4();
+        let m2 = Uuid::new_v4();
+        for (mid, name) in [(m1, "Edge EU"), (m2, "Edge US")] {
+            sqlx::query(
+                r#"INSERT INTO "Monitor"
+                   ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+                   VALUES ($1, 1, $2, $3, $4, 'Website', $5)"#,
+            )
+            .bind(mid)
+            .bind(project_id)
+            .bind(name)
+            .bind(format!("m-{}", mid.simple()))
+            .bind(mon_ok)
+            .execute(&pool)
+            .await?;
+        }
+        let mg_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "MonitorGroup" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2, 'Edge Fleet', $3)"#,
+        )
+        .bind(mg_id)
+        .bind(project_id)
+        .bind(format!("mg-{}", mg_id.simple()))
+        .execute(&pool)
+        .await?;
+        for mid in [m1, m2] {
+            sqlx::query(
+                r#"INSERT INTO "MonitorGroupResource" ("_id", "version", "projectId", "monitorGroupId", "monitorId")
+                   VALUES ($1, 1, $2, $3, $4)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(mg_id)
+            .bind(mid)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Overlapping downtime: m1 down [now-2h, now-1h], m2 down [now-90m, now-30m] -> union = 90m!
+        let day_start = now - ChronoDuration::hours(24);
+        for (mid, d_start, d_end) in [
+            (
+                m1,
+                now - ChronoDuration::minutes(120),
+                now - ChronoDuration::minutes(60),
+            ),
+            (
+                m2,
+                now - ChronoDuration::minutes(90),
+                now - ChronoDuration::minutes(30),
+            ),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "MonitorStatusTimeline"
+                   ("_id", "version", "projectId", "monitorId", "monitorStatusId", "startsAt", "endsAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6),
+                          ($7, 1, $2, $3, $8, $6, $9),
+                          ($10, 1, $2, $3, $4, $9, $11)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(mid)
+            .bind(mon_ok)
+            .bind(day_start)
+            .bind(d_start)
+            .bind(Uuid::new_v4())
+            .bind(mon_down)
+            .bind(d_end)
+            .bind(Uuid::new_v4())
+            .bind(now)
+            .execute(&pool)
+            .await?;
+        }
+
+        let sp_group = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "StatusPageGroup"
+               ("_id", "version", "projectId", "statusPageId", "name", "slug", "order")
+               VALUES ($1, 1, $2, $3, 'Core Infrastructure', 'core-infra', 1)"#,
+        )
+        .bind(sp_group)
+        .bind(project_id)
+        .bind(page_a)
+        .execute(&pool)
+        .await?;
+
+        sqlx::query(
+            r#"INSERT INTO "StatusPageResource"
+               ("_id", "version", "projectId", "statusPageId", "monitorGroupId",
+                "statusPageGroupId", "displayName", "order")
+               VALUES ($1, 1, $2, $3, $4, $5, 'Edge Fleet Resource', 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(page_a)
+        .bind(mg_id)
+        .bind(sp_group)
+        .execute(&pool)
+        .await?;
+
+        // Visible incident affecting m1 during the period
+        let inc_state = Uuid::new_v4();
+        let inc_sev = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "isCreatedState", "order")
+               VALUES ($1, 1, $2, 'Investigating', 'inv', '#ff0000', TRUE, 1)"#,
+        )
+        .bind(inc_state)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+               VALUES ($1, 1, $2, 'Major', 'maj', '#ff0000', 1)"#,
+        )
+        .bind(inc_sev)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let inc_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Incident"
+               ("_id", "version", "projectId", "title", "description", "slug",
+                "currentIncidentStateId", "incidentSeverityId", "isVisibleOnStatusPage", "createdAt")
+               VALUES ($1, 1, $2, 'Edge Blip', 'Brief blip', $3, $4, $5, TRUE, $6)"#,
+        )
+        .bind(inc_id)
+        .bind(project_id)
+        .bind(format!("inc-{}", inc_id.simple()))
+        .bind(inc_state)
+        .bind(inc_sev)
+        .bind(now - ChronoDuration::hours(1))
+        .execute(&pool)
+        .await?;
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
+            .bind(inc_id)
+            .bind(m1)
+            .execute(&pool)
+            .await?;
+
+        let loaded = load_eligible_status_pages(
+            &pool,
+            "https://oneuptime.test",
+            project_id,
+            &[page_a],
+            "isReportEnabled",
+            false,
+        )
+        .await?;
+        let period =
+            resolve_status_page_report_period(Some("Rolling"), None, Some(7), Some("UTC"), now);
+        let computed = build_status_page_report_data(&pool, &loaded[0], &period).await?;
+        assert!(computed.has_groups, "report must detect StatusPageGroup");
+        assert!(
+            computed.has_uptime,
+            "monitor group must be measured, not Not monitored"
+        );
+        assert_eq!(computed.total_incidents, 1);
+        assert_eq!(computed.resources.len(), 1);
+        assert_eq!(
+            computed.resources[0].total_incident_count, 1,
+            "per-resource incident count must count incidents on monitor group members"
+        );
+        // Merged downtime of [now-120m, now-60m] U [now-90m, now-30m] = 90 minutes = 1 hour, 30 minutes
+        assert!(
+            computed.resources[0]
+                .downtime_display
+                .contains("1\u{00a0}hour, 30\u{00a0}minutes"),
+            "expected merged 90m downtime, got {}",
+            computed.resources[0].downtime_display
+        );
+
+        let tr = ServerTranslator::for_reader(Some("en"));
+        let vars = computed.to_template_vars(&loaded[0], &period, &tr);
+        assert_eq!(vars["report"]["hasGroups"], true);
+        assert!(vars["report"]["reportDates"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+        let rows = vars["report"]["rows"]
+            .as_array()
+            .ok_or("missing report.rows")?;
+        assert_eq!(rows.len(), 2, "1 group row + 1 nested resource row");
+        assert_eq!(rows[0]["isGroup"], true);
+        assert_eq!(rows[0]["name"], "Core Infrastructure");
+        assert_eq!(rows[0]["totalIncidentCount"], 1);
+        assert_eq!(rows[1]["isGroup"], false);
+        assert_eq!(rows[1]["depth"], 1);
+        assert_eq!(rows[1]["indentInPixels"], 16);
+
+        let rendered =
+            render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(vars))?;
+        assert!(rendered.contains("Breakdown by group"), "{rendered}");
+        assert!(rendered.contains("Core Infrastructure"), "{rendered}");
+        assert!(rendered.contains("Edge Fleet Resource"), "{rendered}");
+        Ok(())
     }
 }

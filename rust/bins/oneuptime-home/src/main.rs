@@ -85,9 +85,25 @@ pub fn build_home_config(
     let enable_gtm =
         billing_enabled && env.parse_bool("GOOGLE_TAG_MANAGER_ENABLED", true, false, warnings);
     let disable_mcp_oauth = env.parse_bool("DISABLE_MCP_OAUTH", false, false, warnings);
+    let app_port = env.parse_port("APP_PORT", 3002, warnings);
     let api_host = env
-        .get_non_empty("APP_API_HOSTNAME")
-        .unwrap_or_else(|| "app:3002".to_string());
+        .get_non_empty("SERVER_APP_HOSTNAME")
+        .map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.starts_with('[') {
+                if trimmed.contains("]:") {
+                    trimmed.to_string()
+                } else {
+                    format!("{trimmed}:{app_port}")
+                }
+            } else if trimmed.contains(':') {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}:{app_port}")
+            }
+        })
+        .or_else(|| env.get_non_empty("APP_API_HOSTNAME"))
+        .unwrap_or_else(|| format!("app:{app_port}"));
 
     let blog_root = cli
         .blog_dir
@@ -532,6 +548,60 @@ mod tests {
         let cfg = home_config_from(&[("TRUSTED_PROXY_HOPS", "0"), ("HSTS_MAX_AGE_SECONDS", "0")])?;
         assert_eq!(cfg.trusted_proxy_hops, 0);
         assert_eq!(cfg.hsts_max_age_seconds, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn app_api_host_reads_server_app_hostname_and_app_port_with_fallback(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Default when neither SERVER_APP_HOSTNAME nor APP_API_HOSTNAME is set.
+        assert_eq!(
+            home_config_from(&[])?.notification_email_url,
+            "http://app:3002/api/notification/email/send"
+        );
+
+        // Kubernetes sets SERVER_APP_HOSTNAME and optionally APP_PORT.
+        assert_eq!(
+            home_config_from(&[("SERVER_APP_HOSTNAME", "oneuptime-app")])?.notification_email_url,
+            "http://oneuptime-app:3002/api/notification/email/send"
+        );
+        assert_eq!(
+            home_config_from(&[
+                ("SERVER_APP_HOSTNAME", "oneuptime-app"),
+                ("APP_PORT", "4000"),
+            ])?
+            .notification_email_url,
+            "http://oneuptime-app:4000/api/notification/email/send"
+        );
+        // Hostname already carrying a port is preserved verbatim.
+        assert_eq!(
+            home_config_from(&[
+                ("SERVER_APP_HOSTNAME", "oneuptime-app:4500"),
+                ("APP_PORT", "4000"),
+            ])?
+            .notification_email_url,
+            "http://oneuptime-app:4500/api/notification/email/send"
+        );
+        // Falls back to APP_API_HOSTNAME when SERVER_APP_HOSTNAME is unset.
+        assert_eq!(
+            home_config_from(&[("APP_API_HOSTNAME", "custom-app:3002")])?.notification_email_url,
+            "http://custom-app:3002/api/notification/email/send"
+        );
+        // SERVER_APP_HOSTNAME takes precedence over APP_API_HOSTNAME.
+        assert_eq!(
+            home_config_from(&[
+                ("SERVER_APP_HOSTNAME", "k8s-app"),
+                ("APP_PORT", "3002"),
+                ("APP_API_HOSTNAME", "legacy-app:3002"),
+            ])?
+            .notification_email_url,
+            "http://k8s-app:3002/api/notification/email/send"
+        );
+        // Custom APP_PORT applies to the default app hostname too.
+        assert_eq!(
+            home_config_from(&[("APP_PORT", "3010")])?.notification_email_url,
+            "http://app:3010/api/notification/email/send"
+        );
         Ok(())
     }
 

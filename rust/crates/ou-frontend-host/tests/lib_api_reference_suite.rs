@@ -1228,7 +1228,7 @@ async fn a_resource_page_shows_its_code_examples() -> TestResult {
         .await
         .ok_or("no page")?;
     for shown in [
-        format!("<section data-endpoint=\"{ORIGIN}/api/monitor\">"),
+        format!("data-endpoint=\"{ORIGIN}/api/monitor\""),
         format!("<pre class=\"code-curl\">{}</pre>", examples.curl_list),
         format!("<pre class=\"code-js\">{}</pre>", examples.js_list),
         format!("<pre class=\"code-curl\">{}</pre>", examples.curl_create),
@@ -1558,13 +1558,19 @@ async fn featured_resources_are_listed_by_name() -> TestResult {
         .render_page_html("de", "introduction")
         .await
         .ok_or("no page")?;
-    let links: String = featured
-        .iter()
-        .map(|(name, path)| format!("<a href=\"/reference/de/{path}\">{name}</a>\n"))
-        .collect();
-    assert!(page.contains(&format!(
-        "<section data-section=\"featured\">\n{links}</section>"
-    )));
+    let featured_section = page
+        .split_once("data-section=\"featured\"")
+        .and_then(|(_, rest)| rest.split_once("</section>"))
+        .map(|(sec, _)| sec)
+        .ok_or("missing featured section")?;
+    let mut last_pos = 0usize;
+    for (name, path) in &featured {
+        let needle = format!("href=\"/reference/de/{path}\">{name}</a>");
+        let pos = featured_section[last_pos..]
+            .find(&needle)
+            .ok_or_else(|| format!("missing featured link `{needle}` in {featured_section}"))?;
+        last_pos += pos + needle.len();
+    }
     Ok(())
 }
 
@@ -1650,24 +1656,141 @@ async fn the_sitemap_lists_the_navigation_as_sitemap_ts_does() -> TestResult {
     Ok(())
 }
 
-/// The self-hosted reference lists its Master Admin APIs guide in the search index too.
+/// The self-hosted reference lists its Master Admin APIs guide in the search index too,
+/// using Node's `{ lang, entries }` envelope consumed by `docs.js`.
 #[test]
 fn the_self_hosted_search_index_lists_the_master_admin_guide() -> TestResult {
     let cloud: serde_json::Value =
         serde_json::from_slice(&reference(true).get_search_index_payload("en").body)?;
     let self_hosted: serde_json::Value =
         serde_json::from_slice(&reference(false).get_search_index_payload("ko").body)?;
-    let guide = json!({
-        "title": "Master Admin APIs",
-        "section": "Guides",
-        "path": "master-admin-apis",
-        "url": "/reference/ko/master-admin-apis"
-    });
-    let entries = |index: &serde_json::Value| index.as_array().cloned().unwrap_or_default();
-    assert!(entries(&self_hosted).contains(&guide));
-    assert!(!entries(&cloud)
+    assert_eq!(cloud["lang"], "en");
+    assert_eq!(self_hosted["lang"], "ko");
+    let entries =
+        |index: &serde_json::Value| index["entries"].as_array().cloned().unwrap_or_default();
+    let ko_entries = entries(&self_hosted);
+    let en_entries = entries(&cloud);
+    assert!(ko_entries.iter().any(|entry| {
+        entry["name"] == "Master Admin APIs"
+            && entry["slug"] == "master-admin-apis"
+            && entry["section"] == "Guides"
+            && entry["url"] == "/reference/ko/master-admin-apis"
+    }));
+    assert!(!en_entries
         .iter()
-        .any(|entry| entry["path"] == "master-admin-apis"));
-    assert_eq!(entries(&self_hosted).len(), entries(&cloud).len() + 6);
+        .any(|entry| entry["slug"] == "master-admin-apis"));
+    assert_eq!(ko_entries.len(), en_entries.len() + 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitor_reference_has_fields_permissions_valid_create_example_and_mounted_fonts_favicon(
+) -> TestResult {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .and_then(std::path::Path::parent)
+        .ok_or("repo root")?;
+    let static_root = repo_root.join("packages/App/FeatureSet/APIReference/Static");
+    let engine = Arc::new(ApiReferenceEngine::new(
+        ORIGIN,
+        true,
+        static_root.is_dir().then_some(static_root.clone()),
+    ));
+
+    // 1. Monitor create example sends required valid columns (`name`, `monitorType`), NEVER
+    //    server-owned or archive columns (`archivedAt`, `archivedByUserId`, `createdByActorId`).
+    let monitor = engine
+        .catalog
+        .find_resource("monitor")
+        .ok_or("no monitor")?;
+    let ex = generate_model_code_examples(monitor, ORIGIN);
+    let create_body: serde_json::Value = serde_json::from_str(&ex.create_request_json)?;
+    let data = create_body["data"].as_object().ok_or("data object")?;
+    assert!(
+        data.contains_key("name"),
+        "Monitor create example must include name"
+    );
+    assert!(
+        data.contains_key("monitorType"),
+        "Monitor create example must include monitorType"
+    );
+    for forbidden in [
+        "archivedAt",
+        "archivedByUserId",
+        "createdByActorId",
+        "createdByUserId",
+        "_id",
+    ] {
+        assert!(
+            !data.contains_key(forbidden),
+            "Monitor create example must not include {forbidden}"
+        );
+    }
+
+    // 2. Rendered Monitor page includes stylesheet, permissions table, model fields, endpoints.
+    let html = engine
+        .render_page_html("en", "monitor")
+        .await
+        .ok_or("monitor page")?;
+    assert!(html.contains("<style>"), "page must include styles");
+    assert!(
+        html.contains("Model Fields"),
+        "page must render fields section"
+    );
+    assert!(
+        html.contains("Permissions"),
+        "page must render permissions section"
+    );
+    assert!(html.contains("<code>monitorType</code>"));
+    assert!(html.contains("/api/monitor/count-by-group"));
+    assert!(html.contains("PUT</span> <code>https://oneuptime.test/api/monitor/{id}</code>"));
+    assert!(html.contains("DELETE</span> <code>https://oneuptime.test/api/monitor/{id}</code>"));
+
+    // 3. Static guides have real developer content (not a one-sentence stub).
+    for (slug, must_contain) in [
+        ("introduction", "Featured Resources"),
+        ("authentication", "APIKey"),
+        ("pagination", "countUpTo"),
+        ("errors", "403"),
+        ("permissions", "readableColumnsOnly"),
+        ("openapi", "/api/openapi/spec?group="),
+        ("data-types", "MonitorSteps"),
+    ] {
+        let guide_html = engine
+            .render_page_html("en", slug)
+            .await
+            .ok_or_else(|| format!("missing guide {slug}"))?;
+        assert!(
+            guide_html.contains(must_contain),
+            "guide {slug} missing `{must_contain}`"
+        );
+    }
+
+    // 4. Search index matches `docs.js:1092` contract (`payload.entries` with `name`, `slug`, `apiPath`).
+    let idx: serde_json::Value =
+        serde_json::from_slice(&engine.get_search_index_payload("en").body)?;
+    let monitor_entry = idx["entries"]
+        .as_array()
+        .ok_or("entries array")?
+        .iter()
+        .find(|e| e["slug"] == "monitor")
+        .ok_or("monitor search entry")?;
+    assert_eq!(monitor_entry["name"], "Monitor");
+    assert_eq!(monitor_entry["apiPath"], "/api/monitor");
+
+    // 5. `/reference/fonts/*` and `/reference/favicon.ico` serve 200 when static root exists.
+    if static_root.is_dir() {
+        let app = Arc::clone(&engine).into_router();
+        let fav = answer(&app, get("/reference/favicon.ico", &[])?).await?;
+        assert_eq!(fav.status(), StatusCode::OK);
+        let font = answer(
+            &app,
+            get("/reference/fonts/JetBrainsMono-Regular.woff2", &[])?,
+        )
+        .await?;
+        assert_eq!(font.status(), StatusCode::OK);
+    }
+
     Ok(())
 }

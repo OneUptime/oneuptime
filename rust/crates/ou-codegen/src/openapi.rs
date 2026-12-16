@@ -610,7 +610,7 @@ pub struct OpenApiBuildOptions {
 impl Default for OpenApiBuildOptions {
     fn default() -> Self {
         Self {
-            version: OpenApiVersion::V3_1,
+            version: OpenApiVersion::V3_0,
             api_version: "18.8.0".to_string(),
             server_url: SERVER_URL_PLACEHOLDER.to_string(),
             groups: None,
@@ -1015,6 +1015,349 @@ fn ch_column_schema(col: &ChColumnDescriptor, version: OpenApiVersion) -> serde_
     )
 }
 
+/// Maximum number of columns accepted in `POST <path>/count-by-group`'s `groupBy`.
+pub const COUNT_BY_GROUP_MAX_COLUMNS: usize = 3;
+
+/// Maximum number of groups returned by `POST <path>/count-by-group`.
+pub const COUNT_BY_GROUP_MAX_GROUPS: usize = 1000;
+
+/// Tables whose services refuse `POST <path>/count-by-group` (`DeveloperDocs/CountByGroupFacts.ts`).
+pub const COUNT_BY_GROUP_REFUSED_TABLES: &[&str] = &[
+    "AIAgentTaskPullRequest",
+    "AIConversation",
+    "AIConversationMessage",
+    "AIRun",
+    "AIRunEvent",
+    "Alert",
+    "AlertEpisode",
+    "AlertEpisodeFeed",
+    "AlertEpisodeInternalNote",
+    "AlertEpisodeMember",
+    "AlertEpisodeOwnerTeam",
+    "AlertEpisodeOwnerUser",
+    "AlertEpisodeStateTimeline",
+    "AlertFeed",
+    "AlertInternalNote",
+    "AlertMeasurementValue",
+    "AlertOwnerTeam",
+    "AlertOwnerUser",
+    "AlertStateTimeline",
+    "AlertVideoCall",
+    "ApiKey",
+    "AutoRemediationDecision",
+    "AutoRemediationSuggestion",
+    "BackupSetting",
+    "BillingInvoice",
+    "BillingPaymentMethod",
+    "CallLog",
+    "DataAlert",
+    "EmailLog",
+    "File",
+    "GlobalConfig",
+    "IncidentAlert",
+    "IncidentEpisode",
+    "IncidentEpisodeFeed",
+    "IncidentEpisodeInternalNote",
+    "IncidentEpisodeMember",
+    "IncidentEpisodeOwnerTeam",
+    "IncidentEpisodeOwnerUser",
+    "IncidentEpisodePublicNote",
+    "IncidentEpisodeRoleMember",
+    "IncidentEpisodeStateTimeline",
+    "IncidentFeed",
+    "IncidentInternalNote",
+    "IncidentMeasurementValue",
+    "IncidentMember",
+    "IncidentOwnerTeam",
+    "IncidentOwnerUser",
+    "IncidentPostmortemActionItem",
+    "IncidentPostmortemComment",
+    "IncidentPostmortemVersion",
+    "IncidentPublicNote",
+    "IncidentSla",
+    "IncidentStateTimeline",
+    "IncidentVideoCall",
+    "LlmLog",
+    "MetricType",
+    "OnCallDutyPolicyExecutionLog",
+    "OnCallDutyPolicyExecutionLogTimeline",
+    "Project",
+    "PushNotificationLog",
+    "RunbookExecution",
+    "RunnerJob",
+    "SecurityBlocklistFeed",
+    "SmsLog",
+    "TableView",
+    "TelegramLog",
+    "TelemetryExceptionActivity",
+    "UserTotpAuth",
+    "VercelMarketplaceInstallation",
+    "WebhookLog",
+    "WhatsAppLog",
+    "WorkspaceNotificationLog",
+    "WorkspaceUserAuthToken",
+];
+
+fn is_count_by_group_column_type(column_type: Option<&str>) -> bool {
+    matches!(
+        column_type,
+        Some(
+            "Object ID"
+                | "Boolean"
+                | "Text"
+                | "Short Text"
+                | "Monitor Type"
+                | "Workflow Status"
+                | "Small Number"
+                | "Number"
+                | "Big Number"
+                | "Small Positive Number"
+                | "Positive Number"
+                | "Big Positive Number"
+        )
+    )
+}
+
+/// Returns the readable, non-secret, non-unique groupable columns for `POST <path>/count-by-group`,
+/// matching Node's `DeveloperDocs/CountByGroupFacts.ts` and `Types/Database/CountByGroup.ts`.
+pub fn count_by_group_columns(table: &PgTableDescriptor) -> Vec<&'static str> {
+    if COUNT_BY_GROUP_REFUSED_TABLES.contains(&table.table_name)
+        || should_exclude_api_for_permissions(table.read_permissions())
+    {
+        return Vec::new();
+    }
+    table
+        .columns()
+        .iter()
+        .filter(|col| {
+            col.name != "_id"
+                && !col.unique
+                && !col.hashed
+                && !col.encrypted
+                && !col.secret
+                && !col.shown_once
+                && is_readable_column(table, col)
+                && is_count_by_group_column_type(col.column_type)
+        })
+        .map(|col| col.name)
+        .collect()
+}
+
+fn is_sortable_pg_column(col: &PgColumnDescriptor) -> bool {
+    !is_secret_column(col)
+        && !matches!(
+            col.column_type,
+            Some("JSON" | "Monitor Steps" | "File" | "Buffer" | "Entity Array" | "Password")
+        )
+}
+
+fn is_read_on_relation_query(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    if matches!(col.column_type, Some("Entity" | "Entity Array")) {
+        return false;
+    }
+    if col.can_read_on_relation_query {
+        return true;
+    }
+    if ALWAYS_READABLE_BASE_COLUMNS.contains(&col.name) {
+        let readers = if col.read_permissions().is_empty() {
+            table.read_permissions()
+        } else {
+            col.read_permissions()
+        };
+        return !readers.is_empty();
+    }
+    false
+}
+
+fn pg_query_filter_ref(col: &PgColumnDescriptor) -> &'static str {
+    match col.column_type {
+        Some("Boolean") => "#/components/schemas/QueryFilterBoolean",
+        Some("Date") => "#/components/schemas/QueryFilterDate",
+        Some(
+            "Number"
+            | "Positive Number"
+            | "Small Number"
+            | "Small Positive Number"
+            | "Big Number"
+            | "Big Positive Number",
+        ) => "#/components/schemas/QueryFilterNumber",
+        _ => match QueryOperatorFamily::for_column_type(col.column_type) {
+            QueryOperatorFamily::Presence => "#/components/schemas/QueryFilterPresence",
+            QueryOperatorFamily::Common => "#/components/schemas/QueryFilterCommon",
+            QueryOperatorFamily::Id => "#/components/schemas/QueryFilterId",
+            QueryOperatorFamily::Text => "#/components/schemas/QueryFilterText",
+            QueryOperatorFamily::Range => "#/components/schemas/QueryFilterNumber",
+            QueryOperatorFamily::Json => "#/components/schemas/QueryFilterJson",
+            QueryOperatorFamily::EntityArray => "#/components/schemas/QueryFilterEntityArray",
+        },
+    }
+}
+
+fn ch_query_filter_ref(col: &ChColumnDescriptor) -> &'static str {
+    match col.column_type {
+        "Object ID" => "#/components/schemas/QueryFilterId",
+        "Boolean" => "#/components/schemas/QueryFilterBoolean",
+        "Date" | "DateTime64" => "#/components/schemas/QueryFilterDate",
+        "Number" | "Long Number" | "Big Number" | "Decimal" | "UInt8" | "UInt64" => {
+            "#/components/schemas/QueryFilterNumber"
+        }
+        "JSON" | "Map(String, String)" => "#/components/schemas/QueryFilterJson",
+        _ => "#/components/schemas/QueryFilterText",
+    }
+}
+
+fn build_query_filter_schema(
+    direct_value: Option<serde_json::Value>,
+    family: QueryOperatorFamily,
+    description: &str,
+) -> serde_json::Value {
+    let operator_object = serde_json::json!({
+        "type": "object",
+        "required": ["_type"],
+        "properties": {
+            "_type": {
+                "type": "string",
+                "enum": family.operators()
+            },
+            "value": {
+                "description": "Operand value for the query operator (omitted for IsNull/NotNull)."
+            }
+        }
+    });
+    if let Some(direct) = direct_value {
+        serde_json::json!({
+            "description": description,
+            "oneOf": [direct, operator_object]
+        })
+    } else {
+        serde_json::json!({
+            "description": description,
+            "type": "object",
+            "required": ["_type"],
+            "properties": {
+                "_type": {
+                    "type": "string",
+                    "enum": family.operators()
+                }
+            }
+        })
+    }
+}
+
+fn delete_choices_request_body(table_name: &str) -> Option<serde_json::Value> {
+    if table_name != "CustomRole" {
+        return None;
+    }
+    let role_tag = relation_tag_for_table("CustomRole");
+    Some(serde_json::json!({
+        "required": false,
+        "content": {
+            "application/json": {
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "miscDataProps": {
+                            "type": "object",
+                            "description": "OneUptime deletes a custom role that workflows run as only when the delete says what they run as instead, and refuses one that does not, naming the workflows.",
+                            "properties": {
+                                "workflowsRunAs": {
+                                    "type": "string",
+                                    "enum": ["Default", "CustomRole"],
+                                    "description": "What the workflows that run as this custom role run as once it is deleted: \"Default\", the default permissions, or \"CustomRole\", another custom role you could give a team, named in miscDataProps.workflowsRunAsCustomRoleId. Never Project Owner: deleting a role never raises what a workflow can do."
+                                },
+                                "workflowsRunAsCustomRoleId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "description": "The ID of the other custom role the workflows run as, when miscDataProps.workflowsRunAs is \"CustomRole\": one you could give a team, and not the role being deleted.",
+                                    "x-oneuptime-relation": {
+                                        "tag": role_tag,
+                                        "tableName": "CustomRole"
+                                    },
+                                    "x-oneuptime-required-with": {
+                                        "key": "workflowsRunAs",
+                                        "value": "CustomRole"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }))
+}
+
+fn ensure_relation_select_schema(
+    target_table: &str,
+    schemas: &mut BTreeMap<String, serde_json::Value>,
+) -> Option<String> {
+    let schema_name = format!("{target_table}RelationSelectSchema");
+    if schemas.contains_key(&schema_name) {
+        return Some(schema_name);
+    }
+    let target = ou_schema_ir::find_pg_table(target_table)?;
+    let mut props = serde_json::Map::new();
+    for col in target.columns() {
+        if is_read_on_relation_query(target, col) {
+            props.insert(
+                col.name.to_string(),
+                serde_json::json!({ "type": "boolean" }),
+            );
+        }
+    }
+    if props.is_empty() {
+        return None;
+    }
+    schemas.insert(
+        schema_name.clone(),
+        serde_json::json!({
+            "type": "object",
+            "description": format!("What a select may name of the {target_table} records a relation holds: set a field to true to include it."),
+            "additionalProperties": false,
+            "properties": props
+        }),
+    );
+    Some(schema_name)
+}
+
+fn ensure_relation_sort_schema(
+    target_table: &str,
+    schemas: &mut BTreeMap<String, serde_json::Value>,
+) -> Option<String> {
+    let schema_name = format!("{target_table}RelationSortSchema");
+    if schemas.contains_key(&schema_name) {
+        return Some(schema_name);
+    }
+    let target = ou_schema_ir::find_pg_table(target_table)?;
+    let mut props = serde_json::Map::new();
+    for col in target.columns() {
+        if is_read_on_relation_query(target, col)
+            && is_sortable_pg_column(col)
+            && !col.hashed
+            && !col.encrypted
+            && col.relation_readers != Some("column-readers")
+        {
+            props.insert(
+                col.name.to_string(),
+                serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
+            );
+        }
+    }
+    if props.is_empty() {
+        return None;
+    }
+    schemas.insert(
+        schema_name.clone(),
+        serde_json::json!({
+            "type": "object",
+            "description": format!("Fields of a related {target_table} record that a sort may order by."),
+            "additionalProperties": false,
+            "properties": props
+        }),
+    );
+    Some(schema_name)
+}
+
 fn build_shared_components(
     version: OpenApiVersion,
 ) -> (
@@ -1024,33 +1367,164 @@ fn build_shared_components(
     let mut schemas = BTreeMap::new();
     schemas.insert(
         "ReadableColumnsOnly".to_string(),
-        serde_json::json!({ "type": "boolean", "description": "Return only columns readable by caller." }),
+        serde_json::json!({
+            "type": "boolean",
+            "description": "Leave the selected fields your permissions do not let you read out of the answer, rather than refuse the request for the first of them."
+        }),
     );
     schemas.insert(
         "ListLimit".to_string(),
-        serde_json::json!({ "type": "integer", "minimum": 0, "maximum": 1000 }),
+        serde_json::json!({
+            "type": "integer",
+            "description": "Maximum number of items to return. Defaults to 10.",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 1000
+        }),
     );
     schemas.insert(
         "ListSkip".to_string(),
-        serde_json::json!({ "type": "integer", "minimum": 0 }),
+        serde_json::json!({
+            "type": "integer",
+            "description": "Number of items to skip for pagination. Defaults to 0.",
+            "default": 0,
+            "minimum": 0
+        }),
     );
     schemas.insert(
         "ListCountUpTo".to_string(),
-        serde_json::json!({ "type": "integer", "minimum": 0 }),
+        serde_json::json!({
+            "type": "integer",
+            "description": "Count the matching items no further than this, or than the end of the page if that is further. When more match, count is where it stopped and isCountCapped is true. Leave it out to count every matching item.",
+            "minimum": 1
+        }),
     );
     schemas.insert(
         "ListIsCountCapped".to_string(),
-        serde_json::json!({ "type": "boolean" }),
+        serde_json::json!({
+            "type": "boolean",
+            "description": "True when the request set countUpTo and more items match than were counted: count is where the count stopped. Absent when count is exact."
+        }),
     );
+    let nullable_string = serde_json::Value::Object(schema_type(version, "string", true));
     schemas.insert(
         "CountByGroupAnswer".to_string(),
         serde_json::json!({
             "type": "object",
+            "description": "How many of the records the query matches have each value of the fields named in groupBy: the largest groups first, at most 1,000 of them.",
             "properties": {
-                "data": { "type": "array", "items": { "type": "object" } },
-                "count": { "type": "integer" }
+                "groups": {
+                    "type": "array",
+                    "maxItems": COUNT_BY_GROUP_MAX_GROUPS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "values": {
+                                "type": "object",
+                                "description": "The group's value of each field named in groupBy, by the field's name: an ID as text, a date as ISO text, null for none.",
+                                "additionalProperties": {
+                                    "oneOf": [
+                                        nullable_string,
+                                        { "type": "number" },
+                                        { "type": "boolean" }
+                                    ]
+                                }
+                            },
+                            "count": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "How many of the matched records have those values."
+                            }
+                        }
+                    }
+                },
+                "hasMore": {
+                    "type": "boolean",
+                    "description": "True when there were more groups: the smallest are left out."
+                }
             }
         }),
+    );
+    schemas.insert(
+        "SortOrder".to_string(),
+        serde_json::json!({
+            "type": "string",
+            "enum": ["ASC", "DESC"],
+            "description": "Sort direction: ascending (ASC) or descending (DESC)."
+        }),
+    );
+
+    schemas.insert(
+        "QueryFilterPresence".to_string(),
+        build_query_filter_schema(
+            None,
+            QueryOperatorFamily::Presence,
+            "Null/not-null presence filter.",
+        ),
+    );
+    schemas.insert(
+        "QueryFilterCommon".to_string(),
+        build_query_filter_schema(
+            Some(serde_json::json!({ "type": "string" })),
+            QueryOperatorFamily::Common,
+            "Exact value or comparison operator filter.",
+        ),
+    );
+    schemas.insert(
+        "QueryFilterBoolean".to_string(),
+        build_query_filter_schema(
+            Some(serde_json::json!({ "type": "boolean" })),
+            QueryOperatorFamily::Common,
+            "Boolean value or comparison operator filter.",
+        ),
+    );
+    schemas.insert(
+        "QueryFilterId".to_string(),
+        build_query_filter_schema(
+            Some(serde_json::json!({ "type": "string", "format": "uuid" })),
+            QueryOperatorFamily::Id,
+            "Identifier value or ID query operator filter.",
+        ),
+    );
+    schemas.insert(
+        "QueryFilterText".to_string(),
+        build_query_filter_schema(
+            Some(serde_json::json!({ "type": "string" })),
+            QueryOperatorFamily::Text,
+            "Text value or text/search query operator filter.",
+        ),
+    );
+    schemas.insert(
+        "QueryFilterNumber".to_string(),
+        build_query_filter_schema(
+            Some(serde_json::json!({ "type": "number" })),
+            QueryOperatorFamily::Range,
+            "Numeric value or range query operator filter.",
+        ),
+    );
+    schemas.insert(
+        "QueryFilterDate".to_string(),
+        build_query_filter_schema(
+            Some(serde_json::json!({ "type": "string", "format": "date-time" })),
+            QueryOperatorFamily::Range,
+            "ISO 8601 date-time value or date range query operator filter.",
+        ),
+    );
+    schemas.insert(
+        "QueryFilterJson".to_string(),
+        build_query_filter_schema(
+            Some(serde_json::json!({ "type": "object" })),
+            QueryOperatorFamily::Json,
+            "JSON object value or JSON query operator filter.",
+        ),
+    );
+    schemas.insert(
+        "QueryFilterEntityArray".to_string(),
+        build_query_filter_schema(
+            Some(serde_json::json!({ "type": "array", "items": { "type": "string", "format": "uuid" } })),
+            QueryOperatorFamily::EntityArray,
+            "Related entity ID list or inclusion query operator filter.",
+        ),
     );
 
     for &col_name in BASE_SHARED_COLUMNS {
@@ -1091,16 +1565,46 @@ fn build_shared_components(
 
     let mut responses = BTreeMap::new();
     for (name, desc) in [
-        ("BadRequest", "Bad Request (400)"),
-        ("Unauthorized", "Unauthorized (401)"),
-        ("PaymentRequired", "Payment Required (402)"),
-        ("Forbidden", "Forbidden (403)"),
-        ("NotFound", "Not Found (404)"),
-        ("ProjectNotFound", "Project Not Found (405)"),
-        ("RequestTimeout", "Request Timeout (408)"),
-        ("ServerUnreachable", "Server Unreachable (415)"),
-        ("NotAuthorized", "Not Authorized (422)"),
-        ("InternalServerError", "Internal Server Error (500)"),
+        (
+            "BadRequest",
+            "Bad request. This response indicates that the request was malformed or contained invalid data.",
+        ),
+        (
+            "Unauthorized",
+            "Unauthorized. This response indicates that the request requires user authentication.",
+        ),
+        (
+            "PaymentRequired",
+            "Payment Required. This response indicates that the request requires payment or a valid subscription.",
+        ),
+        (
+            "Forbidden",
+            "Forbidden. This response indicates that the server understood the request, but refuses to authorize it.",
+        ),
+        (
+            "NotFound",
+            "Not Found. The requested resource was not found, belongs to another project, or is not readable by the caller.",
+        ),
+        (
+            "ProjectNotFound",
+            "Project not found. This response indicates that the requested project does not exist or is not accessible.",
+        ),
+        (
+            "RequestTimeout",
+            "Request Timeout. This response indicates that the server timed out waiting for the request.",
+        ),
+        (
+            "ServerUnreachable",
+            "Unable to reach server. This response indicates that the server is currently unreachable or down.",
+        ),
+        (
+            "NotAuthorized",
+            "Not Authorized. This response indicates that the caller does not have permission for this operation.",
+        ),
+        (
+            "InternalServerError",
+            "Internal Server Error. An unexpected error occurred on the server.",
+        ),
     ] {
         responses.insert(
             name.to_string(),
@@ -1245,22 +1749,40 @@ pub fn generate_openapi_spec(
         }
         tags.push(serde_json::Value::Object(tag_obj));
 
-        // Build Read, Create, Update, and optional Created (when shown_once columns exist) schemas
+        // Build Read, Create, Update, Delete, Query, Select, Sort, GroupBy, and optional Created schemas
         let mut read_props = serde_json::Map::new();
         let mut create_props = serde_json::Map::new();
         let mut create_required: Vec<serde_json::Value> = Vec::new();
         let mut update_props = serde_json::Map::new();
         let mut created_props = serde_json::Map::new();
-        let mut has_shown_once = false;
+        let mut query_props = serde_json::Map::new();
+        let mut select_props = serde_json::Map::new();
+        let mut sort_props = serde_json::Map::new();
+        let mut shown_once_cols: Vec<&'static str> = Vec::new();
+        let mut editable_m2m_lists: Vec<&'static str> = Vec::new();
 
         for col in table.columns() {
             let prop_schema = pg_column_schema(table, col, options.version);
             if col.shown_once {
-                has_shown_once = true;
+                shown_once_cols.push(col.name);
                 created_props.insert(col.name.to_string(), prop_schema.clone());
             } else if is_readable_column(table, col) {
                 read_props.insert(col.name.to_string(), prop_schema.clone());
                 created_props.insert(col.name.to_string(), prop_schema.clone());
+                query_props.insert(
+                    col.name.to_string(),
+                    serde_json::json!({ "$ref": pg_query_filter_ref(col) }),
+                );
+                select_props.insert(
+                    col.name.to_string(),
+                    serde_json::json!({ "type": "boolean" }),
+                );
+                if is_sortable_pg_column(col) {
+                    sort_props.insert(
+                        col.name.to_string(),
+                        serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
+                    );
+                }
             }
             let writable = !col.primary
                 && !is_written_only_by_oneuptime(col)
@@ -1287,30 +1809,71 @@ pub fn generate_openapi_spec(
             }
         }
 
-        // Emit many-to-many relations (EntityArray, e.g. `labels`, `ownerUsers`, `ownerTeams`).
-        for rel in table
-            .relations()
-            .iter()
-            .filter(|r| r.relation_type == "many-to-many")
-        {
-            if read_props.contains_key(rel.property_name) {
-                continue;
-            }
-            let prop_schema = pg_m2m_relation_schema(rel, options.version);
-            read_props.insert(rel.property_name.to_string(), prop_schema.clone());
-            created_props.insert(rel.property_name.to_string(), prop_schema.clone());
-            if !rel.read_only {
-                create_props.insert(rel.property_name.to_string(), prop_schema.clone());
-                update_props.insert(rel.property_name.to_string(), prop_schema);
+        // Emit many-to-many relations (EntityArray, e.g. `labels`, `ownerUsers`, `ownerTeams`)
+        // and many-to-one relation sorts (e.g. sorting monitors by `currentMonitorStatus.priority`).
+        for rel in table.relations() {
+            if rel.relation_type == "many-to-many" {
+                if !read_props.contains_key(rel.property_name) {
+                    let prop_schema = pg_m2m_relation_schema(rel, options.version);
+                    read_props.insert(rel.property_name.to_string(), prop_schema.clone());
+                    created_props.insert(rel.property_name.to_string(), prop_schema.clone());
+                    query_props.insert(
+                        rel.property_name.to_string(),
+                        serde_json::json!({ "$ref": "#/components/schemas/QueryFilterEntityArray" }),
+                    );
+                    let select_entry = if let Some(rel_select) =
+                        ensure_relation_select_schema(rel.target_table, &mut schemas)
+                    {
+                        serde_json::json!({
+                            "oneOf": [
+                                { "type": "boolean" },
+                                { "$ref": format!("#/components/schemas/{rel_select}") }
+                            ]
+                        })
+                    } else {
+                        serde_json::json!({ "type": "boolean" })
+                    };
+                    select_props.insert(rel.property_name.to_string(), select_entry);
+                    if !rel.read_only {
+                        editable_m2m_lists.push(rel.property_name);
+                        create_props.insert(rel.property_name.to_string(), prop_schema.clone());
+                        update_props.insert(rel.property_name.to_string(), prop_schema);
+                    }
+                }
+            } else if rel.relation_type == "many-to-one" && !rel.read_permissions().is_empty() {
+                if let Some(rel_sort) = ensure_relation_sort_schema(rel.target_table, &mut schemas)
+                {
+                    sort_props.insert(
+                        rel.property_name.to_string(),
+                        serde_json::json!({ "$ref": format!("#/components/schemas/{rel_sort}") }),
+                    );
+                }
             }
         }
+
+        let has_shown_once = !shown_once_cols.is_empty();
+        let group_by_cols = count_by_group_columns(table);
 
         schemas.insert(
             schema_name.to_string(),
             serde_json::json!({ "type": "object", "properties": read_props }),
         );
+        if can_read || can_create || can_update {
+            schemas.insert(
+                format!("{schema_name}ReadSchema"),
+                serde_json::json!({
+                    "type": "object",
+                    "description": format!("Read schema for {schema_name}"),
+                    "properties": read_props
+                }),
+            );
+        }
         if can_create {
-            let mut cs = serde_json::json!({ "type": "object", "properties": create_props });
+            let mut cs = serde_json::json!({
+                "type": "object",
+                "description": format!("Create schema for {schema_name}"),
+                "properties": create_props
+            });
             if !create_required.is_empty() {
                 cs["required"] = serde_json::Value::Array(create_required);
             }
@@ -1318,14 +1881,74 @@ pub fn generate_openapi_spec(
             if has_shown_once {
                 schemas.insert(
                     format!("{schema_name}CreatedSchema"),
-                    serde_json::json!({ "type": "object", "properties": created_props }),
+                    serde_json::json!({
+                        "type": "object",
+                        "description": format!("Created response schema for {schema_name} including shown-once fields."),
+                        "properties": created_props
+                    }),
                 );
             }
         }
         if can_update {
             schemas.insert(
                 format!("{schema_name}UpdateSchema"),
-                serde_json::json!({ "type": "object", "properties": update_props }),
+                serde_json::json!({
+                    "type": "object",
+                    "description": format!("Update schema for {schema_name}"),
+                    "properties": update_props
+                }),
+            );
+        }
+        if can_delete {
+            schemas.insert(
+                format!("{schema_name}DeleteSchema"),
+                serde_json::json!({
+                    "type": "object",
+                    "description": format!("Delete schema for {schema_name}"),
+                    "properties": {
+                        "_id": { "$ref": "#/components/schemas/Base__id" }
+                    }
+                }),
+            );
+        }
+        schemas.insert(
+            format!("{schema_name}QuerySchema"),
+            serde_json::json!({
+                "type": "object",
+                "description": format!("Query filter schema for {schema_name}."),
+                "properties": query_props
+            }),
+        );
+        schemas.insert(
+            format!("{schema_name}SelectSchema"),
+            serde_json::json!({
+                "type": "object",
+                "description": format!("Select fields schema for {schema_name}: set each desired field to true."),
+                "properties": select_props
+            }),
+        );
+        schemas.insert(
+            format!("{schema_name}SortSchema"),
+            serde_json::json!({
+                "type": "object",
+                "description": format!("Sort schema for {schema_name}: a field and its order, or a relation of one record and a field of the related record."),
+                "properties": sort_props
+            }),
+        );
+        if !group_by_cols.is_empty() {
+            schemas.insert(
+                format!("{schema_name}GroupBySchema"),
+                serde_json::json!({
+                    "type": "array",
+                    "description": format!("Fields to group {schema_name} records by (from 1 to {COUNT_BY_GROUP_MAX_COLUMNS} unique fields)."),
+                    "items": {
+                        "type": "string",
+                        "enum": group_by_cols
+                    },
+                    "minItems": 1,
+                    "maxItems": COUNT_BY_GROUP_MAX_COLUMNS,
+                    "uniqueItems": true
+                }),
             );
         }
 
@@ -1337,7 +1960,7 @@ pub fn generate_openapi_spec(
         resp_list.insert(
             "200".to_string(),
             serde_json::json!({
-                "description": "List response",
+                "description": "Successful response",
                 "content": {
                     "application/json": {
                         "schema": {
@@ -1359,16 +1982,19 @@ pub fn generate_openapi_spec(
                 "post".to_string(),
                 serde_json::json!({
                     "operationId": format!("list{schema_name}"),
+                    "summary": format!("List {tag_name}"),
+                    "description": format!("Endpoint to list all {tag_name} items"),
                     "tags": [tag_name],
                     "requestBody": {
+                        "required": false,
                         "content": {
                             "application/json": {
                                 "schema": {
                                     "type": "object",
                                     "properties": {
-                                        "query": { "type": "object" },
-                                        "select": { "type": "object" },
-                                        "sort": { "type": "object" },
+                                        "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") },
+                                        "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") },
+                                        "sort": { "$ref": format!("#/components/schemas/{schema_name}SortSchema") },
                                         "limit": { "$ref": "#/components/schemas/ListLimit" },
                                         "skip": { "$ref": "#/components/schemas/ListSkip" },
                                         "countUpTo": { "$ref": "#/components/schemas/ListCountUpTo" },
@@ -1387,7 +2013,7 @@ pub fn generate_openapi_spec(
         resp_count.insert(
             "200".to_string(),
             serde_json::json!({
-                "description": "Count response",
+                "description": "Successful response",
                 "content": { "application/json": { "schema": { "type": "object", "properties": { "count": { "type": "integer" } } } } }
             }),
         );
@@ -1395,11 +2021,69 @@ pub fn generate_openapi_spec(
             "post".to_string(),
             serde_json::json!({
                 "operationId": format!("count{schema_name}"),
+                "summary": format!("Count {tag_name}"),
+                "description": format!("Endpoint to count {tag_name} items"),
                 "tags": [tag_name],
-                "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "query": { "type": "object" } } } } } },
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") }
+                                }
+                            }
+                        }
+                    }
+                },
                 "responses": resp_count
             }),
         );
+
+        // POST {base}/count-by-group
+        if !group_by_cols.is_empty() {
+            let mut resp_cbg = standard_error_responses(false);
+            resp_cbg.insert(
+                "200".to_string(),
+                serde_json::json!({
+                    "description": "Successful response",
+                    "content": {
+                        "application/json": {
+                            "schema": { "$ref": "#/components/schemas/CountByGroupAnswer" }
+                        }
+                    }
+                }),
+            );
+            paths
+                .entry(format!("{base}/count-by-group"))
+                .or_default()
+                .insert(
+                    "post".to_string(),
+                    serde_json::json!({
+                        "operationId": format!("countByGroup{schema_name}"),
+                        "summary": format!("Count {tag_name} by group"),
+                        "description": format!("How many of the {tag_name} items the query matches have each value of the fields named in groupBy: from 1 to {COUNT_BY_GROUP_MAX_COLUMNS} of them, each once. A field you may not read is refused."),
+                        "tags": [tag_name],
+                        "requestBody": {
+                            "required": true,
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["groupBy"],
+                                        "properties": {
+                                            "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") },
+                                            "groupBy": { "$ref": format!("#/components/schemas/{schema_name}GroupBySchema") }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "responses": resp_cbg
+                    }),
+                );
+        }
 
         if can_read {
             // POST {base}/{id}/get-item
@@ -1407,7 +2091,7 @@ pub fn generate_openapi_spec(
             resp_item.insert(
                 "200".to_string(),
                 serde_json::json!({
-                    "description": "Item response",
+                    "description": "Successful response",
                     "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}") } } } } }
                 }),
             );
@@ -1418,9 +2102,30 @@ pub fn generate_openapi_spec(
                     "post".to_string(),
                     serde_json::json!({
                         "operationId": format!("get{schema_name}"),
+                        "summary": format!("Get {tag_name}"),
+                        "description": format!("Endpoint to retrieve a single {tag_name} by ID"),
                         "tags": [tag_name],
-                        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-                        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "select": { "type": "object" }, "readableColumnsOnly": { "$ref": "#/components/schemas/ReadableColumnsOnly" } } } } } },
+                        "parameters": [{
+                            "name": "id",
+                            "in": "path",
+                            "required": true,
+                            "description": format!("ID of the {tag_name} to retrieve"),
+                            "schema": { "type": "string", "format": "uuid" }
+                        }],
+                        "requestBody": {
+                            "required": false,
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") },
+                                            "readableColumnsOnly": { "$ref": "#/components/schemas/ReadableColumnsOnly" }
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         "responses": resp_item
                     }),
                 );
@@ -1430,17 +2135,25 @@ pub fn generate_openapi_spec(
             let created_ref = if has_shown_once {
                 format!("#/components/schemas/{schema_name}CreatedSchema")
             } else {
-                format!("#/components/schemas/{schema_name}")
+                format!("#/components/schemas/{schema_name}ReadSchema")
+            };
+            let create_desc = if has_shown_once {
+                format!(
+                    "Endpoint to create a new {tag_name}. Its answer is the only one that holds {}: keep it from there. OneUptime keeps only its hash.",
+                    shown_once_cols.join(", ")
+                )
+            } else {
+                format!("Endpoint to create a new {tag_name}")
             };
             let mut resp_create = standard_error_responses(false);
             resp_create.insert(
                 "201".to_string(),
                 serde_json::json!({
-                    "description": "Created",
+                    "description": "Created successfully",
                     "headers": {
                         "X-OneUptime-Fields-Left-Out": {
-                            "description": "Comma-separated list of fields ignored during create",
-                            "schema": { "type": "string" }
+                            "description": "The fields of the request the create left out because only OneUptime writes them, each by the name it was sent under, joined by a comma: the new record has OneUptime's value of each. Sent only when the create left one out.",
+                            "schema": { "type": "string", "example": "createdByUserId, lastRollupAt" }
                         }
                     },
                     "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": created_ref } } } } }
@@ -1450,6 +2163,8 @@ pub fn generate_openapi_spec(
                 "post".to_string(),
                 serde_json::json!({
                     "operationId": format!("create{schema_name}"),
+                    "summary": format!("Create {tag_name}"),
+                    "description": create_desc,
                     "tags": [tag_name],
                     "requestBody": {
                         "required": true,
@@ -1465,10 +2180,15 @@ pub fn generate_openapi_spec(
             resp_upd.insert(
                 "200".to_string(),
                 serde_json::json!({
-                    "description": "Updated",
-                    "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}") } } } } }
+                    "description": "Updated successfully",
+                    "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}ReadSchema") } } } } }
                 }),
             );
+            let update_desc = if editable_m2m_lists.is_empty() {
+                format!("Endpoint to update an existing {tag_name}")
+            } else {
+                format!("Endpoint to update an existing {tag_name}. To add single entries to a list of related records, or take them off, without sending the whole list, send them in addToList and removeFromList, by the list's field: only those entries change, so one OneUptime adds at the same moment stays. A list is named in data or in these, not both.")
+            };
             paths
                 .entry(format!("{base}/{{id}}"))
                 .or_default()
@@ -1476,8 +2196,16 @@ pub fn generate_openapi_spec(
                     "put".to_string(),
                     serde_json::json!({
                         "operationId": format!("update{schema_name}"),
+                        "summary": format!("Update {tag_name}"),
+                        "description": update_desc,
                         "tags": [tag_name],
-                        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+                        "parameters": [{
+                            "name": "id",
+                            "in": "path",
+                            "required": true,
+                            "description": format!("ID of the {tag_name} to update"),
+                            "schema": { "type": "string", "format": "uuid" }
+                        }],
                         "requestBody": {
                             "required": true,
                             "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}UpdateSchema") }, "addToList": { "type": "object" }, "removeFromList": { "type": "object" } } } } }
@@ -1491,20 +2219,29 @@ pub fn generate_openapi_spec(
             let mut resp_del = standard_error_responses(true);
             resp_del.insert(
                 "200".to_string(),
-                serde_json::json!({ "description": "Deleted" }),
+                serde_json::json!({ "description": "Deleted successfully" }),
             );
+            let mut delete_op = serde_json::json!({
+                "operationId": format!("delete{schema_name}"),
+                "summary": format!("Delete {tag_name}"),
+                "description": format!("Endpoint to delete an existing {tag_name} by ID"),
+                "tags": [tag_name],
+                "parameters": [{
+                    "name": "id",
+                    "in": "path",
+                    "required": true,
+                    "description": format!("ID of the {tag_name} to delete"),
+                    "schema": { "type": "string", "format": "uuid" }
+                }],
+                "responses": resp_del
+            });
+            if let Some(delete_body) = delete_choices_request_body(schema_name) {
+                delete_op["requestBody"] = delete_body;
+            }
             paths
                 .entry(format!("{base}/{{id}}"))
                 .or_default()
-                .insert(
-                    "delete".to_string(),
-                    serde_json::json!({
-                        "operationId": format!("delete{schema_name}"),
-                        "tags": [tag_name],
-                        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-                        "responses": resp_del
-                    }),
-                );
+                .insert("delete".to_string(), delete_op);
         }
     }
 
@@ -1563,17 +2300,30 @@ pub fn generate_openapi_spec(
             serde_json::json!("https://spec.openapis.org/oas/3.1/dialect/base"),
         );
     }
+    let (info_title, info_description) = match &options.groups {
+        Some(groups) if !groups.is_empty() => {
+            let joined = groups.iter().cloned().collect::<Vec<_>>().join(", ");
+            (
+                format!("OneUptime OpenAPI Specification ({joined})"),
+                format!("Scoped OpenAPI specification for OneUptime covering the {joined} resource group(s). Pass ?group=<name> to filter or omit it for the complete specification."),
+            )
+        }
+        _ => (
+            "OneUptime OpenAPI Specification".to_string(),
+            "OpenAPI specification for OneUptime. This document describes the API endpoints, request and response formats, and other details necessary for developers to interact with the OneUptime API.".to_string(),
+        ),
+    };
     root.insert(
         "info".to_string(),
         serde_json::json!({
-            "title": "OneUptime API",
+            "title": info_title,
             "version": options.api_version,
-            "description": "OneUptime REST API specification generated natively from ou-schema-ir."
+            "description": info_description
         }),
     );
     root.insert(
         "servers".to_string(),
-        serde_json::json!([{ "url": options.server_url }]),
+        serde_json::json!([{ "url": options.server_url, "description": "API Server" }]),
     );
     root.insert(
         "security".to_string(),
@@ -1588,7 +2338,8 @@ pub fn generate_openapi_spec(
                 "ApiKey": {
                     "type": "apiKey",
                     "in": "header",
-                    "name": "APIKey"
+                    "name": "APIKey",
+                    "description": "API key for authentication. Required for all API requests."
                 }
             },
             "schemas": schemas_map,
@@ -1632,14 +2383,34 @@ fn emit_ch_model(
     let base = normalize_crud_path(raw_base);
     tags.push(serde_json::json!({
         "name": tag_name,
-        "description": format!("{} telemetry API", table.singular_name),
+        "description": format!("API endpoints for {tag_name}"),
         "x-oneuptime-table": table.table_name,
         "x-oneuptime-telemetry": true,
         "x-oneuptime-group": "telemetry"
     }));
     let mut props = serde_json::Map::new();
+    let mut query_props = serde_json::Map::new();
+    let mut select_props = serde_json::Map::new();
+    let mut sort_props = serde_json::Map::new();
+    let mut group_by_props = serde_json::Map::new();
     for col in table.columns() {
         props.insert(col.key.to_string(), ch_column_schema(col, version));
+        query_props.insert(
+            col.key.to_string(),
+            serde_json::json!({ "$ref": ch_query_filter_ref(col) }),
+        );
+        select_props.insert(
+            col.key.to_string(),
+            serde_json::json!({ "type": "boolean" }),
+        );
+        sort_props.insert(
+            col.key.to_string(),
+            serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
+        );
+        group_by_props.insert(
+            col.key.to_string(),
+            serde_json::json!({ "type": "boolean" }),
+        );
     }
     schemas.insert(
         schema_name.to_string(),
@@ -1649,12 +2420,53 @@ fn emit_ch_model(
             "properties": props
         }),
     );
+    schemas.insert(
+        format!("{schema_name}ReadSchema"),
+        serde_json::json!({
+            "type": "object",
+            "description": format!("Read schema for {schema_name}"),
+            "x-oneuptime-telemetry": true,
+            "properties": props
+        }),
+    );
+    schemas.insert(
+        format!("{schema_name}QuerySchema"),
+        serde_json::json!({
+            "type": "object",
+            "description": format!("Query filter schema for {schema_name}."),
+            "properties": query_props
+        }),
+    );
+    schemas.insert(
+        format!("{schema_name}SelectSchema"),
+        serde_json::json!({
+            "type": "object",
+            "description": format!("Select fields schema for {schema_name}."),
+            "properties": select_props
+        }),
+    );
+    schemas.insert(
+        format!("{schema_name}SortSchema"),
+        serde_json::json!({
+            "type": "object",
+            "description": format!("Sort schema for {schema_name}."),
+            "properties": sort_props
+        }),
+    );
+    schemas.insert(
+        format!("{schema_name}GroupBySchema"),
+        serde_json::json!({
+            "type": "object",
+            "description": format!("Group-by fields schema for {schema_name}."),
+            "properties": group_by_props
+        }),
+    );
 
     let mut resp_list = standard_error_responses(false);
     resp_list.insert(
         "200".to_string(),
         serde_json::json!({
-            "description": "Telemetry list",
+            "description": "Successful response",
             "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{schema_name}") } }, "count": { "type": "integer" } } } } }
         }),
     );
@@ -1662,8 +2474,28 @@ fn emit_ch_model(
         "post".to_string(),
         serde_json::json!({
             "operationId": format!("list{schema_name}"),
+            "summary": format!("List {tag_name}"),
+            "description": format!("Endpoint to list all {tag_name} items"),
             "tags": [tag_name],
             "x-oneuptime-telemetry": true,
+            "requestBody": {
+                "required": false,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") },
+                                "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") },
+                                "sort": { "$ref": format!("#/components/schemas/{schema_name}SortSchema") },
+                                "groupBy": { "$ref": format!("#/components/schemas/{schema_name}GroupBySchema") },
+                                "limit": { "$ref": "#/components/schemas/ListLimit" },
+                                "skip": { "$ref": "#/components/schemas/ListSkip" }
+                            }
+                        }
+                    }
+                }
+            },
             "responses": resp_list
         }),
     );
@@ -1671,7 +2503,7 @@ fn emit_ch_model(
     resp_count.insert(
         "200".to_string(),
         serde_json::json!({
-            "description": "Telemetry count",
+            "description": "Successful response",
             "content": { "application/json": { "schema": { "type": "object", "properties": { "count": { "type": "integer" } } } } }
         }),
     );
@@ -1679,8 +2511,23 @@ fn emit_ch_model(
         "post".to_string(),
         serde_json::json!({
             "operationId": format!("count{schema_name}"),
+            "summary": format!("Count {tag_name}"),
+            "description": format!("Endpoint to count {tag_name} items"),
             "tags": [tag_name],
             "x-oneuptime-telemetry": true,
+            "requestBody": {
+                "required": false,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") }
+                            }
+                        }
+                    }
+                }
+            },
             "responses": resp_count
         }),
     );
@@ -1689,7 +2536,7 @@ fn emit_ch_model(
         resp_item.insert(
             "200".to_string(),
             serde_json::json!({
-                "description": "Telemetry item",
+                "description": "Successful response",
                 "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}") } } } } }
             }),
         );
@@ -1700,9 +2547,30 @@ fn emit_ch_model(
                 "post".to_string(),
                 serde_json::json!({
                     "operationId": format!("get{schema_name}"),
+                    "summary": format!("Get {tag_name}"),
+                    "description": format!("Endpoint to retrieve a single {tag_name} by ID"),
                     "tags": [tag_name],
                     "x-oneuptime-telemetry": true,
-                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+                    "parameters": [{
+                        "name": "id",
+                        "in": "path",
+                        "required": true,
+                        "description": format!("ID of the {tag_name} to retrieve"),
+                        "schema": { "type": "string", "format": "uuid" }
+                    }],
+                    "requestBody": {
+                        "required": false,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") }
+                                    }
+                                }
+                            }
+                        }
+                    },
                     "responses": resp_item
                 }),
             );
@@ -1757,16 +2625,23 @@ impl OpenApiHttpState {
     fn get_or_build(
         &self,
         groups: Option<BTreeSet<String>>,
+        version_override: Option<OpenApiVersion>,
     ) -> Result<Arc<CachedSpecEntry>, OpenApiError> {
-        let cache_key = match &groups {
+        let version = version_override.unwrap_or(self.spec_version);
+        let group_key = match &groups {
             None => "*".to_string(),
             Some(set) => set.iter().cloned().collect::<Vec<_>>().join(","),
+        };
+        let cache_key = if version == self.spec_version {
+            group_key
+        } else {
+            format!("{}|{}", version.as_str(), group_key)
         };
         if let Some(hit) = self.cache.get(&cache_key) {
             return Ok(hit);
         }
         let generated = generate_openapi_spec(&OpenApiBuildOptions {
-            version: self.spec_version,
+            version,
             api_version: self.api_version.clone(),
             server_url: self.server_url.clone(),
             groups,
@@ -1792,6 +2667,7 @@ struct OpenApiQuery {
     #[serde(rename = "output-type")]
     output_type: Option<String>,
     group: Option<String>,
+    version: Option<String>,
 }
 
 async fn serve_openapi_spec(
@@ -1805,10 +2681,27 @@ async fn serve_openapi_spec(
     {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "CSV output is not supported for OpenAPI spec" })),
+            Json(serde_json::json!({
+                "error": "The OpenAPI specification is served as JSON only. Ask for it without ?output-type=csv."
+            })),
         )
             .into_response();
     }
+
+    let version_override = match q.version.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some("3.0" | "3.0.0") => Some(OpenApiVersion::V3_0),
+        Some("3.1" | "3.1.0") => Some(OpenApiVersion::V3_1),
+        Some(other) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": format!("Unsupported OpenAPI version '{other}'. Supported versions are 3.0 and 3.1.")
+                })),
+            )
+                .into_response();
+        }
+    };
 
     let groups: Option<BTreeSet<String>> = q.group.as_deref().and_then(|raw| {
         let parsed: BTreeSet<String> = raw
@@ -1824,7 +2717,7 @@ async fn serve_openapi_spec(
         }
     });
 
-    let entry = match state.get_or_build(groups) {
+    let entry = match state.get_or_build(groups, version_override) {
         Ok(e) => e,
         Err(err) => return openapi_error_response(&err),
     };
@@ -1871,7 +2764,13 @@ async fn serve_openapi_spec(
 /// The answer to a spec that could not be built: 400 for an unknown `?group=`, 500 otherwise.
 fn openapi_error_response(err: &OpenApiError) -> Response {
     let (status, message) = match err {
-        OpenApiError::UnknownGroup(g) => (StatusCode::BAD_REQUEST, format!("Unknown group '{g}'")),
+        OpenApiError::UnknownGroup(g) => {
+            let valid = API_RESOURCE_CATEGORIES.join(", ");
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Unknown OpenAPI spec group: {g}. Choose one or more of: {valid}."),
+            )
+        }
         other => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
     };
     (status, Json(serde_json::json!({ "error": message }))).into_response()
@@ -2023,7 +2922,10 @@ mod tests {
 
     #[test]
     fn the_spec_types_columns_faithfully_and_serves_analytics_models_under_api() -> TestResult {
-        let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        let spec = generate_openapi_spec(&OpenApiBuildOptions {
+            version: OpenApiVersion::V3_1,
+            ..OpenApiBuildOptions::default()
+        })?;
         let schemas = &spec.document["components"]["schemas"];
         let paths = spec.document["paths"].as_object().ok_or("paths")?;
 
@@ -2170,11 +3072,15 @@ mod tests {
         let corrupt = get(&router, "/api/openapi/spec", false).await?;
         assert_eq!(corrupt.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
+        let expected_unknown_group = format!(
+            "Unknown OpenAPI spec group: nope. Choose one or more of: {}.",
+            API_RESOURCE_CATEGORIES.join(", ")
+        );
         for (err, status, message) in [
             (
                 OpenApiError::UnknownGroup("nope".to_string()),
                 StatusCode::BAD_REQUEST,
-                "Unknown group 'nope'",
+                expected_unknown_group.as_str(),
             ),
             (
                 OpenApiError::Encoding("boom".to_string()),
@@ -2419,7 +3325,10 @@ mod tests {
 
     #[test]
     fn tags_relations_secrets_required_and_m2m_match_terraform_parser_contract() -> TestResult {
-        let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        let spec = generate_openapi_spec(&OpenApiBuildOptions {
+            version: OpenApiVersion::V3_1,
+            ..OpenApiBuildOptions::default()
+        })?;
         let tags = spec.document["tags"].as_array().ok_or("tags")?;
         let paths = spec.document["paths"].as_object().ok_or("paths")?;
         let schemas = &spec.document["components"]["schemas"];
@@ -2677,6 +3586,190 @@ mod tests {
         assert!(schemas.get("User").is_some());
         assert!(schemas.get("UserCreateSchema").is_none());
         assert!(schemas.get("UserUpdateSchema").is_none());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn openapi_node_parity_default_v3_0_schemas_operations_count_by_group_delete_choices_and_telemetry(
+    ) -> TestResult {
+        // Default build emits OpenAPI 3.0.0 with no jsonSchemaDialect and stays within budget.
+        let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        assert_eq!(spec.document["openapi"], "3.0.0");
+        assert!(spec.document.get("jsonSchemaDialect").is_none());
+        spec.check_budget()?;
+
+        // Info block matches Node product description (no "ou-schema-ir" internal phrasing).
+        assert_eq!(
+            spec.document["info"]["title"],
+            "OneUptime OpenAPI Specification"
+        );
+        let desc = spec.document["info"]["description"]
+            .as_str()
+            .ok_or("info.description")?;
+        assert!(desc.contains("OpenAPI specification for OneUptime"));
+        assert!(!desc.contains("ou-schema-ir"));
+
+        let schemas = &spec.document["components"]["schemas"];
+        let paths = spec.document["paths"].as_object().ok_or("paths")?;
+
+        // Per-model schema families exist for Monitor (and every documented model).
+        for suffix in [
+            "",
+            "ReadSchema",
+            "CreateSchema",
+            "UpdateSchema",
+            "DeleteSchema",
+            "QuerySchema",
+            "SelectSchema",
+            "SortSchema",
+            "GroupBySchema",
+        ] {
+            let name = format!("Monitor{suffix}");
+            assert!(
+                schemas.get(&name).is_some(),
+                "expected component schema {name}"
+            );
+        }
+
+        // List/count/get-item/create/update/delete operations carry summary, description, and typed $refs.
+        let monitor_list = &paths["/monitor/get-list"]["post"];
+        assert_eq!(monitor_list["summary"], "List Monitor");
+        assert_eq!(
+            monitor_list["description"],
+            "Endpoint to list all Monitor items"
+        );
+        let list_req =
+            &monitor_list["requestBody"]["content"]["application/json"]["schema"]["properties"];
+        assert_eq!(
+            list_req["query"]["$ref"],
+            "#/components/schemas/MonitorQuerySchema"
+        );
+        assert_eq!(
+            list_req["select"]["$ref"],
+            "#/components/schemas/MonitorSelectSchema"
+        );
+        assert_eq!(
+            list_req["sort"]["$ref"],
+            "#/components/schemas/MonitorSortSchema"
+        );
+
+        let monitor_create = &paths["/monitor"]["post"];
+        assert_eq!(monitor_create["summary"], "Create Monitor");
+        assert_eq!(
+            monitor_create["responses"]["201"]["content"]["application/json"]["schema"]
+                ["properties"]["data"]["$ref"],
+            "#/components/schemas/MonitorReadSchema"
+        );
+        let api_key_create = &paths["/api-key"]["post"];
+        assert_eq!(
+            api_key_create["responses"]["201"]["content"]["application/json"]["schema"]
+                ["properties"]["data"]["$ref"],
+            "#/components/schemas/ApiKeyCreatedSchema"
+        );
+        assert!(api_key_create["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("apiKey")));
+
+        // POST /monitor/count-by-group exists with MonitorGroupBySchema and CountByGroupAnswer ({groups, hasMore}).
+        let monitor_cbg = &paths["/monitor/count-by-group"]["post"];
+        assert_eq!(monitor_cbg["operationId"], "countByGroupMonitor");
+        assert_eq!(monitor_cbg["summary"], "Count Monitor by group");
+        assert_eq!(
+            monitor_cbg["requestBody"]["content"]["application/json"]["schema"]["properties"]
+                ["groupBy"]["$ref"],
+            "#/components/schemas/MonitorGroupBySchema"
+        );
+        assert_eq!(
+            monitor_cbg["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/CountByGroupAnswer"
+        );
+        assert!(schemas["CountByGroupAnswer"]["properties"]["groups"].is_object());
+        assert!(schemas["CountByGroupAnswer"]["properties"]["hasMore"].is_object());
+        // Refused tables (e.g. Alert, ApiKey) do NOT emit count-by-group.
+        assert!(paths.get("/alert/count-by-group").is_none());
+        assert!(schemas.get("AlertGroupBySchema").is_none());
+
+        // CustomRole DELETE documents delete choices in miscDataProps.
+        let role_del = &paths["/custom-role/{id}"]["delete"];
+        assert_eq!(role_del["summary"], "Delete Custom Role");
+        let role_choices = &role_del["requestBody"]["content"]["application/json"]["schema"]
+            ["properties"]["miscDataProps"]["properties"];
+        assert_eq!(
+            role_choices["workflowsRunAs"]["enum"],
+            json!(["Default", "CustomRole"])
+        );
+        assert_eq!(
+            role_choices["workflowsRunAsCustomRoleId"]["x-oneuptime-required-with"],
+            json!({ "key": "workflowsRunAs", "value": "CustomRole" })
+        );
+
+        // Telemetry (ClickHouse) models emit Query/Select/Sort/GroupBy schemas and full request bodies.
+        let log_list = &paths["/logs/get-list"]["post"];
+        assert_eq!(log_list["summary"], "List Log");
+        let log_req =
+            &log_list["requestBody"]["content"]["application/json"]["schema"]["properties"];
+        assert_eq!(
+            log_req["query"]["$ref"],
+            "#/components/schemas/LogItemV3QuerySchema"
+        );
+        assert_eq!(
+            log_req["select"]["$ref"],
+            "#/components/schemas/LogItemV3SelectSchema"
+        );
+        assert_eq!(
+            log_req["sort"]["$ref"],
+            "#/components/schemas/LogItemV3SortSchema"
+        );
+        assert_eq!(
+            log_req["groupBy"]["$ref"],
+            "#/components/schemas/LogItemV3GroupBySchema"
+        );
+        assert_eq!(log_req["limit"]["$ref"], "#/components/schemas/ListLimit");
+
+        // Every operation across the entire spec has non-empty summary and description.
+        for (path_key, path_item) in paths {
+            let ops = path_item.as_object().ok_or("path_item object")?;
+            for (method, op) in ops {
+                assert!(
+                    op.get("summary")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty()),
+                    "{method} {path_key} missing summary"
+                );
+                assert!(
+                    op.get("description")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty()),
+                    "{method} {path_key} missing description"
+                );
+            }
+        }
+
+        // HTTP handler serves 3.0.0 by default when configured with V3_0, allows ?version=3.1,
+        // and lists all valid groups on unknown ?group=.
+        let app = Arc::new(OpenApiHttpState::new(
+            "18.8.0",
+            "https://api.acme.test",
+            OpenApiVersion::V3_0,
+        ))
+        .into_router();
+
+        let bad_group_resp = get(&app, "/api/openapi/spec?group=bogus", false).await?;
+        assert_eq!(bad_group_resp.status(), StatusCode::BAD_REQUEST);
+        let bad_body: Value =
+            serde_json::from_slice(&bad_group_resp.into_body().collect().await?.to_bytes())?;
+        let bad_msg = bad_body["error"].as_str().ok_or("error msg")?;
+        assert!(bad_msg.contains("Unknown OpenAPI spec group: bogus"));
+        assert!(bad_msg.contains("incidents"));
+        assert!(bad_msg.contains("telemetry"));
+
+        let v31_resp = get(&app, "/api/openapi/spec?group=incidents&version=3.1", false).await?;
+        assert_eq!(v31_resp.status(), StatusCode::OK);
+        let v31_doc: Value =
+            serde_json::from_slice(&v31_resp.into_body().collect().await?.to_bytes())?;
+        assert_eq!(v31_doc["openapi"], "3.1.0");
+        assert!(v31_doc.get("jsonSchemaDialect").is_some());
 
         Ok(())
     }
