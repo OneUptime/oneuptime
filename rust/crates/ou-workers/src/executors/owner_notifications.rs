@@ -1,14 +1,16 @@
-//! Production PostgreSQL executor for ALL 65 `JobKind::OwnerDispatched` jobs
-//! (and fallback probe execution for `OwnerNotifications:Dispatch`).
+//! PostgreSQL executor for the 65 `JobKind::OwnerDispatched` jobs (and
+//! fallback probe execution for `OwnerNotifications:Dispatch`).
 //!
-//! Registering [`JobDomain::OwnerNotifications`] activates all 65 owner
-//! notification jobs in [`DomainExecutorRegistry`], which in turn activates
-//! `OwnerNotifications:Dispatch` automatically during `WorkerRuntime::init_catalog`.
+//! Registering [`JobDomain::OwnerNotifications`] activates the owner
+//! notification jobs in [`DomainExecutorRegistry`] but those
+//! `crate::not_ported` says are not run (the unresolved reminders), which in
+//! turn activates `OwnerNotifications:Dispatch` during
+//! `WorkerRuntime::init_catalog`.
 //!
-//! Every single one of the 65 owner notification jobs resolves its real
-//! recipients (explicit user/team owners with `ProjectOwner` fallback where
+//! Each owner notification job it runs resolves its recipients (explicit user/team owners with `ProjectOwner` fallback where
 //! applicable, honoring `isBlockPermission` and label-scoped blocks, plus
-//! `OwnersReachedByAPage` dedup on incident/alert creation), records
+//! `OwnersReachedByAPage` dedup on incident/alert creation, not yet on episode
+//! creation), records
 //! `"OwnerNotificationDelivery"`, renders user-authored text safely via
 //! `ou_markdown::email::render_email_markdown`, formats timestamps in each
 //! recipient's timezone and 12/24-hour preference, attaches Meta-approved
@@ -1034,8 +1036,8 @@ pub fn is_supported_owner_job(job_name: &str) -> bool {
     ) || find_owner_added_spec_by_job(job_name).is_some()
 }
 
-/// Runs real multi-channel notification delivery for EVERY one of the 65
-/// owner-dispatched jobs. There is NO generic settlement fallback.
+/// Runs multi-channel notification delivery for an owner-dispatched job. There
+/// is no generic settlement fallback: a job it has no delivery for fails.
 async fn execute_owner_job(
     deps: &ExecutorDeps,
     job: &DispatchedOwnerNotificationJob,
@@ -1055,7 +1057,7 @@ async fn execute_owner_job(
         total = total.saturating_add(resumed);
     }
 
-    // 2. Dispatch to the real notification handler for every single one of the 65 jobs.
+    // 2. Run the job's delivery; a job without one fails.
     let sent = match job.job_name.as_str() {
         // --- Created resource jobs (7) ---
         "IncidentOwner:SendCreatedResourceEmail" => {

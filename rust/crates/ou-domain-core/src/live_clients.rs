@@ -18,13 +18,11 @@ use aws_lc_rs::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
 use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD as BASE64_URL};
 use base64::Engine;
 use chrono::Utc;
-use hmac::{Hmac, Mac};
 use ou_config::EnvSource;
 use ou_crypto::{decrypt_with_rotation, ENCRYPTED_VALUE_PREFIX};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_notifications::sign_aws_sigv4;
 use serde_json::{json, Map, Value};
-use sha2::Sha256;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
@@ -255,23 +253,11 @@ fn minute_bucket_key(prefix: &str, connection_id: &str) -> String {
     )
 }
 
-/// Derives the deterministic AWS IAM external ID for a OneUptime project (`AwsSts.ts`).
-pub fn derive_aws_external_id(project_id: &str, encryption_secret: &str) -> String {
-    let key = if encryption_secret.trim().is_empty() {
-        "secret"
-    } else {
-        encryption_secret.trim()
-    };
-    type HmacSha256 = Hmac<Sha256>;
-    match HmacSha256::new_from_slice(key.as_bytes()) {
-        Ok(mut mac) => {
-            mac.update(b"oneuptime-cloud-aws-external-id:");
-            mac.update(project_id.trim().as_bytes());
-            let digest = hex::encode(mac.finalize().into_bytes());
-            format!("oneuptime-{}", &digest[..32])
-        }
-        Err(_) => format!("oneuptime-{}", project_id.trim()),
-    }
+/// The external id a project's AWS roles trust OneUptime with (Node's
+/// `getAwsExternalIdForProject`): the one the setup command writes into a role's trust
+/// policy, and the one every sign-in to the role sends.
+pub fn derive_aws_external_id(project_id: &str) -> String {
+    crate::cloud_savings::aws::external_id_for_project(project_id)
 }
 
 /// Extracts text inside a simple `<Tag>...</Tag>` XML element.
@@ -1375,7 +1361,6 @@ async fn test_aws_connection(
     cfg: &Map<String, Value>,
     sec: &Map<String, Value>,
     project_id: Option<&str>,
-    encryption_secret: Option<&str>,
     probe_override_url: Option<&str>,
     started: Instant,
 ) -> Value {
@@ -1421,7 +1406,7 @@ async fn test_aws_connection(
         };
 
         let external_id = project_id
-            .map(|pid| derive_aws_external_id(pid, encryption_secret.unwrap_or("secret")))
+            .map(derive_aws_external_id)
             .unwrap_or_else(|| "oneuptime-external-id".to_string());
 
         let assume_body = format!(
@@ -2180,7 +2165,6 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
                     &merged_config,
                     &merged_secrets,
                     project_id_str,
-                    primary_secret,
                     self.probe_override_url.as_deref(),
                     started,
                 )

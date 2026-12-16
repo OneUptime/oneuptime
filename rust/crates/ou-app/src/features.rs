@@ -32,7 +32,7 @@ use ou_admin::admin_configuration::AdminConfigSnapshot;
 use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_admin::certificates::EncryptionSecrets;
 use ou_admin::health_findings::HealthThresholds;
-use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState};
+use ou_admin::{build_admin_router, AdminServices, AdminSettings, AdminState, HealthSettings};
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
 use ou_analytics_api::scope::SnappedWindowCache;
@@ -55,9 +55,9 @@ use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{
-    CimdResolver, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter, McpState,
-    PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
-    PgProjectDirectory, WritePolicy,
+    CimdResolver, McpApiClient, McpApiResponse, McpCatalog, McpOAuthConfig, McpOAuthServer,
+    McpRateLimiter, McpState, PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend,
+    PgMcpOAuthStore, PgProjectDirectory, WritePolicy,
 };
 use ou_notifications::messaging_push::{
     ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
@@ -750,8 +750,10 @@ fn feature_set_name(feature_set: Option<FeatureSet>) -> &'static str {
 }
 
 impl FeatureMounts {
-    /// Says in the log what was mounted, and what was not and why.
+    /// Says in the log what was mounted, and what was not and why, and what
+    /// the server does less of than Node did ([`crate::not_ported::log`]).
     pub fn log(&self) {
+        crate::not_ported::log();
         for mounted in &self.mounted {
             let (feature_set, router) = (feature_set_name(mounted.feature_set), mounted.router);
             tracing::info!(feature_set, router, "mounted");
@@ -799,6 +801,63 @@ pub struct Builder {
     routes: Router,
     frontend: Option<Arc<FrontendHost>>,
     report: FeatureMounts,
+    /// The app's router once every router is mounted, for what calls the app's own routes.
+    app: AppRouterApiClient,
+}
+
+/// The biggest answer an in-process call to the app's own routes reads.
+const APP_ROUTER_ANSWER_LIMIT: usize = 64 * 1024 * 1024;
+
+/// The app's own routes, called in process (Node's MCP server called the API over HTTP,
+/// `OneUptimeApiService`): the MCP tools that read what a route serves - a public status page -
+/// read it through the app's router, with the route's own checks (#14465). The router is set by
+/// `mount` once every router is mounted; a call before that is refused.
+#[derive(Debug, Clone, Default)]
+pub struct AppRouterApiClient {
+    router: Arc<std::sync::OnceLock<Router>>,
+}
+
+#[async_trait::async_trait]
+impl McpApiClient for AppRouterApiClient {
+    async fn post_json(
+        &self,
+        path: &str,
+        body: serde_json::Value,
+        headers: &[(String, String)],
+    ) -> Result<McpApiResponse, String> {
+        let router = self
+            .router
+            .get()
+            .cloned()
+            .ok_or_else(|| "the server is still starting".to_owned())?;
+        let mut request = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri(path)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::ACCEPT, "application/json");
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let request = request
+            .body(axum::body::Body::from(body.to_string()))
+            .map_err(|error| error.to_string())?;
+        let response = match router.oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), APP_ROUTER_ANSWER_LIMIT)
+            .await
+            .map_err(|error| error.to_string())?;
+        let body = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+            })
+        };
+        Ok(McpApiResponse { status, body })
+    }
 }
 
 impl Builder {
@@ -913,17 +972,23 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
         }
     }
     crate::enterprise::mount(context, &mut builder);
+    let app = builder.app.clone();
     let (router, report) = builder.finish();
     let resolver: Arc<dyn AuthResolver> = context.auth.clone();
     let router = router.layer(axum::middleware::from_fn_with_state(
         resolver,
         attach_permission_hash_headers,
     ));
+    // What calls the app's own routes calls this router. It holds the router that holds it,
+    // which lives as long as the process does.
+    let _ = app.router.set(router.clone());
     (router, report)
 }
 
 /// `/api/runtime-info`: the role, its feature sets, and what they mounted
-/// (empty lists, and `mounted: false`, until the boot has mounted them).
+/// (empty lists, and `mounted: false`, until the boot has mounted them),
+/// and what this server does less of than Node did (`notPorted`, with the
+/// issue that tracks each gap).
 pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
     let role = config.role.as_str();
     let features: Vec<&'static str> = config.enabled_features.iter().map(|f| f.as_str()).collect();
@@ -935,6 +1000,7 @@ pub fn runtime_info(routes: Routes, config: &AppConfig) -> Router {
             body["routesMounted"] = json!(mounts.is_some());
             body["role"] = json!(role);
             body["features"] = json!(features);
+            body["notPorted"] = crate::not_ported::to_json();
             async move { Json(body) }
         }),
     )
@@ -1043,6 +1109,10 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
     .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
     .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
+    .with_health_settings(HealthSettings::from_env(
+        env,
+        context.edition.is_enterprise(),
+    ))
     .with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
 }
@@ -1391,6 +1461,9 @@ fn not_served_yet(router: Router) -> Router {
     not_served::refuse_under(router, "/api", NOT_SERVED)
 }
 
+/// The Code product's routes' name in the report.
+const CODE_TASK_ROUTER: &str = "ou_ai::code_task::build_code_task_router (the Code product's reads: /api/code-task repositories, tasks, conversations and progress; /api/code-fix-run runs and logs; /api/ai-agent-task-pull-request/outcome-stats) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
+
 /// The AI routes' name in the report.
 const AI_ROUTER: &str = "ou_ai::build_router (AI daily usage, AI credits, the global and chat LLM providers, investigation rules' retired route; under /api) on PgAiStore and AppCache, telling callers apart with the shared PgAuthResolver";
 
@@ -1413,13 +1486,30 @@ fn ai(
         Arc::clone(&resolver),
         ai_core.store.clone(),
         ai_core.store.clone(),
-        ai_core.usage,
+        ai_core.usage.clone(),
         ai_core.billing.clone(),
     );
     builder.mount(
         feature_set,
         AI_ROUTER,
         not_served_yet(Router::new().nest("/api", ou_ai::build_router(Arc::new(state)))),
+    );
+    let code_state = ou_ai::code_task::CodeTaskApiState::new(
+        Arc::clone(&resolver),
+        context.database.service(),
+        context.datastores.postgres.clone(),
+        ai_core.store.clone(),
+        ai_core.store.clone(),
+        ai_core.usage.clone(),
+        ai_core.billing.clone(),
+    );
+    builder.mount(
+        feature_set,
+        CODE_TASK_ROUTER,
+        not_served_yet(Router::new().nest(
+            "/api",
+            ou_ai::code_task::build_code_task_router(Arc::new(code_state)),
+        )),
     );
     let default_provider = ou_ai::LLMProviderConfig {
         llm_type: ou_ai::LlmType::OpenAI,
@@ -1615,10 +1705,10 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         Arc::new(McpCatalog::build_from_schema_ir()),
         oauth,
         write_policy,
-        Arc::new(PgMcpBackend::with_auth_resolver(
-            context.database.service(),
-            Arc::clone(&resolver),
-        )),
+        Arc::new(
+            PgMcpBackend::with_auth_resolver(context.database.service(), Arc::clone(&resolver))
+                .with_api_client(Arc::new(builder.app.clone())),
+        ),
         Arc::new(PgApiKeyVerifier::new(Arc::clone(&resolver))),
     )
     .with_app_version(env.get("APP_VERSION"))

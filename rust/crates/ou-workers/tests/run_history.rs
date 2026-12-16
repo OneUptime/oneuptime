@@ -5,10 +5,11 @@
 
 use chrono::{DateTime, Utc};
 use fred::prelude::{Builder, Client, ClientLike, Config, KeysInterface, LuaInterface};
+use ou_workers::catalog::JobExecutionResult;
 use ou_workers::execution::{ScheduledJobOutcome, ScheduledJobRunRecord, ScheduledJobRunRecorder};
 use ou_workers::run_history::{
-    describe_run_error, describe_run_error_with_limit, outcome_word, RECORDS_SINCE_TTL_SECS,
-    RECORD_TTL_SECS,
+    describe_run_error, describe_run_error_with_limit, describe_run_summary, outcome_word,
+    RECORDS_SINCE_TTL_SECS, RECORD_TTL_SECS,
 };
 use ou_workers::ValkeyRunRecorder;
 use std::collections::BTreeMap;
@@ -36,6 +37,7 @@ fn run(
         finished_at: at(FINISHED)?,
         duration_ms: 2_500,
         error: error.map(str::to_string),
+        done: None,
     })
 }
 
@@ -198,6 +200,49 @@ async fn failures_and_skips_count_up_and_a_success_clears_them() -> TestResult {
     );
     let since: Option<String> = client.get(recorder.records_since_key()).await?;
     assert_eq!(since.as_deref(), Some(FINISHED));
+    forget(&client, vec![key, recorder.records_since_key()]).await
+}
+
+/// A success keeps what its job said it did, so a job that never finds
+/// anything to do can be told from one that works; a later success that
+/// said nothing takes it away, and a failure leaves the last success's.
+#[tokio::test]
+async fn a_success_keeps_what_its_job_said_it_did() -> TestResult {
+    let (client, recorder) = ou_testkit::or_skip!(recorder().await?);
+    let job = "Incident:DeleteResolvedIncidents";
+    let key = recorder.record_key(job);
+    let mut did = run(job, ScheduledJobOutcome::Success, None)?;
+    did.done = Some(JobExecutionResult {
+        records_processed: 3,
+        summary: "deleted 3 incidents\nsecond line".to_string(),
+    });
+    recorder.write(&did).await?;
+    let kept = hash(&client, &key).await?;
+    assert_eq!(kept.get("recordsProcessed").map(String::as_str), Some("3"));
+    assert_eq!(
+        kept.get("summary").map(String::as_str),
+        Some("deleted 3 incidents")
+    );
+
+    recorder
+        .write(&run(job, ScheduledJobOutcome::Failed, Some("refused"))?)
+        .await?;
+    let after_failure = hash(&client, &key).await?;
+    assert_eq!(
+        after_failure.get("recordsProcessed").map(String::as_str),
+        Some("3")
+    );
+
+    recorder
+        .write(&run(job, ScheduledJobOutcome::Success, None)?)
+        .await?;
+    let said_nothing = hash(&client, &key).await?;
+    assert!(!said_nothing.contains_key("recordsProcessed"));
+    assert!(!said_nothing.contains_key("summary"));
+    assert_eq!(
+        describe_run_summary(&"y".repeat(400)),
+        format!("{}...", "y".repeat(300))
+    );
     forget(&client, vec![key, recorder.records_since_key()]).await
 }
 
