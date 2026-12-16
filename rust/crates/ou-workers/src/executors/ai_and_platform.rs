@@ -21,7 +21,7 @@ use crate::executors::code_fix_queue;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::executors::{finding_alerts, health_record, instance_capacity};
+use crate::executors::{finding_alerts, health_record, instance_capacity, served_certificate};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use chrono_tz::Tz;
@@ -208,7 +208,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
                 platform_jobs::evaluate_clickhouse_pruning(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:EvaluateServedCertificate" => {
-                platform_jobs::check_primary_host_certificate(&self.deps, &ctx.deadline).await?
+                served_certificate::evaluate_served_certificate(&self.deps, &ctx.deadline).await?
             }
             "InstanceHealth:RecordFindings" => {
                 health_record::record_health_findings(&self.deps, &ctx.deadline).await?

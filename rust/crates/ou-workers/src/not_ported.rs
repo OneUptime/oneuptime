@@ -697,11 +697,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         14514,
         "Re-checked incoming email monitors so a silent mailbox changed status; the job here never matched a monitor's criteria and only stamped a time.",
     ),
-    not_run(
-        "InstanceHealth:EvaluateServedCertificate",
-        14399,
-        "Opened a TLS connection to the host, read the served certificate and failed orders, and emailed master admins; the job here only read the stored expiry.",
-    ),
     partial(
         "InstanceHealth:RecordFindings",
         14399,

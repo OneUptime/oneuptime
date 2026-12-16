@@ -56,20 +56,32 @@ fn now() -> DateTime<Utc> {
         .unwrap_or_default()
 }
 
-/// `params`, valid from `from` hours after [`now`] to `to` hours after it.
-fn valid(mut params: CertificateParams, from: i64, to: i64) -> CertificateParams {
-    let base = date_time_ymd(2026, 12, 4) + StdDuration::from_secs(10 * 3600);
-    let shift = |hours: i64| {
-        let by = StdDuration::from_secs(hours.unsigned_abs() * 3600);
-        if hours >= 0 {
-            base + by
-        } else {
-            base - by
-        }
+/// `params`, valid from `from` hours after `base` to `to` hours after it.
+fn valid_around(
+    base: DateTime<Utc>,
+    mut params: CertificateParams,
+    from: i64,
+    to: i64,
+) -> CertificateParams {
+    let epoch = date_time_ymd(1970, 1, 1);
+    let at = |hours: i64| {
+        let seconds = base.timestamp() + hours * 3600;
+        epoch + StdDuration::from_secs(u64::try_from(seconds).unwrap_or_default())
     };
-    params.not_before = shift(from);
-    params.not_after = shift(to);
+    params.not_before = at(from);
+    params.not_after = at(to);
     params
+}
+
+/// `params`, valid from `from` hours after [`now`] to `to` hours after it.
+fn valid(params: CertificateParams, from: i64, to: i64) -> CertificateParams {
+    valid_around(now(), params, from, to)
+}
+
+/// `params`, valid from `from` hours from the real now to `to` hours from
+/// it: what a server this test starts presents, as a client checks it now.
+fn live(params: CertificateParams, from: i64, to: i64) -> CertificateParams {
+    valid_around(Utc::now(), params, from, to)
 }
 
 const DAY: i64 = 24;
@@ -114,9 +126,11 @@ fn signed(
 /// O=OneUptime, OU=Ingress.
 fn ingress_placeholder(
     name: &str,
+    base: DateTime<Utc>,
     to_hours: i64,
 ) -> Result<Made, Box<dyn std::error::Error + Send + Sync>> {
-    let mut params = valid(
+    let mut params = valid_around(
+        base,
         CertificateParams::new(vec![name.to_string()])?,
         -DAY,
         to_hours,
@@ -178,7 +192,7 @@ fn each_certificate_people_may_get_is_said_as_what_it_is() -> TestResult {
 
     // The ingress's temporary certificate: Let's Encrypt has not issued HOST's yet.
     let placeholder = classified(
-        &ingress_placeholder(HOST, 3 * DAY)?,
+        &ingress_placeholder(HOST, now(), 3 * DAY)?,
         Some("DEPTH_ZERO_SELF_SIGNED_CERT"),
     )?;
     assert_eq!(placeholder.state, ServedCertificateState::Placeholder);
@@ -359,7 +373,7 @@ async fn a_server_is_read_as_a_browser_reads_it() -> TestResult {
     let trusted = PemFile::new(&root.pem())?;
 
     // The ingress's temporary certificate.
-    let placeholder = serve(ingress_placeholder("localhost", 3 * DAY)?, &[]).await?;
+    let placeholder = serve(ingress_placeholder("localhost", Utc::now(), 3 * DAY)?, &[]).await?;
     let fact = check_served_certificate(&https_at(placeholder, None), now, true)
         .await
         .ok_or("https is checked")?;
@@ -368,7 +382,7 @@ async fn a_server_is_read_as_a_browser_reads_it() -> TestResult {
 
     // A self-signed certificate is not trusted, with OpenSSL's reason.
     let own_key = KeyPair::generate()?;
-    let self_signed = valid(names(&["localhost"])?, -DAY, 90 * DAY).self_signed(&own_key)?;
+    let self_signed = live(names(&["localhost"])?, -DAY, 90 * DAY).self_signed(&own_key)?;
     let untrusted = serve(
         Made {
             der: self_signed.der().clone(),
@@ -385,7 +399,7 @@ async fn a_server_is_read_as_a_browser_reads_it() -> TestResult {
 
     // One a trusted authority signed, for another name.
     let other = serve(
-        signed(valid(names(&["other.test"])?, -DAY, 90 * DAY), &root)?,
+        signed(live(names(&["other.test"])?, -DAY, 90 * DAY), &root)?,
         &[],
     )
     .await?;
@@ -398,7 +412,7 @@ async fn a_server_is_read_as_a_browser_reads_it() -> TestResult {
     // The same authority's certificate for the name: untrusted until the
     // authority is one of your own (NODE_EXTRA_CA_CERTS), then fine.
     let valid_port = serve(
-        signed(valid(names(&["localhost"])?, -DAY, 90 * DAY), &root)?,
+        signed(live(names(&["localhost"])?, -DAY, 90 * DAY), &root)?,
         &[],
     )
     .await?;
@@ -1163,7 +1177,7 @@ async fn oneuptime_health_makes_the_check_and_the_admin_dashboard_reads_its_find
     // it expires in five days, its last renewal refused by a CAA record.
     let own_key = KeyPair::generate()?;
     // It names no issuer, as a certificate made by hand may not.
-    let mut unnamed = valid(names(&["localhost"])?, -DAY, 90 * DAY);
+    let mut unnamed = live(names(&["localhost"])?, -DAY, 90 * DAY);
     unnamed.distinguished_name = DistinguishedName::new();
     let self_signed = unnamed.self_signed(&own_key)?;
     let port = serve(

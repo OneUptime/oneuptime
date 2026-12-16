@@ -9,6 +9,7 @@ mod health_record;
 mod llm_connections;
 mod registry;
 mod scheduled_maintenance;
+mod served_certificate;
 mod server_alerts;
 mod support;
 mod update_check;

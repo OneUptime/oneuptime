@@ -37,11 +37,13 @@ pub mod executors {
     pub mod health_record;
     pub mod incidents;
     pub mod instance_capacity;
+    pub mod instance_health_notification;
     pub mod monitors;
     pub mod on_call;
     pub mod owner_notifications;
     pub mod platform_jobs;
     pub mod scheduled_maintenance;
+    pub mod served_certificate;
     pub mod server_alert_destinations;
     pub mod server_alert_test;
     pub mod server_sending_states;
