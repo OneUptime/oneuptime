@@ -167,6 +167,16 @@ flowchart TB
 
 Para ver cómo se juzgó una comprobación, abra la **Vista general** del monitor: la tarjeta **Resumen del monitor** muestra qué criterio coincidió y qué hizo cada uno, incluido un incidente que se omitió porque ya había uno abierto.
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## Quién recibe aviso cuando falla
 
 **Cuando falla** dice en pocas frases qué pasa cuando el monitor falla y a quién se avisa: el estado que establece, el incidente o la alerta que abre, quién recibe un correo y a quién avisa, por su nombre. Cada cosa que impediría avisar a alguien aparece en su propia línea, con un enlace a la página que la corrige. Está en la **Vista general** de un monitor, debajo de sus criterios en su página **Criterios**, en el paso de criterios de **Crear monitor** para el monitor que estás configurando, y en la configuración guiada de sitios web.

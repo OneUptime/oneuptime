@@ -167,6 +167,16 @@ flowchart TB
 
 要查看一次检查是如何判断的，请打开监视器的 **概览**：**监视器摘要** 卡片显示哪个条件匹配、每个条件做了什么，包括因已有一个打开而跳过的事件。
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## 宕机时会通知谁
 
 **宕机时** 用几句话说明监视器失败时会发生什么、会通知谁：它设置的状态、它创建的事件或警报、谁会收到电子邮件、它会呼叫谁，并写出名字。任何会让某人收不到通知的问题都单独占一行，并附有修复它的页面链接。它显示在监视器的 **概览** 中、**标准** 页面的标准下方、**创建监视器** 的标准步骤中（针对您正在设置的监视器），以及网站引导式设置中。

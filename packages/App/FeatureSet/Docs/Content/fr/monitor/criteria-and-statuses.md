@@ -167,6 +167,16 @@ flowchart TB
 
 Pour voir comment une vérification a été jugée, ouvrez la **Vue d'ensemble** du moniteur : la carte **Résumé du moniteur** montre quel critère a correspondu et ce que chacun a fait, y compris un incident ignoré parce qu'un autre était déjà ouvert.
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## Qui est prévenu quand il tombe en panne
 
 **Quand il tombe en panne** dit en quelques phrases ce qui se passe quand le moniteur tombe en panne et qui est prévenu : le statut qu'il définit, l'incident ou l'alerte qu'il ouvre, qui reçoit un e-mail et qui il alerte, nommément. Chaque chose qui empêcherait quelqu'un d'être prévenu figure sur sa propre ligne, avec un lien vers la page qui la corrige. On le trouve dans la **Vue d'ensemble** d'un moniteur, sous ses critères sur sa page **Critères**, à l'étape des critères de **Créer un moniteur** pour le moniteur que vous configurez, et dans la configuration guidée d'un site web.

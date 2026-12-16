@@ -167,6 +167,16 @@ flowchart TB
 
 Чтобы увидеть, как была оценена проверка, откройте **Обзор** монитора: карточка **Сводка монитора** показывает, какой критерий совпал и что сделал каждый, включая инцидент, пропущенный потому, что один уже был открыт.
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## Кому сообщают, когда он падает
 
 **Когда он упадёт** в нескольких предложениях говорит, что происходит, когда монитор отказывает, и кому сообщают: какой статус он ставит, какой инцидент или оповещение открывает, кто получает письмо и кого он вызывает, по именам. Всё, что помешало бы кому-то узнать о сбое, стоит на отдельной строке со ссылкой на страницу, где это исправляется. Карточка есть на странице **Обзор** монитора, под его критериями на странице **Критерии**, на шаге критериев в **Создать монитор** для монитора, который вы настраиваете, и в пошаговой настройке для сайтов.

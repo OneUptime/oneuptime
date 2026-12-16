@@ -167,6 +167,16 @@ flowchart TB
 
 For at se, hvordan en kontrol blev vurderet, skal du åbne monitorens **Oversigt**: kortet **Monitor-resumé** viser, hvilket kriterium der matchede, og hvad hvert kriterium gjorde, også en hændelse, der blev sprunget over, fordi der allerede var en åben.
 
+### Keep one incident as severity changes
+
+Link incident actions when a service can go from degraded to offline and back during one problem. In the Offline incident action, open **More fields → Link to incident action** and choose the Degraded action in the same check step. The first matching criterion sets the shared incident severity: Minor while degraded, Major while offline, then Minor again if it returns to degraded. A direct outage opens at Major.
+
+The incident keeps the title, ownership and **Auto Resolve Incident** setting of the action that opened it. With auto-resolve on, it resolves when none of the linked criteria match. Other incident actions remain independent. Links use action IDs, so renaming or reordering criteria preserves them. Links apply to whole-monitor checks; per-series, grouped incoming requests and Incoming Email checks keep separate incidents.
+
+For an unlinked action, **Severity escalation** can raise severity after the monitor stays offline for the configured number of minutes. Both the incident and the current offline period must be at least that old, and the criterion must still match. A recovery restarts the offline clock. The change happens on a matching check, not on a separate timer.
+
+Actual severity changes appear on the public incident timeline when the incident is visible on that status page. Existing on-call rules can react to the change. To notify status-page subscribers about it, publish a public note.
+
 ## Hvem der får besked, når den går ned
 
 **Når den går ned** fortæller i få sætninger, hvad der sker, når monitoren fejler, og hvem der får besked: den status, den sætter, den hændelse eller advarsel, den åbner, hvem der får en e-mail, og hvem den tilkalder, med navn. Alt, der ville forhindre nogen i at få besked, står på sin egen linje med et link til den side, hvor det rettes. Du finder det i en monitors **Oversigt**, under kriterierne på siden **Kriterier**, i kriterietrinnet i **Opret monitor** for den monitor, du er ved at oprette, og i den guidede opsætning af websites.
