@@ -1739,6 +1739,18 @@ mod tests {
         Ok(addr)
     }
 
+    /// A kubectl in `dir` that answers `kubectl version --client -o json` as kubectl
+    /// v1.37.4 does. A collector probes its kubectl's version before it registers, so a
+    /// test that ran the host's kubectl (or found none) would depend on the host.
+    fn kubectl_of_version_1_37_4(dir: &Path) -> std::io::Result<String> {
+        let kubectl = dir.join("kubectl");
+        write_script(
+            &kubectl,
+            "#!/bin/sh\necho '{\"clientVersion\":{\"gitVersion\":\"v1.37.4\"}}'\n",
+        )?;
+        Ok(kubectl.to_string_lossy().into_owned())
+    }
+
     /// An executor for cluster `prod-k8s` whose ServiceAccount token and CA exist in `dir`.
     fn executor_in(
         dir: &Path,
@@ -2033,11 +2045,11 @@ mod tests {
                 ca: sa_dir.path().join("ca.crt"),
                 namespace: sa_dir.path().join("namespace"),
             },
-            "kubectl",
+            kubectl_of_version_1_37_4(sa_dir.path())?,
         );
         let (tx, rx) = watch::channel(false);
         let run = tokio::spawn(async move { col.run(ctx, rx).await });
-        for _ in 0..100 {
+        for _ in 0..500 {
             if !claimed.lock().is_empty() {
                 break;
             }
@@ -2055,7 +2067,8 @@ mod tests {
                 "allowWrites": true,
                 "allowNodeOperations": true,
                 "writeNamespaces": ["app", "prod"],
-                "podNamespace": "oneuptime"
+                "podNamespace": "oneuptime",
+                "kubectlVersion": "v1.37.4"
             })
         );
         let claim = claimed.lock().first().cloned().ok_or("claim body")?;
@@ -2112,7 +2125,7 @@ mod tests {
                 ca: sa_dir.path().join("ca.crt"),
                 namespace: sa_dir.path().join("namespace"),
             },
-            "kubectl",
+            kubectl_of_version_1_37_4(sa_dir.path())?,
         );
         let (tx, rx) = watch::channel(false);
         let run = tokio::spawn(async move { col.run(ctx, rx).await });

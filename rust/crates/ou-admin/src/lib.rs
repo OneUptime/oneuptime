@@ -35,6 +35,7 @@ pub mod answers;
 pub mod certificates;
 pub mod clock;
 pub mod custom_domain_allowed;
+pub mod health_catalogue;
 pub mod health_findings;
 pub mod ingress_certificates;
 pub mod master_admin_auth;
@@ -108,6 +109,62 @@ pub struct AdminState {
     last_backup_run: Arc<RwLock<Option<Value>>>,
     last_network_check: Arc<RwLock<Option<Value>>>,
     app_version: Arc<str>,
+    health_settings: HealthSettings,
+}
+
+/// What OneUptime Health reads of this server's settings (#14399).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthSettings {
+    /// How this server was installed: its findings' fixes and guides are this install's.
+    pub install_kind: ou_config::setup::InstallKind,
+    /// Whether this is the Enterprise Edition, when the app says.
+    pub is_enterprise_edition: Option<bool>,
+    /// `DISABLE_UPDATE_CHECK`.
+    pub is_update_check_disabled: bool,
+    /// `SERVER_PRODUCTS`: the products switched off until an admin saves their own.
+    pub server_products: String,
+    /// `DISABLE_TELEMETRY_INGESTION`.
+    pub is_telemetry_ingestion_stopped: bool,
+    /// The chart's migrate Job, when the app does not run the migrations at boot.
+    pub migrate_job: Option<health_findings::MigrateJob>,
+}
+
+impl Default for HealthSettings {
+    fn default() -> Self {
+        Self {
+            install_kind: ou_config::setup::InstallKind::Unknown,
+            is_enterprise_edition: None,
+            is_update_check_disabled: false,
+            server_products: String::new(),
+            is_telemetry_ingestion_stopped: false,
+            migrate_job: None,
+        }
+    }
+}
+
+impl HealthSettings {
+    /// The settings as `env` has them, on the edition `is_enterprise_edition` says.
+    pub fn from_env(env: &EnvSource, is_enterprise_edition: bool) -> Self {
+        let mut warnings = Vec::new();
+        Self {
+            install_kind: ou_config::setup::InstallKind::from_env(env),
+            is_enterprise_edition: Some(is_enterprise_edition),
+            is_update_check_disabled: env.parse_switch(
+                "DISABLE_UPDATE_CHECK",
+                false,
+                false,
+                &mut warnings,
+            ),
+            server_products: env.get("SERVER_PRODUCTS").unwrap_or_default().to_string(),
+            is_telemetry_ingestion_stopped: env.parse_switch(
+                "DISABLE_TELEMETRY_INGESTION",
+                false,
+                false,
+                &mut warnings,
+            ),
+            migrate_job: health_findings::MigrateJob::from_env(env),
+        }
+    }
 }
 
 impl fmt::Debug for AdminState {
@@ -212,6 +269,7 @@ impl AdminState {
             last_backup_run: Arc::new(RwLock::new(None)),
             last_network_check: Arc::new(RwLock::new(None)),
             app_version: Arc::from(ou_config::BUILD_VERSION),
+            health_settings: HealthSettings::default(),
         }
     }
 
@@ -231,6 +289,18 @@ impl AdminState {
     /// The release this server runs, as [`Self::with_app_version`] set it.
     pub fn app_version(&self) -> &str {
         &self.app_version
+    }
+
+    /// What OneUptime Health reads of this server's settings: how it was
+    /// installed, its edition, and the settings its answer reports (#14399).
+    pub fn with_health_settings(mut self, settings: HealthSettings) -> Self {
+        self.health_settings = settings;
+        self
+    }
+
+    /// The settings [`Self::with_health_settings`] set.
+    pub fn health_settings(&self) -> &HealthSettings {
+        &self.health_settings
     }
 
     /// Attaches an [`AuthResolver`] used to enforce master-admin authentication
@@ -395,7 +465,15 @@ impl AdminState {
         let mut eval = PgInstallationHealthFindings::new(pool)
             .with_thresholds(self.health_thresholds.clone())
             .with_monitored_queues(self.monitored_queues.clone())
-            .with_self_heartbeat_host(self.self_heartbeat_host.clone());
+            .with_self_heartbeat_host(self.self_heartbeat_host.clone())
+            .with_install_kind(self.health_settings.install_kind)
+            .with_enterprise_edition(self.health_settings.is_enterprise_edition)
+            .with_app_version(&self.app_version)
+            .with_migration_fix_on(health_findings::migration_fix_on(
+                self.health_settings.install_kind,
+                self.health_settings.migrate_job.as_ref(),
+                &self.app_version,
+            ));
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }
