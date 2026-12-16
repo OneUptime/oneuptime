@@ -652,9 +652,8 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "UserNotificationRule"
-           (_id, version, "projectId", "ruleType", "userId", "notifyAfterMinutes")
-           VALUES ($1, 1, $2, 'WhenUserIsOnCall', $3, 0)"#,
+        r#"INSERT INTO "UserEmail" (_id, version, "projectId", "userId", email, "isVerified", "verificationCode")
+           VALUES ($1, 1, $2, $3, 'carol@gov.test', true, '123456')"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)
@@ -663,7 +662,7 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     .await?;
     sqlx::query(
         r#"INSERT INTO "TeamComplianceSetting" (_id, version, "projectId", "teamId", enabled, "ruleType")
-           VALUES ($1, 1, $2, $3, true, 'HasNotificationEmail')"#,
+           VALUES ($1, 1, $2, $3, true, 'HasNotificationEmailMethod')"#,
     )
     .bind(Uuid::new_v4())
     .bind(project_id)
@@ -724,13 +723,13 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
             "PUT",
             "/branding/settings",
             &[admin],
-            Some(json!({"logoDataUrl":"not-valid"}))
+            Some(json!({"logo":"not-valid"}))
         )
         .await?
         .0,
         StatusCode::BAD_REQUEST
     );
-    // Partial settings (all data URLs None) -> 200.
+    // Partial settings (only productName) -> 200, keeps images null.
     assert_eq!(
         send(
             &wl,
@@ -743,23 +742,47 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
         .0,
         StatusCode::OK
     );
-    let (st, _) = send(
+    let (st, put_body) = send(
         &wl,
         "PUT",
         "/branding/settings",
         &[admin],
         Some(json!({
             "productName": "AcmeOps",
-            "logoDataUrl": data_url,
-            "darkLogoDataUrl": data_url,
-            "faviconDataUrl": data_url
+            "websiteUrl": "https://acmeops.example.com",
+            "logo": data_url,
+            "darkLogo": data_url,
+            "favicon": data_url
         })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(put_body["logo"]["type"], "image/png");
     let (st, s) = send(&wl, "GET", "/branding/settings", &[admin], None).await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(s["productName"], "AcmeOps");
+    assert_eq!(s["websiteUrl"], "https://acmeops.example.com");
+    assert_eq!(s["logo"]["type"], "image/png");
+    assert!(s["logo"]["url"]
+        .as_str()
+        .is_some_and(|u| u.starts_with("/api/branding/logo?v=")));
+    assert_eq!(s["darkLogo"]["type"], "image/png");
+    assert_eq!(s["favicon"]["type"], "image/png");
+    // Partial update of productName alone MUST NOT erase stored images or websiteUrl!
+    let (st, partial) = send(
+        &wl,
+        "PUT",
+        "/branding/settings",
+        &[admin],
+        Some(json!({"productName": "AcmeOps2"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(partial["productName"], "AcmeOps2");
+    assert_eq!(partial["websiteUrl"], "https://acmeops.example.com");
+    assert_eq!(partial["logo"]["type"], "image/png");
+    assert_eq!(partial["darkLogo"]["type"], "image/png");
+    assert_eq!(partial["favicon"]["type"], "image/png");
     assert_eq!(
         send(&wl, "GET", "/branding/logo", &[], None).await?.0,
         StatusCode::OK
@@ -997,7 +1020,28 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(comp["teamId"], team_id.to_string());
-    assert_eq!(comp["nonCompliantMembers"], 1);
+    assert_eq!(comp["complianceSettings"].as_array().map(Vec::len), Some(1));
+    assert_eq!(comp["complianceSettings"][0]["compliantCount"], 1);
+    assert_eq!(comp["complianceSettings"][0]["nonCompliantCount"], 1);
+    let statuses = comp["userComplianceStatuses"]
+        .as_array()
+        .ok_or("expected userComplianceStatuses array")?;
+    assert_eq!(statuses.len(), 2);
+    assert_eq!(
+        statuses
+            .iter()
+            .find(|u| u["userId"] == user_id.to_string())
+            .and_then(|u| u["isCompliant"].as_bool()),
+        Some(false)
+    );
+    assert_eq!(
+        statuses
+            .iter()
+            .find(|u| u["userId"] == compliant_user_id.to_string())
+            .and_then(|u| u["isCompliant"].as_bool()),
+        Some(true)
+    );
+    assert_eq!(comp["invitedMemberCount"], 0);
     let (st, comp_nr) = send(
         &tc,
         "GET",
@@ -1007,7 +1051,14 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(comp_nr["compliant"], true);
+    assert_eq!(
+        comp_nr["complianceSettings"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(
+        comp_nr["userComplianceStatuses"].as_array().map(Vec::len),
+        Some(0)
+    );
     // Cross-tenant access refused with 422, bad caller project UUID with 422, invalid team UUID with 400!
     assert_eq!(
         send(
@@ -1134,7 +1185,11 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
             "POST",
             "/global-config/help-and-support",
             &[admin],
-            Some(json!({"supportUrl":"https://support.acme.test"}))
+            Some(json!({
+                "item": "helpLink",
+                "choice": "link",
+                "value": "https://support.acme.test"
+            }))
         )
         .await?
         .0,
@@ -1149,7 +1204,13 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(got["supportUrl"], "https://support.acme.test");
+    assert_eq!(got["settings"]["helpLink"]["choice"], "link");
+    assert_eq!(
+        got["settings"]["helpLink"]["value"],
+        "https://support.acme.test"
+    );
+    assert_eq!(got["isOneUptimeCloud"], false);
+    assert!(got["canSendEmail"].is_boolean());
     let (st, links) = send(
         &hs,
         "GET",
@@ -1159,7 +1220,8 @@ async fn pg_governance_store_and_all_8_routers() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(links["supportUrl"], "https://support.acme.test");
+    assert_eq!(links["helpLink"]["choice"], "link");
+    assert_eq!(links["helpLink"]["value"], "https://support.acme.test");
 
     // ---- 6. Backup Router + Real pg_dump/pg_restore Execution & Path Safety ----
     let bk_storage = tempfile::TempDir::new()?;

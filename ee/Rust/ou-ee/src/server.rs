@@ -53,6 +53,7 @@ use crate::billing_hooks::{
 };
 use crate::caller::EeAuth;
 use crate::governance::validate_branding_image_data_url;
+use crate::help_and_support::BrandingImageKind;
 use crate::license::{
     LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, TrustedLicenseKeyRing,
 };
@@ -309,6 +310,7 @@ impl EnterpriseAreaHook for WhiteLabelInitArea {
 #[derive(Debug)]
 struct HelpAndSupportInitArea {
     store: Arc<PgGovernanceStore>,
+    env: EnvSource,
 }
 
 #[async_trait]
@@ -318,6 +320,7 @@ impl EnterpriseAreaHook for HelpAndSupportInitArea {
     }
 
     async fn init(&self) -> Result<(), String> {
+        let _ = self.store.seed_help_and_support_from_env(&self.env).await;
         let _ = self.store.load_help_and_support().await;
         Ok(())
     }
@@ -579,6 +582,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         runner.replace(Arc::new(SessionLengthArea::new(lengths)));
         runner.replace(Arc::new(HelpAndSupportInitArea {
             store: Arc::clone(governance),
+            env: context.env.clone(),
         }));
         init_outcome("init", &runner.init_all().await)
     }
@@ -757,13 +761,13 @@ impl EnterpriseModule for OneUptimeEnterprise {
             product_name: settings.product_name,
             favicon_url: settings
                 .favicon_data_url
-                .map(|_| "/api/branding/favicon".to_string()),
+                .map(|_| BrandingImageKind::Favicon.public_path(settings.updated_at)),
             logo_url: settings
                 .logo_data_url
-                .map(|_| "/api/branding/logo".to_string()),
+                .map(|_| BrandingImageKind::Logo.public_path(settings.updated_at)),
             dark_logo_url: settings
                 .dark_logo_data_url
-                .map(|_| "/api/branding/dark-logo".to_string()),
+                .map(|_| BrandingImageKind::DarkLogo.public_path(settings.updated_at)),
         };
         (branding.product_name.is_some()
             || branding.favicon_url.is_some()

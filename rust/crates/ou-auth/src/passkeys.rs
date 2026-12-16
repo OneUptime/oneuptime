@@ -749,7 +749,7 @@ pub async fn generate_registration_options(
         "timeout": 300_000,
         "excludeCredentials": exclude_credentials,
         "authenticatorSelection": {
-            "residentKey": if is_passkey { "required" } else { "preferred" },
+            "residentKey": if is_passkey { "required" } else { "discouraged" },
             "userVerification": policy.as_str(),
         },
         "attestation": "none",

@@ -188,11 +188,13 @@ async fn webauthn_registration_checks_valkey_reauthentication_and_fails_closed()
         Ok((st, val))
     }
 
-    // 1. Without confirmation -> 403 Forbidden.
-    let (st, _) = ask_options(&app, &cookies).await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    // 1. Without confirmation -> 400 Bad Request with reauthentication refusalCode.
+    let (st, body) = ask_options(&app, &cookies).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["refusalCode"], "reauthentication_required");
+    assert_eq!(body["reauthenticationPurpose"], "OwnSignIn");
 
-    // 2. Expired confirmation (>10 minutes ago) -> 403 Forbidden.
+    // 2. Expired confirmation (>10 minutes ago) -> 400 Bad Request with refusalCode.
     let expired_ms = Utc::now().timestamp_millis() - (11 * 60 * 1000);
     record_reauthentication_confirmation(
         app.state.challenges.as_ref(),
@@ -201,10 +203,12 @@ async fn webauthn_registration_checks_valkey_reauthentication_and_fails_closed()
         expired_ms,
     )
     .await?;
-    let (st, _) = ask_options(&app, &cookies).await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, body) = ask_options(&app, &cookies).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["refusalCode"], "reauthentication_required");
+    assert_eq!(body["reauthenticationPurpose"], "OwnSignIn");
 
-    // 3. Confirmation for a different user -> 403 Forbidden.
+    // 3. Confirmation for a different user -> 400 Bad Request with refusalCode.
     record_reauthentication_confirmation(
         app.state.challenges.as_ref(),
         &session_id,
@@ -212,8 +216,10 @@ async fn webauthn_registration_checks_valkey_reauthentication_and_fails_closed()
         Utc::now().timestamp_millis(),
     )
     .await?;
-    let (st, _) = ask_options(&app, &cookies).await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, body) = ask_options(&app, &cookies).await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["refusalCode"], "reauthentication_required");
+    assert_eq!(body["reauthenticationPurpose"], "OwnSignIn");
 
     // 4. Fresh confirmation in Valkey/ChallengeStore -> 200 OK with options!
     record_reauthentication_confirmation(

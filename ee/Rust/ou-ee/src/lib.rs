@@ -22,6 +22,7 @@ pub mod billing;
 pub mod billing_hooks;
 pub mod caller;
 pub mod governance;
+pub mod help_and_support;
 pub mod license;
 pub mod license_hooks;
 pub mod marketplace;
@@ -36,6 +37,7 @@ pub mod server;
 pub mod session_length;
 mod stripe_api;
 mod stripe_calls;
+pub mod team_compliance;
 pub mod workers;
 
 use async_trait::async_trait;

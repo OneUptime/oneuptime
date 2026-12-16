@@ -39,6 +39,9 @@ use ou_auth::reauthentication::{
     generate_webauthn_options, verify_webauthn_assertion, ReauthenticationWebAuthnKind,
     KIND_REQUIRED_MESSAGE, NO_PASSKEY_MESSAGE,
 };
+use ou_auth::request_origin::{
+    read_session_sign_in, SessionSignIn, SessionSignInAgain, SignInMethod,
+};
 use ou_auth::AuthError;
 use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
 use ou_db_pg::InteractionProps;
@@ -483,6 +486,120 @@ pub(crate) async fn assert_session_confirmed(
     assert_confirmed(state, props, ReauthenticationPurpose::AdminChange).await
 }
 
+/// Live session metadata read from Postgres (`UserSession`) for Sign In Again
+/// reauthentication (`getSignInConfirmedUntil` / `getSignInAgain`).
+struct LiveSessionRow {
+    created_at_ms: i64,
+    sign_in: Option<SessionSignIn>,
+}
+
+async fn read_live_session_row(
+    state: &CoreDomainState,
+    session: &Session,
+) -> Result<Option<LiveSessionRow>, DomainError> {
+    let Some(pool) = state.store.pg_pool() else {
+        return Ok(None);
+    };
+    let (Ok(sess_uuid), Ok(user_uuid)) = (
+        uuid::Uuid::parse_str(&session.session_id),
+        uuid::Uuid::parse_str(&session.user_id),
+    ) else {
+        return Ok(None);
+    };
+    let row: Option<(chrono::DateTime<chrono::Utc>, Option<Value>)> = sqlx::query_as(
+        r#"SELECT "createdAt", "additionalInfo"
+           FROM "UserSession"
+           WHERE _id = $1 AND "userId" = $2 AND "isRevoked" = false AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(sess_uuid)
+    .bind(user_uuid)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| DomainError::Internal(format!("read UserSession for reauthentication: {e}")))?;
+    Ok(row.map(|(created_at, info)| LiveSessionRow {
+        created_at_ms: created_at.timestamp_millis(),
+        sign_in: read_session_sign_in(info.as_ref()),
+    }))
+}
+
+fn sign_in_confirmed_until_from_row(row: &LiveSessionRow, now_ms: i64) -> Option<i64> {
+    let sign_in = row.sign_in.as_ref()?;
+    let confirmed_at = match &sign_in.sign_in_again {
+        Some(SessionSignInAgain::Confirmed { reauthenticated_at }) => {
+            Some(reauthenticated_at.timestamp_millis())
+        }
+        Some(SessionSignInAgain::Refused { .. }) => None,
+        None if sign_in.method == SignInMethod::SignInLink => Some(row.created_at_ms),
+        None => None,
+    }?;
+    let until = confirmed_at.saturating_add(WINDOW_MS);
+    (until > now_ms).then_some(until)
+}
+
+fn is_provider_sign_in_method(method: SignInMethod) -> bool {
+    matches!(
+        method,
+        SignInMethod::Google
+            | SignInMethod::Microsoft
+            | SignInMethod::Saml
+            | SignInMethod::OpenIdConnect
+            | SignInMethod::Vercel
+    )
+}
+
+fn sign_in_again_route(
+    sign_in: Option<&SessionSignIn>,
+) -> (Option<String>, &'static str, Option<String>) {
+    let Some(sign_in) = sign_in else {
+        return (None, "SignInPage", None);
+    };
+    match sign_in.method {
+        SignInMethod::Google => (
+            Some("/google/sign-in".to_string()),
+            "Google",
+            Some("Google".to_string()),
+        ),
+        SignInMethod::Microsoft => (
+            Some("/microsoft/sign-in".to_string()),
+            "Microsoft",
+            Some("Microsoft".to_string()),
+        ),
+        SignInMethod::Vercel => (None, "Vercel", Some("Vercel".to_string())),
+        SignInMethod::Saml => {
+            let Some(provider_id) = sign_in.sso_provider_id.as_deref() else {
+                return (None, "SignInPage", None);
+            };
+            let route = match sign_in.sso_project_id.as_deref() {
+                Some(project_id) => format!("/sso/{project_id}/{provider_id}"),
+                None => format!("/global-sso/{provider_id}"),
+            };
+            (
+                Some(route),
+                "SingleSignOn",
+                sign_in.sso_provider_name.clone(),
+            )
+        }
+        SignInMethod::OpenIdConnect => {
+            let Some(provider_id) = sign_in.sso_provider_id.as_deref() else {
+                return (None, "SignInPage", None);
+            };
+            let route = match sign_in.sso_project_id.as_deref() {
+                Some(project_id) => format!("/oidc/{project_id}/{provider_id}"),
+                None => format!("/global-oidc/{provider_id}"),
+            };
+            (
+                Some(route),
+                "SingleSignOn",
+                sign_in.sso_provider_name.clone(),
+            )
+        }
+        SignInMethod::Password | SignInMethod::SignInLink | SignInMethod::Passkey => {
+            (None, "SignInPage", None)
+        }
+    }
+}
+
 /// Until when (epoch ms) the session is confirmed, or `None` (Node's
 /// `getConfirmedUntil`), with what the account confirms with when it is
 /// known. A confirmation that cannot be read is unknown: the answer is then
@@ -510,12 +627,24 @@ async fn confirmed_until(
         Some(methods) => methods,
         None => methods_of(state, &require_user(state, &session.user_id).await?).await?,
     };
-    if kept_until.is_none() && is_unknown && !methods.sign_in_again {
+    let signed_in_until = if methods.sign_in_again {
+        read_live_session_row(state, session)
+            .await?
+            .and_then(|row| sign_in_confirmed_until_from_row(&row, now))
+    } else {
+        None
+    };
+    if kept_until.is_none() && signed_in_until.is_none() && is_unknown && !methods.sign_in_again {
         return Err(DomainError::ServiceUnavailable(
             UNAVAILABLE_MESSAGE.to_string(),
         ));
     }
-    Ok(kept_until)
+    Ok(match (kept_until, signed_in_until) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    })
 }
 
 /// When a kept confirmation was made, if it is one, of `user_id`'s.
@@ -537,25 +666,44 @@ pub(crate) async fn status(
     let user = require_user(state, &session.user_id).await?;
     let methods = methods_of(state, &user).await?;
     let until = confirmed_until(state, session, Some(methods)).await?;
+    let session_row = if methods.sign_in_again || methods.password {
+        read_live_session_row(state, session).await?
+    } else {
+        None
+    };
+    let sign_in = session_row.as_ref().and_then(|r| r.sign_in.as_ref());
     let sign_in_again = if methods.sign_in_again {
         let config = state.store.get_global_config().await?;
+        let (route, provider, provider_name) = sign_in_again_route(sign_in);
+        let refusal = sign_in.and_then(|s| match &s.sign_in_again {
+            Some(SessionSignInAgain::Refused { refusal }) => Some(refusal.as_str()),
+            _ => None,
+        });
         json!({
-            "route": null,
-            "provider": "SignInPage",
-            "providerName": null,
-            "refusal": null,
+            "route": route,
+            "provider": provider,
+            "providerName": provider_name,
+            "refusal": refusal,
             "canUseSignInLink": !config.require_sso_for_login && !config.disable_magic_link_login,
         })
     } else {
         Value::Null
     };
-    Ok(json!({
+    let signed_in_with_provider =
+        methods.password && sign_in.is_some_and(|s| is_provider_sign_in_method(s.method));
+    let mut body = json!({
         "isConfirmed": until.is_some(),
         "confirmedUntil": until.and_then(iso_millis),
         "windowInMinutes": REAUTHENTICATION_WINDOW_IN_MINUTES,
         "methods": methods_json(&methods),
         "signInAgain": sign_in_again,
-    }))
+    });
+    if signed_in_with_provider {
+        if let Some(map) = body.as_object_mut() {
+            map.insert("signedInWithProvider".to_string(), Value::Bool(true));
+        }
+    }
+    Ok(body)
 }
 
 /// What a confirmation is checked with, as the request's body names it.

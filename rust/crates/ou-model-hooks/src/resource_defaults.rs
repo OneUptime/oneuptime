@@ -19,19 +19,24 @@ use crate::monitor_steps_identity::assign_monitor_steps_ids;
 use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use crate::service_references::check_create_for_table;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat,
+    TimeZone, Utc,
+};
+use chrono_tz::Tz;
 use ou_crypto::{generate_password_salt, legacy_hash_bare};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     resolve_reference_ids, validate_references_belong_to_project, CarryForward, CreateBy, DbError,
-    DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow,
-    PlanType, ProjectScopedReference, UpdateBy,
+    DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete,
+    OnUpdate, PgHookRegistry, PgRow, PlanType, ProjectScopedReference, UpdateBy,
 };
 use ou_http_kit::ssrf::{classify_ip, is_forbidden_hostname, AddressTier};
 use serde_json::{json, Map, Number, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 use url::Url;
 use uuid::Uuid;
 
@@ -801,26 +806,28 @@ impl ModelHooks for ScheduledMaintenanceHooks {
         create_by.data.remove("currentScheduledMaintenanceState");
 
         // Atomically take next scheduled maintenance number.
-        let (counter, prefix) = if let (Some(pool), Ok(pid)) =
-            (self.postgres.as_ref(), Uuid::parse_str(&project_id))
-        {
-            let row: Option<(i32, Option<String>)> = sqlx::query_as(
-                r#"UPDATE "Project"
-                   SET "scheduledMaintenanceCounter" = COALESCE("scheduledMaintenanceCounter", 0) + 1
+        let (counter, prefix) =
+            if let (Some(pool), Ok(pid)) = (self.postgres.as_ref(), Uuid::parse_str(&project_id)) {
+                let row: Option<(i32, Option<String>)> = sqlx::query_as(
+                    r#"UPDATE "Project"
+                   SET "scheduledMaintenanceCounter" = GREATEST(
+                       COALESCE("scheduledMaintenanceCounter", 0) + 1,
+                       COALESCE("scheduledMaintenanceNumbersStartAt", 0)
+                   )
                    WHERE "_id" = $1 AND "deletedAt" IS NULL
                    RETURNING "scheduledMaintenanceCounter", "scheduledMaintenanceNumberPrefix""#,
-            )
-            .bind(pid)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| DbError::Database(e.to_string()))?;
-            match row {
-                Some((c, p)) => (i64::from(c), p),
-                None => (1, None),
-            }
-        } else {
-            (1, None)
-        };
+                )
+                .bind(pid)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+                match row {
+                    Some((c, p)) => (i64::from(c), p),
+                    None => (1, None),
+                }
+            } else {
+                (1, None)
+            };
 
         create_by
             .data
@@ -2915,15 +2922,155 @@ pub fn validate_status_page_write(data: &mut PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Internal `misc_data_props` key carrying server-computed `sendNextReportBy` from
+/// `StatusPageHooks::on_before_create` / `on_before_update` into `on_create_permitted` /
+/// `on_update_permitted` so plan/column update gates on `sendNextReportBy` are respected.
+const STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY: &str = "__ou_status_page_send_next_report_by";
+
+fn add_calendar_days_tz(dt: DateTime<Tz>, days: i64) -> DateTime<Tz> {
+    let target_date = if days >= 0 {
+        dt.date_naive()
+            .checked_add_days(Days::new(days as u64))
+            .unwrap_or_else(|| dt.date_naive())
+    } else {
+        dt.date_naive()
+            .checked_sub_days(Days::new(days.unsigned_abs()))
+            .unwrap_or_else(|| dt.date_naive())
+    };
+    let naive = target_date.and_time(dt.time());
+    dt.timezone()
+        .from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| {
+            let shifted = naive + ChronoDuration::hours(1);
+            dt.timezone().from_local_datetime(&shifted).earliest()
+        })
+        .unwrap_or(dt + ChronoDuration::days(days))
+}
+
+fn days_in_month_for_report(year: i32, month: u32) -> u32 {
+    let next = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    };
+    let cur = NaiveDate::from_ymd_opt(year, month, 1);
+    match (cur, next) {
+        (Some(c), Some(n)) => u32::try_from((n - c).num_days()).unwrap_or(28),
+        _ => 28,
+    }
+}
+
+fn add_months_tz_for_report(dt: DateTime<Tz>, months: i32) -> DateTime<Tz> {
+    let total_months = (dt.year() * 12 + (dt.month0() as i32)) + months;
+    let new_year = total_months.div_euclid(12);
+    let new_month0 = total_months.rem_euclid(12) as u32;
+    let max_day = days_in_month_for_report(new_year, new_month0 + 1);
+    let new_day = dt.day().min(max_day);
+    let naive = NaiveDate::from_ymd_opt(new_year, new_month0 + 1, new_day)
+        .unwrap_or_else(|| dt.date_naive())
+        .and_time(dt.time());
+    dt.timezone()
+        .from_local_datetime(&naive)
+        .earliest()
+        .or_else(|| {
+            let shifted = naive + ChronoDuration::hours(1);
+            dt.timezone().from_local_datetime(&shifted).earliest()
+        })
+        .unwrap_or(dt + ChronoDuration::days(i64::from(months) * 30))
+}
+
+fn parse_report_recurring_spec(interval_json: Option<&Value>) -> (&str, i64) {
+    let val_obj = interval_json.and_then(|v| v.get("value").or(Some(v)));
+    let interval_type = val_obj
+        .and_then(|v| v.get("intervalType"))
+        .and_then(Value::as_str)
+        .unwrap_or("Week");
+    let count = val_obj
+        .and_then(|v| v.get("intervalCount"))
+        .and_then(|c| c.get("value").or(Some(c)))
+        .and_then(Value::as_i64)
+        .unwrap_or(1)
+        .max(1);
+    (interval_type, count)
+}
+
+/// Computes the next calendar-aware, DST-preserving `StatusPage.sendNextReportBy`
+/// strictly after `now` in `tz_name` (matching `StatusPageService.ts` and
+/// `ou-workers::executors::status_page_subscribers::compute_initial_next_report_date`,
+/// `#14446`).
+pub fn compute_status_page_send_next_report_by(
+    report_start_date_time: Option<DateTime<Utc>>,
+    interval_json: Option<&Value>,
+    tz_name: Option<&str>,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let tz: Tz = tz_name
+        .and_then(|s| s.trim().parse::<Tz>().ok())
+        .unwrap_or(chrono_tz::UTC);
+    let (interval_type, count) = parse_report_recurring_spec(interval_json);
+
+    let anchor = report_start_date_time.unwrap_or(now).with_timezone(&tz);
+    let now_tz = now.with_timezone(&tz);
+    if anchor > now_tz {
+        return anchor.with_timezone(&Utc);
+    }
+
+    for step in 1..=2000i64 {
+        let candidate = match interval_type {
+            "Hour" | "Hours" => anchor + ChronoDuration::hours(count.saturating_mul(step)),
+            "Day" | "Days" => add_calendar_days_tz(anchor, count.saturating_mul(step)),
+            "Week" | "Weeks" => {
+                add_calendar_days_tz(anchor, count.saturating_mul(step).saturating_mul(7))
+            }
+            "Month" | "Months" => add_months_tz_for_report(
+                anchor,
+                i32::try_from(count.saturating_mul(step)).unwrap_or(1),
+            ),
+            "Year" | "Years" => add_months_tz_for_report(
+                anchor,
+                i32::try_from(count.saturating_mul(step).saturating_mul(12)).unwrap_or(12),
+            ),
+            _ => add_calendar_days_tz(anchor, step.saturating_mul(7)),
+        };
+        if candidate > now_tz {
+            return candidate.with_timezone(&Utc);
+        }
+    }
+    add_calendar_days_tz(now_tz, 7).with_timezone(&Utc)
+}
+
+fn read_report_interval_field(data: &PgRow) -> Option<Value> {
+    data.get("reportRecurringInterval")
+        .or_else(|| data.get("reportRecurringTime"))
+        .filter(|v| !v.is_null())
+        .cloned()
+}
+
+fn stored_bool_value(value: Option<&Value>) -> Option<bool> {
+    match value? {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => n.as_i64().map(|v| v != 0),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "t" | "yes" | "y" | "on" | "1" => Some(true),
+            "false" | "f" | "no" | "n" | "off" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// `StatusPage` hooks (`StatusPageService`):
 /// - On create: validates write settings (`privateUserSessionLengthInHours`, `theme`,
 ///   `visualTheme`, `allowedSubscriberEmailDomains`), enforces billing unpaid & Free-plan
 ///   limits, defaults `downtimeMonitorStatuses` to every non-operational `MonitorStatus` of
 ///   the project so new status pages count outages accurately (`#14443`), fills default bar color,
-///   theme (`System`), visual theme (`Modern`), and subscriber footer text, and checks picked
+///   theme (`System`), visual theme (`Modern`), and subscriber footer text, computes
+///   `sendNextReportBy` when reporting is enabled, and checks picked
 ///   `miscDataProps.ownerUsers` / `ownerTeams`.
 /// - On update: validates write settings (`privateUserSessionLengthInHours`, `theme`,
-///   `visualTheme`, `allowedSubscriberEmailDomains`).
+///   `visualTheme`, `allowedSubscriberEmailDomains`) and recomputes or clears `sendNextReportBy`
+///   when reporting settings change.
 /// - On create success: seeds recommended `StatusPageHistoryChartBarColorRule` rows when
 ///   `miscDataProps.addRecommendedBarColorRules == true` (all-or-none) and attaches picked owners.
 #[derive(Debug, Clone, Copy, Default)]
@@ -3112,7 +3259,55 @@ impl ModelHooks for StatusPageHooks {
             );
         }
 
+        // Normalize `reportRecurringTime` alias onto the real `reportRecurringInterval` column.
+        if let Some(alias_interval) = create_by.data.remove("reportRecurringTime") {
+            if !create_by.data.contains_key("reportRecurringInterval") {
+                create_by
+                    .data
+                    .insert("reportRecurringInterval".to_string(), alias_interval);
+            }
+        }
+
+        if stored_bool_value(create_by.data.get("isReportEnabled")) == Some(true)
+            && create_by
+                .data
+                .get("sendNextReportBy")
+                .is_none_or(Value::is_null)
+        {
+            let start = parse_timestamp(create_by.data.get("reportStartDateTime"));
+            let interval = read_report_interval_field(&create_by.data);
+            let tz = extract_str(create_by.data.get("reportTimezone"));
+            let next_report = compute_status_page_send_next_report_by(
+                start,
+                interval.as_ref(),
+                tz.as_deref(),
+                Utc::now(),
+            );
+            create_by.misc_data_props.insert(
+                STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(),
+                Value::String(next_report.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+        }
+
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        if let Some(next_val) = on_create
+            .create_by
+            .misc_data_props
+            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY)
+        {
+            on_create
+                .create_by
+                .data
+                .insert("sendNextReportBy".to_string(), next_val);
+        }
+        Ok(())
     }
 
     async fn on_create_success(
@@ -3206,11 +3401,100 @@ impl ModelHooks for StatusPageHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_status_page_write(&mut update_by.data)?;
+
+        // Normalize `reportRecurringTime` alias onto `reportRecurringInterval`.
+        if let Some(alias_interval) = update_by.data.remove("reportRecurringTime") {
+            if !update_by.data.contains_key("reportRecurringInterval") {
+                update_by
+                    .data
+                    .insert("reportRecurringInterval".to_string(), alias_interval);
+            }
+        }
+
+        let report_schedule_touched = update_by.data.contains_key("isReportEnabled")
+            || update_by.data.contains_key("reportStartDateTime")
+            || update_by.data.contains_key("reportRecurringInterval")
+            || update_by.data.contains_key("reportTimezone");
+        let caller_wrote_send_next = update_by.data.contains_key("sendNextReportBy");
+
+        if report_schedule_touched && !caller_wrote_send_next {
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            select.insert("isReportEnabled".to_string(), Value::Bool(true));
+            select.insert("reportStartDateTime".to_string(), Value::Bool(true));
+            select.insert("reportRecurringInterval".to_string(), Value::Bool(true));
+            select.insert("reportTimezone".to_string(), Value::Bool(true));
+
+            let matched = ctx
+                .service
+                .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+                .await?;
+            let stored = matched.first();
+
+            let effective_enabled = if update_by.data.contains_key("isReportEnabled") {
+                stored_bool_value(update_by.data.get("isReportEnabled")).unwrap_or(false)
+            } else {
+                stored
+                    .and_then(|row| stored_bool_value(row.get("isReportEnabled")))
+                    .unwrap_or(false)
+            };
+
+            if !effective_enabled {
+                if update_by.data.contains_key("isReportEnabled") {
+                    update_by
+                        .misc_data_props
+                        .insert(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(), Value::Null);
+                }
+            } else {
+                let effective_start = if update_by.data.contains_key("reportStartDateTime") {
+                    parse_timestamp(update_by.data.get("reportStartDateTime"))
+                } else {
+                    stored.and_then(|row| parse_timestamp(row.get("reportStartDateTime")))
+                };
+                let effective_interval = if update_by.data.contains_key("reportRecurringInterval") {
+                    read_report_interval_field(&update_by.data)
+                } else {
+                    stored.and_then(read_report_interval_field)
+                };
+                let effective_tz = if update_by.data.contains_key("reportTimezone") {
+                    extract_str(update_by.data.get("reportTimezone"))
+                } else {
+                    stored.and_then(|row| extract_str(row.get("reportTimezone")))
+                };
+                let next_report = compute_status_page_send_next_report_by(
+                    effective_start,
+                    effective_interval.as_ref(),
+                    effective_tz.as_deref(),
+                    Utc::now(),
+                );
+                update_by.misc_data_props.insert(
+                    STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY.to_string(),
+                    Value::String(next_report.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                );
+            }
+        }
+
         Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(next_val) = update_by
+            .misc_data_props
+            .remove(STATUS_PAGE_SEND_NEXT_REPORT_BY_KEY)
+        {
+            update_by
+                .data
+                .insert("sendNextReportBy".to_string(), next_val);
+        }
+        Ok(())
     }
 }
 
@@ -5484,6 +5768,731 @@ impl ModelHooks for CustomRoleHooks {
     }
 }
 
+/// Tables registered by [`register_subscriber_notification_hooks`].
+pub const SUBSCRIBER_NOTIFICATION_HOOK_TABLES: [&str; 5] = [
+    "Incident",
+    "StatusPageAnnouncement",
+    "IncidentPublicNote",
+    "IncidentEpisodePublicNote",
+    "ScheduledMaintenancePublicNote",
+];
+
+/// Registers status-page subscriber notification transition hooks via `register_additional`
+/// so they compose cleanly alongside table owners in `ou-domain-incidents` (`#14446`).
+pub fn register_subscriber_notification_hooks(
+    registry: &mut PgHookRegistry,
+) -> Result<(), HookRegistryError> {
+    registry.register_additional("Incident", Arc::new(IncidentSubscriberNotificationHooks))?;
+    for spec in SUBSCRIBER_UPDATE_NOTIFICATION_SPECS {
+        registry.register_additional(
+            spec.table,
+            Arc::new(SubscriberUpdateNotificationHooks { spec }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Misc data key asking an `Incident` update that publishes a hidden incident to queue its
+/// creation notification (`IncidentCreatedRenotify.miscDataKey`).
+pub const INCIDENT_RENOTIFY_ON_PUBLISH_KEY: &str = "notifySubscribersOfIncidentCreatedOnPublish";
+
+/// Misc data key asking an `Incident` update to resend its creation notification to every
+/// status page, clearing `statusPagesNotifiedOnCreation` (`IncidentCreatedResend.miscDataKey`).
+pub const INCIDENT_RESEND_TO_ALL_PAGES_KEY: &str = "resendIncidentCreatedToAllStatusPages";
+
+/// Misc data key asking an announcement or public-note update to notify status page
+/// subscribers (`SubscriberUpdateNotification.miscDataKey`).
+pub const SUBSCRIBER_UPDATE_NOTIFY_KEY: &str = "notifySubscribersOfUpdate";
+
+/// Alternative flag name accepted on announcement / public-note updates for notifying
+/// subscribers about an edit (`shouldSendSubscriberNotification`).
+pub const SHOULD_SEND_SUBSCRIBER_NOTIFICATION_KEY: &str = "shouldSendSubscriberNotification";
+
+/// Postmortem queued status message (`IncidentPostmortemPublication.queuedMessage`).
+pub const POSTMORTEM_QUEUED_MESSAGE: &str =
+    "Postmortem published. Subscribers will be notified shortly.";
+
+/// Postmortem queued message when a hidden incident is shown (`IncidentPostmortemPublication.shownQueuedMessage`).
+pub const POSTMORTEM_SHOWN_QUEUED_MESSAGE: &str =
+    "Incident made visible on status pages. Subscribers will be sent its postmortem shortly.";
+
+/// Worker skip reason for a postmortem published while its incident was hidden
+/// (`IncidentPostmortemPublication.hiddenIncidentMessage`).
+pub const POSTMORTEM_HIDDEN_INCIDENT_MESSAGE: &str =
+    "Incident is hidden from status pages. Subscribers will be sent the postmortem when the incident is made visible on status pages.";
+
+/// Queued message for hidden->shown creation renotify (`IncidentCreatedRenotify.queuedMessage`).
+pub const INCIDENT_RENOTIFY_QUEUED_MESSAGE: &str =
+    "Incident published on status pages. Subscribers will be notified that this incident was created.";
+
+/// Queued message for "Resend to all pages" (`IncidentCreatedResend.queuedMessage`).
+pub const INCIDENT_RESEND_ALL_QUEUED_MESSAGE: &str =
+    "Queued to be sent again to every status page this incident reaches, including the pages that were already sent it.";
+
+/// Refusal when requesting resend/renotify while notification is queued or being sent
+/// (`IncidentCreatedResend.inFlightRefusalMessage`).
+pub const INCIDENT_CREATED_IN_FLIGHT_MESSAGE: &str =
+    "The notification that this incident was created is queued or being sent right now. Wait until it has finished, then send it again.";
+
+/// Refusal when requesting "Resend to all pages" for a skipped incident-created notification
+/// (`IncidentCreatedResend.skippedRefusalMessage`).
+pub const INCIDENT_CREATED_SKIPPED_REFUSAL_MESSAGE: &str =
+    "Subscribers were never sent the notification that this incident was created (it was skipped), so there is nothing to send again.";
+
+/// Refusal when "Resend to all pages" also sets `subscriberNotificationStatusOnIncidentCreated`
+/// (`IncidentCreatedResend.conflictingStatusMessage`).
+pub const INCIDENT_CREATED_CONFLICTING_STATUS_MESSAGE: &str =
+    "A request to send the incident-created notification to every status page again cannot also set its status. Leave the status out.";
+
+/// Refusal when resending a notification currently being sent (`SubscriberNotificationResend.beingSentMessage`).
+pub const SUBSCRIBER_NOTIFICATION_BEING_SENT_MESSAGE: &str =
+    "This notification is being sent right now. Wait until it has finished, then send it again.";
+
+/// Refusal when saving an edit with "Notify subscribers about this update" while an update
+/// notification is already in progress (`SubscriberNotificationResend.updateBeingSentMessage`).
+pub const PUBLIC_NOTE_UPDATE_BEING_SENT_MESSAGE: &str =
+    "This note's update notification is being sent right now. Wait until it has finished, then save your edit with Notify subscribers about this update ticked again - or save it without notifying subscribers.";
+
+/// Refusal when saving an announcement edit with "Notify subscribers about this update" while
+/// its update notification is already in progress.
+pub const ANNOUNCEMENT_UPDATE_BEING_SENT_MESSAGE: &str =
+    "This announcement's update notification is being sent right now. Wait until it has finished, then save your edit with Notify subscribers about this update ticked again - or save it without notifying subscribers.";
+
+/// Refusal when resending a public note that was posted with notifications disabled
+/// (`SubscriberNotificationResend.notePostedWithoutNotifyingMessage`).
+pub const PUBLIC_NOTE_POSTED_WITHOUT_NOTIFYING_MESSAGE: &str =
+    "This note was posted without notifying subscribers, so there is nothing to resend. Post a new note with Notify Status Page Subscribers ticked to tell them.";
+
+/// Refusal when resending an unpublished public note (`SubscriberNotificationResend.notPublishedMessage`).
+pub const PUBLIC_NOTE_NOT_PUBLISHED_MESSAGE: &str =
+    "Subscribers are told about this public note once it is published. It is waiting for approval.";
+
+/// Queued message for announcement / public note edit notifications
+/// (`SubscriberUpdateNotification.queuedMessage`).
+pub const SUBSCRIBER_UPDATE_QUEUED_MESSAGE: &str =
+    "Subscribers will be notified about this update shortly.";
+
+const INCIDENT_SUBSCRIBER_UPDATE_CARRY_KEY: &str = "__ou_incident_subscriber_notification_update";
+const SUBSCRIBER_UPDATE_CARRY_KEY: &str = "__ou_subscriber_update_notification_cols";
+
+fn is_strict_yes(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Bool(true)))
+        || matches!(value, Some(Value::String(s)) if s == "true")
+}
+
+fn is_notification_in_progress(status: Option<&str>) -> bool {
+    matches!(status, Some("InProgress" | "In Progress"))
+}
+
+fn is_notification_on_its_way(status: Option<&str>) -> bool {
+    matches!(status, Some("Pending" | "InProgress" | "In Progress"))
+}
+
+fn normalize_postmortem_note(val: Option<&Value>) -> String {
+    let Some(Value::String(raw)) = val else {
+        return String::new();
+    };
+    raw.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string()
+}
+
+fn is_postmortem_published(show: bool, note: Option<&Value>) -> bool {
+    show && !normalize_postmortem_note(note).is_empty()
+}
+
+fn is_incident_shown(is_visible: bool, is_private: bool) -> bool {
+    is_visible && !is_private
+}
+
+fn read_recorded_status_page_ids(val: Option<&Value>) -> Option<Vec<String>> {
+    let Value::Array(items) = val? else {
+        return None;
+    };
+    Some(
+        items
+            .iter()
+            .filter_map(|item| item.as_str().map(|s| s.trim().to_ascii_lowercase()))
+            .filter(|s| !s.is_empty())
+            .collect(),
+    )
+}
+
+#[derive(Debug)]
+struct PostmortemRecheckCarry {
+    recheck_if_skipped_meanwhile: Vec<String>,
+    recheck_if_skipped_as_hidden: Vec<String>,
+}
+
+/// `Incident` subscriber notification hooks (`#14446`):
+/// - Detects postmortem publication transition (`showPostmortemOnStatusPage` + non-empty
+///   `postmortemNote`) and hidden->shown incident visibility transitions for waiting postmortems,
+///   setting `subscriberNotificationStatusOnPostmortemPublished = 'Pending'`.
+/// - Handles `miscDataProps.notifySubscribersOfIncidentCreatedOnPublish` on hidden->shown publish.
+/// - Handles `miscDataProps.resendIncidentCreatedToAllStatusPages` ("Resend to all pages") and
+///   direct API resend (`subscriberNotificationStatusOnIncidentCreated = 'Pending'`), clearing
+///   `statusPagesNotifiedOnCreation = []` where required and refusing while `'InProgress'`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IncidentSubscriberNotificationHooks;
+
+#[async_trait]
+impl ModelHooks for IncidentSubscriberNotificationHooks {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let wants_renotify_on_publish = is_strict_yes(
+            update_by
+                .misc_data_props
+                .get(INCIDENT_RENOTIFY_ON_PUBLISH_KEY),
+        );
+        let wants_resend_all = is_strict_yes(
+            update_by
+                .misc_data_props
+                .get(INCIDENT_RESEND_TO_ALL_PAGES_KEY),
+        );
+        let writes_postmortem = update_by.data.contains_key("showPostmortemOnStatusPage")
+            || update_by.data.contains_key("postmortemNote");
+        let may_show_incident = if let Some(vis) = update_by.data.get("isVisibleOnStatusPage") {
+            stored_bool_value(Some(vis)) == Some(true)
+        } else if let Some(priv_val) = update_by.data.get("isPrivate") {
+            stored_bool_value(Some(priv_val)) != Some(true)
+        } else {
+            false
+        };
+        let direct_created_resend = !update_by.props.is_root
+            && update_by
+                .data
+                .get("subscriberNotificationStatusOnIncidentCreated")
+                .and_then(Value::as_str)
+                == Some("Pending");
+
+        if wants_resend_all
+            && update_by
+                .data
+                .contains_key("subscriberNotificationStatusOnIncidentCreated")
+        {
+            return Err(DbError::BadData(
+                INCIDENT_CREATED_CONFLICTING_STATUS_MESSAGE.to_string(),
+            ));
+        }
+
+        if !writes_postmortem
+            && !may_show_incident
+            && !wants_renotify_on_publish
+            && !wants_resend_all
+            && !direct_created_resend
+        {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let mut select = Map::new();
+        for col in [
+            "_id",
+            "showPostmortemOnStatusPage",
+            "postmortemNote",
+            "isVisibleOnStatusPage",
+            "isPrivate",
+            "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+            "subscriberNotificationStatusOnIncidentCreated",
+            "subscriberNotificationStatusOnPostmortemPublished",
+            "subscriberNotificationStatusMessageOnPostmortemPublished",
+            "statusPagesNotifiedOnCreation",
+        ] {
+            select.insert(col.to_string(), Value::Bool(true));
+        }
+
+        let matched = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        if matched.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let mut server_cols = Map::new();
+        let mut recheck_meanwhile: Vec<String> = Vec::new();
+        let mut recheck_hidden: Vec<String> = Vec::new();
+
+        // 1. "Resend to all pages" (`IncidentCreatedResend`)
+        if wants_resend_all {
+            for row in &matched {
+                let stored_status = row
+                    .get("subscriberNotificationStatusOnIncidentCreated")
+                    .and_then(Value::as_str);
+                match stored_status {
+                    Some("Success" | "Failed") => {}
+                    Some("Pending" | "InProgress" | "In Progress") => {
+                        return Err(DbError::BadData(
+                            INCIDENT_CREATED_IN_FLIGHT_MESSAGE.to_string(),
+                        ));
+                    }
+                    _ => {
+                        return Err(DbError::BadData(
+                            INCIDENT_CREATED_SKIPPED_REFUSAL_MESSAGE.to_string(),
+                        ));
+                    }
+                }
+            }
+            server_cols.insert(
+                "subscriberNotificationStatusOnIncidentCreated".to_string(),
+                Value::String("Pending".to_string()),
+            );
+            server_cols.insert(
+                "subscriberNotificationStatusMessageOnIncidentCreated".to_string(),
+                Value::String(INCIDENT_RESEND_ALL_QUEUED_MESSAGE.to_string()),
+            );
+            server_cols.insert("statusPagesNotifiedOnCreation".to_string(), json!([]));
+        } else if direct_created_resend {
+            // Direct API resend/retry (`SubscriberNotificationResend`):
+            // Refuse while InProgress; clear `statusPagesNotifiedOnCreation` after Success
+            // (preserving it on Retry after Failed so already-notified pages are not double-sent).
+            let mut should_clear_pages = false;
+            for row in &matched {
+                let stored_status = row
+                    .get("subscriberNotificationStatusOnIncidentCreated")
+                    .and_then(Value::as_str);
+                if is_notification_in_progress(stored_status) {
+                    return Err(DbError::BadData(
+                        SUBSCRIBER_NOTIFICATION_BEING_SENT_MESSAGE.to_string(),
+                    ));
+                }
+                if stored_status == Some("Success") {
+                    should_clear_pages = true;
+                }
+            }
+            if should_clear_pages {
+                server_cols.insert("statusPagesNotifiedOnCreation".to_string(), json!([]));
+            }
+        }
+
+        // 2. Hidden -> shown renotify (`IncidentCreatedRenotify`)
+        if wants_renotify_on_publish && !wants_resend_all {
+            let mut should_queue_renotify = false;
+            for row in &matched {
+                let stored_created_status = row
+                    .get("subscriberNotificationStatusOnIncidentCreated")
+                    .and_then(Value::as_str);
+                if is_notification_in_progress(stored_created_status) {
+                    return Err(DbError::BadData(
+                        INCIDENT_CREATED_IN_FLIGHT_MESSAGE.to_string(),
+                    ));
+                }
+
+                let stored_visible =
+                    stored_bool_value(row.get("isVisibleOnStatusPage")).unwrap_or(false);
+                let stored_private = stored_bool_value(row.get("isPrivate")).unwrap_or(false);
+                let notify_on_create = stored_bool_value(
+                    row.get("shouldStatusPageSubscribersBeNotifiedOnIncidentCreated"),
+                )
+                .unwrap_or(false);
+                let after_visible = if update_by.data.contains_key("isVisibleOnStatusPage") {
+                    stored_bool_value(update_by.data.get("isVisibleOnStatusPage")).unwrap_or(false)
+                } else {
+                    stored_visible
+                };
+                let after_private = if update_by.data.contains_key("isPrivate") {
+                    stored_bool_value(update_by.data.get("isPrivate")).unwrap_or(false)
+                } else {
+                    stored_private
+                };
+
+                if !stored_visible && after_visible && !after_private && notify_on_create {
+                    let can_renotify = stored_created_status == Some("Skipped")
+                        || (matches!(stored_created_status, Some("Success" | "Failed"))
+                            && read_recorded_status_page_ids(
+                                row.get("statusPagesNotifiedOnCreation"),
+                            )
+                            .is_some());
+                    if can_renotify {
+                        should_queue_renotify = true;
+                    }
+                }
+            }
+            if should_queue_renotify {
+                server_cols.insert(
+                    "subscriberNotificationStatusOnIncidentCreated".to_string(),
+                    Value::String("Pending".to_string()),
+                );
+                server_cols.insert(
+                    "subscriberNotificationStatusMessageOnIncidentCreated".to_string(),
+                    Value::String(INCIDENT_RENOTIFY_QUEUED_MESSAGE.to_string()),
+                );
+            }
+        }
+
+        // 3. Postmortem publication transition (`IncidentPostmortemPublication`)
+        if writes_postmortem || may_show_incident {
+            let written_pm_status = update_by
+                .data
+                .get("subscriberNotificationStatusOnPostmortemPublished")
+                .and_then(Value::as_str);
+            let mut queue_postmortem = false;
+            let mut queue_postmortem_shown = false;
+
+            for row in &matched {
+                let stored_pm_status = row
+                    .get("subscriberNotificationStatusOnPostmortemPublished")
+                    .and_then(Value::as_str);
+                let stored_pm_msg = row
+                    .get("subscriberNotificationStatusMessageOnPostmortemPublished")
+                    .and_then(Value::as_str);
+                let status_explicitly_changed =
+                    written_pm_status.is_some() && written_pm_status != stored_pm_status;
+                if status_explicitly_changed {
+                    continue;
+                }
+
+                let stored_show =
+                    stored_bool_value(row.get("showPostmortemOnStatusPage")).unwrap_or(false);
+                let stored_note = row.get("postmortemNote");
+                let after_show = if update_by.data.contains_key("showPostmortemOnStatusPage") {
+                    stored_bool_value(update_by.data.get("showPostmortemOnStatusPage"))
+                        .unwrap_or(false)
+                } else {
+                    stored_show
+                };
+                let after_note = if update_by.data.contains_key("postmortemNote") {
+                    update_by.data.get("postmortemNote")
+                } else {
+                    stored_note
+                };
+
+                let was_pub = is_postmortem_published(stored_show, stored_note);
+                let now_pub = is_postmortem_published(after_show, after_note);
+                let row_id = row.get("_id").and_then(ou_db_pg::relation_id::read);
+
+                if !was_pub && now_pub {
+                    if is_notification_on_its_way(stored_pm_status) {
+                        if let Some(id) = row_id {
+                            recheck_meanwhile.push(id);
+                        }
+                    } else {
+                        queue_postmortem = true;
+                    }
+                    continue;
+                }
+
+                let stored_visible =
+                    stored_bool_value(row.get("isVisibleOnStatusPage")).unwrap_or(false);
+                let stored_private = stored_bool_value(row.get("isPrivate")).unwrap_or(false);
+                let after_visible = if update_by.data.contains_key("isVisibleOnStatusPage") {
+                    stored_bool_value(update_by.data.get("isVisibleOnStatusPage")).unwrap_or(false)
+                } else {
+                    stored_visible
+                };
+                let after_private = if update_by.data.contains_key("isPrivate") {
+                    stored_bool_value(update_by.data.get("isPrivate")).unwrap_or(false)
+                } else {
+                    stored_private
+                };
+                let was_shown = is_incident_shown(stored_visible, stored_private);
+                let now_shown = is_incident_shown(after_visible, after_private);
+
+                if !was_shown && now_shown && now_pub {
+                    if stored_pm_status == Some("Skipped")
+                        && stored_pm_msg == Some(POSTMORTEM_HIDDEN_INCIDENT_MESSAGE)
+                    {
+                        queue_postmortem_shown = true;
+                    } else if is_notification_on_its_way(stored_pm_status) {
+                        if let Some(id) = row_id {
+                            recheck_hidden.push(id);
+                        }
+                    }
+                }
+            }
+
+            if queue_postmortem {
+                server_cols.insert(
+                    "subscriberNotificationStatusOnPostmortemPublished".to_string(),
+                    Value::String("Pending".to_string()),
+                );
+                server_cols.insert(
+                    "subscriberNotificationStatusMessageOnPostmortemPublished".to_string(),
+                    Value::String(POSTMORTEM_QUEUED_MESSAGE.to_string()),
+                );
+            } else if queue_postmortem_shown {
+                server_cols.insert(
+                    "subscriberNotificationStatusOnPostmortemPublished".to_string(),
+                    Value::String("Pending".to_string()),
+                );
+                server_cols.insert(
+                    "subscriberNotificationStatusMessageOnPostmortemPublished".to_string(),
+                    Value::String(POSTMORTEM_SHOWN_QUEUED_MESSAGE.to_string()),
+                );
+            }
+        }
+
+        if !server_cols.is_empty() {
+            update_by.misc_data_props.insert(
+                INCIDENT_SUBSCRIBER_UPDATE_CARRY_KEY.to_string(),
+                Value::Object(server_cols),
+            );
+        }
+
+        if !recheck_meanwhile.is_empty() || !recheck_hidden.is_empty() {
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(PostmortemRecheckCarry {
+                    recheck_if_skipped_meanwhile: recheck_meanwhile,
+                    recheck_if_skipped_as_hidden: recheck_hidden,
+                }),
+            ));
+        }
+
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(Value::Object(cols)) = update_by
+            .misc_data_props
+            .remove(INCIDENT_SUBSCRIBER_UPDATE_CARRY_KEY)
+        {
+            for (k, v) in cols {
+                update_by.data.insert(k, v);
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(carry) = on_update.carry_forward.take::<PostmortemRecheckCarry>() else {
+            return Ok(());
+        };
+        let no_hooks = root_no_hooks();
+
+        for id in carry.recheck_if_skipped_meanwhile {
+            let mut q = Map::new();
+            q.insert("_id".to_string(), Value::String(id));
+            q.insert(
+                "subscriberNotificationStatusOnPostmortemPublished".to_string(),
+                Value::String("Skipped".to_string()),
+            );
+            let mut d = Map::new();
+            d.insert(
+                "subscriberNotificationStatusOnPostmortemPublished".to_string(),
+                Value::String("Pending".to_string()),
+            );
+            d.insert(
+                "subscriberNotificationStatusMessageOnPostmortemPublished".to_string(),
+                Value::String(POSTMORTEM_QUEUED_MESSAGE.to_string()),
+            );
+            let _ = ctx
+                .service
+                .update_by(ctx.table, UpdateBy::new(q, d, no_hooks.clone()))
+                .await;
+        }
+
+        for id in carry.recheck_if_skipped_as_hidden {
+            let mut q = Map::new();
+            q.insert("_id".to_string(), Value::String(id));
+            q.insert(
+                "subscriberNotificationStatusOnPostmortemPublished".to_string(),
+                Value::String("Skipped".to_string()),
+            );
+            q.insert(
+                "subscriberNotificationStatusMessageOnPostmortemPublished".to_string(),
+                Value::String(POSTMORTEM_HIDDEN_INCIDENT_MESSAGE.to_string()),
+            );
+            let mut d = Map::new();
+            d.insert(
+                "subscriberNotificationStatusOnPostmortemPublished".to_string(),
+                Value::String("Pending".to_string()),
+            );
+            d.insert(
+                "subscriberNotificationStatusMessageOnPostmortemPublished".to_string(),
+                Value::String(POSTMORTEM_SHOWN_QUEUED_MESSAGE.to_string()),
+            );
+            let _ = ctx
+                .service
+                .update_by(ctx.table, UpdateBy::new(q, d, no_hooks.clone()))
+                .await;
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SubscriberUpdateNotificationSpec {
+    table: &'static str,
+    update_status_col: &'static str,
+    update_message_col: &'static str,
+    is_public_note: bool,
+}
+
+const SUBSCRIBER_UPDATE_NOTIFICATION_SPECS: [SubscriberUpdateNotificationSpec; 4] = [
+    SubscriberUpdateNotificationSpec {
+        table: "StatusPageAnnouncement",
+        update_status_col: "subscriberNotificationStatusOnAnnouncementUpdated",
+        update_message_col: "subscriberNotificationStatusMessageOnAnnouncementUpdated",
+        is_public_note: false,
+    },
+    SubscriberUpdateNotificationSpec {
+        table: "IncidentPublicNote",
+        update_status_col: "subscriberNotificationStatusOnNoteUpdated",
+        update_message_col: "subscriberNotificationStatusMessageOnNoteUpdated",
+        is_public_note: true,
+    },
+    SubscriberUpdateNotificationSpec {
+        table: "IncidentEpisodePublicNote",
+        update_status_col: "subscriberNotificationStatusOnNoteUpdated",
+        update_message_col: "subscriberNotificationStatusMessageOnNoteUpdated",
+        is_public_note: true,
+    },
+    SubscriberUpdateNotificationSpec {
+        table: "ScheduledMaintenancePublicNote",
+        update_status_col: "subscriberNotificationStatusOnNoteUpdated",
+        update_message_col: "subscriberNotificationStatusMessageOnNoteUpdated",
+        is_public_note: true,
+    },
+];
+
+/// Update hooks for `StatusPageAnnouncement`, `IncidentPublicNote`,
+/// `IncidentEpisodePublicNote`, and `ScheduledMaintenancePublicNote` (`#14446`):
+/// - Reads `"tell subscribers about this update"` (`miscDataProps.notifySubscribersOfUpdate`
+///   or `shouldSendSubscriberNotification`) and queues `subscriberNotificationStatusOnAnnouncementUpdated`
+///   / `subscriberNotificationStatusOnNoteUpdated = 'Pending'` (refusing while `'InProgress'`).
+/// - Refuses invalid public-note creation notification resends (`SubscriberNotificationResend`).
+#[derive(Debug, Clone, Copy)]
+pub struct SubscriberUpdateNotificationHooks {
+    spec: SubscriberUpdateNotificationSpec,
+}
+
+#[async_trait]
+impl ModelHooks for SubscriberUpdateNotificationHooks {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let data_flag = update_by
+            .data
+            .remove(SHOULD_SEND_SUBSCRIBER_NOTIFICATION_KEY);
+        let notify_update_requested =
+            is_strict_yes(update_by.misc_data_props.get(SUBSCRIBER_UPDATE_NOTIFY_KEY))
+                || is_strict_yes(
+                    update_by
+                        .misc_data_props
+                        .get(SHOULD_SEND_SUBSCRIBER_NOTIFICATION_KEY),
+                )
+                || is_strict_yes(data_flag.as_ref());
+
+        let direct_note_resend = self.spec.is_public_note
+            && !update_by.props.is_root
+            && update_by
+                .data
+                .get("subscriberNotificationStatusOnNoteCreated")
+                .and_then(Value::as_str)
+                == Some("Pending");
+
+        if !notify_update_requested && !direct_note_resend {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert(self.spec.update_status_col.to_string(), Value::Bool(true));
+        if self.spec.is_public_note {
+            select.insert(
+                "subscriberNotificationStatusOnNoteCreated".to_string(),
+                Value::Bool(true),
+            );
+            select.insert(
+                "shouldStatusPageSubscribersBeNotifiedOnNoteCreated".to_string(),
+                Value::Bool(true),
+            );
+            select.insert("isPublished".to_string(), Value::Bool(true));
+        }
+
+        let matched = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+
+        if direct_note_resend {
+            for row in &matched {
+                if stored_bool_value(row.get("isPublished")) == Some(false) {
+                    return Err(DbError::BadData(
+                        PUBLIC_NOTE_NOT_PUBLISHED_MESSAGE.to_string(),
+                    ));
+                }
+                if stored_bool_value(row.get("shouldStatusPageSubscribersBeNotifiedOnNoteCreated"))
+                    == Some(false)
+                {
+                    return Err(DbError::BadData(
+                        PUBLIC_NOTE_POSTED_WITHOUT_NOTIFYING_MESSAGE.to_string(),
+                    ));
+                }
+                let created_status = row
+                    .get("subscriberNotificationStatusOnNoteCreated")
+                    .and_then(Value::as_str);
+                if is_notification_in_progress(created_status) {
+                    return Err(DbError::BadData(
+                        SUBSCRIBER_NOTIFICATION_BEING_SENT_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
+
+        if notify_update_requested {
+            for row in &matched {
+                let current_update_status =
+                    row.get(self.spec.update_status_col).and_then(Value::as_str);
+                if is_notification_in_progress(current_update_status) {
+                    let msg = if self.spec.is_public_note {
+                        PUBLIC_NOTE_UPDATE_BEING_SENT_MESSAGE
+                    } else {
+                        ANNOUNCEMENT_UPDATE_BEING_SENT_MESSAGE
+                    };
+                    return Err(DbError::BadData(msg.to_string()));
+                }
+            }
+            let mut cols = Map::new();
+            cols.insert(
+                self.spec.update_status_col.to_string(),
+                Value::String("Pending".to_string()),
+            );
+            cols.insert(
+                self.spec.update_message_col.to_string(),
+                Value::String(SUBSCRIBER_UPDATE_QUEUED_MESSAGE.to_string()),
+            );
+            update_by
+                .misc_data_props
+                .insert(SUBSCRIBER_UPDATE_CARRY_KEY.to_string(), Value::Object(cols));
+        }
+
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        if let Some(Value::Object(cols)) = update_by
+            .misc_data_props
+            .remove(SUBSCRIBER_UPDATE_CARRY_KEY)
+        {
+            for (k, v) in cols {
+                update_by.data.insert(k, v);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6076,5 +7085,301 @@ mod tests {
                 "expected refusal for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn status_page_send_next_report_by_computes_future_schedule() {
+        let now = DateTime::parse_from_rfc3339("2026-06-15T10:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        // Future start time is kept directly.
+        let future_start = DateTime::parse_from_rfc3339("2026-06-20T08:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .ok();
+        let next_future = compute_status_page_send_next_report_by(
+            future_start,
+            Some(&json!({ "intervalType": "Week", "intervalCount": 1 })),
+            Some("UTC"),
+            now,
+        );
+        assert_eq!(Some(next_future), future_start);
+
+        // Past start time advances by calendar interval strictly past `now`.
+        let past_start = DateTime::parse_from_rfc3339("2026-06-01T08:00:00Z")
+            .map(|d| d.with_timezone(&Utc))
+            .ok();
+        let next_weekly = compute_status_page_send_next_report_by(
+            past_start,
+            Some(&json!({ "intervalType": "Week", "intervalCount": 1 })),
+            Some("UTC"),
+            now,
+        );
+        assert_eq!(
+            next_weekly.to_rfc3339_opts(SecondsFormat::Secs, true),
+            "2026-06-22T08:00:00Z"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_pg_subscriber_notification_and_status_page_report_hooks(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+
+        let mut registry = PgHookRegistry::new();
+        registry.register("StatusPage", Arc::new(StatusPageHooks::new(false)))?;
+        register_subscriber_notification_hooks(&mut registry)?;
+
+        let cfg = ou_db_pg::PgServiceConfig {
+            hooks: registry,
+            ..ou_db_pg::PgServiceConfig::default()
+        };
+        let svc = ou_db_pg::PgService::new(
+            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
+            cfg,
+        );
+
+        let project_id = Uuid::new_v4();
+        let state_id = Uuid::new_v4();
+        let severity_id = Uuid::new_v4();
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "createdAt", "updatedAt", "version", "name", "slug")
+               VALUES ($1, NOW(), NOW(), 1, 'ModelHooks SubNotif', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("mh-sub-{}", project_id.simple()))
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "version")
+               VALUES ($1, $2, 'Investigating', 'investigating', '#ef4444', 1, true, 1)"#,
+        )
+        .bind(state_id)
+        .bind(project_id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "version")
+               VALUES ($1, $2, 'Major', 'major', '#ef4444', 1, 1)"#,
+        )
+        .bind(severity_id)
+        .bind(project_id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("RESET session_replication_role")
+            .execute(&mut *conn)
+            .await?;
+        drop(conn);
+
+        // 1. Incident postmortem publication transition + renotify + resend-to-all-pages
+        let incident_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Incident" (
+                   "_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId",
+                   "isVisibleOnStatusPage", "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+                   "subscriberNotificationStatusOnIncidentCreated", "statusPagesNotifiedOnCreation",
+                   "showPostmortemOnStatusPage", "subscriberNotificationStatusOnPostmortemPublished",
+                   "version"
+               ) VALUES (
+                   $1, $2, 'DB Outage', $3, $4, $5,
+                   false, true,
+                   'Skipped', '["sp-1"]'::jsonb,
+                   false, 'Skipped',
+                   1
+               )"#,
+        )
+        .bind(incident_id)
+        .bind(project_id)
+        .bind(format!("inc-{}", incident_id.simple()))
+        .bind(state_id)
+        .bind(severity_id)
+        .execute(&pool)
+        .await?;
+
+        let inc_table = find_table("Incident").ok_or("Incident table")?;
+        let mut inc_q = Map::new();
+        inc_q.insert("_id".to_string(), json!(incident_id.to_string()));
+
+        // Publish postmortem (showPostmortemOnStatusPage: true + postmortemNote) -> Pending
+        let mut pm_data = Map::new();
+        pm_data.insert("showPostmortemOnStatusPage".to_string(), json!(true));
+        pm_data.insert(
+            "postmortemNote".to_string(),
+            json!("Root cause: expired cert."),
+        );
+        svc.update_by(
+            inc_table,
+            UpdateBy::new(inc_q.clone(), pm_data, root_props()),
+        )
+        .await?;
+        let pm_status: String = sqlx::query_scalar(
+            r#"SELECT "subscriberNotificationStatusOnPostmortemPublished" FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(incident_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(pm_status, "Pending");
+
+        // Hidden -> shown with miscDataProps.notifySubscribersOfIncidentCreatedOnPublish -> Pending
+        let mut show_data = Map::new();
+        show_data.insert("isVisibleOnStatusPage".to_string(), json!(true));
+        let mut show_upd = UpdateBy::new(inc_q.clone(), show_data, root_props());
+        show_upd
+            .misc_data_props
+            .insert(INCIDENT_RENOTIFY_ON_PUBLISH_KEY.to_string(), json!(true));
+        svc.update_by(inc_table, show_upd).await?;
+        let created_status: String = sqlx::query_scalar(
+            r#"SELECT "subscriberNotificationStatusOnIncidentCreated" FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(incident_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(created_status, "Pending");
+
+        // Resend to all pages while InProgress -> refused!
+        sqlx::query(
+            r#"UPDATE "Incident" SET "subscriberNotificationStatusOnIncidentCreated" = 'InProgress' WHERE "_id" = $1"#,
+        )
+        .bind(incident_id)
+        .execute(&pool)
+        .await?;
+        let mut resend_blocked = UpdateBy::new(inc_q.clone(), Map::new(), root_props());
+        resend_blocked
+            .misc_data_props
+            .insert(INCIDENT_RESEND_TO_ALL_PAGES_KEY.to_string(), json!(true));
+        let err = svc.update_by(inc_table, resend_blocked).await;
+        assert!(err.is_err(), "resend while InProgress must be refused");
+
+        // Resend to all pages after Success -> Pending + clears statusPagesNotifiedOnCreation to []
+        sqlx::query(
+            r#"UPDATE "Incident" SET "subscriberNotificationStatusOnIncidentCreated" = 'Success', "statusPagesNotifiedOnCreation" = '["sp-1"]'::jsonb WHERE "_id" = $1"#,
+        )
+        .bind(incident_id)
+        .execute(&pool)
+        .await?;
+        let mut resend_ok = UpdateBy::new(inc_q, Map::new(), root_props());
+        resend_ok
+            .misc_data_props
+            .insert(INCIDENT_RESEND_TO_ALL_PAGES_KEY.to_string(), json!(true));
+        svc.update_by(inc_table, resend_ok).await?;
+        let (st_after, pages_after): (String, Option<Value>) = sqlx::query_as(
+            r#"SELECT "subscriberNotificationStatusOnIncidentCreated", "statusPagesNotifiedOnCreation" FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(incident_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(st_after, "Pending");
+        assert_eq!(pages_after, Some(json!([])));
+
+        // 2. StatusPageAnnouncement & IncidentPublicNote update -> sets subscriberNotificationStatusOn*Updated = Pending
+        let ann_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "StatusPageAnnouncement" ("_id", "projectId", "title", "description", "showAnnouncementAt", "version")
+               VALUES ($1, $2, 'Maintenance', 'Initial', NOW(), 1)"#,
+        )
+        .bind(ann_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+        let ann_table =
+            find_table("StatusPageAnnouncement").ok_or("StatusPageAnnouncement table")?;
+        let mut ann_q = Map::new();
+        ann_q.insert("_id".to_string(), json!(ann_id.to_string()));
+        let mut ann_d = Map::new();
+        ann_d.insert("description".to_string(), json!("Updated description"));
+        let mut ann_upd = UpdateBy::new(ann_q, ann_d, root_props());
+        ann_upd
+            .misc_data_props
+            .insert(SUBSCRIBER_UPDATE_NOTIFY_KEY.to_string(), json!(true));
+        svc.update_by(ann_table, ann_upd).await?;
+        let ann_upd_st: Option<String> = sqlx::query_scalar(
+            r#"SELECT "subscriberNotificationStatusOnAnnouncementUpdated" FROM "StatusPageAnnouncement" WHERE "_id" = $1"#,
+        )
+        .bind(ann_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(ann_upd_st.as_deref(), Some("Pending"));
+
+        let note_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentPublicNote" ("_id", "projectId", "incidentId", "note", "version")
+               VALUES ($1, $2, $3, 'Initial note', 1)"#,
+        )
+        .bind(note_id)
+        .bind(project_id)
+        .bind(incident_id)
+        .execute(&pool)
+        .await?;
+        let note_table = find_table("IncidentPublicNote").ok_or("IncidentPublicNote table")?;
+        let mut note_q = Map::new();
+        note_q.insert("_id".to_string(), json!(note_id.to_string()));
+        let mut note_d = Map::new();
+        note_d.insert("note".to_string(), json!("Corrected ETA"));
+        note_d.insert(
+            SHOULD_SEND_SUBSCRIBER_NOTIFICATION_KEY.to_string(),
+            json!(true),
+        );
+        svc.update_by(note_table, UpdateBy::new(note_q, note_d, root_props()))
+            .await?;
+        let note_upd_st: Option<String> = sqlx::query_scalar(
+            r#"SELECT "subscriberNotificationStatusOnNoteUpdated" FROM "IncidentPublicNote" WHERE "_id" = $1"#,
+        )
+        .bind(note_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(note_upd_st.as_deref(), Some("Pending"));
+
+        // 3. StatusPage create & update compute sendNextReportBy and clear when disabled
+        let sp_table = find_table("StatusPage").ok_or("StatusPage table")?;
+        let mut sp_data = Map::new();
+        sp_data.insert("projectId".to_string(), json!(project_id.to_string()));
+        sp_data.insert("name".to_string(), json!("Public Status"));
+        sp_data.insert("isReportEnabled".to_string(), json!(true));
+        sp_data.insert(
+            "reportStartDateTime".to_string(),
+            json!("2030-01-15T09:00:00.000Z"),
+        );
+        sp_data.insert(
+            "reportRecurringInterval".to_string(),
+            json!({ "intervalType": "Week", "intervalCount": 1 }),
+        );
+        let created_sp = svc
+            .create_with(sp_table, CreateBy::new(sp_data, root_props()))
+            .await?
+            .record;
+        let sp_id = created_sp
+            .get("_id")
+            .and_then(ou_db_pg::relation_id::read)
+            .ok_or("created status page _id")?;
+        let sp_next: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&sp_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            sp_next.map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            Some("2030-01-15T09:00:00Z".to_string())
+        );
+
+        // Disable reports -> clears sendNextReportBy to NULL
+        let mut sp_q = Map::new();
+        sp_q.insert("_id".to_string(), json!(sp_id));
+        let mut sp_off = Map::new();
+        sp_off.insert("isReportEnabled".to_string(), json!(false));
+        svc.update_by(sp_table, UpdateBy::new(sp_q, sp_off, root_props()))
+            .await?;
+        let sp_next_off: Option<DateTime<Utc>> = sqlx::query_scalar(
+            r#"SELECT "sendNextReportBy" FROM "StatusPage" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&sp_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(sp_next_off, None);
+
+        Ok(())
     }
 }

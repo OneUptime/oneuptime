@@ -1705,21 +1705,13 @@ fn apply_next_number_rules(data: &mut PgRow) -> Result<(), DbError> {
 }
 
 fn apply_ai_daily_limit_rules(data: &mut PgRow, billing_enabled: bool) -> Result<(), DbError> {
+    const TOKEN_LIMIT_ERROR: &str = "The daily AI token limit must be a whole number from 1 to 2,000,000,000. Leave it empty for no limit. To turn OneUptime AI off, use Enable AI.";
+    const SPEND_LIMIT_ERROR: &str = "The daily AI spend limit must be a whole number of US dollars from 1 to 1,000,000. Leave it empty for no limit. To turn OneUptime AI off, use Enable AI.";
     let specs: [(&str, &str, i64, i64); 2] = [
-        (
-            "aiDailyTokenLimit",
-            "The daily AI token limit",
-            1,
-            2_000_000_000,
-        ),
-        (
-            "aiDailySpendLimitInUSD",
-            "The daily AI spend limit",
-            1,
-            1_000_000,
-        ),
+        ("aiDailyTokenLimit", TOKEN_LIMIT_ERROR, 1, 2_000_000_000),
+        ("aiDailySpendLimitInUSD", SPEND_LIMIT_ERROR, 1, 1_000_000),
     ];
-    for (col, label, min, max) in specs {
+    for (col, err_msg, min, max) in specs {
         let Some(raw) = data.get(col).cloned() else {
             continue;
         };
@@ -1733,18 +1725,10 @@ fn apply_ai_daily_limit_rules(data: &mut PgRow, billing_enabled: bool) -> Result
             }
         }
         let Some(num) = coerce_i64(&raw) else {
-            return Err(DbError::BadData(format!(
-                "{label} must be a whole number from {} to {}. Leave it empty for no limit.",
-                format_commas(min),
-                format_commas(max)
-            )));
+            return Err(DbError::BadData(err_msg.to_string()));
         };
         if num < min || num > max {
-            return Err(DbError::BadData(format!(
-                "{label} must be a whole number from {} to {}. Leave it empty for no limit.",
-                format_commas(min),
-                format_commas(max)
-            )));
+            return Err(DbError::BadData(err_msg.to_string()));
         }
         if col == "aiDailySpendLimitInUSD" && !billing_enabled {
             return Err(DbError::BadData(
@@ -4188,4 +4172,45 @@ pub async fn leave_project(
     }
 
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ai_daily_limits_refuse_zero_with_enable_ai_guidance() {
+        let mut row = PgRow::new();
+        row.insert("aiDailyTokenLimit".to_string(), json!(0));
+        let err = apply_ai_daily_limit_rules(&mut row, false);
+        assert_eq!(
+            err,
+            Err(DbError::BadData(
+                "The daily AI token limit must be a whole number from 1 to 2,000,000,000. Leave it empty for no limit. To turn OneUptime AI off, use Enable AI.".to_string()
+            ))
+        );
+
+        let mut spend = PgRow::new();
+        spend.insert("aiDailySpendLimitInUSD".to_string(), json!(0));
+        let spend_err = apply_ai_daily_limit_rules(&mut spend, true);
+        assert_eq!(
+            spend_err,
+            Err(DbError::BadData(
+                "The daily AI spend limit must be a whole number of US dollars from 1 to 1,000,000. Leave it empty for no limit. To turn OneUptime AI off, use Enable AI.".to_string()
+            ))
+        );
+
+        let mut bad_str = PgRow::new();
+        bad_str.insert("aiDailyTokenLimit".to_string(), json!("abc"));
+        assert!(
+            apply_ai_daily_limit_rules(&mut bad_str, false).is_err_and(|e| e
+                .to_string()
+                .contains("To turn OneUptime AI off, use Enable AI."))
+        );
+
+        let mut valid = PgRow::new();
+        valid.insert("aiDailyTokenLimit".to_string(), json!(100_000));
+        valid.insert("aiDailySpendLimitInUSD".to_string(), json!(50));
+        assert!(apply_ai_daily_limit_rules(&mut valid, true).is_ok());
+    }
 }

@@ -74,7 +74,9 @@ fn invalid_token() -> DbError {
 /// gave, as Node's middleware sends what `EnterpriseEdition.getUserSessionLengths` threw.
 fn lengths_unread(error: AuthError) -> DbError {
     match error {
-        AuthError::BadData(message) => DbError::BadData(message),
+        AuthError::BadData(message) | AuthError::Refused { message, .. } => {
+            DbError::BadData(message)
+        }
         AuthError::NotAuthenticated(message) => DbError::NotAuthenticated(message),
         AuthError::Forbidden(message) => DbError::Forbidden(message),
         AuthError::NotFound(message) => DbError::NotFound(message),

@@ -551,6 +551,63 @@ impl IdentityStore for TwinStore {
         self.ready().await?.get_user_attribution(user_id).await
     }
 
+    async fn update_user_signup_profile(
+        &self,
+        user_id: &str,
+        profile: &crate::store::SignUpProfile,
+    ) -> Result<(), AuthError> {
+        self.ready()
+            .await?
+            .update_user_signup_profile(user_id, profile)
+            .await
+    }
+
+    async fn get_user_signup_profile(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<crate::store::SignUpProfile>, AuthError> {
+        self.ready().await?.get_user_signup_profile(user_id).await
+    }
+
+    async fn find_user_pending_email_change(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        self.ready()
+            .await?
+            .find_user_pending_email_change(user_id)
+            .await
+    }
+
+    async fn set_user_pending_email_change(
+        &self,
+        user_id: &str,
+        pending_email: Option<&str>,
+    ) -> Result<(), AuthError> {
+        self.ready()
+            .await?
+            .set_user_pending_email_change(user_id, pending_email)
+            .await
+    }
+
+    async fn confirm_user_email_change(
+        &self,
+        user_id: &str,
+        new_email: &str,
+    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+        self.ready()
+            .await?
+            .confirm_user_email_change(user_id, new_email)
+            .await
+    }
+
+    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {
+        self.ready()
+            .await?
+            .has_pending_team_invitation(user_id)
+            .await
+    }
+
     async fn upgrade_password_hash(
         &self,
         user_id: &str,

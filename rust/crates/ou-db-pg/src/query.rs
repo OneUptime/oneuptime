@@ -819,6 +819,9 @@ pub enum ScopePredicate {
     /// A rule about the private incidents, alerts and episodes the rows are or name: who reads
     /// them and what a write reaches (`record_privacy`).
     PrivateRecord(crate::record_privacy::PrivateRecordCondition),
+    /// All listed columns on the current table are `NULL` (Node's
+    /// `ReadPermission.getGrantedLabelsCondition` unlinked-row branch).
+    AllColumnsNull(Vec<String>),
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
     /// Logical AND of predicates.
@@ -842,6 +845,17 @@ impl ScopePredicate {
     pub fn compile(&self, alias: &str, binder: &mut ParamBinder) -> Result<String, DbError> {
         match self {
             Self::False => Ok("FALSE".to_string()),
+            Self::AllColumnsNull(cols) => {
+                if cols.is_empty() {
+                    return Ok("TRUE".to_string());
+                }
+                let mut parts = Vec::with_capacity(cols.len());
+                for col in cols {
+                    let qcol = quote_ident(col)?;
+                    parts.push(format!("{alias}.{qcol} IS NULL"));
+                }
+                Ok(format!("({})", parts.join(" AND ")))
+            }
             Self::NotHasAnyLabel {
                 join_table,
                 source_fk,

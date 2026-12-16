@@ -771,14 +771,20 @@ async fn self_hosted_with_configured_email_proves_address_by_email_except_first_
     };
     app.store.set_server_email_config(Some(smtp.clone()));
 
-    // 1. Very first account signs up immediately as master admin, verified.
+    // 1. Very first account signs up immediately as master admin, verified, and gets
+    //    the "Your account is ready" welcome email when email can send publicly (#14490).
     let (status, _, first) = app
         .post("/api/identity/signup", sign_up("admin@example.com"))
         .await?;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["isMasterAdmin"], true);
     assert_eq!(first["isEmailVerified"], true);
-    assert!(app.outbox().await?.is_empty());
+    let ready_mail = app.outbox().await?;
+    assert_eq!(ready_mail.len(), 1);
+    assert_eq!(
+        ready_mail[0].subject,
+        "Welcome to OneUptime. Your account is ready."
+    );
 
     // 2. Subsequent sign-up proves address by email, creating an unverified user.
     let (status, _, second) = app
@@ -790,8 +796,8 @@ async fn self_hosted_with_configured_email_proves_address_by_email_except_first_
         .as_str()
         .is_some_and(|t| !t.is_empty()));
     let mail = app.outbox().await?;
-    assert_eq!(mail.len(), 1);
-    assert_eq!(mail[0].kind, AccountMailKind::SignUpWelcome);
+    assert_eq!(mail.len(), 2);
+    assert_eq!(mail[1].kind, AccountMailKind::SignUpWelcome);
     let ada = app.account("ada@example.com").await?;
     assert!(!ada.is_email_verified);
 
@@ -802,8 +808,8 @@ async fn self_hosted_with_configured_email_proves_address_by_email_except_first_
     assert_eq!(status, StatusCode::OK, "{dup}");
     assert_eq!(dup["_miscData"]["emailVerificationRequired"], true);
     let mail = app.outbox().await?;
-    assert_eq!(mail.len(), 2);
-    assert_eq!(mail[1].kind, AccountMailKind::AccountAlreadyExists);
+    assert_eq!(mail.len(), 3);
+    assert_eq!(mail[2].kind, AccountMailKind::AccountAlreadyExists);
 
     // 4. When email is failing and never worked, self-hosted falls back to immediate sign-in.
     let mut failing = smtp;

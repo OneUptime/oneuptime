@@ -38,8 +38,8 @@ use crate::store::{
     GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
     PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord, PrivateSsoBinding,
     PrivateSsoMethod, PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig,
-    SamlSessionSignIn, SessionRenewal, SignUpInvitationDetails, TotpAuthenticatorRecord,
-    UserRecord, UserSessionRecord, UserSsoProject,
+    SamlSessionSignIn, SessionRenewal, SignUpInvitationDetails, SignUpProfile,
+    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
 use async_trait::async_trait;
@@ -1353,6 +1353,178 @@ impl IdentityStore for PgIdentityStore {
         Ok(attr.has_stored_values().then_some(attr))
     }
 
+    async fn update_user_signup_profile(
+        &self,
+        user_id: &str,
+        profile: &SignUpProfile,
+    ) -> Result<(), AuthError> {
+        if !profile.has_values() {
+            return Ok(());
+        }
+        let Some(id) = id_of(user_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "User"
+               SET "companyName" = COALESCE($2, "companyName"),
+                   "companyPhoneNumber" = COALESCE($3, "companyPhoneNumber"),
+                   "jobRole" = COALESCE($4, "jobRole"),
+                   "companySize" = COALESCE($5, "companySize"),
+                   "referral" = COALESCE($6, "referral"),
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(&profile.company_name)
+        .bind(&profile.company_phone_number)
+        .bind(&profile.job_role)
+        .bind(&profile.company_size)
+        .bind(&profile.referral)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn get_user_signup_profile(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpProfile>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        type ProfileRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<ProfileRow> = sqlx::query_as(
+            r#"SELECT "companyName", "companyPhoneNumber", "jobRole", "companySize", "referral"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some((company_name, company_phone_number, job_role, company_size, referral)) = row
+        else {
+            return Ok(None);
+        };
+        let profile = SignUpProfile {
+            company_name,
+            company_phone_number,
+            job_role,
+            company_size,
+            referral,
+        };
+        Ok(profile.has_values().then_some(profile))
+    }
+
+    async fn find_user_pending_email_change(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let email: Option<String> = sqlx::query_scalar(
+            r#"SELECT "newUnverifiedTemporaryEmail"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?
+        .flatten();
+        Ok(email
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty()))
+    }
+
+    async fn set_user_pending_email_change(
+        &self,
+        user_id: &str,
+        pending_email: Option<&str>,
+    ) -> Result<(), AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(());
+        };
+        let normalized = pending_email
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        sqlx::query(
+            r#"UPDATE "User"
+               SET "newUnverifiedTemporaryEmail" = $2, "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(normalized)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn confirm_user_email_change(
+        &self,
+        user_id: &str,
+        new_email: &str,
+    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let normalized = new_email.trim().to_ascii_lowercase();
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            r#"SELECT "email", "newUnverifiedTemporaryEmail"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some((old_email, Some(pending))) = row else {
+            return Ok(None);
+        };
+        if !pending.trim().eq_ignore_ascii_case(&normalized) {
+            return Ok(None);
+        }
+        sqlx::query(
+            r#"UPDATE "User"
+               SET "email" = $2,
+                   "newUnverifiedTemporaryEmail" = NULL,
+                   "isEmailVerified" = true,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(&normalized)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(updated) = self.find_user_by_id(user_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some((old_email, updated)))
+    }
+
+    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(false);
+        };
+        let exists: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM "TeamMember"
+               WHERE "userId" = $1 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(exists.is_some())
+    }
+
     async fn upgrade_password_hash(
         &self,
         user_id: &str,
@@ -1591,7 +1763,8 @@ impl IdentityStore for PgIdentityStore {
         };
         let sql = format!(
             r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "userId" = $1
-               AND "isRevoked" = false AND "deletedAt" IS NULL ORDER BY "createdAt""#
+               AND "isRevoked" = false AND "refreshTokenExpiresAt" > now()
+               AND "deletedAt" IS NULL ORDER BY "createdAt""#
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)

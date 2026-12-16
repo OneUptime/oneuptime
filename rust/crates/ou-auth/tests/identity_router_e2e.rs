@@ -949,15 +949,17 @@ async fn e2e_webauthn_security_keys_passkeys_and_mobile_passkey_pkce(
     let sess_id = session_of(&jwt)?;
     let auth = format!("Bearer {jwt}");
 
-    // /api/user-webauthn/generate-registration-options requires reauthentication
-    let (st, _, _) = app
+    // /api/user-webauthn/generate-registration-options requires reauthentication (400 + refusalCode)
+    let (st, _, reauth_body) = app
         .post_json(
             "/api/user-webauthn/generate-registration-options",
             json!({"isPasskey": true}),
             &[("authorization", &auth)],
         )
         .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(reauth_body["refusalCode"], "reauthentication_required");
+    assert_eq!(reauth_body["reauthenticationPurpose"], "OwnSignIn");
 
     app.store.mark_session_reauthenticated(&sess_id);
 
@@ -2247,11 +2249,19 @@ async fn e2e_security_guards_fail_closed_and_error_branches(
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // Revoking unknown session returns 404; logout with Bearer token works
+    // Revoking invalid session ID returns 400; revoking unknown UUID session returns 404; logout works
     let auth_hdr = format!("Bearer {admin_jwt}");
     let (st, _, _) = app
         .post_json(
             "/api/identity/sessions/nonexistent/revoke",
+            json!({}),
+            &[("authorization", &auth_hdr)],
+        )
+        .await?;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _, _) = app
+        .post_json(
+            "/api/identity/sessions/00000000-0000-4000-8000-000000000099/revoke",
             json!({}),
             &[("authorization", &auth_hdr)],
         )
@@ -2691,6 +2701,28 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
             enable_two_factor_auth: false,
             reset_password_token: None,
             reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    let ml_user_id = Uuid::new_v4().to_string();
+    app.store
+        .upsert_user(UserRecord {
+            id: ml_user_id,
+            email: "magiclink@example.com".to_string(),
+            name: "MagicLink".to_string(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: pw_hash.clone(),
+            password_salt: Some(salt.clone()),
+            is_password_generated: true,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
             magic_link_token: Some(hash_link_token(ML_OK, &app.secret)),
             magic_link_expires_at: Some(Utc::now() + ChronoDuration::minutes(15)),
         })
@@ -3090,15 +3122,17 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         None,
     )?;
     let auth_hdr = format!("Bearer {fresh_jwt}");
-    // Verify registration refused before reauth (403)
-    let (st, _, _) = app
+    // Verify registration refused before reauth (400 + refusalCode)
+    let (st, _, reauth_body) = app
         .post_json(
             "/api/user-webauthn/verify-registration",
             json!({}),
             &[("authorization", &auth_hdr)],
         )
         .await?;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(reauth_body["refusalCode"], "reauthentication_required");
+    assert_eq!(reauth_body["reauthenticationPurpose"], "OwnSignIn");
     app.store.mark_session_reauthenticated(&fresh_sess.id);
     // Invalid registration payload (400)
     let (st, _, _) = app

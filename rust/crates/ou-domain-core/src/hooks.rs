@@ -17,24 +17,41 @@ use crate::monitors_probes::{
     MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
 };
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::default_notification_settings::seed_default_notification_settings_via_service;
+use ou_auth::invitation_sso_sign_in::{
+    sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
+};
 use ou_billing::{
     BillingError, BillingProvider, BillingService, BillingSettings, MeteredPlanPrice,
     MeteredPlanReportOptions, NewCustomer, ProductType, ServerMeteredPlan, SubscribeToPlan,
     SubscriptionPlans, Trial,
 };
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_config::EnvSource;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy, DbError,
     DeleteBy, FindBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, OnCreate,
     OnDelete, OnFind, OnUpdate, PermissionRefreshRelay, PermissionRefresher, PgHookRegistry, PgRow,
-    PlanType, UpdateBy,
+    PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy,
 };
+use ou_notifications::email_log::EmailAbout;
+use ou_notifications::email_senders::{send_team_member_invitation, TeamInvitationEmail};
+use ou_notifications::email_service::{EmailSendOptions, MailService, ProviderMailTransports};
+use ou_notifications::email_settings::{
+    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::smtp_egress::EgressPolicy;
 use ou_security::malware_scan::MalwareScanner;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use sqlx::PgPool;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use tracing::warn;
 use uuid::Uuid;
@@ -78,6 +95,31 @@ pub const TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE: &str = "You have reac
 /// (`Errors.TeamMemberService.ALREADY_INVITED`).
 pub const TEAM_MEMBER_ALREADY_INVITED_MESSAGE: &str =
     "This user has already been invited to this team.";
+
+/// Refusal when deleting a built-in project team (`BuiltInTeam.BUILT_IN_TEAM_DELETE_MESSAGE`).
+pub const BUILT_IN_TEAM_DELETE_MESSAGE: &str =
+    "This team comes with every project and can't be deleted.";
+
+/// Refusal when adding owners to a built-in project team (`BuiltInTeam.BUILT_IN_TEAM_OWNERS_MESSAGE`).
+pub const BUILT_IN_TEAM_OWNERS_MESSAGE: &str =
+    "This team comes with every project and can't have owners.";
+
+/// Refusal when removing the last accepted member of a team with
+/// `shouldHaveAtLeastOneMember = true` (`Errors.TeamMemberService.ONE_MEMBER_REQUIRED`).
+pub const TEAM_MEMBER_ONE_MEMBER_REQUIRED_MESSAGE: &str =
+    "This team should have at least 1 member who has accepted the invitation.";
+
+/// Refusal when mutating teams while SCIM Push Groups manages the project.
+pub const SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE: &str =
+    "Cannot create teams while SCIM Push Groups is enabled for this project. Disable Push Groups to manage teams from OneUptime.";
+
+/// Refusal when deleting teams while SCIM Push Groups manages the project.
+pub const SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE: &str =
+    "Cannot delete teams while SCIM Push Groups is enabled for this project. Disable Push Groups to manage teams from OneUptime.";
+
+/// Refusal when deleting team members while SCIM Push Groups manages the project.
+pub const SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE: &str =
+    "Cannot delete team members while SCIM Push Groups is enabled for this project. Disable Push Groups to manage members from OneUptime.";
 
 /// Refusal when turning on `Project.requireSsoForLogin` while no enabled SSO
 /// provider can sign people in to the project (`SsoRequirementChanges.ts`).
@@ -2040,6 +2082,7 @@ impl ModelHooks for MonitorStatusTimelineHooks {
 pub struct TeamMemberHooks {
     billing_enabled: Option<bool>,
     permissions: PermissionRefreshRelay,
+    mail_service: Option<Arc<MailService>>,
 }
 
 impl TeamMemberHooks {
@@ -2048,6 +2091,7 @@ impl TeamMemberHooks {
         Self {
             billing_enabled: Some(billing_enabled),
             permissions: PermissionRefreshRelay::new(),
+            mail_service: None,
         }
     }
 
@@ -2057,6 +2101,64 @@ impl TeamMemberHooks {
         self.permissions = permissions;
         self
     }
+
+    /// Attaches an explicit [`MailService`] for sending team invitation emails (used by
+    /// tests and callers wiring a custom transport).
+    pub fn with_mail_service(mut self, mail_service: Arc<MailService>) -> Self {
+        self.mail_service = Some(mail_service);
+        self
+    }
+}
+
+fn team_invitation_origin_from_env(env: &EnvSource) -> String {
+    let protocol = env
+        .get_non_empty("HTTP_PROTOCOL")
+        .filter(|p| p.eq_ignore_ascii_case("http") || p.eq_ignore_ascii_case("http://"))
+        .map_or("https", |_| "http");
+    let host = env
+        .get_non_empty("HOST")
+        .unwrap_or_else(|| "localhost".to_string());
+    format!("{protocol}://{}", host.trim_end_matches('/'))
+}
+
+fn build_team_invitation_mail_service(
+    pool: &PgPool,
+    encryption_secret: &str,
+    billing_enabled: bool,
+    env: &EnvSource,
+    home_url: &str,
+) -> Arc<MailService> {
+    let pg_cfg = PgServiceConfig {
+        encryption_secret: encryption_secret.to_string(),
+        ..PgServiceConfig::default()
+    };
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        pg_cfg,
+    ));
+    let store = Arc::new(PgEmailStore::new(pg_service));
+    let transports = Arc::new(ProviderMailTransports::new(
+        Arc::new(LocalCacheBackend::new(16)),
+        EgressPolicy::new(true),
+    ));
+    let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+        .iter()
+        .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
+        .collect();
+    let env_reading = read_server_email_environment(&values);
+    let render_settings = EmailRenderSettings {
+        branding: None,
+        is_billing_enabled: billing_enabled,
+        server_support_email: None,
+        year: None,
+    };
+    Arc::new(MailService::new(
+        store,
+        transports,
+        env_reading,
+        render_settings,
+        format!("{home_url}/admin"),
+    ))
 }
 
 struct TeamMemberUpdateCarry {
@@ -2450,13 +2552,15 @@ impl ModelHooks for TeamMemberHooks {
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
-        _on_create: &mut OnCreate,
-        created: PgRow,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let project_id = created
             .get("projectId")
             .and_then(ou_db_pg::relation_id::read);
         let user_id = created.get("userId").and_then(ou_db_pg::relation_id::read);
+        let is_accepted = created.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
+
         if let (Some(ref project_id), Some(ref user_id)) = (&project_id, &user_id) {
             if let Err(err) = self
                 .permissions
@@ -2470,7 +2574,7 @@ impl ModelHooks for TeamMemberHooks {
                     "failed to refresh permissions after TeamMember creation"
                 );
             }
-            if created.get("hasAcceptedInvitation") == Some(&Value::Bool(true)) {
+            if is_accepted {
                 if let Err(err) =
                     seed_default_notification_settings_via_service(ctx.service, project_id, user_id)
                         .await
@@ -2484,6 +2588,187 @@ impl ModelHooks for TeamMemberHooks {
                 }
             }
         }
+
+        // Send team invitation email when creating a pending (unaccepted) membership
+        // and a live mailer/PG pool is configured (`#14452` F1).
+        if !is_accepted && !on_create.create_by.props.ignore_hooks {
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            let home_url = team_invitation_origin_from_env(&env);
+            let billing_enabled = self
+                .billing_enabled
+                .unwrap_or_else(|| ctx.service.rbac().is_billing_enabled);
+            let live_mail = self.mail_service.clone().or_else(|| {
+                ctx.service.primary_pool().map(|pool| {
+                    build_team_invitation_mail_service(
+                        pool,
+                        ctx.service.encryption_secret(),
+                        billing_enabled,
+                        &env,
+                        &home_url,
+                    )
+                })
+            });
+
+            if let Some(mail) = live_mail {
+                let mut to_email = extract_wrapped_text(created.get("inviteeEmail"))
+                    .or_else(|| {
+                        extract_wrapped_text(on_create.create_by.misc_data_props.get("email"))
+                    })
+                    .map(|e| e.to_ascii_lowercase());
+                let mut is_registered = false;
+
+                if let (Some(uid_str), Some(user_table)) = (user_id.as_deref(), find_table("User"))
+                {
+                    if let Ok(uid) = Uuid::parse_str(uid_str) {
+                        let mut sel = Map::new();
+                        sel.insert("email".to_string(), Value::Bool(true));
+                        sel.insert("password".to_string(), Value::Bool(true));
+                        if let Ok(Some(user_row)) = ctx
+                            .service
+                            .find_one_by_id(user_table, uid, Some(&sel), &InteractionProps::root())
+                            .await
+                        {
+                            if to_email.is_none() {
+                                to_email = extract_wrapped_text(user_row.get("email"))
+                                    .map(|e| e.to_ascii_lowercase());
+                            }
+                            is_registered = user_row
+                                .get("password")
+                                .and_then(Value::as_str)
+                                .is_some_and(|p| !p.trim().is_empty());
+                        }
+                    }
+                }
+
+                let sent = if let Some(ref recipient) = to_email {
+                    let mut project_name = "OneUptime".to_string();
+                    if let (Some(pid_str), Some(project_table)) =
+                        (project_id.as_deref(), find_table("Project"))
+                    {
+                        if let Ok(pid) = Uuid::parse_str(pid_str) {
+                            let mut sel = Map::new();
+                            sel.insert("name".to_string(), Value::Bool(true));
+                            if let Ok(Some(proj_row)) = ctx
+                                .service
+                                .find_one_by_id(
+                                    project_table,
+                                    pid,
+                                    Some(&sel),
+                                    &InteractionProps::root(),
+                                )
+                                .await
+                            {
+                                if let Some(name) = extract_wrapped_text(proj_row.get("name")) {
+                                    project_name = name;
+                                }
+                            }
+                        }
+                    }
+
+                    let inviter_user_id = on_create.create_by.props.user_id.clone().or_else(|| {
+                        created
+                            .get("createdByUserId")
+                            .and_then(ou_db_pg::relation_id::read)
+                    });
+                    let mut invited_by_name: Option<String> = None;
+                    if let (Some(inviter_str), Some(user_table)) =
+                        (inviter_user_id.as_deref(), find_table("User"))
+                    {
+                        if let Ok(inviter_uid) = Uuid::parse_str(inviter_str) {
+                            let mut sel = Map::new();
+                            sel.insert("name".to_string(), Value::Bool(true));
+                            if let Ok(Some(inviter_row)) = ctx
+                                .service
+                                .find_one_by_id(
+                                    user_table,
+                                    inviter_uid,
+                                    Some(&sel),
+                                    &InteractionProps::root(),
+                                )
+                                .await
+                            {
+                                invited_by_name = extract_wrapped_text(inviter_row.get("name"));
+                            }
+                        }
+                    }
+
+                    let register_link = if is_registered {
+                        format!("{home_url}/accounts")
+                    } else {
+                        let token_uuid = Uuid::new_v4();
+                        let token = token_uuid.to_string();
+                        let expires_at =
+                            Utc::now() + ChronoDuration::days(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS);
+                        if let (Some(pool), Some(uid_str)) =
+                            (ctx.service.primary_pool(), user_id.as_deref())
+                        {
+                            if let Ok(uid) = Uuid::parse_str(uid_str) {
+                                let _ = sqlx::query(
+                                    r#"INSERT INTO "EmailVerificationToken"
+                                       ("_id", "userId", "email", "token", "expires", "version",
+                                        "createdByActorType", "createdAt", "updatedAt")
+                                       VALUES ($1, $2, $3, $4, $5, 1, 'System', now(), now())"#,
+                                )
+                                .bind(Uuid::new_v4())
+                                .bind(uid)
+                                .bind(recipient)
+                                .bind(token_uuid)
+                                .bind(expires_at)
+                                .execute(pool)
+                                .await;
+                            }
+                        }
+                        let expires_at_unix = expires_at.timestamp();
+                        let secret = ctx.service.encryption_secret();
+                        let signing_key = TokenSigningKey::from_encryption_secret(
+                            (!secret.is_empty()).then_some(secret),
+                        );
+                        let signature = sign_expiring_invitation_token(
+                            &signing_key,
+                            &token,
+                            project_id.as_deref().unwrap_or_default(),
+                            expires_at_unix,
+                        );
+                        let encoded_email = utf8_percent_encode(recipient, NON_ALPHANUMERIC);
+                        format!(
+                            "{home_url}/accounts/register?email={encoded_email}&token={token}&expires={expires_at_unix}&signature={signature}"
+                        )
+                    };
+
+                    let options = EmailSendOptions {
+                        project_id: project_id.clone(),
+                        about: EmailAbout {
+                            user_id: user_id.clone(),
+                            ..EmailAbout::default()
+                        },
+                        ..EmailSendOptions::default()
+                    };
+                    let params = TeamInvitationEmail {
+                        to_email: recipient,
+                        project_name: &project_name,
+                        register_link: &register_link,
+                        home_url: &home_url,
+                        invited_by_name: invited_by_name.as_deref(),
+                    };
+                    match send_team_member_invitation(&mail, &params, &options).await {
+                        Ok(()) => true,
+                        Err(err) => {
+                            warn!(
+                                project_id = ?project_id,
+                                user_id = ?user_id,
+                                error = %err,
+                                "failed to send team member invitation email on TeamMember creation"
+                            );
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+                created.insert("invitationEmailSent".to_string(), Value::Bool(sent));
+            }
+        }
+
         Ok(created)
     }
 
@@ -2624,6 +2909,35 @@ impl ModelHooks for TeamMemberHooks {
                 })
             })
             .collect();
+
+        // Enforce SCIM Push Groups lock and `Team.shouldHaveAtLeastOneMember` (#14487 Finding 3).
+        if !snapshots.is_empty() {
+            let mut scim_cache: HashMap<String, bool> = HashMap::new();
+            let mut project_ids: Vec<String> = Vec::new();
+            for snap in &snapshots {
+                let key = snap.project_id.to_ascii_lowercase();
+                if let Entry::Vacant(entry) = scim_cache.entry(key) {
+                    let enabled = is_scim_push_groups_enabled(&ctx, &snap.project_id).await?;
+                    entry.insert(enabled);
+                    project_ids.push(snap.project_id.clone());
+                }
+            }
+            if !delete_by.props.is_root {
+                for pid in &project_ids {
+                    if scim_cache
+                        .get(&pid.to_ascii_lowercase())
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        return Err(DbError::BadData(
+                            SCIM_PUSH_GROUPS_DELETE_MEMBER_MESSAGE.to_string(),
+                        ));
+                    }
+                }
+            }
+            assert_teams_keep_required_member(&ctx, &snapshots, &scim_cache).await?;
+        }
+
         if snapshots.is_empty() {
             Ok(OnDelete::new(delete_by))
         } else {
@@ -2727,9 +3041,343 @@ impl ModelHooks for TeamMemberHooks {
     }
 }
 
-/// `TeamPermission`'s hooks: invalidates cached project permission snapshots for
-/// members of any affected team whenever team permissions are added, updated, or
-/// deleted (`TeamPermissionService`).
+/// Returns true when `project_id` has an active `ProjectSCIM` row with `enablePushGroups = true`.
+async fn is_scim_push_groups_enabled(
+    ctx: &HookContext<'_>,
+    project_id: &str,
+) -> Result<bool, DbError> {
+    let Some(scim_table) = find_table("ProjectSCIM") else {
+        return Ok(false);
+    };
+    let mut q = Map::new();
+    q.insert(
+        "projectId".to_string(),
+        Value::String(project_id.to_string()),
+    );
+    q.insert("enablePushGroups".to_string(), Value::Bool(true));
+    let mut select = Map::new();
+    select.insert("_id".to_string(), Value::Bool(true));
+    let found = ctx
+        .service
+        .find_by(
+            scim_table,
+            q,
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(!found.rows.is_empty())
+}
+
+/// Enforces `Team.shouldHaveAtLeastOneMember` across every team touched by `snapshots`
+/// (matching Node's `TeamMemberService.onBeforeDelete` and `projects::enforce_team_minimum_member_invariant`).
+async fn assert_teams_keep_required_member(
+    ctx: &HookContext<'_>,
+    snapshots: &[DeletedTeamMemberSnapshot],
+    scim_cache: &HashMap<String, bool>,
+) -> Result<(), DbError> {
+    let Some(team_table) = find_table("Team") else {
+        return Ok(());
+    };
+    let mut accepted_removed_by_team: HashMap<String, (String, String, usize)> = HashMap::new();
+    for snap in snapshots {
+        if !snap.has_accepted_invitation {
+            continue;
+        }
+        let Some(ref team_id) = snap.team_id else {
+            continue;
+        };
+        let key = team_id.to_ascii_lowercase();
+        let entry = accepted_removed_by_team
+            .entry(key)
+            .or_insert_with(|| (team_id.clone(), snap.project_id.clone(), 0));
+        entry.2 += 1;
+    }
+
+    for (team_id, project_id, removed_count) in accepted_removed_by_team.into_values() {
+        let mut tq = Map::new();
+        tq.insert("_id".to_string(), Value::String(team_id.clone()));
+        let mut tsel = Map::new();
+        tsel.insert("_id".to_string(), Value::Bool(true));
+        tsel.insert("shouldHaveAtLeastOneMember".to_string(), Value::Bool(true));
+        let team_row = ctx
+            .service
+            .find_by(
+                team_table,
+                tq,
+                Some(&tsel),
+                None,
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?
+            .rows
+            .into_iter()
+            .next();
+        let requires_one = team_row
+            .as_ref()
+            .and_then(|r| r.get("shouldHaveAtLeastOneMember"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !requires_one {
+            continue;
+        }
+        let managed_by_scim = scim_cache
+            .get(&project_id.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(false);
+        if managed_by_scim {
+            continue;
+        }
+        let mut mq = Map::new();
+        mq.insert("teamId".to_string(), Value::String(team_id));
+        mq.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+        let mut msel = Map::new();
+        msel.insert("_id".to_string(), Value::Bool(true));
+        let current_accepted = ctx
+            .service
+            .find_by(
+                ctx.table,
+                mq,
+                Some(&msel),
+                None,
+                0,
+                10_000,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?
+            .rows
+            .len();
+        if current_accepted.saturating_sub(removed_count) < 1 {
+            return Err(DbError::BadData(
+                TEAM_MEMBER_ONE_MEMBER_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `Team` hooks (Node's `TeamService`):
+/// - Enforces SCIM Push Groups lock on create and delete for non-root callers.
+/// - Refuses updates to critical built-in teams (`isTeamEditable == false`) with Node's message.
+/// - Refuses deletes of built-in teams (`isTeamDeleteable == false`) with
+///   [`BUILT_IN_TEAM_DELETE_MESSAGE`], and deletes custom teams' `TeamMember` rows through
+///   `TeamMember` hooks before deleting the team so tokens and on-call assignments are cleaned up.
+#[derive(Debug, Clone, Default)]
+pub struct TeamHooks;
+
+#[async_trait]
+impl ModelHooks for TeamHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let project_id = create_by
+            .data
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| create_by.props.normalized_tenant_id())
+            .ok_or_else(|| DbError::BadData("Project ID cannot be null".to_string()))?;
+        create_by
+            .data
+            .insert("projectId".to_string(), Value::String(project_id.clone()));
+
+        if !create_by.props.is_root && is_scim_push_groups_enabled(&ctx, &project_id).await? {
+            return Err(DbError::BadData(
+                SCIM_PUSH_GROUPS_CREATE_TEAM_MESSAGE.to_string(),
+            ));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("name".to_string(), Value::Bool(true));
+        select.insert("isTeamEditable".to_string(), Value::Bool(true));
+        let teams = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        for team in &teams {
+            if team.get("isTeamEditable").and_then(Value::as_bool) == Some(false) {
+                let name = team
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("This");
+                return Err(DbError::BadData(format!(
+                    "{name} team cannot be updated because its a critical team for this project."
+                )));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("name".to_string(), Value::Bool(true));
+        select.insert("isTeamDeleteable".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        let teams = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+
+        if !delete_by.props.is_root {
+            let mut checked_projects = HashSet::new();
+            for team in &teams {
+                if let Some(pid) = team.get("projectId").and_then(ou_db_pg::relation_id::read) {
+                    if checked_projects.insert(pid.to_ascii_lowercase())
+                        && is_scim_push_groups_enabled(&ctx, &pid).await?
+                    {
+                        return Err(DbError::BadData(
+                            SCIM_PUSH_GROUPS_DELETE_TEAM_MESSAGE.to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        let mut deletable_team_ids: Vec<String> = Vec::new();
+        for team in &teams {
+            if team.get("isTeamDeleteable").and_then(Value::as_bool) == Some(false) {
+                return Err(DbError::BadData(BUILT_IN_TEAM_DELETE_MESSAGE.to_string()));
+            }
+            if let Some(tid) = team.get("_id").and_then(ou_db_pg::relation_id::read) {
+                deletable_team_ids.push(tid);
+            }
+        }
+
+        // Delete team memberships through TeamMemberService so tokens and on-call cleanup run.
+        if !deletable_team_ids.is_empty() {
+            if let Some(tm_table) = find_table("TeamMember") {
+                for tid in &deletable_team_ids {
+                    let mut dq = Map::new();
+                    dq.insert("teamId".to_string(), Value::String(tid.clone()));
+                    let _ = ctx
+                        .service
+                        .delete_by(tm_table, DeleteBy::new(dq, InteractionProps::root()))
+                        .await?;
+                }
+            }
+        }
+
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Refuses adding owners to built-in teams (`isTeamEditable == false`, matching
+/// `TeamService.assertTeamCanHaveOwners`).
+#[derive(Debug, Clone, Default)]
+pub struct TeamOwnerBuiltInGuardHooks;
+
+#[async_trait]
+impl ModelHooks for TeamOwnerBuiltInGuardHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let team_id = create_by
+            .data
+            .get("teamId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| {
+                create_by
+                    .data
+                    .get("team")
+                    .and_then(ou_db_pg::relation_id::read)
+            });
+        if let (Some(team_table), Some(tid)) = (find_table("Team"), team_id) {
+            let mut tq = Map::new();
+            tq.insert("_id".to_string(), Value::String(tid));
+            let mut tsel = Map::new();
+            tsel.insert("isTeamEditable".to_string(), Value::Bool(true));
+            if let Some(team) = ctx
+                .service
+                .find_by(
+                    team_table,
+                    tq,
+                    Some(&tsel),
+                    None,
+                    0,
+                    1,
+                    &InteractionProps::root(),
+                    false,
+                )
+                .await?
+                .rows
+                .into_iter()
+                .next()
+            {
+                if team.get("isTeamEditable").and_then(Value::as_bool) == Some(false) {
+                    return Err(DbError::BadData(BUILT_IN_TEAM_OWNERS_MESSAGE.to_string()));
+                }
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+/// Checks whether a team's `isPermissionsEditable` flag allows modifying its permissions.
+async fn assert_team_permissions_editable(
+    ctx: &HookContext<'_>,
+    team_id: &str,
+    message: &str,
+) -> Result<(), DbError> {
+    let Some(team_table) = find_table("Team") else {
+        return Ok(());
+    };
+    let mut tq = Map::new();
+    tq.insert("_id".to_string(), Value::String(team_id.to_string()));
+    let mut tsel = Map::new();
+    tsel.insert("isPermissionsEditable".to_string(), Value::Bool(true));
+    if let Some(team) = ctx
+        .service
+        .find_by(
+            team_table,
+            tq,
+            Some(&tsel),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?
+        .rows
+        .into_iter()
+        .next()
+    {
+        if team.get("isPermissionsEditable").and_then(Value::as_bool) == Some(false) {
+            return Err(DbError::BadData(message.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// `TeamPermission`'s hooks: enforces `Team.isPermissionsEditable` and invalidates cached
+/// project permission snapshots for members of any affected team whenever team permissions
+/// are added, updated, or deleted (`TeamPermissionService`).
 #[derive(Debug, Clone, Default)]
 pub struct TeamPermissionHooks {
     permissions: PermissionRefreshRelay,
@@ -2799,6 +3447,34 @@ struct TeamPermissionTeamsCarry(Vec<(String, String)>);
 
 #[async_trait]
 impl ModelHooks for TeamPermissionHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.is_root {
+            let team_id = create_by
+                .data
+                .get("teamId")
+                .and_then(ou_db_pg::relation_id::read)
+                .or_else(|| {
+                    create_by
+                        .data
+                        .get("team")
+                        .and_then(ou_db_pg::relation_id::read)
+                });
+            if let Some(tid) = team_id {
+                assert_team_permissions_editable(
+                    &ctx,
+                    &tid,
+                    "You cannot create new permissions for this team because this team is not editable",
+                )
+                .await?;
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -2819,40 +3495,42 @@ impl ModelHooks for TeamPermissionHooks {
     async fn on_before_update(
         &self,
         ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
         select.insert("projectId".to_string(), Value::Bool(true));
         select.insert("teamId".to_string(), Value::Bool(true));
-        if let Ok(found) = ctx
+        let rows = ctx
             .service
-            .find_by(
-                ctx.table,
-                update_by.query.clone(),
-                Some(&select),
-                None,
-                0,
-                1_000,
-                &InteractionProps::root(),
-                false,
-            )
-            .await
-        {
-            let teams: Vec<(String, String)> = found
-                .rows
-                .into_iter()
-                .filter_map(|row| {
-                    let pid = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
-                    let tid = row.get("teamId").and_then(ou_db_pg::relation_id::read)?;
-                    Some((pid, tid))
-                })
-                .collect();
-            if !teams.is_empty() {
-                return Ok(OnUpdate::with_carry_forward(
-                    update_by,
-                    CarryForward::new(TeamPermissionTeamsCarry(teams)),
-                ));
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        let teams: Vec<(String, String)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let pid = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+                let tid = row.get("teamId").and_then(ou_db_pg::relation_id::read)?;
+                Some((pid, tid))
+            })
+            .collect();
+        if !update_by.props.is_root {
+            let mut checked = HashSet::new();
+            for (_, tid) in &teams {
+                if checked.insert(tid.to_ascii_lowercase()) {
+                    assert_team_permissions_editable(
+                        &ctx,
+                        tid,
+                        "Permissions for this team is not updateable. You can create a new team and add permissions to that team instead.",
+                    )
+                    .await?;
+                }
             }
+        }
+        if !teams.is_empty() {
+            return Ok(OnUpdate::with_carry_forward(
+                update_by,
+                CarryForward::new(TeamPermissionTeamsCarry(teams)),
+            ));
         }
         Ok(OnUpdate::new(update_by))
     }
@@ -2892,6 +3570,19 @@ impl ModelHooks for TeamPermissionHooks {
                 Some((pid, tid))
             })
             .collect();
+        if !delete_by.props.is_root {
+            let mut checked = HashSet::new();
+            for (_, tid) in &teams {
+                if checked.insert(tid.to_ascii_lowercase()) {
+                    assert_team_permissions_editable(
+                        &ctx,
+                        tid,
+                        "Permissions for this team is not deleteable. You can create a new team and add permissions to that team instead.",
+                    )
+                    .await?;
+                }
+            }
+        }
         if teams.is_empty() {
             Ok(OnDelete::new(delete_by))
         } else {
@@ -2912,6 +3603,167 @@ impl ModelHooks for TeamPermissionHooks {
             on_delete.carry_forward.take::<TeamPermissionTeamsCarry>()
         {
             self.invalidate_team_members(ctx, &teams).await;
+        }
+        Ok(())
+    }
+}
+
+/// Refusal when a non-root caller attempts to set `User.newUnverifiedTemporaryEmail` directly.
+pub const PENDING_EMAIL_NOT_WRITABLE_MESSAGE: &str = "A new email address waits until it is confirmed, so it cannot be set directly. Change your email address to send a new address a link.";
+
+/// Refusal when a non-root, non-master-admin caller tries to change another user's email address.
+pub const OWN_EMAIL_ONLY_MESSAGE: &str = "You can only change your own email address.";
+
+struct PendingEmailChangeCarry {
+    user_id: String,
+    new_email: String,
+}
+
+fn read_email_field(val: &Value) -> Option<String> {
+    let raw = match val {
+        Value::String(s) => Some(s.as_str()),
+        Value::Object(map) => map.get("value").and_then(Value::as_str),
+        _ => None,
+    }?;
+    let trimmed = raw.trim().to_ascii_lowercase();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// Holds a signed-in user's own email change in `newUnverifiedTemporaryEmail`
+/// until verified via `/api/identity/verify-email` (`UserService.ts`, #14490).
+#[derive(Debug, Clone, Default)]
+pub struct UserEmailChangeHooks;
+
+#[async_trait]
+impl ModelHooks for UserEmailChangeHooks {
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.is_root {
+            if let Some(pending) = update_by.data.get("newUnverifiedTemporaryEmail") {
+                let is_empty = pending.is_null()
+                    || pending.as_str().is_some_and(|s| s.trim().is_empty())
+                    || pending
+                        .as_object()
+                        .and_then(|o| o.get("value"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.trim().is_empty());
+                if !is_empty {
+                    return Err(DbError::BadData(
+                        PENDING_EMAIL_NOT_WRITABLE_MESSAGE.to_string(),
+                    ));
+                }
+            }
+        }
+        if update_by.props.is_root || update_by.props.is_master_admin {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let Some(requested) = update_by.data.get("email").and_then(read_email_field) else {
+            return Ok(OnUpdate::new(update_by));
+        };
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("email".to_string(), Value::Bool(true));
+        let rows = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+        let changing: Vec<(String, String)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let id = row.get("_id").and_then(Value::as_str)?.to_string();
+                let current = row
+                    .get("email")
+                    .and_then(read_email_field)
+                    .unwrap_or_default();
+                (!current.eq_ignore_ascii_case(&requested)).then_some((id, current))
+            })
+            .collect();
+        if changing.is_empty() {
+            return Ok(OnUpdate::new(update_by));
+        }
+        let caller_user_id = update_by.props.user_id.as_deref().unwrap_or("");
+        if changing.len() != 1 || !changing[0].0.eq_ignore_ascii_case(caller_user_id) {
+            return Err(DbError::BadData(OWN_EMAIL_ONLY_MESSAGE.to_string()));
+        }
+        let user_id = changing[0].0.clone();
+        update_by.data.remove("email");
+        update_by.data.insert(
+            "newUnverifiedTemporaryEmail".to_string(),
+            Value::String(requested.clone()),
+        );
+        Ok(OnUpdate::with_carry_forward(
+            update_by,
+            CarryForward::new(PendingEmailChangeCarry {
+                user_id,
+                new_email: requested,
+            }),
+        ))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let Some(pending) = on_update.carry_forward.take::<PendingEmailChangeCarry>() else {
+            return Ok(());
+        };
+        let mut root_no_hooks = InteractionProps::root();
+        root_no_hooks.ignore_hooks = true;
+        let mut email_q = Map::new();
+        email_q.insert(
+            "email".to_string(),
+            Value::String(pending.new_email.clone()),
+        );
+        let mut email_sel = Map::new();
+        email_sel.insert("_id".to_string(), Value::Bool(true));
+        let found = ctx
+            .service
+            .find_by(
+                ctx.table,
+                email_q,
+                Some(&email_sel),
+                None,
+                0,
+                1,
+                &root_no_hooks,
+                false,
+            )
+            .await?;
+        if let Some(holder_id) = found
+            .rows
+            .first()
+            .and_then(|r| r.get("_id"))
+            .and_then(ou_db_pg::relation_id::read)
+        {
+            if !holder_id.eq_ignore_ascii_case(&pending.user_id) {
+                // Address belongs to another account; do not mint a verification token.
+                return Ok(());
+            }
+        }
+        if let Some(evt_table) = find_table("EmailVerificationToken") {
+            let mut row = Map::new();
+            row.insert("userId".to_string(), Value::String(pending.user_id));
+            row.insert("email".to_string(), Value::String(pending.new_email));
+            row.insert(
+                "token".to_string(),
+                Value::String(Uuid::new_v4().to_string()),
+            );
+            row.insert(
+                "expires".to_string(),
+                Value::String((Utc::now() + chrono::Duration::hours(24)).to_rfc3339()),
+            );
+            if let Err(err) = ctx
+                .service
+                .create(evt_table, row, &InteractionProps::root(), Vec::new())
+                .await
+            {
+                warn!(error = %err, "failed to create EmailVerificationToken for pending email change");
+            }
         }
         Ok(())
     }

@@ -109,6 +109,34 @@ impl std::fmt::Debug for GlobalAuthSettings {
     }
 }
 
+/// Optional company & profile fields accepted on `POST /identity/signup`
+/// (`SignupUser.ts`, `#14490` Finding 4).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignUpProfile {
+    /// `User.companyName` (max 100 chars).
+    pub company_name: Option<String>,
+    /// `User.companyPhoneNumber` (max 30 chars).
+    pub company_phone_number: Option<String>,
+    /// `User.jobRole` (max 100 chars).
+    pub job_role: Option<String>,
+    /// `User.companySize` (max 100 chars).
+    pub company_size: Option<String>,
+    /// `User.referral` (max 100 chars).
+    pub referral: Option<String>,
+}
+
+impl SignUpProfile {
+    /// Returns `true` when at least one profile field is non-empty.
+    pub fn has_values(&self) -> bool {
+        self.company_name.is_some()
+            || self.company_phone_number.is_some()
+            || self.job_role.is_some()
+            || self.company_size.is_some()
+            || self.referral.is_some()
+    }
+}
+
 /// Persisted OneUptime user record.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UserRecord {
@@ -743,6 +771,53 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Option<SignUpAttribution>, AuthError> {
         Ok(None)
     }
+    /// Persists the optional company/profile signup columns (`companyName`,
+    /// `companyPhoneNumber`, `jobRole`, `companySize`, `referral`) on `User` (`#14490`).
+    async fn update_user_signup_profile(
+        &self,
+        _user_id: &str,
+        _profile: &SignUpProfile,
+    ) -> Result<(), AuthError> {
+        Ok(())
+    }
+    /// Reads the stored signup profile columns for `user_id`, if any (`#14490`).
+    async fn get_user_signup_profile(
+        &self,
+        _user_id: &str,
+    ) -> Result<Option<SignUpProfile>, AuthError> {
+        Ok(None)
+    }
+    /// Reads `User.newUnverifiedTemporaryEmail` for `user_id`, if a pending email change exists.
+    async fn find_user_pending_email_change(
+        &self,
+        _user_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        Ok(None)
+    }
+    /// Sets or clears `User.newUnverifiedTemporaryEmail` for `user_id`.
+    async fn set_user_pending_email_change(
+        &self,
+        _user_id: &str,
+        _pending_email: Option<&str>,
+    ) -> Result<(), AuthError> {
+        Ok(())
+    }
+    /// Completes a pending email change when `User.newUnverifiedTemporaryEmail` matches
+    /// `new_email` (case-insensitive): moves `email` to `new_email`, clears
+    /// `newUnverifiedTemporaryEmail`, sets `isEmailVerified = true`, and returns
+    /// `(previous_email, updated_user)` (`#14490` Finding 3).
+    async fn confirm_user_email_change(
+        &self,
+        _user_id: &str,
+        _new_email: &str,
+    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+        Ok(None)
+    }
+    /// Soft-deletes / consumes a used `EmailVerificationToken` row by token string.
+    /// Returns `true` when `user_id` has at least one pending (unaccepted) team invitation.
+    async fn has_pending_team_invitation(&self, _user_id: &str) -> Result<bool, AuthError> {
+        Ok(false)
+    }
     /// Stores `user_id`'s password again as `hash` with `salt`, if it is still
     /// `stored_hash` with `stored_salt`, as Node's `verifyHashedColumnValue`
     /// stores a password proved under an old hash: one UPDATE that runs no
@@ -1279,6 +1354,8 @@ struct MemState {
     private_session_end_reasons: HashMap<String, String>,
     provider_sign_ins_ended_at: HashMap<String, DateTime<Utc>>,
     user_attributions: HashMap<String, SignUpAttribution>,
+    user_signup_profiles: HashMap<String, SignUpProfile>,
+    pending_email_changes: HashMap<String, String>,
     server_email_config: Option<ServerEmailConfig>,
     is_session_revocation_down: bool,
     is_account_store_down: bool,
@@ -1722,6 +1799,94 @@ impl IdentityStore for InMemoryIdentityStore {
         Ok(self.inner.read().user_attributions.get(user_id).cloned())
     }
 
+    async fn update_user_signup_profile(
+        &self,
+        user_id: &str,
+        profile: &SignUpProfile,
+    ) -> Result<(), AuthError> {
+        if profile.has_values() {
+            self.inner
+                .write()
+                .user_signup_profiles
+                .insert(user_id.to_string(), profile.clone());
+        }
+        Ok(())
+    }
+
+    async fn get_user_signup_profile(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpProfile>, AuthError> {
+        Ok(self.inner.read().user_signup_profiles.get(user_id).cloned())
+    }
+
+    async fn find_user_pending_email_change(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .pending_email_changes
+            .get(user_id)
+            .cloned())
+    }
+
+    async fn set_user_pending_email_change(
+        &self,
+        user_id: &str,
+        pending_email: Option<&str>,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        match pending_email.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(email) => {
+                inner
+                    .pending_email_changes
+                    .insert(user_id.to_string(), email.to_ascii_lowercase());
+            }
+            None => {
+                inner.pending_email_changes.remove(user_id);
+            }
+        }
+        Ok(())
+    }
+
+    async fn confirm_user_email_change(
+        &self,
+        user_id: &str,
+        new_email: &str,
+    ) -> Result<Option<(String, UserRecord)>, AuthError> {
+        let normalized = new_email.trim().to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        let matches = inner
+            .pending_email_changes
+            .get(user_id)
+            .is_some_and(|pending| pending.eq_ignore_ascii_case(&normalized));
+        if !matches {
+            return Ok(None);
+        }
+        let Some(user) = inner.users.get_mut(user_id) else {
+            return Ok(None);
+        };
+        let old_email = user.email.clone();
+        user.email = normalized;
+        user.is_email_verified = true;
+        let updated = user.clone();
+        inner.pending_email_changes.remove(user_id);
+        Ok(Some((old_email, updated)))
+    }
+
+    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {
+        let inner = self.inner.read();
+        let Some(user) = inner.users.get(user_id) else {
+            return Ok(false);
+        };
+        Ok(inner
+            .invitations
+            .values()
+            .any(|inv| inv.email.eq_ignore_ascii_case(&user.email) && !inv.accepted))
+    }
+
     async fn upgrade_password_hash(
         &self,
         user_id: &str,
@@ -1902,12 +2067,13 @@ impl IdentityStore for InMemoryIdentityStore {
     }
 
     async fn list_user_sessions(&self, user_id: &str) -> Result<Vec<UserSessionRecord>, AuthError> {
+        let now = Utc::now();
         Ok(self
             .inner
             .read()
             .sessions
             .values()
-            .filter(|s| s.user_id == user_id && !s.is_revoked)
+            .filter(|s| s.user_id == user_id && !s.is_revoked && s.refresh_token_expires_at > now)
             .cloned()
             .collect())
     }
