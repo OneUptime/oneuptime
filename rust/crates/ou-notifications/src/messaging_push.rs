@@ -323,6 +323,41 @@ impl TelegramClient {
             .unwrap_or(0))
     }
 
+    /// Posts `body` to the Bot API's `method` as JSON, waiting `timeout` at most, and
+    /// answers Telegram's status and JSON answer (`Null` for one that is not JSON). The
+    /// bot's token is scrubbed from every error: the request's address holds it.
+    pub async fn call_bot_api(
+        &self,
+        bot_token: &str,
+        method: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<(StatusCode, Value), MessagingError> {
+        let url = format!(
+            "{}/bot{}/{method}",
+            self.base_url.trim_end_matches('/'),
+            bot_token.trim()
+        );
+        let resp = self
+            .client
+            .post(&url)
+            .timeout(timeout)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| {
+                MessagingError::Transport(scrub_telegram_bot_token(
+                    &e.without_url().to_string(),
+                    bot_token,
+                ))
+            })?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let parsed = serde_json::from_str(&scrub_telegram_bot_token(&text, bot_token))
+            .unwrap_or(Value::Null);
+        Ok((status, parsed))
+    }
+
     /// Calls Telegram's `getMe` to verify a bot token and return `(username, first_name)`.
     pub async fn verify_bot_token(
         &self,

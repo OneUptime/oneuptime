@@ -430,3 +430,99 @@ async fn a_conditional_update_writes_its_row_only_while_the_row_holds_what_it_na
     assert!([OTHER_NOTIFICATION, THIRD_NOTIFICATION].contains(&last[0].to_string().as_str()));
     Ok(())
 }
+
+/// A label's hooks that read, as a delete's hook does, the rows the delete takes, and say which
+/// they read.
+#[derive(Default)]
+struct LabelsReadOnDelete {
+    read: Mutex<Vec<Uuid>>,
+}
+
+#[async_trait]
+impl ModelHooks for LabelsReadOnDelete {
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = Map::new();
+        select.insert("name".to_string(), Value::Bool(true));
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        self.read.lock().extend(
+            rows.iter()
+                .filter_map(|row| row.get("_id").and_then(Value::as_str))
+                .filter_map(|id| Uuid::parse_str(id).ok()),
+        );
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
+/// Node's `hardDeleteBy` read and deleted the rows soft deleted before too - the daily purge of
+/// rows soft deleted long ago depends on it - and a hook's read of the rows it deletes read them
+/// as well; a plain delete never finds them.
+#[tokio::test]
+async fn a_delete_for_good_finds_the_rows_deleted_before_and_so_do_its_hooks() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+    let insert = |name: &'static str, deleted_days_ago: Option<i32>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "Label" (version, "projectId", name, slug, color, "deletedAt")
+                   VALUES (1, $1, $2, $2, '#000000',
+                           CASE WHEN $3::int IS NULL THEN NULL ELSE now() - make_interval(days => $3::int) END)
+                   RETURNING _id"#,
+            )
+            .bind(Uuid::parse_str(PROJECT).unwrap_or_default())
+            .bind(name)
+            .bind(deleted_days_ago)
+            .fetch_one(&pool)
+            .await
+        }
+    };
+    let long_deleted = insert("long-deleted", Some(40)).await?;
+    let lately_deleted = insert("lately-deleted", Some(2)).await?;
+    let live = insert("live", None).await?;
+
+    let hooks = Arc::new(LabelsReadOnDelete::default());
+    let mut registry = PgHookRegistry::new();
+    registry.register("Label", hooks.clone())?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+    let labels = table("Label")?;
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    let due = || row(json!({"deletedAt": {"_type": "LessThan", "value": cutoff}}));
+    let names = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, Uuid>(r#"SELECT _id FROM "Label" ORDER BY name"#)
+            .fetch_all(&pool)
+            .await
+    };
+
+    // A plain delete reads live rows only: the rows deleted before are none of its business.
+    let mut plain = DeleteBy::new(due(), InteractionProps::root());
+    plain.limit = 1000;
+    assert_eq!(service.delete_by(labels, plain).await?, 0);
+    assert!(hooks.read.lock().is_empty());
+    assert_eq!(names(pool.clone()).await?.len(), 3);
+
+    // A delete for good finds the row deleted over 30 days ago, hands it to the hook's read,
+    // and takes it; the row deleted lately and the live one stay.
+    let mut for_good = DeleteBy::new(due(), InteractionProps::root());
+    for_good.limit = 1000;
+    assert_eq!(service.hard_delete_by(labels, for_good).await?, 1);
+    assert_eq!(hooks.read.lock().clone(), vec![long_deleted]);
+    let mut left = names(pool.clone()).await?;
+    left.sort();
+    let mut expected = vec![lately_deleted, live];
+    expected.sort();
+    assert_eq!(left, expected);
+    Ok(())
+}

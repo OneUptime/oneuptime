@@ -1473,8 +1473,8 @@ The cache variables are a trap of their own: since 13.0.0 the app reads
 `VALKEY_*` and only falls back to `REDIS_*`, so an `extraEnv` entry named
 `REDIS_HOST` still wins the `REDIS_HOST` slot and is then **ignored**, because
 the chart also sets `VALKEY_HOST` to its own cache. Override `VALKEY_HOST`,
-`VALKEY_PORT`, `VALKEY_PASSWORD`, `VALKEY_DB`, `VALKEY_USERNAME`,
-`VALKEY_IP_FAMILY` and `VALKEY_TLS_*` instead — or, better, use the
+`VALKEY_PORT`, `VALKEY_PASSWORD`, `VALKEY_DB`, `VALKEY_USERNAME` and
+`VALKEY_TLS_*` instead — or, better, use the
 `externalValkey:` block, which is the supported way to point at a cache this
 chart does not run. `helm install` warns about chart-wide `REDIS_*` entries it
 finds; it cannot see per-service ones.
