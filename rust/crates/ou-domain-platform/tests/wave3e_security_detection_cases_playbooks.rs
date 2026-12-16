@@ -479,7 +479,14 @@ detection:
     .execute(&pool)
     .await?;
 
-    let eval_summary = evaluate_due_detection_rules(&deps, now + Duration::seconds(2)).await?;
+    // A scheduled rule judges what ARRIVED, two minutes behind the clock (#10337): the run three
+    // minutes from now judges the events stored just now.
+    let eval_summary = evaluate_due_detection_rules(
+        &deps,
+        now + Duration::minutes(3),
+        std::time::Duration::from_secs(120),
+    )
+    .await?;
     assert_eq!(eval_summary.rules_evaluated, 1);
     assert_eq!(eval_summary.rules_failed, 1);
     assert_eq!(eval_summary.detections_created, 1);
