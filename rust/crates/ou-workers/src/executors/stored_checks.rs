@@ -83,9 +83,9 @@ impl StoredLogTable {
     /// the status began, when the incident was declared, when the alert was created.
     pub const fn age_column(self) -> &'static str {
         match self {
-            Self::IncidentStateTimeline | Self::AlertStateTimeline | Self::MonitorStatusTimeline => {
-                "startsAt"
-            }
+            Self::IncidentStateTimeline
+            | Self::AlertStateTimeline
+            | Self::MonitorStatusTimeline => "startsAt",
             Self::Alert => "createdAt",
             Self::Incident => "declaredAt",
         }
@@ -248,7 +248,6 @@ enum Param {
     Int(i64),
     Uuid(Uuid),
     Uuids(Vec<Uuid>),
-    Texts(Vec<String>),
 }
 
 /// Collects a statement's parameters, numbering them as Postgres does.
@@ -278,7 +277,6 @@ impl Statement {
                 Param::Int(value) => query.bind(*value),
                 Param::Uuid(value) => query.bind(*value),
                 Param::Uuids(values) => query.bind(values.clone()),
-                Param::Texts(values) => query.bind(values.clone()),
             };
         }
         query
@@ -787,7 +785,7 @@ RETURNING t.\"_id\"::text AS \"id\"",
 }
 
 /// One row's log, stored too big to read here, without the screenshots of its top-level runs
-/// - where a check keeps them - cleared by Postgres by the same rule; written only when such a
+/// (where a check keeps them), cleared by Postgres by the same rule; written only when such a
 /// run is there, and only while the log is stored at the size it was read at.
 fn clear_log_in_database_statement(
     table: StoredLogTable,
@@ -863,9 +861,13 @@ pub async fn run_stored_log_screenshots(
 ) -> Result<StoredLogScreenshotsSummary, HandlerError> {
     let clock = RunClock::start(limits.time_budget, deadline);
     let mut summary = StoredLogScreenshotsSummary::default();
-    let done = read_done_tables(&deps.pool, SCREENSHOTS_DONE_MARKER_PREFIX, &STORED_LOG_TABLES)
-        .await
-        .map_err(failed)?;
+    let done = read_done_tables(
+        &deps.pool,
+        SCREENSHOTS_DONE_MARKER_PREFIX,
+        &STORED_LOG_TABLES,
+    )
+    .await
+    .map_err(failed)?;
     let tables_left: Vec<StoredLogTable> = STORED_LOG_TABLES
         .into_iter()
         .filter(|table| !done.contains(table))
@@ -909,7 +911,7 @@ pub async fn run_stored_log_screenshots(
 }
 
 /// One table's walk, from where it got to, a page at a time, until it reaches the table's end
-/// - then the table is marked done - or the time budget runs out, or a row fails: then where
+/// (then the table is marked done), or the time budget runs out, or a row fails: then where
 /// it got to is kept, and the next run starts there.
 async fn clear_table(
     deps: &ExecutorDeps,
@@ -1032,7 +1034,9 @@ async fn clear_batch(
             for candidate in candidates {
                 let alone = std::slice::from_ref(candidate);
                 match read_logs(pool, table, alone, limits).await {
-                    Ok(found) => outcomes.extend(clear_found(pool, table, alone, found, limits).await),
+                    Ok(found) => {
+                        outcomes.extend(clear_found(pool, table, alone, found, limits).await)
+                    }
                     Err(error) => outcomes.extend(read_failed(table, alone, &error)),
                 }
             }
@@ -1330,7 +1334,11 @@ fn push_common_parts(
         parts.push(format!(
             "{} {} done and not read again",
             joined(finished_tables),
-            if finished_tables.len() == 1 { "is" } else { "are" }
+            if finished_tables.len() == 1 {
+                "is"
+            } else {
+                "are"
+            }
         ));
     }
     if failed_rows > 0 {
@@ -1901,7 +1909,10 @@ impl AgedCursor {
     /// A cursor as the cache kept it, or none when it is none.
     fn read(text: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(text).ok()?;
-        let at = value.get("at").and_then(Value::as_str).filter(|at| is_cursor_time(at))?;
+        let at = value
+            .get("at")
+            .and_then(Value::as_str)
+            .filter(|at| is_cursor_time(at))?;
         let id = value
             .get("id")
             .and_then(Value::as_str)
@@ -2219,7 +2230,7 @@ pub async fn run_aged_stored_checks(
 }
 
 /// One table's aged walk, from where it got to, a page at a time, until it reaches the cutoff
-/// - which it keeps, for the next run to start at - or the time budget runs out, or a row
+/// (which it keeps, for the next run to start at), or the time budget runs out, or a row
 /// fails: then where it got to is kept, and the next run starts there.
 async fn trim_aged_table(
     deps: &ExecutorDeps,
@@ -2423,7 +2434,9 @@ mod tests {
         );
         // A Custom Code script's own screenshots, and no screenshots at all, stay.
         assert_eq!(
-            leave_out_screenshots(&json!({"customCodeMonitorResponse": {"screenshots": {"a": "b"}}})),
+            leave_out_screenshots(
+                &json!({"customCodeMonitorResponse": {"screenshots": {"a": "b"}}})
+            ),
             None
         );
         assert_eq!(leave_out_screenshots(&json!([1, 2])), None);
@@ -2439,7 +2452,12 @@ mod tests {
         let sizes = |batches: Vec<Vec<Candidate>>| {
             batches
                 .into_iter()
-                .map(|batch| batch.into_iter().map(|c| c.stored_bytes).collect::<Vec<_>>())
+                .map(|batch| {
+                    batch
+                        .into_iter()
+                        .map(|c| c.stored_bytes)
+                        .collect::<Vec<_>>()
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(
@@ -2485,7 +2503,8 @@ mod tests {
         let b = at("2026-12-16T09:30:00.000001Z", high);
         assert!(a.is_after(Some(&b)));
         assert!(!b.is_after(Some(&a)));
-        assert!(at("2026-12-16T09:30:00.5Z", high).is_after(Some(&at("2026-12-16T09:30:00.500000Z", low))));
+        assert!(at("2026-12-16T09:30:00.5Z", high)
+            .is_after(Some(&at("2026-12-16T09:30:00.500000Z", low))));
         assert!(a.is_after(None));
         let read = AgedCursor::read(&a.to_text());
         assert_eq!(read, Some(a));
