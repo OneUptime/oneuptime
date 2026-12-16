@@ -6,6 +6,8 @@
 use crate::engine::{
     EngineError, ManualStepAction, QueuedRunbookJob, ResolvedJobSecrets, Runbook, RunbookExecution,
     RunbookExecutionEngine, RunbookExecutionStatus, RunnerConnectionStatus, StartRunbookRequest,
+    AI_COMMANDS_OFF_CLAIM_MESSAGE, AI_COMMANDS_OFF_STOP_MESSAGE,
+    AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE,
 };
 use crate::governance::{
     generate_webhook_secret_key, is_webhook_secret_key_shape, redact_secret_values,
@@ -287,8 +289,73 @@ pub struct ExternalMcpServerConfig {
     pub endpoint: String,
     /// Transport mode (`"http"`, `"sse"`, or `"stdio"`).
     pub transport: String,
-    /// Secret headers/tokens resolved ephemerally for the Project Runner.
+    /// The headers a call signs in with, decrypted: `Authorization: Bearer` for a bearer
+    /// token, or the saved headers.
     pub headers: HashMap<String, String>,
+    /// The OAuth client a call signs in with (`tokenUrl`, `clientId`, `clientSecret`, `scope`,
+    /// `audience`), decrypted, for `OAuthClientCredentials`.
+    #[serde(default)]
+    pub oauth: Option<Value>,
+    /// The secrets the Runner keeps out of a call's output: the token, the header values, the
+    /// client secret.
+    #[serde(default)]
+    pub secret_values: Vec<String>,
+    /// Whether the server is turned on; a disabled one is never handed to a Runner.
+    #[serde(default = "default_true")]
+    pub is_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// The credential type the Runner's MCP proxy accepts (`MCP_PROXY_CREDENTIAL_TYPE`).
+pub const MCP_PROXY_CREDENTIAL_TYPE: &str = "McpProxyHeaders";
+
+/// `prepareMcpProxyClaim`'s refusals.
+const MCP_PROXY_NEEDS_NEWER_RUNNER: &str = "This external MCP server routes through a Runner proxy, and this Runner is too old to proxy MCP calls, so nothing was sent. Update the Runner to your server's version (pull its image again and restart it), then try again.";
+const MCP_PROXY_SERVER_NOT_FOUND_MESSAGE: &str =
+    "The External MCP Server for this proxy job was not found in this project.";
+const MCP_PROXY_SERVER_DISABLED_MESSAGE: &str =
+    "The External MCP Server is disabled, so this proxy job was not sent to the Runner.";
+const MCP_PROXY_INVALID_SERVER_MESSAGE: &str =
+    "MCP proxy request did not reference a valid External MCP Server ID.";
+const MCP_PROXY_AI_UNCONFIRMED_MESSAGE: &str = "OneUptime could not confirm that OneUptime AI is enabled for this project, so the MCP proxy request was not handed to the Runner.";
+
+impl ExternalMcpServerConfig {
+    /// The credential an `McpProxy` job carries to the Runner (`prepareMcpProxyClaim`):
+    /// `{ credentialType: "McpProxyHeaders", headers?, oauth? }`, or none when the server signs
+    /// in with nothing.
+    pub fn mcp_proxy_credential(&self) -> Option<Value> {
+        let headers: Map<String, Value> = self
+            .headers
+            .iter()
+            .filter(|(name, value)| !name.trim().is_empty() && !value.trim().is_empty())
+            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+            .collect();
+        if headers.is_empty() && self.oauth.is_none() {
+            return None;
+        }
+        let mut credential = Map::new();
+        credential.insert(
+            "credentialType".to_string(),
+            Value::String(MCP_PROXY_CREDENTIAL_TYPE.to_string()),
+        );
+        if !headers.is_empty() {
+            credential.insert("headers".to_string(), Value::Object(headers));
+        }
+        if let Some(oauth) = &self.oauth {
+            credential.insert("oauth".to_string(), oauth.clone());
+        }
+        Some(Value::Object(credential))
+    }
+}
+
+/// When Enable AI is read for an AI command: as it leaves OneUptime, or while an agent holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AiCommandMoment {
+    Claim,
+    Heartbeat,
 }
 
 impl std::fmt::Debug for ExternalMcpServerConfig {
@@ -605,6 +672,67 @@ impl RunbookServerState {
     /// Registers an `ExternalMcpServer` configuration for `McpProxy` jobs.
     pub fn upsert_external_mcp_server(&self, cfg: ExternalMcpServerConfig) {
         self.external_mcp_servers.write().insert(cfg.id, cfg);
+    }
+
+    /// Node's `AiCommandKillSwitch` for `job`: `Ok(None)` when it may leave OneUptime (claim) or
+    /// keep running (heartbeat), `Ok(Some(why))` when Enable AI holds it, `Err` when
+    /// `Project.enableAi` could not be read. A runbook's own steps and Test access jobs are never
+    /// held. With PostgreSQL the switch is read from the project's row each time; the
+    /// in-process switch (`engine.kill_switch`) holds as well.
+    async fn ai_command_refusal(
+        &self,
+        job: &RunnerJob,
+        moment: AiCommandMoment,
+    ) -> Result<Option<&'static str>, PgRunbookStoreError> {
+        if !job.origin.is_ai_origin() {
+            return Ok(None);
+        }
+        let off_message = match moment {
+            AiCommandMoment::Claim => AI_COMMANDS_OFF_CLAIM_MESSAGE,
+            AiCommandMoment::Heartbeat => AI_COMMANDS_OFF_STOP_MESSAGE,
+        };
+        if let Some(store) = &self.pg_store {
+            if store.is_ai_access_test_job(job.job_id).await? {
+                return Ok(None);
+            }
+        }
+        if self
+            .engine
+            .kill_switch
+            .check_allowed(job.project_id, job.origin)
+            .is_err()
+        {
+            return Ok(Some(off_message));
+        }
+        match &self.pg_store {
+            Some(store) if !store.is_project_ai_enabled(job.project_id).await? => {
+                Ok(Some(off_message))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The kill switch at claim: the refusal to fail the job with, or `Err` with the response to
+    /// answer when Enable AI could not be read (the job is not handed out).
+    async fn ai_command_claim_refusal(
+        &self,
+        job: &RunnerJob,
+        agent_id: Uuid,
+    ) -> Result<Option<&'static str>, Response> {
+        self.ai_command_refusal(job, AiCommandMoment::Claim)
+            .await
+            .map_err(|error| {
+                tracing::error!(
+                    job_id = %job.job_id,
+                    agent_id = %agent_id,
+                    %error,
+                    "could not read Enable AI for an AI command at claim; the job was not handed out"
+                );
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not confirm that OneUptime AI is on for this project.",
+                )
+            })
     }
 
     /// Registers a telemetry ingestion key for agent registration routes.
@@ -2240,6 +2368,70 @@ fn parse_job_id(job_id_str: &str) -> Result<Uuid, Response> {
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "jobId is not a valid job id."))
 }
 
+/// Node's `prepareMcpProxyClaim` for a claimed `McpProxy` job: `Err(refusal)` when the job
+/// must be failed, `Ok(Some(server))` with the server whose sign-in goes with the job, or
+/// `Ok(None)` when it goes without one (a call over stdio, or a server that signs in with
+/// nothing).
+async fn prepare_mcp_proxy_claim(
+    state: &RunbookServerState,
+    job: &RunnerJob,
+) -> Result<Option<ExternalMcpServerConfig>, String> {
+    let request = job.payload.as_object();
+    let field = |name: &str| request.and_then(|request| request.get(name));
+    if field("isConnectionTest").and_then(Value::as_bool) != Some(true) {
+        if let Some(store) = &state.pg_store {
+            match store.is_project_ai_enabled(job.project_id).await {
+                Ok(true) => {}
+                Ok(false) => return Err(AI_COMMANDS_OFF_CLAIM_MESSAGE.to_string()),
+                Err(error) => {
+                    tracing::error!(job_id = %job.job_id, %error, "could not read Enable AI for an MCP proxy job");
+                    return Err(MCP_PROXY_AI_UNCONFIRMED_MESSAGE.to_string());
+                }
+            }
+        } else if state
+            .engine
+            .kill_switch
+            .check_allowed(job.project_id, RunnerJobOrigin::AiInvestigation)
+            .is_err()
+        {
+            return Err(AI_COMMANDS_OFF_CLAIM_MESSAGE.to_string());
+        }
+    }
+    let server_id = job.external_mcp_server_id.or_else(|| {
+        field("serverId")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+    });
+    let Some(server_id) = server_id else {
+        return Err(MCP_PROXY_INVALID_SERVER_MESSAGE.to_string());
+    };
+    let mut server = state.external_mcp_servers.read().get(&server_id).cloned();
+    if server.is_none() {
+        if let Some(store) = &state.pg_store {
+            server = store
+                .get_external_mcp_server(server_id, job.project_id)
+                .await
+                .map_err(|error| {
+                    tracing::error!(job_id = %job.job_id, %error, "could not read the External MCP Server of an MCP proxy job");
+                    MCP_PROXY_SERVER_NOT_FOUND_MESSAGE.to_string()
+                })?;
+        }
+    }
+    let Some(server) = server.filter(|server| server.project_id == job.project_id) else {
+        return Err(MCP_PROXY_SERVER_NOT_FOUND_MESSAGE.to_string());
+    };
+    if !server.is_enabled {
+        return Err(MCP_PROXY_SERVER_DISABLED_MESSAGE.to_string());
+    }
+    // Only a call over private HTTP signs in from here; a stdio server gets its secrets
+    // from the Runner's own configuration.
+    let transport_mode = field("transportMode").and_then(Value::as_str);
+    if transport_mode.is_some_and(|mode| mode != "PrivateHttp") {
+        return Ok(None);
+    }
+    Ok(Some(server))
+}
+
 /// Renews the caller's lease on a job. A job it does not hold (missing,
 /// another's, ended or its lease run out) is a 404 telling it to stop.
 async fn job_heartbeat_response(
@@ -2262,18 +2454,29 @@ async fn job_heartbeat_response(
                 match store.heartbeat_job(job_id, owner_id, now).await {
                     Ok(true) => {
                         let _ = state.engine.heartbeat_job(job_id, owner_id, now);
-                        if state
-                            .engine
-                            .kill_switch
-                            .check_allowed(job.project_id, job.origin)
-                            .is_err()
+                        // Enable AI, read again while the agent holds the job; unreadable, the
+                        // agent is told to stop (`getStopReasonOfHeldJob`).
+                        let stop = match state
+                            .ai_command_refusal(&job, AiCommandMoment::Heartbeat)
+                            .await
                         {
+                            Ok(stop) => stop,
+                            Err(error) => {
+                                tracing::error!(
+                                    job_id = %job_id,
+                                    %error,
+                                    "could not read Enable AI for an AI command its agent holds; telling the agent to stop it"
+                                );
+                                Some(AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE)
+                            }
+                        };
+                        if let Some(reason) = stop {
                             return (
                                 StatusCode::OK,
                                 Json(json!({
                                     "status": "ok",
                                     "stop": true,
-                                    "reason": "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.",
+                                    "reason": reason,
                                 })),
                             )
                                 .into_response();
@@ -2874,19 +3077,18 @@ async fn handle_runner_claim_next_job(
                     .await
                 {
                     Ok(Some(mut job)) => {
-                        if state
-                            .engine
-                            .kill_switch
-                            .check_allowed(job.project_id, job.origin)
-                            .is_err()
-                        {
+                        let refusal = match state.ai_command_claim_refusal(&job, runner.id).await {
+                            Ok(refusal) => refusal,
+                            Err(response) => return response,
+                        };
+                        if let Some(refusal) = refusal {
                             state.engine.upsert_job(job.clone(), Some(runner.id));
                             fail_claimed_job(
                                 &state,
                                 &job,
                                 runner.id,
                                 &runner.key,
-                                "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
+                                refusal.to_string(),
                                 now,
                             )
                             .await;
@@ -3090,47 +3292,48 @@ async fn handle_runner_claim_next_job(
 
     // Inject `ExternalMcpServer` credentials for `McpProxy` (Project Runners only).
     if job.step_type == RunbookStepType::McpProxy {
-        if !features.contains("mcp-proxy") || runner.is_global_runner || runner.is_kubernetes_agent
-        {
+        let refusal = if runner.is_kubernetes_agent {
+            Some("An in-cluster Kubernetes agent Runner cannot execute MCP proxy jobs.")
+        } else if runner.is_global_runner {
+            Some("Global Runners cannot proxy private-network or stdio MCP servers. Select one of your project's own Runners.")
+        } else if !features.contains("mcp-proxy") {
+            Some(MCP_PROXY_NEEDS_NEWER_RUNNER)
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
             fail_claimed_job(
                 &state,
                 &job,
                 runner.id,
                 &runner.key,
-                "Runner cannot proxy ExternalMcpServer calls.".to_string(),
+                refusal.to_string(),
                 Utc::now(),
             )
             .await;
             return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
         }
-        if let Some(mcp_id) = job.external_mcp_server_id {
-            let mut mcp_cfg = state.external_mcp_servers.read().get(&mcp_id).cloned();
-            if mcp_cfg.is_none() {
-                if let Some(ref store) = state.pg_store {
-                    mcp_cfg = store
-                        .get_external_mcp_server(mcp_id, job.project_id)
-                        .await
-                        .ok()
-                        .flatten();
-                }
-            }
-            if let Some(cfg) = mcp_cfg {
-                if cfg.project_id == job.project_id {
-                    for val in cfg.headers.values() {
-                        if !val.is_empty() {
-                            secret_values.push(val.clone());
-                        }
-                    }
+        // Node's `prepareMcpProxyClaim`: held to Enable AI except Test connection, the server
+        // must be this project's and turned on, and only a private HTTP call signs in.
+        match prepare_mcp_proxy_claim(&state, &job).await {
+            Ok(Some(cfg)) => {
+                if let Some(credential) = cfg.mcp_proxy_credential() {
+                    secret_values.extend(
+                        cfg.secret_values
+                            .iter()
+                            .filter(|value| !value.is_empty())
+                            .cloned(),
+                    );
                     state
                         .engine
                         .set_job_resolved_secrets(job.job_id, secret_values.clone());
-                    credential_json = Some(json!({
-                        "type": "ExternalMcpServer",
-                        "endpoint": cfg.endpoint,
-                        "transport": cfg.transport,
-                        "headers": cfg.headers,
-                    }));
+                    credential_json = Some(credential);
                 }
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                fail_claimed_job(&state, &job, runner.id, &runner.key, refusal, Utc::now()).await;
+                return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
             }
         }
     }
@@ -3749,18 +3952,17 @@ async fn handle_k8s_ai_claim_next_job(
                 {
                     Ok(Some(job)) => {
                         state.engine.upsert_job(job.clone(), Some(agent.id));
-                        if state
-                            .engine
-                            .kill_switch
-                            .check_allowed(job.project_id, job.origin)
-                            .is_err()
-                        {
+                        let refusal = match state.ai_command_claim_refusal(&job, agent.id).await {
+                            Ok(refusal) => refusal,
+                            Err(response) => return response,
+                        };
+                        if let Some(refusal) = refusal {
                             fail_claimed_job(
                                 &state,
                                 &job,
                                 agent.id,
                                 &agent_key,
-                                "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
+                                refusal.to_string(),
                                 now,
                             )
                             .await;
@@ -4245,18 +4447,17 @@ async fn handle_resource_ai_claim_next_job(
                 {
                     Ok(Some(job)) => {
                         state.engine.upsert_job(job.clone(), Some(agent.id));
-                        if state
-                            .engine
-                            .kill_switch
-                            .check_allowed(job.project_id, job.origin)
-                            .is_err()
-                        {
+                        let refusal = match state.ai_command_claim_refusal(&job, agent.id).await {
+                            Ok(refusal) => refusal,
+                            Err(response) => return response,
+                        };
+                        if let Some(refusal) = refusal {
                             fail_claimed_job(
                                 &state,
                                 &job,
                                 agent.id,
                                 &agent_key,
-                                "OneUptime AI was turned off for this project (Enable AI) before this command left OneUptime, so its agent did not run it.".to_string(),
+                                refusal.to_string(),
                                 now,
                             )
                             .await;

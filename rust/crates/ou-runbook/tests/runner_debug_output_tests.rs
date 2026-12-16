@@ -140,6 +140,13 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         endpoint: "https://mcp.internal.example/mcp".to_string(),
         transport: "http".to_string(),
         headers: mcp_headers,
+        oauth: Some(json!({
+            "tokenUrl": "https://auth.internal.example/token",
+            "clientId": "client",
+            "clientSecret": mcp_header_secret.clone(),
+        })),
+        secret_values: vec![mcp_header_secret.clone()],
+        is_enabled: true,
     };
 
     let ingest_record = TelemetryIngestKeyRecord {

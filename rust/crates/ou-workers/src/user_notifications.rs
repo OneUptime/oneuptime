@@ -1241,6 +1241,11 @@ impl ChannelDispatcher {
             };
         };
 
+        // A state's or a severity's name is written in a shade of its colour that reads on
+        // the email's card, as Node's jobs set it (`EmailColorUtil`), whatever the builder
+        // gave beside the colour.
+        let mut envelope = envelope;
+        ou_notifications::email_color::shade_paired_text_colors(&mut envelope.vars);
         let outgoing = OutgoingEmail {
             to_email: to_email.to_string(),
             envelope,

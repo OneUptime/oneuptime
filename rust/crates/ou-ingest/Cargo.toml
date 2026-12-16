@@ -44,6 +44,7 @@ tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
+yaml-rust2.workspace = true
 
 [dev-dependencies]
 ou-db-pg = { workspace = true, features = ["testing"] }
