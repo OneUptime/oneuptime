@@ -1,0 +1,987 @@
+//! `CodeTaskAPI`'s writes, and the turns they make (Node's `CodeTaskRuns`):
+//!
+//! - `POST /code-task/create`: ask AI in a repository - a new task, its first turn.
+//! - `POST /code-task/reply/:taskId`: the task's next turn, on the same branch.
+//! - `POST /code-task/retry/:taskId` and `/retry-many`: the failed or stopped request asked
+//!   again in its own words, counted against the person's Try again presses
+//!   (`AutoRemediationRoundRateLimit`'s Try again bucket: 30 in 15 minutes).
+//! - `POST /code-task/stop/:taskId`: the turn queued or at work stopped.
+//!
+//! Each is refused while the server has Code switched off (`refuseWhileOff(ProductKey.Code)`),
+//! and asks what Code's page asks first: the caller may read the task or the repository, may
+//! ask AI in it, and AI can work there now ([`super::gate`]). A turn is a queued code-fix run
+//! of the `CodeRequest` recipe in the repository, which the Runner the repository picks takes
+//! (`claim_next_code_fix_run`).
+//!
+//! A task takes one turn at a time: the check that its latest turn is no longer working and
+//! the write of the next are held together by a lock on the task (`CodeTaskRuns.turn`, as Node
+//! takes it), so two replies sent at the same moment make one turn.
+//!
+//! A fix OneUptime started (from an exception, a trace, an investigation...) is not asked again
+//! here yet: Node asks it again under checks this server does not run (whether it may have
+//! written, whether another fix of the same problem is on its way, the daily fix limits), so
+//! it is refused, saying so ([`CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE`]). A reply to such a
+//! task is a request, and is served.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::HeaderMap;
+use axum::response::Response;
+use chrono::{DateTime, Utc};
+use ou_base_api::router::middleware_error_answer;
+use ou_cache::redis_semaphore::{HeldLock, LockRequest};
+use ou_code_host::task_type::CodeFixTaskType;
+use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::{DbError, InteractionProps};
+use serde_json::{json, Map, Value};
+use sqlx::types::Json as SqlJson;
+use sqlx::Row;
+use uuid::Uuid;
+
+use super::access::{connection_summaries, Repository};
+use super::context::{carried_records, read_list, ContextBuilder};
+use super::present::{
+    is_js_space, is_valid_branch_name, js_trim, read_request, state_of, utf16_len, utf16_prefix,
+};
+use super::reads::{Turn, CODE_FIX};
+use super::routes::{param, read_ids, readable_task};
+use super::{
+    answer, assert_authenticated_project_member, body_of, caller, next_err, read_id, request_id_of,
+    wire, CodeTaskApiState,
+};
+
+/// `CODE_TASK_BUSY_MESSAGE`.
+pub const CODE_TASK_BUSY_MESSAGE: &str =
+    "AI is still working on this task. Wait for it to finish, or stop it, before you reply.";
+
+/// `CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE`.
+pub const CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE: &str = "A production review is not a conversation: it is updated when its pull request changes, or when you press Review again. To change code, ask AI in the repository.";
+
+/// What a task asked in no repository is told when it is continued.
+pub const CODE_TASK_NOT_LINKED_MESSAGE: &str = "This task is not linked to a repository, so AI cannot continue it. Start a new task from a repository in Code.";
+
+/// `CODE_TASK_STOP_REFUSED_MESSAGE`.
+pub const CODE_TASK_STOP_REFUSED_MESSAGE: &str =
+    "Stopping AI takes permission to edit this task's repository - ask a Project Admin for it.";
+
+/// `CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE`.
+pub const CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE: &str =
+    "Only a turn that failed or was stopped can be tried again.";
+
+/// `CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE`.
+pub const CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE: &str = "This turn was not asked for in Code, so it cannot be asked again. Reply with what you want AI to do instead.";
+
+/// `getRemediationRoundTryAgainRefusal(TooManyTries)`: the Try again bucket is full.
+pub const CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE: &str = "You have asked OneUptime AI to try again too many times in the last few minutes. Wait a few minutes, then try again.";
+
+/// `CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE`.
+pub const CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE: &str =
+    "That is not a branch name git takes. Pick a branch from the list.";
+
+/// What Try again on a fix OneUptime started answers: this server does not ask one again yet.
+pub const CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE: &str = "This OneUptime server cannot ask a fix OneUptime started again yet: it does not run the checks that keep the same fix from being asked twice. Reply with what you want AI to do instead.";
+
+/// What a request that picks a branch other than the main one is told where Node reads the
+/// branch from the Git server first: this server does not read Git servers yet.
+pub const CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE: &str = "This OneUptime server does not read a repository's branches from its Git server yet, so it cannot check that the branch you picked is there. Leave the branch out, and the task starts from the repository's main branch.";
+
+/// `CODE_TASK_LIMITS.maxMessageLength` and `maxTitleLength`.
+const MAX_MESSAGE_LENGTH: usize = 10_000;
+const MAX_TITLE_LENGTH: usize = 120;
+
+/// The lock a task's next turn is made under (`REPLY_LOCK_NAMESPACE`), and how long it lasts.
+const TURN_LOCK_NAMESPACE: &str = "CodeTaskRuns.turn";
+const TURN_LOCK_TIMEOUT: Duration = Duration::from_millis(15_000);
+
+/// The most turns one stop stops (`MAX_ACTIVE_TURNS_TO_STOP`).
+const MAX_ACTIVE_TURNS_TO_STOP: i64 = 20;
+
+/// A run's statuses once it is over (`AIRunStatusHelper.terminalStatuses`).
+const TERMINAL_STATUSES: [&str; 5] = ["Completed", "NoFixFound", "Error", "Cancelled", "Stale"];
+
+/// The longest an error message is (`AIRun.errorMessage`, varchar(500)).
+const MAX_ERROR_MESSAGE_LENGTH: usize = 500;
+
+/// The Try again bucket (`AutoRemediationRoundRateLimit`, `TryAgain`): presses per person
+/// in a fixed window, the window, and the key the count is kept under.
+const TRY_AGAIN_LIMIT: u64 = 30;
+const TRY_AGAIN_WINDOW_SECONDS: i64 = 15 * 60;
+const TRY_AGAIN_KEY_PREFIX: &str = "autoremediationround:rl:try-again:u:";
+
+/// What a statement failed with, as a server error.
+fn failed(error: sqlx::Error) -> DbError {
+    DbError::Database(format!("Writing a code task failed: {error}"))
+}
+
+/// The seconds until the Try again window `now` is in rolls over
+/// (`getSecondsUntilWindowEnd`), at least one.
+fn seconds_until_window_end(now: DateTime<Utc>) -> i64 {
+    let window_ms = TRY_AGAIN_WINDOW_SECONDS * 1000;
+    let into_window = now.timestamp_millis().rem_euclid(window_ms);
+    ((window_ms - into_window + 999) / 1000).max(1)
+}
+
+/// Counts one Try again press of the caller (`AutoRemediationRoundRateLimit.consume`): the
+/// seconds to wait when the bucket is full, or None. A caller who names nobody is not
+/// counted; a counter that cannot be asked lets the press through, as Node's does.
+async fn try_again_wait(state: &CodeTaskApiState, props: &InteractionProps) -> Option<i64> {
+    let counters = state.counters.as_ref()?;
+    let user = props
+        .user_id
+        .as_deref()
+        .map(|user| user.trim().to_lowercase())
+        .filter(|user| user.len() == 36 && Uuid::parse_str(user).is_ok())?;
+    let now = Utc::now();
+    let window = now
+        .timestamp_millis()
+        .div_euclid(TRY_AGAIN_WINDOW_SECONDS * 1000);
+    let key = format!("{TRY_AGAIN_KEY_PREFIX}{user}:{window}");
+    let ttl = Duration::from_secs(u64::try_from(TRY_AGAIN_WINDOW_SECONDS * 2).unwrap_or(1800));
+    match counters.increment_with_expiry(&key, ttl).await {
+        Ok(count) if count > TRY_AGAIN_LIMIT => {
+            if count == TRY_AGAIN_LIMIT + 1 {
+                tracing::warn!(
+                    user = %user,
+                    "refused try-again requests from a user for the rest of this window"
+                );
+            }
+            Some(seconds_until_window_end(now))
+        }
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "the try-again rate limit counter is unavailable; allowing the request"
+            );
+            None
+        }
+    }
+}
+
+/// A change route's caller, a member of the project, and its body - after the Try again
+/// limit when `is_try_again`, and while Code is on (Node's `change`) - or the answer to a
+/// refusal.
+async fn changer(
+    state: &CodeTaskApiState,
+    headers: HeaderMap,
+    path_params: std::collections::HashMap<String, String>,
+    raw: &Bytes,
+    is_try_again: bool,
+) -> Result<(InteractionProps, Uuid, Map<String, Value>), Response> {
+    let request_id = request_id_of(&headers);
+    let body = body_of(raw);
+    let props = caller(state, headers, path_params, &body).await?;
+    if is_try_again {
+        if let Some(wait) = try_again_wait(state, &props).await {
+            let error = DbError::TooManyRequests(CODE_TASK_TRY_AGAIN_TOO_MANY_MESSAGE.to_string());
+            let mut refusal = middleware_error_answer(&error, request_id.as_deref());
+            refusal.retry_after = Some(wait.to_string());
+            return Err(wire(refusal));
+        }
+    }
+    if let Err(error) = state
+        .server_products
+        .assert_product_is_on(ProductKey::Code)
+        .await
+    {
+        return Err(next_err(&error, &props));
+    }
+    match assert_authenticated_project_member(&props) {
+        Ok(project_id) => Ok((props, project_id, body)),
+        Err(error) => Err(next_err(&error, &props)),
+    }
+}
+
+/// `CodeTaskRuns.readMessage`: a request or a reply as typed - not empty, not over the limit.
+pub(crate) fn read_message(raw: Option<&Value>) -> Result<String, DbError> {
+    let message = raw
+        .and_then(Value::as_str)
+        .map(js_trim)
+        .filter(|message| !message.is_empty())
+        .ok_or_else(|| DbError::BadData("Write what you want AI to do.".to_string()))?;
+    if utf16_len(message) > MAX_MESSAGE_LENGTH {
+        return Err(DbError::BadData(format!(
+            "A request can be at most {MAX_MESSAGE_LENGTH} characters long. Add long text as a note instead."
+        )));
+    }
+    Ok(message.to_string())
+}
+
+/// `CodeTaskBranchName.read`: the branch a request starts from - none when it names none.
+fn read_branch(raw: Option<&Value>) -> Result<Option<String>, DbError> {
+    let name = match raw {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(name)) => js_trim(name),
+        Some(_) => {
+            return Err(DbError::BadData(
+                CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE.to_string(),
+            ))
+        }
+    };
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if !is_valid_branch_name(name) {
+        return Err(DbError::BadData(
+            CODE_TASK_BRANCH_NAME_REFUSED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(Some(name.to_string()))
+}
+
+/// `CodeTaskTitle.fromMessage`: the first line of the request, without heading marks and
+/// extra spaces, cut at a word near the limit.
+pub(crate) fn title_from_message(message: &str) -> String {
+    let first_line = message
+        .split('\n')
+        .find(|line| !js_trim(line).is_empty())
+        .unwrap_or_default();
+    let mut title = js_trim(first_line);
+    while let Some(rest) = title.strip_prefix('#').or_else(|| title.strip_prefix('>')) {
+        title = rest.trim_start_matches(is_js_space);
+    }
+    let title = title
+        .split(is_js_space)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if utf16_len(&title) <= MAX_TITLE_LENGTH {
+        return title;
+    }
+    let cut = utf16_prefix(&title, MAX_TITLE_LENGTH - 1);
+    let kept = match cut.rfind(' ') {
+        Some(last_space) if utf16_len(&cut[..last_space]) > MAX_TITLE_LENGTH / 2 => {
+            &cut[..last_space]
+        }
+        _ => cut,
+    };
+    format!("{}…", kept.trim_end_matches(is_js_space))
+}
+
+/// A turn's facts that decide what comes next (`getLatestTurn`'s select).
+#[derive(Debug, Clone)]
+struct Latest {
+    id: Uuid,
+    status: Option<String>,
+    needs_user_input: Option<bool>,
+    code_fix_task_type: Option<String>,
+    next_attempt_at: Option<DateTime<Utc>>,
+    task_context: Option<Value>,
+}
+
+impl Latest {
+    fn of_task(task: &Turn) -> Self {
+        Self {
+            id: task.id,
+            status: task.status.clone(),
+            needs_user_input: task.needs_user_input,
+            code_fix_task_type: task.code_fix_task_type.clone(),
+            next_attempt_at: task.next_attempt_at,
+            task_context: task.task_context.clone(),
+        }
+    }
+
+    fn state(&self) -> &'static str {
+        state_of(self.status.as_deref(), self.needs_user_input)
+    }
+}
+
+/// What a new turn is: who asked, in which repository, of which task, and what.
+struct NewTurn<'a> {
+    user_id: Option<Uuid>,
+    repository_id: Uuid,
+    task_id: Option<Uuid>,
+    request: Value,
+    title: Option<&'a str>,
+}
+
+/// What makes a task's turns (`CodeTaskRuns`): the project's runs, written as the server.
+struct TaskRuns<'a> {
+    state: &'a CodeTaskApiState,
+    project_id: Uuid,
+}
+
+impl TaskRuns<'_> {
+    /// `getLatestTurn`: the task's newest reply, or the task itself.
+    async fn latest_turn(&self, task: &Turn) -> Result<Latest, DbError> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT \"_id\", \"status\", \"needsUserInput\", \"codeFixTaskType\", \
+             \"nextAttemptAt\", \"taskContext\" FROM \"AIRun\" WHERE \"projectId\" = $1 AND \
+             \"runType\" = '{CODE_FIX}' AND \"codeTaskId\" = $2 AND \"deletedAt\" IS NULL \
+             ORDER BY \"createdAt\" DESC, \"_id\" DESC LIMIT 1"
+        )))
+        .bind(self.project_id)
+        .bind(task.id)
+        .fetch_optional(&self.state.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(Latest::of_task(task));
+        };
+        Ok(Latest {
+            id: row.try_get("_id").map_err(failed)?,
+            status: row.try_get("status").map_err(failed)?,
+            needs_user_input: row.try_get("needsUserInput").map_err(failed)?,
+            code_fix_task_type: row.try_get("codeFixTaskType").map_err(failed)?,
+            next_attempt_at: row.try_get("nextAttemptAt").map_err(failed)?,
+            task_context: row.try_get("taskContext").map_err(failed)?,
+        })
+    }
+
+    /// The project's next task number (`ProjectService.incrementAndGetAIRunCounter`), in one
+    /// statement. Best-effort, as Node's: a task that cannot be numbered is created
+    /// unnumbered, and stays fully usable.
+    async fn next_task_number(&self) -> Option<i32> {
+        let counted: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar(
+            "UPDATE \"Project\" SET \"aiRunCounter\" = COALESCE(\"aiRunCounter\", 0) + 1 \
+             WHERE \"_id\" = $1 RETURNING \"aiRunCounter\"",
+        )
+        .bind(self.project_id)
+        .fetch_optional(&self.state.pool)
+        .await;
+        match counted {
+            Ok(number) => number,
+            Err(error) => {
+                tracing::error!(
+                    project_id = %self.project_id,
+                    error = %error,
+                    "could not allocate a task number for a code-fix run; creating it unnumbered"
+                );
+                None
+            }
+        }
+    }
+
+    /// Adds what a reply carries to its task (`addCarriedRecords`): appended in one statement,
+    /// only those the task does not carry yet.
+    async fn carry_on_task(
+        &self,
+        task_id: Uuid,
+        incidents: &[String],
+        alerts: &[String],
+    ) -> Result<(), DbError> {
+        if incidents.is_empty() && alerts.is_empty() {
+            return Ok(());
+        }
+        let row = sqlx::query(
+            "SELECT \"carriedIncidentIds\", \"carriedAlertIds\" FROM \"AIRun\" WHERE \"_id\" = $1 \
+             AND \"deletedAt\" IS NULL",
+        )
+        .bind(task_id)
+        .fetch_optional(&self.state.pool)
+        .await
+        .map_err(failed)?;
+        // A reply to no task is refused by its caller; it carries its own.
+        let Some(row) = row else {
+            return Ok(());
+        };
+        let held = |key: &str| -> Vec<String> {
+            row.try_get::<Option<Value>, _>(key)
+                .ok()
+                .flatten()
+                .and_then(|value| value.as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|id| id.trim().to_lowercase())
+                .collect()
+        };
+        let (held_incidents, held_alerts) = (held("carriedIncidentIds"), held("carriedAlertIds"));
+        let new_incidents: Vec<&String> = incidents
+            .iter()
+            .filter(|id| !held_incidents.contains(id))
+            .collect();
+        let new_alerts: Vec<&String> = alerts
+            .iter()
+            .filter(|id| !held_alerts.contains(id))
+            .collect();
+        let mut sets = Vec::new();
+        if !new_incidents.is_empty() {
+            sets.push(
+                "\"carriedIncidentIds\" = COALESCE(\"carriedIncidentIds\", CAST('[]' AS jsonb)) || CAST($2 AS jsonb)",
+            );
+        }
+        if !new_alerts.is_empty() {
+            sets.push(
+                "\"carriedAlertIds\" = COALESCE(\"carriedAlertIds\", CAST('[]' AS jsonb)) || CAST($3 AS jsonb)",
+            );
+        }
+        if sets.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE \"AIRun\" SET {} WHERE \"_id\" = $1",
+            sets.join(", ")
+        )))
+        .bind(task_id)
+        .bind(SqlJson(json!(new_incidents)))
+        .bind(SqlJson(json!(new_alerts)))
+        .execute(&self.state.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    /// Writes a turn (`newTurn` and `AIRunService.create`'s hooks): a queued `CodeRequest` run
+    /// in the repository, carrying the incidents and alerts its context names - and, for a
+    /// task's first turn, numbered with the project's next task number.
+    async fn create(&self, turn: NewTurn<'_>) -> Result<Uuid, DbError> {
+        let context: Vec<Value> = turn
+            .request
+            .get("context")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (incidents, alerts) = carried_records(&context);
+        let task_number = match turn.task_id {
+            Some(task_id) => {
+                self.carry_on_task(task_id, &incidents, &alerts).await?;
+                None
+            }
+            None => self.next_task_number().await,
+        };
+        let id = Uuid::new_v4();
+        let list = |ids: &[String]| (!ids.is_empty()).then(|| SqlJson(json!(ids)));
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO \"AIRun\" (\"_id\", \"version\", \"projectId\", \"runType\", \
+             \"codeFixTaskType\", \"status\", \"userId\", \"codeRepositoryId\", \"codeTaskId\", \
+             \"taskContext\", \"title\", \"taskNumber\", \"carriedIncidentIds\", \
+             \"carriedAlertIds\", \"createdAt\", \"updatedAt\") VALUES ($1, 1, $2, '{CODE_FIX}', \
+             'CodeRequest', 'Queued', $3, $4, $5, $6, $7, $8, $9, $10, now(), now())"
+        )))
+        .bind(id)
+        .bind(self.project_id)
+        .bind(turn.user_id)
+        .bind(turn.repository_id)
+        .bind(turn.task_id)
+        .bind(SqlJson(json!({ "request": turn.request })))
+        .bind(turn.title.map(|title| utf16_prefix(title, 500).to_string()))
+        .bind(task_number)
+        .bind(list(&incidents))
+        .bind(list(&alerts))
+        .execute(&self.state.pool)
+        .await
+        .map_err(failed)?;
+        Ok(id)
+    }
+
+    /// `addTurn`: the task's next turn, made by `create_turn` while the task is held - only
+    /// once its latest turn is no longer working, and once for two asked the same moment.
+    async fn add_request_turn(
+        &self,
+        task: &Turn,
+        user_id: Option<Uuid>,
+        request: Value,
+    ) -> Result<Uuid, DbError> {
+        let Some(repository_id) = task.code_repository_id else {
+            return Err(DbError::BadData(CODE_TASK_NOT_LINKED_MESSAGE.to_string()));
+        };
+        if CodeFixTaskType::is_production_review(task.code_fix_task_type.as_deref()) {
+            return Err(DbError::BadData(
+                CODE_TASK_PRODUCTION_REVIEW_REPLY_MESSAGE.to_string(),
+            ));
+        }
+        let lock = self.lock_task(task.id).await;
+        let made = async {
+            let latest = self.latest_turn(task).await?;
+            if latest.state() == "Working" {
+                return Err(DbError::BadData(CODE_TASK_BUSY_MESSAGE.to_string()));
+            }
+            self.create(NewTurn {
+                user_id,
+                repository_id,
+                task_id: Some(task.id),
+                request,
+                title: None,
+            })
+            .await
+        }
+        .await;
+        self.unlock_task(lock).await;
+        made
+    }
+
+    /// The task's lock, or None when it cannot be had (Valkey unreachable, or held past its
+    /// wait): the turn is then checked and written without it, as Node's is.
+    async fn lock_task(&self, task_id: Uuid) -> Option<HeldLock> {
+        let mut request = LockRequest::new(TURN_LOCK_NAMESPACE, task_id.to_string());
+        request.lock_timeout = Some(TURN_LOCK_TIMEOUT);
+        match self.state.locks.lock(request).await {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                tracing::error!(
+                    task_id = %task_id,
+                    error = %error,
+                    "could not lock a code task for a new turn; going ahead without the lock"
+                );
+                None
+            }
+        }
+    }
+
+    async fn unlock_task(&self, lock: Option<HeldLock>) {
+        if let Some(lock) = lock {
+            if let Err(error) = self.state.locks.release(&lock).await {
+                tracing::error!(error = %error, "could not release a code task's lock");
+            }
+        }
+    }
+
+    /// `CodeTaskRuns.retry`: what the latest turn asked, asked again when it failed or was
+    /// stopped - a new turn, so the conversation keeps the failed one. A latest turn that
+    /// waits to be tried again by itself is started now instead. The run answered.
+    async fn retry(&self, task: &Turn, user_id: Option<Uuid>) -> Result<Uuid, DbError> {
+        let latest = self.latest_turn(task).await?;
+        if latest.status.as_deref() == Some("Queued")
+            && latest.next_attempt_at.is_some_and(|at| at > Utc::now())
+        {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE \"AIRun\" SET \"nextAttemptAt\" = now(), \"version\" = \"version\" + 1, \
+                 \"updatedAt\" = now() WHERE \"_id\" = $1 AND \"projectId\" = $2 AND \"status\" = \
+                 'Queued' AND \"runType\" = '{CODE_FIX}' AND \"deletedAt\" IS NULL"
+            )))
+            .bind(latest.id)
+            .bind(self.project_id)
+            .execute(&self.state.pool)
+            .await
+            .map_err(failed)?;
+            return Ok(latest.id);
+        }
+        if !matches!(latest.state(), "Failed" | "Stopped") {
+            return Err(DbError::BadData(
+                CODE_TASK_TRY_AGAIN_ONLY_FAILED_MESSAGE.to_string(),
+            ));
+        }
+        let recipe = latest.code_fix_task_type.as_deref();
+        if CodeFixTaskType::is_fix_asked_again(recipe)
+            && !CodeFixTaskType::is_production_review(task.code_fix_task_type.as_deref())
+        {
+            return Err(DbError::BadData(
+                CODE_TASK_FIX_TRY_AGAIN_NOT_SERVED_MESSAGE.to_string(),
+            ));
+        }
+        let request = CodeFixTaskType::is_code_request(recipe)
+            .then(|| read_request(latest.task_context.as_ref()))
+            .flatten()
+            .ok_or_else(|| DbError::BadData(CODE_TASK_TRY_AGAIN_NOT_IN_CODE_MESSAGE.to_string()))?;
+        // The same words and context; the branch the task starts from stays on its first turn.
+        self.add_request_turn(
+            task,
+            user_id,
+            json!({ "message": request.message, "context": request.context }),
+        )
+        .await
+    }
+
+    /// `CodeTaskRuns.stop`: the task's turns queued or at work, stopped - a queued one never
+    /// starts, a running one finds out at its next model call. How many were stopped.
+    async fn stop(&self, task: &Turn, stopped_by: &str) -> Result<i64, DbError> {
+        let terminal: Vec<String> = TERMINAL_STATUSES.iter().map(|s| s.to_string()).collect();
+        let mut active: Vec<(Uuid, String)> = Vec::new();
+        let task_row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT \"_id\", \"status\" FROM \"AIRun\" WHERE \"_id\" = $1 AND \"projectId\" = $2 \
+             AND \"runType\" = '{CODE_FIX}' AND \"deletedAt\" IS NULL AND NOT (\"status\" = \
+             ANY($3::text[]))"
+        )))
+        .bind(task.id)
+        .bind(self.project_id)
+        .bind(&terminal)
+        .fetch_optional(&self.state.pool)
+        .await
+        .map_err(failed)?;
+        let replies = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT \"_id\", \"status\" FROM \"AIRun\" WHERE \"projectId\" = $1 AND \"runType\" = \
+             '{CODE_FIX}' AND \"codeTaskId\" = $2 AND \"deletedAt\" IS NULL AND NOT (\"status\" = \
+             ANY($3::text[])) LIMIT {MAX_ACTIVE_TURNS_TO_STOP}"
+        )))
+        .bind(self.project_id)
+        .bind(task.id)
+        .bind(&terminal)
+        .fetch_all(&self.state.pool)
+        .await
+        .map_err(failed)?;
+        for row in task_row.iter().chain(replies.iter()) {
+            let id: Uuid = row.try_get("_id").map_err(failed)?;
+            let status: Option<String> = row.try_get("status").map_err(failed)?;
+            if let Some(status) = status {
+                active.push((id, status));
+            }
+        }
+        let message = if stopped_by.is_empty() {
+            "Stopped.".to_string()
+        } else {
+            let message = format!("Stopped by {stopped_by}.");
+            utf16_prefix(&message, MAX_ERROR_MESSAGE_LENGTH).to_string()
+        };
+        let mut stopped = 0;
+        for (id, from_status) in active {
+            // One conditional UPDATE (`attemptStatusTransition`): a turn that moved on since
+            // it was read is left as it is.
+            let done = sqlx::query(
+                "UPDATE \"AIRun\" SET \"status\" = 'Cancelled', \"completedAt\" = now(), \
+                 \"errorMessage\" = $3, \"version\" = \"version\" + 1, \"updatedAt\" = now() \
+                 WHERE \"_id\" = $1 AND \"status\" = $2 AND \"deletedAt\" IS NULL",
+            )
+            .bind(id)
+            .bind(&from_status)
+            .bind(&message)
+            .execute(&self.state.pool)
+            .await
+            .map_err(failed)?;
+            stopped += i64::try_from(done.rows_affected()).unwrap_or(0);
+        }
+        Ok(stopped)
+    }
+}
+
+/// The caller's id, as turns name who asked.
+fn user_of(props: &InteractionProps) -> Option<Uuid> {
+    props
+        .user_id
+        .as_deref()
+        .and_then(|user| Uuid::parse_str(user.trim()).ok())
+}
+
+/// Refused unless AI can work in `repository` for the caller now (`CodeTaskGate.assertCanStart`).
+async fn assert_can_start(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    repository: &Repository,
+) -> Result<(), DbError> {
+    let can_ask = state
+        .access(props, project_id)
+        .can_ask(repository.id)
+        .await?;
+    match state
+        .gate()
+        .blocker(props, project_id, Some(repository), can_ask)
+        .await
+    {
+        Some(blocker) => Err(blocker.to_error()),
+        None => Ok(()),
+    }
+}
+
+/// `getTaskTheCallerMayContinue`: the task, when the caller may read it, ask in its
+/// repository, and AI can work there now.
+async fn task_the_caller_may_continue(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    raw_task_id: &str,
+) -> Result<Turn, DbError> {
+    let (task, repository) = readable_task(state, props, project_id, raw_task_id).await?;
+    let Some(repository) = repository else {
+        return Err(DbError::BadData(CODE_TASK_NOT_LINKED_MESSAGE.to_string()));
+    };
+    assert_can_start(state, props, project_id, &repository).await?;
+    Ok(task)
+}
+
+/// `readContext`: the context a request carries, built under the caller's permissions.
+async fn read_context(
+    state: &CodeTaskApiState,
+    props: &InteractionProps,
+    project_id: Uuid,
+    raw: Option<&Value>,
+) -> Result<Vec<Value>, DbError> {
+    let inputs = read_list(raw)?;
+    ContextBuilder {
+        db: &state.db,
+        props,
+        project_id,
+    }
+    .build(&inputs)
+    .await
+}
+
+/// `POST /code-task/create` (`createTask`): ask AI something in a repository - a new task.
+pub(crate) async fn create(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = std::collections::HashMap::new();
+    let (props, project_id, body) = match changer(&state, headers, params, &raw, false).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result = async {
+        let repository_id = read_id(body.get("repositoryId"), "repository")?;
+        let repository = state
+            .access(&props, project_id)
+            .get_readable_repository(repository_id)
+            .await?;
+        assert_can_start(&state, &props, project_id, &repository).await?;
+        let message = read_message(body.get("message"))?;
+        let picked_branch = read_branch(body.get("branch"))?;
+        let context = read_context(&state, &props, project_id, body.get("context")).await?;
+        // The branch the task starts from, when the person picked one other than the main
+        // branch: Node checks it is on the Git server now. A repository whose server OneUptime
+        // does not reach is checked by its Runner, which stops when the branch is not there;
+        // for any other, this server cannot check it, and says so.
+        let base_branch =
+            picked_branch.filter(|branch| Some(branch) != repository.main_branch_name.as_ref());
+        if base_branch.is_some() {
+            let summaries = connection_summaries(&state.db, project_id, &[repository.id]).await?;
+            if summaries
+                .get(&repository.id)
+                .is_none_or(|summary| summary.is_reachable_from_server)
+            {
+                return Err(DbError::BadData(
+                    CODE_TASK_BRANCH_NOT_CHECKED_MESSAGE.to_string(),
+                ));
+            }
+        }
+        let mut request = json!({ "message": message, "context": context });
+        if let (Some(branch), Some(object)) = (&base_branch, request.as_object_mut()) {
+            object.insert("baseBranch".to_string(), json!(branch));
+        }
+        let title = title_from_message(&message);
+        let runs = TaskRuns {
+            state: &state,
+            project_id,
+        };
+        let task_id = runs
+            .create(NewTurn {
+                user_id: user_of(&props),
+                repository_id: repository.id,
+                task_id: None,
+                request,
+                title: Some(&title),
+            })
+            .await?;
+        Ok(json!({ "taskId": task_id.to_string() }))
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /code-task/reply/:taskId` (`replyToTask`): the AI continues the task, on the same
+/// branch.
+pub(crate) async fn reply(
+    State(state): State<Arc<CodeTaskApiState>>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = param("taskId", &task_id);
+    let (props, project_id, body) = match changer(&state, headers, params, &raw, false).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result = async {
+        let task = task_the_caller_may_continue(&state, &props, project_id, &task_id).await?;
+        let message = read_message(body.get("message"))?;
+        let context = read_context(&state, &props, project_id, body.get("context")).await?;
+        let run_id = TaskRuns {
+            state: &state,
+            project_id,
+        }
+        .add_request_turn(
+            &task,
+            user_of(&props),
+            json!({ "message": message, "context": context }),
+        )
+        .await?;
+        Ok(json!({ "taskId": task.id.to_string(), "runId": run_id.to_string() }))
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /code-task/retry/:taskId` (`retryTask`).
+pub(crate) async fn retry(
+    State(state): State<Arc<CodeTaskApiState>>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = param("taskId", &task_id);
+    let (props, project_id, _) = match changer(&state, headers, params, &raw, true).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result = async {
+        let task = task_the_caller_may_continue(&state, &props, project_id, &task_id).await?;
+        let run_id = TaskRuns {
+            state: &state,
+            project_id,
+        }
+        .retry(&task, user_of(&props))
+        .await?;
+        Ok(json!({ "taskId": task.id.to_string(), "runId": run_id.to_string() }))
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /code-task/retry-many` (`retryTasks`): the failed or stopped turns of several tasks
+/// asked again at once - each as its own Try again is, one that cannot be said, the rest go
+/// on. One press, however many tasks it picked.
+pub(crate) async fn retry_many(
+    State(state): State<Arc<CodeTaskApiState>>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = std::collections::HashMap::new();
+    let (props, project_id, body) = match changer(&state, headers, params, &raw, true).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result = async {
+        let ids = read_ids(body.get("taskIds"))?;
+        if ids.is_empty() {
+            return Err(DbError::BadData("Pick the tasks to try again.".to_string()));
+        }
+        let runs = TaskRuns {
+            state: &state,
+            project_id,
+        };
+        let mut retried = 0;
+        let mut failed = Vec::new();
+        for task_id in ids {
+            let tried = async {
+                let task =
+                    task_the_caller_may_continue(&state, &props, project_id, &task_id.to_string())
+                        .await?;
+                runs.retry(&task, user_of(&props)).await
+            }
+            .await;
+            match tried {
+                Ok(_) => retried += 1,
+                Err(error) => {
+                    if let DbError::Database(detail) = &error {
+                        tracing::error!(error = %detail, "a task could not be tried again");
+                    }
+                    let message = match &error {
+                        DbError::Database(_) => String::new(),
+                        other => other.to_string(),
+                    };
+                    failed.push(json!({
+                        "taskId": task_id.to_string(),
+                        "message": if message.is_empty() {
+                            "This task could not be tried again.".to_string()
+                        } else {
+                            message
+                        },
+                    }));
+                }
+            }
+        }
+        Ok(json!({ "retried": retried, "failed": failed }))
+    }
+    .await;
+    answer(result, &props)
+}
+
+/// `POST /code-task/stop/:taskId` (`stopTask`): whoever may ask AI in the repository may stop
+/// it; nothing else of AI is needed to stop work.
+pub(crate) async fn stop(
+    State(state): State<Arc<CodeTaskApiState>>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+    raw: Bytes,
+) -> Response {
+    let params = param("taskId", &task_id);
+    let (props, project_id, _) = match changer(&state, headers, params, &raw, false).await {
+        Ok(changer) => changer,
+        Err(refusal) => return refusal,
+    };
+    let result = async {
+        let (task, repository) = readable_task(&state, &props, project_id, &task_id).await?;
+        let may_stop = match &repository {
+            Some(repository) => {
+                state
+                    .access(&props, project_id)
+                    .can_ask(repository.id)
+                    .await?
+            }
+            None => false,
+        };
+        if !may_stop {
+            return Err(DbError::NotAuthorized(
+                CODE_TASK_STOP_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+        let runs = state.runs(project_id);
+        let stopped_by = match user_of(&props) {
+            Some(user) => runs
+                .people(&[user])
+                .await?
+                .remove(&user)
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        let stopped = TaskRuns {
+            state: &state,
+            project_id,
+        }
+        .stop(&task, &stopped_by)
+        .await?;
+        Ok(json!({ "stopped": stopped }))
+    }
+    .await;
+    answer(result, &props)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_is_the_first_line_of_the_request_cut_at_a_word() {
+        assert_eq!(
+            title_from_message("\n\n## Fix   the login\nmore"),
+            "Fix the login"
+        );
+        assert_eq!(title_from_message("> # quoted"), "quoted");
+        let long = format!("{} tail", "word ".repeat(30));
+        let title = title_from_message(&long);
+        assert!(title.ends_with('…'), "{title}");
+        assert!(utf16_len(&title) <= MAX_TITLE_LENGTH, "{title}");
+        assert!(!title.contains("wor…"), "{title}");
+    }
+
+    #[test]
+    fn a_message_is_trimmed_and_held_to_its_limit() {
+        assert_eq!(
+            read_message(Some(&json!("  hi  "))).ok(),
+            Some("hi".to_string())
+        );
+        let refusal = |raw: Value| match read_message(Some(&raw)) {
+            Err(DbError::BadData(message)) => message,
+            other => format!("{other:?}"),
+        };
+        assert_eq!(refusal(json!("   ")), "Write what you want AI to do.");
+        assert_eq!(refusal(json!(7)), "Write what you want AI to do.");
+        assert_eq!(
+            refusal(json!("x".repeat(10_001))),
+            "A request can be at most 10000 characters long. Add long text as a note instead."
+        );
+    }
+
+    #[test]
+    fn a_branch_is_one_git_takes_or_none() {
+        assert_eq!(read_branch(None).ok(), Some(None));
+        assert_eq!(read_branch(Some(&json!("  "))).ok(), Some(None));
+        assert_eq!(
+            read_branch(Some(&json!(" feature/x "))).ok(),
+            Some(Some("feature/x".to_string()))
+        );
+        assert!(read_branch(Some(&json!("a..b"))).is_err());
+        assert!(read_branch(Some(&json!(3))).is_err());
+    }
+
+    #[test]
+    fn the_try_again_window_ends_on_its_boundary() {
+        let at = |ms: i64| DateTime::<Utc>::from_timestamp_millis(ms).unwrap_or_default();
+        assert_eq!(seconds_until_window_end(at(0)), 900);
+        assert_eq!(seconds_until_window_end(at(899_500)), 1);
+        assert_eq!(seconds_until_window_end(at(900_000 + 1)), 900);
+    }
+}

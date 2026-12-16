@@ -1,0 +1,1318 @@
+//! Live PostgreSQL + ClickHouse tests of `Cloud:EvaluateCloudBudgets` and
+//! `Cloud:EvaluateCloudCommitments` (#14468), run as the worker runs them - through the
+//! registry `ou-workers` and `ou-domain-core` fill, with the alerts' own hooks:
+//! - each budget counts its own scope (an account, a filter's rules, every account), its own
+//!   period (month, quarter, year) and its own cost basis, read from `CloudCostV1`;
+//! - a threshold raises an alert its people own and its on-call policies page, or, below
+//!   100% with people who may read the budget, a notice told to them;
+//! - an alert of a window that is over is resolved;
+//! - a filter naming an App Platforms environment or app counts that environment's or app's
+//!   costs (#14582);
+//! - a cost that cannot be read fails the run and writes nothing; a cost group's budget is not
+//!   written either, named as not counted yet (#14581), and never fails the run;
+//! - a commitment alerts as its end nears, at low use and at low coverage, and resolves
+//!   them when they recover.
+
+use chrono::{Datelike, Duration, NaiveDate, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_ch::{testing::fresh_clickhouse, ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::{
+    find_table, testing::fresh_pool, CreateBy, InteractionProps, PgHookRegistry, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
+use ou_domain_core::cloud_budgets::commitments::EVALUATE_COMMITMENTS_JOB;
+use ou_domain_core::cloud_budgets::evaluator::EVALUATE_BUDGETS_JOB;
+use ou_domain_core::cloud_budgets::notices::{NOTICE_EVENT_TYPE, NOTICE_KIND};
+use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_testkit::or_skip;
+use ou_workers::catalog::{find_job_spec, JobExecutionResult};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
+use ou_workers::{ExecutorDeps, WorkerRuntime};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The stores a job is given, with the hooks the alerts are created and resolved through.
+async fn deps_for(pool: &PgPool, clickhouse: Option<ClickHouseClient>) -> TestResult<ExecutorDeps> {
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    register_model_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::default().with_postgres(pool.clone()),
+    )?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let cache = Arc::new(LocalCacheBackend::new(1_000));
+    let deps = ExecutorDeps::new(pool.clone(), Arc::new(service), cache.clone()).with_pubsub(cache);
+    Ok(match clickhouse {
+        Some(client) => deps.with_clickhouse(client),
+        None => deps,
+    })
+}
+
+/// Runs `job_name` as the worker does: `ou-workers`' executors, then `ou-domain-core`'s,
+/// which take the job over by name.
+async fn run_job(
+    deps: &ExecutorDeps,
+    job_name: &str,
+) -> TestResult<Result<JobExecutionResult, HandlerError>> {
+    let (stub, mut registry) = WorkerRuntime::default_in_memory_executors();
+    ou_workers::register_executors(&mut registry, deps);
+    ou_domain_core::register_executors(&mut registry, deps);
+    let spec = find_job_spec(job_name, false).ok_or("the catalog has the job")?;
+    let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
+    let result = registry.resolve(spec).execute(spec, &ctx).await;
+    assert_eq!(stub.execution_count(job_name), 0, "{job_name} ran the stub");
+    Ok(result)
+}
+
+/// What a project holds before its budgets are checked.
+#[derive(Debug, Clone, Copy)]
+struct Project {
+    id: Uuid,
+    user_id: Uuid,
+    resolved_state: Uuid,
+    created_state: Uuid,
+    policy_id: Uuid,
+}
+
+async fn seed_project(pool: &PgPool, name: &str) -> TestResult<Project> {
+    let project = Project {
+        id: Uuid::new_v4(),
+        user_id: Uuid::new_v4(),
+        resolved_state: Uuid::new_v4(),
+        created_state: Uuid::new_v4(),
+        policy_id: Uuid::new_v4(),
+    };
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, $2, $3)"#,
+    )
+    .bind(project.id)
+    .bind(name)
+    .bind(format!("p-{}", project.id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "name", "slug")
+           VALUES ($1, 1, $2, 'Finance Lead', $3)"#,
+    )
+    .bind(project.user_id)
+    .bind(format!("finance-{}@acme.test", project.user_id.simple()))
+    .bind(format!("u-{}", project.user_id.simple()))
+    .execute(pool)
+    .await?;
+    let team_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Owners', $3)"#,
+    )
+    .bind(team_id)
+    .bind(project.id)
+    .bind(format!("t-{}", team_id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, TRUE)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project.id)
+    .bind(team_id)
+    .bind(project.user_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission")
+           VALUES ($1, 1, $2, $3, 'ProjectOwner')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project.id)
+    .bind(team_id)
+    .execute(pool)
+    .await?;
+    for (id, name, order, is_created, is_resolved) in [
+        (project.created_state, "Triggered", 1, true, false),
+        (Uuid::new_v4(), "Acknowledged", 2, false, false),
+        (project.resolved_state, "Resolved", 3, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order",
+                   "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES ($1, 1, $2, $3, '#f59e0b', $4, $5, $6, $7)"#,
+        )
+        .bind(id)
+        .bind(project.id)
+        .bind(name)
+        .bind(order)
+        .bind(is_created)
+        .bind(name == "Acknowledged")
+        .bind(is_resolved)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+           VALUES ($1, 1, $2, 'High', $3, '#f97316', 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project.id)
+    .bind(format!("s-{}", project.id.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'FinOps on call', $3)"#,
+    )
+    .bind(project.policy_id)
+    .bind(project.id)
+    .bind(format!("ocp-{}", project.policy_id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(project)
+}
+
+async fn seed_account(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    account_id: &str,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudAccount" ("_id", "version", "projectId", "name", "provider", "accountId")
+           VALUES ($1, 1, $2, $3, 'aws', $4)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(account_id)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// A budget as a person saves it; what is not set is left as the column's default.
+#[derive(Debug, Clone)]
+struct NewBudget {
+    name: &'static str,
+    scope: &'static str,
+    cloud_account_id: Option<Uuid>,
+    cloud_cost_group_id: Option<Uuid>,
+    filter_rules: Option<Value>,
+    amount: f64,
+    cost_basis: Option<&'static str>,
+    period: &'static str,
+    fiscal_year_start_month: i32,
+    spent_this_month: Option<f64>,
+    alert_state: Option<Value>,
+    notify_users: Vec<Uuid>,
+    on_call_policies: Vec<Uuid>,
+}
+
+impl NewBudget {
+    fn new(name: &'static str, scope: &'static str, amount: f64) -> Self {
+        Self {
+            name,
+            scope,
+            cloud_account_id: None,
+            cloud_cost_group_id: None,
+            filter_rules: None,
+            amount,
+            cost_basis: None,
+            period: "month",
+            fiscal_year_start_month: 1,
+            spent_this_month: None,
+            alert_state: None,
+            notify_users: Vec::new(),
+            on_call_policies: Vec::new(),
+        }
+    }
+}
+
+async fn seed_budget(pool: &PgPool, project_id: Uuid, budget: &NewBudget) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudBudget" ("_id", "version", "projectId", "name", "isEnabled", "scope",
+               "cloudAccountId", "cloudCostGroupId", "filterRules", "monthlyAmount", "currency",
+               "costBasis", "period", "fiscalYearStartMonth", "alertThresholds",
+               "alertOnProjection", "alertOnAnomaly", "spentThisMonth", "alertState")
+           VALUES ($1, 1, $2, $3, TRUE, $4, $5, $6, $7, $8::float8::numeric, 'USD', $9, $10, $11,
+                   '80,100', FALSE, FALSE, $12::float8::numeric, $13)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(budget.name)
+    .bind(budget.scope)
+    .bind(budget.cloud_account_id)
+    .bind(budget.cloud_cost_group_id)
+    .bind(&budget.filter_rules)
+    .bind(budget.amount)
+    .bind(budget.cost_basis)
+    .bind(budget.period)
+    .bind(budget.fiscal_year_start_month)
+    .bind(budget.spent_this_month)
+    .bind(&budget.alert_state)
+    .execute(pool)
+    .await?;
+    for user in &budget.notify_users {
+        sqlx::query(
+            r#"INSERT INTO "CloudBudgetNotifyUser" ("cloudBudgetId", "userId") VALUES ($1, $2)"#,
+        )
+        .bind(id)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    }
+    for policy in &budget.on_call_policies {
+        sqlx::query(
+            r#"INSERT INTO "CloudBudgetOnCallDutyPolicy" ("cloudBudgetId", "onCallDutyPolicyId") VALUES ($1, $2)"#,
+        )
+        .bind(id)
+        .bind(policy)
+        .execute(pool)
+        .await?;
+    }
+    Ok(id)
+}
+
+/// A budget's figures as its last check wrote them.
+#[derive(Debug)]
+struct Written {
+    spent_this_month: Option<f64>,
+    spent_this_period: Option<f64>,
+    last_checked: bool,
+    alert_state: Option<Value>,
+    version: i32,
+}
+
+async fn written(pool: &PgPool, budget_id: Uuid) -> TestResult<Written> {
+    let row = sqlx::query(
+        r#"SELECT "spentThisMonth"::float8 AS "spentThisMonth", "spentThisPeriod"::float8 AS "spentThisPeriod",
+                  "lastCheckedAt" IS NOT NULL AS "lastChecked", "alertState", "version"
+           FROM "CloudBudget" WHERE "_id" = $1"#,
+    )
+    .bind(budget_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(Written {
+        spent_this_month: row.try_get("spentThisMonth")?,
+        spent_this_period: row.try_get("spentThisPeriod")?,
+        last_checked: row.try_get("lastChecked")?,
+        alert_state: row.try_get("alertState")?,
+        version: row.try_get("version")?,
+    })
+}
+
+/// The alerts raised of `fingerprint_prefix`, each with its fingerprint.
+async fn alerts_of(
+    pool: &PgPool,
+    project_id: Uuid,
+    fingerprint_prefix: &str,
+) -> TestResult<Vec<(Uuid, String)>> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "seriesFingerprint" FROM "Alert"
+           WHERE "projectId" = $1 AND "seriesFingerprint" LIKE $2 || '%' AND "deletedAt" IS NULL
+           ORDER BY "seriesFingerprint""#,
+    )
+    .bind(project_id)
+    .bind(fingerprint_prefix)
+    .fetch_all(pool)
+    .await?;
+    let mut alerts = Vec::with_capacity(rows.len());
+    for row in rows {
+        alerts.push((
+            row.try_get("_id")?,
+            row.try_get::<Option<String>, _>("seriesFingerprint")?
+                .unwrap_or_default(),
+        ));
+    }
+    Ok(alerts)
+}
+
+fn close(actual: Option<f64>, expected: f64) -> bool {
+    actual.is_some_and(|value| (value - expected).abs() < 0.005)
+}
+
+fn first_of_month(day: NaiveDate) -> TestResult<NaiveDate> {
+    NaiveDate::from_ymd_opt(day.year(), day.month(), 1)
+        .ok_or_else(|| "no first of the month".into())
+}
+
+/// One cost of `CloudCostV1Local`, in dollars.
+#[allow(clippy::too_many_arguments)]
+fn cost_row(
+    project_id: Uuid,
+    account: Uuid,
+    day: NaiveDate,
+    service: &str,
+    billed: f64,
+    amortized: f64,
+    net: f64,
+) -> Value {
+    let day = format!("{} 00:00:00", day.format("%Y-%m-%d"));
+    json!({
+        "projectId": project_id.to_string(),
+        "cloudAccountId": account.to_string(),
+        "cloudConnectionId": "",
+        "provider": "aws",
+        "accountId": "123456789012",
+        "day": day,
+        "service": service,
+        "region": "us-east-1",
+        "resourceId": format!("arn:aws:ec2:us-east-1:123456789012:instance/{}", Uuid::new_v4().simple()),
+        "cost": billed,
+        "amortizedCost": amortized,
+        "netCost": net,
+        "currency": "USD",
+        "costInUsd": billed,
+        "amortizedCostInUsd": amortized,
+        "netCostInUsd": net,
+        "readAt": day,
+        "tags": {},
+        "_id": Uuid::new_v4().to_string(),
+        "createdAt": day,
+    })
+}
+
+async fn insert_costs(client: &ClickHouseClient, rows: &[Value]) -> TestResult {
+    let mut body = String::new();
+    for row in rows {
+        body.push_str(&row.to_string());
+        body.push('\n');
+    }
+    client
+        .insert_json_each_row_bytes("CloudCostV1Local", body.as_bytes())
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_budget_counts_its_own_scope_period_and_basis_and_warns_at_its_thresholds(
+) -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool, "Acme").await?;
+    let web = seed_account(&pool, project.id, "web", "111111111111").await?;
+    let data = seed_account(&pool, project.id, "data", "222222222222").await?;
+    let today = Utc::now().date_naive();
+    let month_start = first_of_month(today)?;
+    let last_month_start = first_of_month(month_start - Duration::days(1))?;
+    let other_project = Uuid::new_v4();
+    insert_costs(
+        &clickhouse,
+        &[
+            cost_row(project.id, web, today, "Amazon EC2", 600.0, 500.0, 450.0),
+            cost_row(project.id, web, today, "Amazon S3", 100.0, 100.0, 100.0),
+            cost_row(
+                project.id,
+                data,
+                today,
+                "Amazon EC2",
+                5000.0,
+                5000.0,
+                5000.0,
+            ),
+            cost_row(project.id, data, today, "Amazon S3", 50.0, 50.0, 50.0),
+            cost_row(
+                project.id,
+                web,
+                last_month_start,
+                "Amazon EC2",
+                300.0,
+                300.0,
+                300.0,
+            ),
+            cost_row(
+                other_project,
+                web,
+                today,
+                "Amazon EC2",
+                99_999.0,
+                99_999.0,
+                99_999.0,
+            ),
+        ],
+    )
+    .await?;
+
+    // A year from last month, of the web account, billed: 300 last month and 700 this month
+    // pass its 100%, raising an alert its person owns and its on-call policy is paged by.
+    let year = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            cloud_account_id: Some(web),
+            cost_basis: Some("billed"),
+            period: "year",
+            fiscal_year_start_month: i32::try_from(last_month_start.month())?,
+            notify_users: vec![project.user_id],
+            on_call_policies: vec![project.policy_id],
+            ..NewBudget::new("Web year", "account", 1000.0)
+        },
+    )
+    .await?;
+    // The web account's EC2, amortized: 500 of 600 passes 80%, which a person who may read
+    // the budget is told of - no alert.
+    let told = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(json!([{ "conditions": [
+                { "field": "service", "operator": "is", "values": ["Amazon EC2"] },
+                { "field": "account", "operator": "is", "values": [web.to_string()] }
+            ]}])),
+            cost_basis: Some("amortized"),
+            notify_users: vec![project.user_id],
+            ..NewBudget::new("Web EC2", "filter", 600.0)
+        },
+    )
+    .await?;
+    // Every account's S3, billed: 150 passes 100% with nobody to tell - an alert.
+    let storage = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(json!([{ "conditions": [
+                { "field": "service", "operator": "is", "values": ["Amazon S3"] }
+            ]}])),
+            cost_basis: Some("billed"),
+            ..NewBudget::new("Storage", "filter", 100.0)
+        },
+    )
+    .await?;
+    // Every account this quarter, net: nowhere near its amount.
+    let quarter = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            cost_basis: Some("net"),
+            period: "quarter",
+            ..NewBudget::new("Quarter", "allAccounts", 1_000_000.0)
+        },
+    )
+    .await?;
+
+    let deps = deps_for(&pool, Some(clickhouse.clone())).await?;
+    let result = run_job(&deps, EVALUATE_BUDGETS_JOB)
+        .await?
+        .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(result.records_processed, 4, "{}", result.summary);
+
+    // The year: its own account, period and basis.
+    let year_written = written(&pool, year).await?;
+    assert!(
+        close(year_written.spent_this_month, 700.0),
+        "{year_written:?}"
+    );
+    assert!(
+        close(year_written.spent_this_period, 1000.0),
+        "{year_written:?}"
+    );
+    let year_key = format!("{}/12", last_month_start.format("%Y-%m"));
+    let year_alerts = alerts_of(&pool, project.id, &format!("cloud-budget:{year}:")).await?;
+    assert_eq!(
+        year_alerts
+            .iter()
+            .map(|(_, f)| f.clone())
+            .collect::<Vec<_>>(),
+        vec![format!("cloud-budget:{year}:{year_key}:threshold-100")]
+    );
+    let (year_alert, _) = year_alerts.first().cloned().ok_or("the year's alert")?;
+    let state = year_written
+        .alert_state
+        .clone()
+        .ok_or("the year's alert state")?;
+    assert_eq!(state["month"], json!(year_key));
+    assert_eq!(state["thresholds"], json!([80, 100]));
+    assert_eq!(state["alertIds"], json!([year_alert.to_string()]));
+    let alert = sqlx::query(r#"SELECT "title", "description", "isCreatedAutomatically", "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+        .bind(year_alert)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        alert.try_get::<Option<Uuid>, _>("currentAlertStateId")?,
+        Some(project.created_state)
+    );
+    assert_eq!(
+        alert.try_get::<Option<bool>, _>("isCreatedAutomatically")?,
+        Some(true)
+    );
+    let title: String = alert.try_get("title")?;
+    assert!(title.contains("Web year"), "{title}");
+    let owners: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "AlertOwnerUser" WHERE "alertId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(year_alert)
+    .bind(project.user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(owners, 1, "the budget's person owns its alert");
+    let paged: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog" WHERE "triggeredByAlertId" = $1 AND "onCallDutyPolicyId" = $2"#,
+    )
+    .bind(year_alert)
+    .bind(project.policy_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(paged, 1, "the budget's on-call policy is paged");
+
+    // The filter told of 80%: a notice, no alert.
+    let told_written = written(&pool, told).await?;
+    assert!(
+        close(told_written.spent_this_month, 500.0),
+        "{told_written:?}"
+    );
+    assert!(
+        alerts_of(&pool, project.id, &format!("cloud-budget:{told}:"))
+            .await?
+            .is_empty()
+    );
+    let month_key = today.format("%Y-%m").to_string();
+    let occurrence = (today.year() * 100 + i32::try_from(today.month())?) * 10_000 + 80;
+    let deliveries = sqlx::query(
+        r#"SELECT "userId", "status", "occurrence" FROM "OwnerNotificationDelivery"
+           WHERE "kind" = $1 AND "resourceId" = $2"#,
+    )
+    .bind(NOTICE_KIND)
+    .bind(told)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(deliveries.len(), 1);
+    let delivery = deliveries.first().ok_or("the notice")?;
+    assert_eq!(delivery.try_get::<Uuid, _>("userId")?, project.user_id);
+    assert_eq!(delivery.try_get::<String, _>("status")?, "Sent");
+    assert_eq!(delivery.try_get::<i32, _>("occurrence")?, occurrence);
+    let setting: Option<bool> = sqlx::query_scalar(
+        r#"SELECT "alertByEmail" FROM "UserNotificationSetting"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "eventType" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project.id)
+    .bind(project.user_id)
+    .bind(NOTICE_EVENT_TYPE)
+    .fetch_optional(&pool)
+    .await?;
+    assert_eq!(
+        setting,
+        Some(true),
+        "the person's setting of the notices is seeded, by email"
+    );
+    let told_state = told_written
+        .alert_state
+        .clone()
+        .ok_or("the filter's alert state")?;
+    assert_eq!(told_state["month"], json!(month_key));
+    assert_eq!(told_state["thresholds"], json!([80]));
+    assert_eq!(told_state["alertIds"], json!([]));
+
+    // Every account's S3: an alert nobody owns.
+    let storage_written = written(&pool, storage).await?;
+    assert!(
+        close(storage_written.spent_this_month, 150.0),
+        "{storage_written:?}"
+    );
+    assert_eq!(
+        alerts_of(&pool, project.id, &format!("cloud-budget:{storage}:"))
+            .await?
+            .len(),
+        1
+    );
+
+    // The quarter: every account, net, this quarter.
+    let quarter_start_month = (today.month() - 1) / 3 * 3 + 1;
+    let quarter_start =
+        NaiveDate::from_ymd_opt(today.year(), quarter_start_month, 1).ok_or("quarter")?;
+    let expected_quarter = if last_month_start >= quarter_start {
+        5900.0
+    } else {
+        5600.0
+    };
+    let quarter_written = written(&pool, quarter).await?;
+    assert!(
+        close(quarter_written.spent_this_month, 5600.0),
+        "{quarter_written:?}"
+    );
+    assert!(
+        close(quarter_written.spent_this_period, expected_quarter),
+        "{quarter_written:?}"
+    );
+    assert!(
+        alerts_of(&pool, project.id, &format!("cloud-budget:{quarter}:"))
+            .await?
+            .is_empty()
+    );
+
+    // Checked again, nothing is raised or told twice.
+    let again = run_job(&deps, EVALUATE_BUDGETS_JOB)
+        .await?
+        .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(again.records_processed, 4);
+    assert_eq!(
+        alerts_of(&pool, project.id, "cloud-budget:").await?.len(),
+        2
+    );
+    let deliveries_again: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OwnerNotificationDelivery" WHERE "kind" = $1 AND "resourceId" = $2"#,
+    )
+    .bind(NOTICE_KIND)
+    .bind(told)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(deliveries_again, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cost_that_cannot_be_read_fails_the_run_and_its_budget_is_not_written() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Unreadable").await?;
+    // Nothing listens here: every read of costs fails.
+    let unreachable = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:9"))?;
+    let quarter = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            period: "quarter",
+            spent_this_month: Some(420.5),
+            ..NewBudget::new("Quarter", "allAccounts", 1000.0)
+        },
+    )
+    .await?;
+    let view_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name") VALUES ($1, 1, $2, 'Teams')"#)
+        .bind(view_id)
+        .bind(project.id)
+        .execute(&pool)
+        .await?;
+    let group_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order")
+           VALUES ($1, 1, $2, $3, 'Payments', 1)"#,
+    )
+    .bind(group_id)
+    .bind(project.id)
+    .bind(view_id)
+    .execute(&pool)
+    .await?;
+    let group = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            cloud_cost_group_id: Some(group_id),
+            ..NewBudget::new("Payments", "costGroup", 1000.0)
+        },
+    )
+    .await?;
+    // A month of every account is checked from the accounts' own summaries: it is written.
+    let summary = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget::new("Summary", "allAccounts", 1000.0),
+    )
+    .await?;
+
+    let deps = deps_for(&pool, Some(unreachable)).await?;
+    let Err(HandlerError::Failed(message)) = run_job(&deps, EVALUATE_BUDGETS_JOB).await? else {
+        return Err("a run that could not read a cost did not fail".into());
+    };
+    assert!(message.contains("#14468"), "{message}");
+    assert!(
+        message.contains(&format!(
+            "{quarter}: The budget's costs could not be read from ClickHouse"
+        )),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!(
+            "{group}: A budget of a cost group is not counted by this OneUptime server yet"
+        )),
+        "{message}"
+    );
+    assert!(message.contains("#14581"), "{message}");
+
+    for budget in [quarter, group] {
+        let left = written(&pool, budget).await?;
+        assert!(!left.last_checked, "{left:?}");
+        assert_eq!(left.alert_state, None);
+        assert_eq!(left.version, 1);
+        assert_eq!(left.spent_this_period, None);
+    }
+    assert!(close(
+        written(&pool, quarter).await?.spent_this_month,
+        420.5
+    ));
+    let summary_written = written(&pool, summary).await?;
+    assert!(summary_written.last_checked, "{summary_written:?}");
+    assert!(close(summary_written.spent_this_month, 0.0));
+    assert!(alerts_of(&pool, project.id, "cloud-budget:")
+        .await?
+        .is_empty());
+    Ok(())
+}
+
+/// One App Platforms cost of `CloudCostV1Local`, in dollars, of account 123456789012.
+fn platform_cost(
+    project_id: Uuid,
+    account: Uuid,
+    day: NaiveDate,
+    service: &str,
+    region: &str,
+    resource_id: &str,
+    billed: f64,
+) -> Value {
+    let mut row = cost_row(project_id, account, day, service, billed, billed, billed);
+    row["region"] = json!(region);
+    row["resourceId"] = json!(resource_id);
+    row
+}
+
+async fn seed_environment(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    platform: &str,
+    region: &str,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudResource" ("_id", "version", "projectId", "name", "slug",
+               "resourceIdentifier", "cloudResourceKind", "cloudPlatform", "cloudProvider",
+               "cloudAccountId", "cloudRegion")
+           VALUES ($1, 1, $2, $3, $4, $4, 'environment', $5, 'aws', '123456789012', $6)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(name)
+    .bind(format!("env-{}", id.simple()))
+    .bind(platform)
+    .bind(region)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_filter_naming_an_environment_or_an_app_counts_their_costs() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse().await?);
+    let project = seed_project(&pool, "Platforms").await?;
+    let web = seed_account(&pool, project.id, "web", "123456789012").await?;
+    let today = Utc::now().date_naive();
+    let runner =
+        seed_environment(&pool, project.id, "Runner", "aws_app_runner", "us-east-1").await?;
+    let ecs = seed_environment(&pool, project.id, "ECS", "aws_ecs", "eu-west-1").await?;
+    let checkout = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudApp" ("_id", "version", "projectId", "cloudResourceId", "name", "appKey", "lastSeenAt")
+           VALUES ($1, 1, $2, $3, 'Checkout', 'checkout', NOW())"#,
+    )
+    .bind(checkout)
+    .bind(project.id)
+    .bind(runner)
+    .execute(&pool)
+    .await?;
+    let checkout_arn = "arn:aws:apprunner:us-east-1:123456789012:service/checkout/0123";
+    insert_costs(
+        &clickhouse,
+        &[
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "AWS App Runner",
+                "us-east-1",
+                checkout_arn,
+                40.0,
+            ),
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "AWS App Runner",
+                "us-east-1",
+                "arn:aws:apprunner:us-east-1:123456789012:service/other/0456",
+                25.0,
+            ),
+            // The App Runner costs of another Region are no environment's.
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "AWS App Runner",
+                "us-west-2",
+                "arn:aws:apprunner:us-west-2:123456789012:service/checkout/0789",
+                9.0,
+            ),
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "Amazon Elastic Container Service",
+                "eu-west-1",
+                "",
+                70.0,
+            ),
+            platform_cost(
+                project.id,
+                web,
+                today,
+                "Amazon EC2",
+                "us-east-1",
+                "i-0abc",
+                1000.0,
+            ),
+        ],
+    )
+    .await?;
+    let filter = |field: &str, id: Uuid| {
+        json!([{"conditions": [
+            {"field": field, "operator": "is", "values": [id.to_string().to_uppercase()]}
+        ]}])
+    };
+    let runner_budget = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(filter("environment", runner)),
+            ..NewBudget::new("Runner", "filter", 1000.0)
+        },
+    )
+    .await?;
+    let ecs_budget = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(filter("environment", ecs)),
+            ..NewBudget::new("ECS", "filter", 1000.0)
+        },
+    )
+    .await?;
+    let app_budget = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(filter("app", checkout)),
+            ..NewBudget::new("Checkout", "filter", 30.0)
+        },
+    )
+    .await?;
+    let not_app = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            filter_rules: Some(json!([{"conditions": [
+                {"field": "app", "operator": "isNot", "values": [checkout.to_string()]},
+                {"field": "service", "operator": "is", "values": ["AWS App Runner"]},
+            ]}])),
+            ..NewBudget::new("Not checkout", "filter", 1000.0)
+        },
+    )
+    .await?;
+    // A cost group's budget is not counted yet: named in the run's summary, never its failure.
+    let view_id = Uuid::new_v4();
+    sqlx::query(r#"INSERT INTO "CloudCostView" ("_id", "version", "projectId", "name") VALUES ($1, 1, $2, 'Teams')"#)
+        .bind(view_id)
+        .bind(project.id)
+        .execute(&pool)
+        .await?;
+    let group_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "CloudCostGroup" ("_id", "version", "projectId", "cloudCostViewId", "name", "order")
+           VALUES ($1, 1, $2, $3, 'Payments', 1)"#,
+    )
+    .bind(group_id)
+    .bind(project.id)
+    .bind(view_id)
+    .execute(&pool)
+    .await?;
+    let group = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            cloud_cost_group_id: Some(group_id),
+            ..NewBudget::new("Payments", "costGroup", 1000.0)
+        },
+    )
+    .await?;
+
+    let deps = deps_for(&pool, Some(clickhouse.clone())).await?;
+    let result = run_job(&deps, EVALUATE_BUDGETS_JOB)
+        .await?
+        .map_err(|err| format!("a cost group's budget failed the run: {err:?}"))?;
+    assert_eq!(result.records_processed, 4, "{}", result.summary);
+    assert!(
+        result.summary.contains(&format!(
+            "{group}: A budget of a cost group is not counted by this OneUptime server yet"
+        )),
+        "{}",
+        result.summary
+    );
+
+    let runner_written = written(&pool, runner_budget).await?;
+    assert!(
+        close(runner_written.spent_this_month, 65.0),
+        "{runner_written:?}"
+    );
+    let ecs_written = written(&pool, ecs_budget).await?;
+    assert!(close(ecs_written.spent_this_month, 70.0), "{ecs_written:?}");
+    let app_written = written(&pool, app_budget).await?;
+    assert!(close(app_written.spent_this_month, 40.0), "{app_written:?}");
+    // The app's budget passed 100%: its alert is raised.
+    assert_eq!(
+        alerts_of(&pool, project.id, &format!("cloud-budget:{app_budget}:"))
+            .await?
+            .len(),
+        1
+    );
+    let not_app_written = written(&pool, not_app).await?;
+    assert!(
+        close(not_app_written.spent_this_month, 34.0),
+        "{not_app_written:?}"
+    );
+    let group_left = written(&pool, group).await?;
+    assert!(!group_left.last_checked, "{group_left:?}");
+    assert_eq!(group_left.version, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_alert_of_a_window_that_is_over_is_resolved() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Last month").await?;
+    let deps = deps_for(&pool, None).await?;
+    let mut data = Map::new();
+    data.insert("projectId".to_string(), json!(project.id.to_string()));
+    data.insert(
+        "title".to_string(),
+        json!("Cloud budget \"Summary\" passed 100%"),
+    );
+    data.insert(
+        "alertSeverityId".to_string(),
+        json!(sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "_id" FROM "AlertSeverity" WHERE "projectId" = $1"#
+        )
+        .bind(project.id)
+        .fetch_one(&pool)
+        .await?
+        .to_string()),
+    );
+    data.insert("seriesFingerprint".to_string(), json!("cloud-budget:old"));
+    let created = deps
+        .service
+        .create_with(
+            find_table("Alert").ok_or("Alert")?,
+            CreateBy::new(data, InteractionProps::root()),
+        )
+        .await?;
+    let alert_id = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("the alert's id")?
+        .to_string();
+    let today = Utc::now().date_naive();
+    let last_month = first_of_month(first_of_month(today)? - Duration::days(1))?;
+    let budget = seed_budget(
+        &pool,
+        project.id,
+        &NewBudget {
+            alert_state: Some(json!({
+                "month": last_month.format("%Y-%m").to_string(),
+                "thresholds": [100],
+                "projection": false,
+                "anomalies": [],
+                "alertIds": [alert_id.clone()],
+            })),
+            ..NewBudget::new("Summary", "allAccounts", 1000.0)
+        },
+    )
+    .await?;
+
+    let result = run_job(&deps, EVALUATE_BUDGETS_JOB)
+        .await?
+        .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(result.records_processed, 1);
+    let state: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1::uuid"#)
+            .bind(&alert_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(state, Some(project.resolved_state));
+    let root_cause: Option<String> = sqlx::query_scalar(
+        r#"SELECT "rootCause" FROM "AlertStateTimeline" WHERE "alertId" = $1::uuid AND "alertStateId" = $2"#,
+    )
+    .bind(&alert_id)
+    .bind(project.resolved_state)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        root_cause.as_deref(),
+        Some("Resolved by OneUptime: the month this cloud budget alert was raised in is over.")
+    );
+    let budget_state = written(&pool, budget)
+        .await?
+        .alert_state
+        .ok_or("the budget's state")?;
+    assert_eq!(
+        budget_state["month"],
+        json!(today.format("%Y-%m").to_string())
+    );
+    assert_eq!(budget_state["alertIds"], json!([]));
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn seed_commitment(
+    pool: &PgPool,
+    project_id: Uuid,
+    account: Uuid,
+    name: &str,
+    kind: &str,
+    state: &str,
+    ends_in_days: i64,
+    is_auto_renew: bool,
+    week_utilization: f64,
+) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    let now = Utc::now();
+    sqlx::query(
+        r#"INSERT INTO "CloudCommitment" ("_id", "version", "projectId", "cloudAccountId", "provider",
+               "commitmentId", "kind", "name", "commitmentType", "state", "startsAt", "endsAt",
+               "isAutoRenew", "currency", "utilizationPercent", "weekUtilizationPercent", "figures")
+           VALUES ($1, 1, $2, $3, 'aws', $4, $5, $6, 'm5.large', $7, $8, $9, $10, 'USD',
+                   $11::float8::numeric, $11::float8::numeric, $12)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(account)
+    .bind(format!("ri-{}", id.simple()))
+    .bind(kind)
+    .bind(name)
+    .bind(state)
+    .bind(now - Duration::days(300))
+    .bind(now + Duration::days(ends_in_days) + Duration::hours(1))
+    .bind(is_auto_renew)
+    .bind(week_utilization)
+    .bind(json!({"days": 30, "commitmentCost": 200, "coveredOnDemandCost": 300, "weekUnusedCost": 14}))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+#[tokio::test]
+async fn a_commitment_alerts_as_its_end_nears_and_at_low_use_and_low_coverage() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let project = seed_project(&pool, "Commitments").await?;
+    let account = seed_account(&pool, project.id, "web", "111111111111").await?;
+    let ending = seed_commitment(
+        &pool,
+        project.id,
+        account,
+        "web-ri",
+        "reservations",
+        "active",
+        20,
+        false,
+        40.0,
+    )
+    .await?;
+    let renewing = seed_commitment(
+        &pool,
+        project.id,
+        account,
+        "web-sp",
+        "savings-plans",
+        "active",
+        20,
+        true,
+        95.0,
+    )
+    .await?;
+    let ended = seed_commitment(
+        &pool,
+        project.id,
+        account,
+        "old-ri",
+        "reservations",
+        "expired",
+        -2,
+        false,
+        10.0,
+    )
+    .await?;
+    let coverage = |percent: f64| {
+        json!({
+            "state": "reading",
+            "commitments": {
+                "state": "reading",
+                "currency": "USD",
+                "kinds": [{"kind": "savings-plans", "coveredSpend": percent, "onDemandSpend": 100.0 - percent}],
+            },
+        })
+    };
+    let set_coverage = |percent: f64| {
+        let pool = pool.clone();
+        let summary = coverage(percent);
+        async move {
+            sqlx::query(r#"UPDATE "CloudAccount" SET "savingsSummary" = $2 WHERE "_id" = $1"#)
+                .bind(account)
+                .bind(summary)
+                .execute(&pool)
+                .await
+        }
+    };
+    set_coverage(75.0).await?;
+    let deps = deps_for(&pool, None).await?;
+
+    run_job(&deps, EVALUATE_COMMITMENTS_JOB)
+        .await?
+        .map_err(|err| format!("{err:?}"))?;
+    // The project's settings are made with their defaults, and the coverage remembered.
+    let setting = sqlx::query(
+        r#"SELECT "commitmentCoverageThreshold", "commitmentAlertState" FROM "CloudCostSetting" WHERE "projectId" = $1"#,
+    )
+    .bind(project.id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        setting.try_get::<Option<i32>, _>("commitmentCoverageThreshold")?,
+        Some(60)
+    );
+    let coverage_key = format!("{account}|savings-plans");
+    assert_eq!(
+        setting.try_get::<Option<Value>, _>("commitmentAlertState")?,
+        Some(json!({"coverage": {coverage_key.clone(): {"percent": 75}}}))
+    );
+    let ending_alerts =
+        alerts_of(&pool, project.id, &format!("cloud-commitment:{ending}:")).await?;
+    assert_eq!(
+        ending_alerts
+            .iter()
+            .map(|(_, f)| f.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            format!("cloud-commitment:{ending}:expiry-30"),
+            format!("cloud-commitment:{ending}:under-use"),
+        ]
+    );
+    let expiry_alert = ending_alerts.first().map(|(id, _)| *id).ok_or("expiry")?;
+    let under_use_alert = ending_alerts.get(1).map(|(id, _)| *id).ok_or("under use")?;
+    let title: String = sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "_id" = $1"#)
+        .bind(expiry_alert)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(title, "Reserved Instance web-ri ends in 20 days");
+    let state: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "alertState" FROM "CloudCommitment" WHERE "_id" = $1"#)
+            .bind(ending)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        state,
+        Some(json!({
+            "expiryThresholds": [90, 30],
+            "expiryAlertId": expiry_alert.to_string(),
+            "underUseAlertId": under_use_alert.to_string(),
+        }))
+    );
+    for quiet in [renewing, ended] {
+        assert!(
+            alerts_of(&pool, project.id, &format!("cloud-commitment:{quiet}:"))
+                .await?
+                .is_empty()
+        );
+    }
+
+    // Again: nothing is raised twice. Then its use recovers and the coverage drops.
+    run_job(&deps, EVALUATE_COMMITMENTS_JOB)
+        .await?
+        .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(
+        alerts_of(&pool, project.id, "cloud-commitment")
+            .await?
+            .len(),
+        2
+    );
+    sqlx::query(r#"UPDATE "CloudCommitment" SET "weekUtilizationPercent" = 92 WHERE "_id" = $1"#)
+        .bind(ending)
+        .execute(&pool)
+        .await?;
+    set_coverage(40.0).await?;
+    run_job(&deps, EVALUATE_COMMITMENTS_JOB)
+        .await?
+        .map_err(|err| format!("{err:?}"))?;
+
+    let under_use_state: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(under_use_alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(under_use_state, Some(project.resolved_state));
+    let root_cause: Option<String> = sqlx::query_scalar(
+        r#"SELECT "rootCause" FROM "AlertStateTimeline" WHERE "alertId" = $1 AND "alertStateId" = $2"#,
+    )
+    .bind(under_use_alert)
+    .bind(project.resolved_state)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        root_cause.as_deref(),
+        Some("Resolved by OneUptime: it is back at or above the threshold.")
+    );
+    let state: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "alertState" FROM "CloudCommitment" WHERE "_id" = $1"#)
+            .bind(ending)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        state,
+        Some(json!({"expiryThresholds": [90, 30], "expiryAlertId": expiry_alert.to_string()}))
+    );
+    let coverage_alerts = alerts_of(
+        &pool,
+        project.id,
+        &format!("cloud-commitment-coverage:{coverage_key}"),
+    )
+    .await?;
+    assert_eq!(coverage_alerts.len(), 1);
+    let coverage_alert = coverage_alerts
+        .first()
+        .map(|(id, _)| *id)
+        .ok_or("coverage")?;
+    let coverage_title: String =
+        sqlx::query_scalar(r#"SELECT "title" FROM "Alert" WHERE "_id" = $1"#)
+            .bind(coverage_alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        coverage_title,
+        "Savings Plans cover 40% of the web account (AWS 111111111111)'s eligible spend"
+    );
+    let setting_state: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "commitmentAlertState" FROM "CloudCostSetting" WHERE "projectId" = $1"#,
+    )
+    .bind(project.id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        setting_state,
+        Some(
+            json!({"coverage": {coverage_key: {"percent": 40, "alertId": coverage_alert.to_string()}}})
+        )
+    );
+    Ok(())
+}

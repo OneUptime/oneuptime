@@ -3,11 +3,10 @@
 //! matching `packages/CLI` (`#13728`).
 
 use crate::client::ApiClient;
-use crate::commander::{Given, Parsed};
+use crate::commander::{Given, OptionSpec, Parsed};
 use crate::error::CliError;
 use ou_schema_ir::{
-    ChColumnDescriptor, ChTableDescriptor, PgColumnDescriptor, PgRelationDescriptor,
-    PgTableDescriptor,
+    ChTableDescriptor, PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor,
 };
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -222,20 +221,34 @@ pub struct ResourceDescriptor {
     pub action_spec: Option<ActionSpecKind>,
 }
 
-/// Field description printed by `oneuptime <resource> fields`.
-#[derive(Debug, Clone, Serialize)]
+/// A field as `oneuptime <resource> fields` describes it (`DescribedField` in
+/// `ResourceFields.ts`), its keys in Node's order: the same for every resource, for scripts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FieldDescription {
-    /// Column name.
+pub struct DescribedField {
+    /// The column: `incidentSeverityId`.
     pub name: String,
-    /// CLI flag (e.g. `"--title"`), or `None` if passed only via `--data`.
-    pub flag: Option<String>,
-    /// Logical column type.
-    pub column_type: String,
-    /// Whether required on create.
+    /// What the model calls it, or its name: `Incident Severity ID`.
+    pub title: String,
+    /// Its `TableColumnType` (`Object ID`, `Entity Array`), or its telemetry type.
+    #[serde(rename = "type")]
+    pub field_type: String,
+    /// What it is for, on one line.
+    pub description: String,
+    /// A create must give it.
     pub required: bool,
-    /// Allowed write operations (`create`, `update`).
-    pub writes: Vec<String>,
+    /// A create may set it.
+    pub create: bool,
+    /// An update may set it.
+    pub update: bool,
+    /// A list or a get may read it back.
+    pub read: bool,
+    /// The flag that sets it: `None` when it is set in `--data`, or not at all.
+    pub flag: Option<String>,
+    /// The flag that names the person in it by email address instead.
+    pub email_flag: Option<String>,
+    /// The command of the resource it names records of: `incident-severity`.
+    pub related_resource: Option<String>,
 }
 
 /// Flags reserved by the CLI that dynamic field flags must never collide with
@@ -982,11 +995,20 @@ pub fn groupable_columns_pg(table: &PgTableDescriptor) -> Vec<&'static str> {
     {
         return Vec::new();
     }
-    table
-        .columns()
-        .iter()
-        .filter(|c| !c.read_permissions().is_empty() && is_count_by_group_column(c))
-        .map(|c| c.name)
+    // In the order the model declares them: a column the reference shows, that someone may
+    // read, of a kind a count groups by.
+    model_fields(table)
+        .into_iter()
+        .filter_map(|field| match field {
+            ModelField::Column(col)
+                if !col.hide_column_in_documentation
+                    && field_access(table, field).is_some_and(|access| !access.read.is_empty())
+                    && is_count_by_group_column(col) =>
+            {
+                Some(col.name)
+            }
+            _ => None,
+        })
         .collect()
 }
 
@@ -1027,74 +1049,239 @@ pub fn parse_group_by_flag(
     Ok(fields)
 }
 
-/// Describes all fields of a resource for `oneuptime <resource> fields`.
-pub fn describe_fields(resource: &ResourceDescriptor) -> Vec<FieldDescription> {
+/// Every field `oneuptime <resource> fields` lists, in the order the model declares them
+/// (`describeResource` in `ResourceFields.ts`): for a database resource, each column and
+/// relation a key may read or a request may write; for a telemetry one, each column a key may
+/// read or write.
+pub fn describe_fields(resource: &ResourceDescriptor) -> Vec<DescribedField> {
     if let Some(pg) = resource.pg_table {
-        let flags_by_col: HashMap<&'static str, CliFieldFlagDescriptor> = cli_field_flags(resource)
-            .into_iter()
-            .map(|f| (f.column_name, f))
-            .collect();
-        let mut out: Vec<FieldDescription> = pg
-            .columns()
-            .iter()
-            .map(|c| {
-                let mut writes = Vec::new();
-                if !effective_column_create_permissions(pg, c).is_empty() {
-                    writes.push("create".to_string());
-                }
-                if !effective_column_update_permissions(pg, c).is_empty() {
-                    writes.push("update".to_string());
-                }
-                let flag = flags_by_col.get(c.name).map(|f| f.flag.clone());
-                FieldDescription {
-                    name: c.name.to_string(),
-                    flag,
-                    column_type: c.column_type.unwrap_or(c.sql_type).to_string(),
-                    required: c.required,
-                    writes,
-                }
-            })
-            .collect();
-        for rel in pg
-            .relations()
-            .iter()
-            .filter(|r| r.relation_type == "many-to-many")
-        {
-            if out.iter().any(|f| f.name == rel.property_name) {
-                continue;
-            }
-            let desc = flags_by_col.get(rel.property_name);
-            let mut writes = Vec::new();
-            if desc.is_some_and(|d| d.in_create) {
-                writes.push("create".to_string());
-            }
-            if desc.is_some_and(|d| d.in_update) {
-                writes.push("update".to_string());
-            }
-            out.push(FieldDescription {
-                name: rel.property_name.to_string(),
-                flag: desc.map(|d| d.flag.clone()),
-                column_type: "Entity Array".to_string(),
-                required: false,
-                writes,
-            });
-        }
-        return out;
+        return describe_database_fields(resource, pg);
     }
     if let Some(ch) = resource.ch_table {
-        return ch
-            .columns()
-            .iter()
-            .map(|c: &ChColumnDescriptor| FieldDescription {
-                name: c.key.to_string(),
+        return cli_analytics_fields(ch)
+            .into_iter()
+            .filter(|field| field.is_readable || field.in_create || field.in_update)
+            .map(|field| DescribedField {
+                name: field.column_name.to_string(),
+                title: field.title.to_string(),
+                field_type: field.column_type.to_string(),
+                description: field.description,
+                required: field.is_required && field.in_create,
+                create: field.in_create,
+                update: field.in_update,
+                read: field.is_readable,
                 flag: None,
-                column_type: c.column_type.to_string(),
-                required: c.required,
-                writes: Vec::new(),
+                email_flag: None,
+                related_resource: None,
             })
             .collect();
     }
     Vec::new()
+}
+
+/// `describeDatabaseFields`: a field nobody may read and no request may write says nothing.
+fn describe_database_fields(
+    resource: &ResourceDescriptor,
+    pg: &'static PgTableDescriptor,
+) -> Vec<DescribedField> {
+    let attributes: HashMap<&str, WriteAttribute> = write_attributes(pg)
+        .into_iter()
+        .map(|attribute| (attribute.field.name(), attribute))
+        .collect();
+    let flags: HashMap<&str, CliFieldFlagDescriptor> = cli_field_flags(resource)
+        .into_iter()
+        .map(|flag| (flag.column_name, flag))
+        .collect();
+    // The resource a field names records of: a relation's own, and that of the ID column a
+    // relation names (`getRelatedModels`).
+    let mut related: HashMap<&str, &str> = HashMap::new();
+    for rel in pg.relations() {
+        related.insert(rel.property_name, rel.target_table);
+        if let Some(column) = rel.many_to_one_relation_column {
+            related.insert(column, rel.target_table);
+        }
+    }
+    model_fields(pg)
+        .into_iter()
+        .filter_map(|field| {
+            let name = field.name();
+            let attribute = attributes.get(name);
+            let read = is_readable_field(pg, field);
+            if !read && attribute.is_none() {
+                return None;
+            }
+            let flag = flags.get(name);
+            // The project comes from the API key, and who created a record from the request.
+            let writable = !SERVER_SET_COLUMNS.contains(&name);
+            Some(DescribedField {
+                name: name.to_string(),
+                title: field.title().to_string(),
+                field_type: field.column_type().to_string(),
+                description: one_line(field.description().unwrap_or_default()),
+                required: writable && attribute.is_some_and(|a| a.is_required),
+                create: writable && attribute.is_some_and(|a| a.in_create),
+                update: writable && attribute.is_some_and(|a| a.in_update),
+                read,
+                flag: flag.map(|f| f.flag.clone()),
+                email_flag: flag
+                    .and_then(|f| f.person.as_ref())
+                    .map(|person| person.email_flag.clone()),
+                related_resource: related
+                    .get(name)
+                    .and_then(|table| related_cli_resource_name(table)),
+            })
+        })
+        .collect()
+}
+
+/// A telemetry column as the CLI describes it (`CliAnalyticsField` in `CliCommands.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliAnalyticsField {
+    pub column_name: &'static str,
+    pub title: &'static str,
+    pub column_type: &'static str,
+    pub description: String,
+    pub is_required: bool,
+    pub in_create: bool,
+    pub in_update: bool,
+    pub is_readable: bool,
+}
+
+/// Every column of a telemetry table, in the order it declares them (`getCliAnalyticsFields`).
+pub fn cli_analytics_fields(ch: &ChTableDescriptor) -> Vec<CliAnalyticsField> {
+    ch.column_order()
+        .iter()
+        .filter_map(|key| ch.find_column(key))
+        .map(|col| CliAnalyticsField {
+            column_name: col.key,
+            title: col.title.unwrap_or(col.key),
+            column_type: col.column_type,
+            description: one_line(col.description.unwrap_or_default()),
+            is_required: col.required,
+            in_create: !col.create_permissions().is_empty(),
+            in_update: !col.update_permissions().is_empty(),
+            // `isAnalyticsColumnReadable`.
+            is_readable: match col.declared_read_permissions() {
+                Some(read) => !is_api_excluded_for_permissions(read),
+                None => SELECTABLE_WITHOUT_READ_RULE.contains(&col.key),
+            },
+        })
+        .collect()
+}
+
+/// Words that start with a vowel letter but a consonant sound (`VOWEL_LETTER_CONSONANT_SOUND`).
+const VOWEL_LETTER_CONSONANT_SOUND: &[&str] = &[
+    "one",
+    "once",
+    "uniform",
+    "union",
+    "unique",
+    "unit",
+    "universal",
+    "url",
+    "usage",
+    "use",
+    "used",
+    "user",
+    "users",
+    "usual",
+    "utility",
+    "uuid",
+];
+
+/// Acronyms people read as a word rather than letter by letter: "a RUM application".
+const ACRONYMS_READ_AS_WORDS: &[&str] = &["RUM", "SAML", "SCIM"];
+
+/// Letters whose name starts with a vowel sound: "an SLO", "an HTTP monitor", "a DNS record".
+const VOWEL_SOUND_LETTERS: &str = "AEFHILMNORSX";
+
+/// The indefinite article for a phrase (`getIndefiniteArticle` in `ExampleValues.ts`): "an
+/// incident", "a monitor", "an on-call policy", "an SLO", "an IoT fleet", "a RUM application",
+/// "a user".
+pub fn indefinite_article(phrase: &str) -> &'static str {
+    let first_word = phrase
+        .trim_matches(is_js_whitespace)
+        .split(|c: char| is_js_whitespace(c) || c == '-')
+        .next()
+        .unwrap_or_default();
+    let Some(first) = first_word.chars().next() else {
+        return "a";
+    };
+    if ACRONYMS_READ_AS_WORDS.contains(&first_word) {
+        return "a";
+    }
+    let chars: Vec<char> = first_word.chars().collect();
+    // `^[A-Z][A-Z0-9]+$`: "SLO"; `^[A-Za-z][a-z]?[A-Z]`: "IoT", "vCenter".
+    let acronym = chars.len() >= 2
+        && first.is_ascii_uppercase()
+        && chars[1..]
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    let mixed_case = first.is_ascii_alphabetic()
+        && match chars.get(1) {
+            Some(second) if second.is_ascii_lowercase() => {
+                chars.get(2).is_some_and(char::is_ascii_uppercase)
+            }
+            Some(second) => second.is_ascii_uppercase(),
+            None => false,
+        };
+    if acronym || mixed_case {
+        return if VOWEL_SOUND_LETTERS.contains(first.to_ascii_uppercase()) {
+            "an"
+        } else {
+            "a"
+        };
+    }
+    let lower = first_word.to_lowercase();
+    if VOWEL_LETTER_CONSONANT_SOUND
+        .iter()
+        .any(|word| lower == *word || lower.starts_with(&format!("{word}-")))
+    {
+        return "a";
+    }
+    if lower.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    }
+}
+
+/// "an incident", "a monitor" (`withIndefiniteArticle`).
+pub fn with_indefinite_article(phrase: &str) -> String {
+    format!("{} {phrase}", indefinite_article(phrase))
+}
+
+/// `text.replace(/\s+/g, " ").trim()`: a model's words on one line.
+pub fn one_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_space = false;
+    for ch in text.chars() {
+        if is_js_whitespace(ch) {
+            in_space = true;
+            continue;
+        }
+        if in_space && !out.is_empty() {
+            out.push(' ');
+        }
+        in_space = false;
+        out.push(ch);
+    }
+    out
+}
+
+/// What JavaScript's `\s` (and `trim`) takes for white space.
+pub fn is_js_whitespace(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200A}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202F}'
+                | '\u{205F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+    )
 }
 
 /// Parses a comma-separated list or JSON array of strings (`parseCliList` in `CliCommands.ts`).
@@ -1311,9 +1498,12 @@ pub fn coerce_field_value(col_type: &str, raw: &str) -> Result<Value, CliError> 
             "Permission" => "Permission",
             _ => "",
         },
+        is_required: false,
         in_create: true,
         in_update: true,
+        description: String::new(),
         related_resource: None,
+        is_secret: false,
         person: None,
     };
     let given = if kind == FieldFlagKind::Bool && ou_config::js::trim(raw).is_empty() {
@@ -1578,10 +1768,117 @@ pub struct CliFieldFlagDescriptor {
     pub value_name: &'static str,
     pub kind: FieldFlagKind,
     pub column_type: &'static str,
+    /// A create must give it (or the person's email address instead).
+    pub is_required: bool,
     pub in_create: bool,
     pub in_update: bool,
+    /// What the field is for, on one line: the model's words, or its title.
+    pub description: String,
     pub related_resource: Option<String>,
+    /// Hashed or encrypted: OneUptime never shows it again.
+    pub is_secret: bool,
     pub person: Option<PersonField>,
+}
+
+/// The base model's columns that say what created a record and what last changed it
+/// (`RECORD_ACTOR_COLUMNS`): read by whoever may read who created it, written by no request.
+const RECORD_ACTOR_FIELDS: &[&str] = &[
+    "createdByActorType",
+    "createdByActorId",
+    "lastModifiedAt",
+    "lastModifiedByActorType",
+    "lastModifiedByActorId",
+    "lastModifiedByUserId",
+    "lastModifiedByUser",
+];
+
+/// The timestamps, read as the record is (`TIMESTAMP_ACCESS_CONTROL_COLUMNS`).
+const TIMESTAMP_FIELDS: &[&str] = &["createdAt", "deletedAt", "updatedAt"];
+
+/// The columns every select may name, whatever the caller holds (`ALWAYS_SELECTABLE_COLUMNS`
+/// in `Common/Types/HeldPermissions.ts`): a field without a read rule is readable when it is
+/// one of them.
+const SELECTABLE_WITHOUT_READ_RULE: &[&str] =
+    &["_id", "createdAt", "updatedAt", "deletedAt", "version"];
+
+/// `OnCallRuleBaseModel`'s relation to the holiday calendar, read and written as the rule is.
+const ON_CALL_RULE_HOLIDAY_CALENDAR: &str = "workingHoursHolidayCalendar";
+
+/// A column or a relation of a model: what `getTableColumns` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelField {
+    Column(&'static PgColumnDescriptor),
+    Relation(&'static PgRelationDescriptor),
+}
+
+impl ModelField {
+    /// The property: `incidentSeverityId`, `labels`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Column(col) => col.name,
+            Self::Relation(rel) => rel.property_name,
+        }
+    }
+
+    /// Its `TableColumnType`: a relation to one record is an Entity, to several an Entity Array.
+    pub fn column_type(self) -> &'static str {
+        match self {
+            Self::Column(col) => col.column_type.unwrap_or(col.sql_type),
+            Self::Relation(rel) if rel.relation_type == "many-to-many" => "Entity Array",
+            Self::Relation(_) => "Entity",
+        }
+    }
+
+    /// What the model calls it, or its name (`column.title || name`).
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Column(col) => col.title.filter(|t| !t.is_empty()).unwrap_or(col.name),
+            Self::Relation(rel) => rel
+                .title
+                .filter(|t| !t.is_empty())
+                .unwrap_or(rel.property_name),
+        }
+    }
+
+    /// What the model says it is for.
+    pub fn description(self) -> Option<&'static str> {
+        match self {
+            Self::Column(col) => col.description,
+            Self::Relation(rel) => rel.description,
+        }
+    }
+}
+
+/// Every column and relation of a model, in the order it declares them, the base model's
+/// first (`getTableColumns`).
+pub fn model_fields(pg: &PgTableDescriptor) -> Vec<ModelField> {
+    pg.field_order()
+        .iter()
+        .filter_map(|name| {
+            pg.find_column(name).map(ModelField::Column).or_else(|| {
+                pg.relations()
+                    .iter()
+                    .find(|rel| rel.property_name == *name)
+                    .map(ModelField::Relation)
+            })
+        })
+        .collect()
+}
+
+/// Who may set a field on create, read it, and set it on update.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FieldAccess {
+    create: Vec<&'static str>,
+    read: Vec<&'static str>,
+    update: Vec<&'static str>,
+}
+
+fn table_access(pg: &PgTableDescriptor) -> FieldAccess {
+    FieldAccess {
+        create: pg.create_permissions().to_vec(),
+        read: pg.read_permissions().to_vec(),
+        update: pg.update_permissions().to_vec(),
+    }
 }
 
 fn is_rule_model(table: &PgTableDescriptor) -> bool {
@@ -1595,34 +1892,262 @@ fn is_on_call_rule_model(table: &PgTableDescriptor) -> bool {
         .all(|name| table.find_column(name).is_some())
 }
 
-fn effective_column_create_permissions(
-    table: &PgTableDescriptor,
-    col: &PgColumnDescriptor,
-) -> &'static [&'static str] {
-    if (is_rule_model(table) && col.name == RULE_CRITERIA_COLUMN)
-        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
+/// A field's access rule, as the model merges them (`getColumnAccessControlForAllColumns`):
+/// the ID and the timestamps as the record, what created and last changed it as who created
+/// it, a rule's own fields as the rule, and any other field as it declares; `None` for a field
+/// that declares none.
+fn field_access(pg: &PgTableDescriptor, field: ModelField) -> Option<FieldAccess> {
+    let name = field.name();
+    // RuleBaseModel's and OnCallRuleBaseModel's, over the base model's.
+    if is_rule_model(pg) {
+        if name == RULE_CRITERIA_COLUMN {
+            return Some(table_access(pg));
+        }
+        if name == RULE_EMPTIED_LIMITS_COLUMN {
+            return Some(FieldAccess {
+                read: pg.read_permissions().to_vec(),
+                ..FieldAccess::default()
+            });
+        }
+    }
+    if is_on_call_rule_model(pg)
+        && (ON_CALL_RULE_COLUMNS.contains(&name) || name == ON_CALL_RULE_HOLIDAY_CALENDAR)
     {
-        return table.create_permissions();
+        return Some(table_access(pg));
     }
-    if is_rule_model(table) && col.name == RULE_EMPTIED_LIMITS_COLUMN {
-        return &[];
+    if RECORD_ACTOR_FIELDS.contains(&name) {
+        let readers = pg
+            .find_column("createdByUserId")
+            .and_then(|col| col.declared_read_permissions())
+            .unwrap_or(pg.read_permissions());
+        return Some(FieldAccess {
+            read: readers.iter().copied().filter(|p| *p != "Public").collect(),
+            ..FieldAccess::default()
+        });
     }
-    col.create_permissions()
+    if name == "_id" {
+        return Some(table_access(pg));
+    }
+    if TIMESTAMP_FIELDS.contains(&name) {
+        let table = table_access(pg);
+        // A session awaiting SSO reads no timestamps; API keys keep what they read.
+        let mut read: Vec<&'static str> = Vec::with_capacity(table.read.len());
+        for permission in &table.read {
+            let permission = if *permission == "UnAuthorizedSsoUser" {
+                "ProjectApiKey"
+            } else {
+                permission
+            };
+            if !read.contains(&permission) {
+                read.push(permission);
+            }
+        }
+        return Some(FieldAccess { read, ..table });
+    }
+    match field {
+        ModelField::Column(col) => col.has_declared_access_control().then(|| FieldAccess {
+            create: col.create_permissions().to_vec(),
+            read: col.read_permissions().to_vec(),
+            update: col.update_permissions().to_vec(),
+        }),
+        ModelField::Relation(rel) => rel.has_declared_access_control().then(|| FieldAccess {
+            create: rel.create_permissions().to_vec(),
+            read: rel.read_permissions().to_vec(),
+            update: rel.update_permissions().to_vec(),
+        }),
+    }
 }
 
-fn effective_column_update_permissions(
-    table: &PgTableDescriptor,
-    col: &PgColumnDescriptor,
-) -> &'static [&'static str] {
-    if (is_rule_model(table) && col.name == RULE_CRITERIA_COLUMN)
-        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
+/// Whether a key may read the field back (`isReadableColumn` in `SelectFieldGenerator.ts`):
+/// its read rule names someone other than a signed-in user alone; without one, it is a
+/// column every select may name.
+fn is_readable_field(pg: &PgTableDescriptor, field: ModelField) -> bool {
+    match field_access(pg, field) {
+        Some(access) => !access.read.is_empty() && access.read != ["CurrentUser"],
+        None => SELECTABLE_WITHOUT_READ_RULE.contains(&field.name()),
+    }
+}
+
+/// Whether the API's create (or update) schema has the field (`isColumnInWriteSchema` in
+/// `TerraformSchema.ts`): not one the reference leaves out, a relation to one record, or
+/// what only OneUptime writes; one without an access rule always, one with a rule when it
+/// lets someone write it.
+fn is_in_write_schema(pg: &PgTableDescriptor, field: ModelField, op: FieldFlagOperation) -> bool {
+    match field {
+        ModelField::Column(col) => {
+            if col.hide_column_in_documentation
+                || col.computed
+                || col.server_owned == Some("always")
+            {
+                return false;
+            }
+        }
+        ModelField::Relation(rel) => {
+            if rel.relation_type != "many-to-many" || rel.server_owned == Some("always") {
+                return false;
+            }
+        }
+    }
+    let name = field.name();
+    if name == "_id" || AUTO_GENERATED_COLUMNS.contains(&name) {
+        return false;
+    }
+    match field_access(pg, field) {
+        None => true,
+        Some(access) => match op {
+            FieldFlagOperation::Create => !access.create.is_empty(),
+            FieldFlagOperation::Update => !access.update.is_empty(),
+        },
+    }
+}
+
+/// A field a create or an update of a model's records may set (`TerraformAttributeDescriptor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteAttribute {
+    pub field: ModelField,
+    /// What the command line writes it as; `None` for what it cannot write (a file's bytes).
+    pub kind: Option<FieldFlagKind>,
+    pub in_create: bool,
+    pub in_update: bool,
+    /// A create must give it.
+    pub is_required: bool,
+    /// Hashed or encrypted, or named as a credential: OneUptime never shows it again.
+    pub is_secret: bool,
+    /// The table of the records an ID or a list of IDs names.
+    pub related_table: Option<&'static str>,
+}
+
+/// The fields a create or an update of a model's records may set, in the order the model
+/// declares them (`getTerraformAttributes` in `TerraformSchema.ts`): none when the public API
+/// cannot create its records.
+pub fn write_attributes(pg: &PgTableDescriptor) -> Vec<WriteAttribute> {
+    if !pg.enable_documentation
+        || pg.crud_api_path.is_none()
+        || is_api_excluded_for_permissions(pg.create_permissions())
     {
-        return table.update_permissions();
+        return Vec::new();
     }
-    if is_rule_model(table) && col.name == RULE_EMPTIED_LIMITS_COLUMN {
-        return &[];
+    let can_update = !is_api_excluded_for_permissions(pg.update_permissions());
+    // The ID columns whose relation names them (`getRelatedModelsByForeignKey`).
+    let foreign_keys: HashMap<&str, &str> = pg
+        .relations()
+        .iter()
+        .filter(|rel| rel.relation_type == "many-to-one")
+        .filter_map(|rel| Some((rel.many_to_one_relation_column?, rel.target_table)))
+        .collect();
+    model_fields(pg)
+        .into_iter()
+        .filter_map(|field| {
+            let in_create = is_in_write_schema(pg, field, FieldFlagOperation::Create);
+            let in_update = can_update && is_in_write_schema(pg, field, FieldFlagOperation::Update);
+            if (!in_create && !in_update) || is_decided_by_someone_else(pg.table_name, field.name())
+            {
+                return None;
+            }
+            let kind = column_flag_kind(field.column_type());
+            let related_table = match field {
+                ModelField::Relation(rel) => Some(rel.target_table),
+                ModelField::Column(col) => foreign_keys.get(col.name).copied(),
+            };
+            Some(WriteAttribute {
+                field,
+                kind,
+                in_create,
+                in_update,
+                is_required: in_create && is_required_on_create(field),
+                is_secret: is_secret_field(field, kind),
+                related_table,
+            })
+        })
+        .collect()
+}
+
+/// Whether the create schema requires the field (`isColumnRequiredOnCreate`): not one with a
+/// default, a slug, the project's ID, or one of any value.
+fn is_required_on_create(field: ModelField) -> bool {
+    match field {
+        ModelField::Column(col) => {
+            let column_type = col.column_type.unwrap_or_default();
+            let is_project_id = column_type == "Object ID"
+                && col
+                    .title
+                    .is_some_and(|title| title.to_lowercase() == "project id");
+            col.required
+                && !col.default_on_create
+                && !matches!(column_type, "Slug" | "JSON" | "File" | "Buffer")
+                && !is_project_id
+        }
+        ModelField::Relation(rel) => rel.relation_type == "many-to-many" && rel.required,
     }
-    col.update_permissions()
+}
+
+/// `getSecretKind`: hashed, encrypted or marked a secret, or text named as a credential.
+fn is_secret_field(field: ModelField, kind: Option<FieldFlagKind>) -> bool {
+    let ModelField::Column(col) = field else {
+        return false;
+    };
+    col.hashed
+        || matches!(col.column_type, Some("Hashed String" | "Password"))
+        || col.encrypted
+        || col.secret
+        || (kind == Some(FieldFlagKind::String) && is_secret_field_name(col.name))
+}
+
+/// The last word of a field name that makes it a credential (`SECRET_LAST_WORDS`).
+const SECRET_LAST_WORDS: &[&str] = &[
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+    "secrets",
+    "token",
+    "credential",
+    "credentials",
+];
+
+/// What makes a `...Key` a credential (`SECRET_KEY_QUALIFIERS`).
+const SECRET_KEY_QUALIFIERS: &[&str] = &[
+    "secret",
+    "api",
+    "private",
+    "auth",
+    "priv",
+    "access",
+    "signing",
+    "encryption",
+    "client",
+    "license",
+    "master",
+    "certificate",
+];
+
+/// Whether a field's name says it holds a credential, by its last words (`isSecretFieldName`
+/// in `TerraformValues.ts`): `apiKey`, `webhookSecretKey`, `bearerToken`, not `apiKeyId`.
+pub fn is_secret_field_name(name: &str) -> bool {
+    // `name.replace(/([a-z\d])([A-Z])/g, "$1 $2")`, then the capital runs split.
+    let chars: Vec<char> = name.chars().collect();
+    let mut spaced = String::with_capacity(name.len() + 8);
+    for (index, ch) in chars.iter().enumerate() {
+        if index > 0
+            && ch.is_ascii_uppercase()
+            && (chars[index - 1].is_ascii_lowercase() || chars[index - 1].is_ascii_digit())
+        {
+            spaced.push(' ');
+        }
+        spaced.push(*ch);
+    }
+    let lower = split_capital_runs_before_words(&spaced, " ").to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let Some(last) = words.last() else {
+        return false;
+    };
+    let previous = words.len().checked_sub(2).map(|index| words[index]);
+    SECRET_LAST_WORDS.contains(last)
+        || (*last == "key" && previous.is_some_and(|word| SECRET_KEY_QUALIFIERS.contains(&word)))
+        || (*last == "string" && previous == Some("community"))
 }
 
 /// Whether a column is decided by someone else (`PeopleByEmail.isDecidedBySomeoneElse`).
@@ -1673,168 +2198,150 @@ fn related_cli_resource_name(target_table: &str) -> Option<String> {
     has_any_op.then(|| cli_resource_name(target.table_name, target.singular_name))
 }
 
-/// Every CLI field flag for a resource (`getCliFieldFlags` in `CliCommands.ts`):
-/// only for PostgreSQL models that can be created over the public API (`getTerraformAttributes`),
-/// with separate `in_create` / `in_update` flags, many-to-many relation `<ids>` flags,
-/// `Array` `<values>` flags, and person email companions.
+/// What a flag of this kind takes, as its help writes it (`getValueName`).
+fn flag_value_name(kind: FieldFlagKind, column_type: &str, names_records: bool) -> &'static str {
+    match kind {
+        FieldFlagKind::Number => "<number>",
+        FieldFlagKind::Bool => "[true|false]",
+        FieldFlagKind::DateTime => "<date>",
+        FieldFlagKind::IdSet => "<ids>",
+        FieldFlagKind::StringSet => "<values>",
+        FieldFlagKind::Json | FieldFlagKind::MonitorSteps => "<json>",
+        FieldFlagKind::String if column_type == "Object ID" || names_records => "<id>",
+        FieldFlagKind::String => match column_type {
+            "Color" => "<color>",
+            "Email" => "<email>",
+            "Short URL" | "URL" => "<url>",
+            "Phone" => "<phone>",
+            "Domain" => "<domain>",
+            "Permission" => "<permission>",
+            _ => "<text>",
+        },
+    }
+}
+
+/// Every CLI field flag for a resource, in the order the model declares its fields
+/// (`getCliFieldFlags` in `CliCommands.ts`): the fields a create or an update may set
+/// ([`write_attributes`]), less the ones the server fills in, those the command line cannot
+/// write and those whose name the CLI uses itself; a person's ID with its email companion.
 pub fn cli_field_flags(resource: &ResourceDescriptor) -> Vec<CliFieldFlagDescriptor> {
     let Some(pg) = resource.pg_table else {
         return Vec::new();
     };
-    if !pg.enable_documentation || pg.crud_api_path.is_none() {
-        return Vec::new();
-    }
-    let can_create = !is_api_excluded_for_permissions(pg.create_permissions());
-    if !can_create {
-        return Vec::new();
-    }
-    let can_update = !is_api_excluded_for_permissions(pg.update_permissions());
-
-    let joins: HashMap<&str, &str> = pg
-        .relations()
-        .iter()
-        .filter(|rel| rel.relation_type == "many-to-one")
-        .filter_map(|rel| Some((rel.join_column?, rel.target_table)))
-        .collect();
-
     let mut flags = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-
-    for col in pg.columns() {
-        if col.primary
-            || col.computed
-            || col.server_owned == Some("always")
-            || AUTO_GENERATED_COLUMNS.contains(&col.name)
-            || SERVER_SET_COLUMNS.contains(&col.name)
-            || is_decided_by_someone_else(pg.table_name, col.name)
-        {
-            continue;
-        }
-        let col_type = col.column_type.unwrap_or("");
-        let Some(kind) = column_flag_kind(col_type) else {
+    for attribute in write_attributes(pg) {
+        let name = attribute.field.name();
+        // `canHaveFlag`.
+        let Some(kind) = attribute.kind else {
             continue;
         };
-        let in_create = !effective_column_create_permissions(pg, col).is_empty();
-        let in_update = can_update && !effective_column_update_permissions(pg, col).is_empty();
-        if !in_create && !in_update {
+        if SERVER_SET_COLUMNS.contains(&name) {
             continue;
         }
-
-        let flag = to_cli_flag(col.name);
+        let flag = to_cli_flag(name);
+        // Two columns of one name in kebab case: the first keeps the flag.
         if !is_field_flag_allowed(&flag[2..]) || !seen.insert(flag.clone()) {
             continue;
         }
-
-        let target_table = joins.get(col.name).copied();
-        let value_name = match kind {
-            FieldFlagKind::Number => "<number>",
-            FieldFlagKind::Bool => "[true|false]",
-            FieldFlagKind::DateTime => "<date>",
-            FieldFlagKind::IdSet => "<ids>",
-            FieldFlagKind::StringSet => "<values>",
-            FieldFlagKind::Json | FieldFlagKind::MonitorSteps => "<json>",
-            FieldFlagKind::String => {
-                if col_type == "Object ID" || target_table.is_some() {
-                    "<id>"
-                } else {
-                    match col_type {
-                        "Color" => "<color>",
-                        "Email" => "<email>",
-                        "Short URL" | "URL" => "<url>",
-                        "Phone" => "<phone>",
-                        "Domain" => "<domain>",
-                        "Permission" => "<permission>",
-                        _ => "<text>",
-                    }
-                }
-            }
-        };
-
-        let related_resource = target_table.and_then(related_cli_resource_name);
-        let person = if target_table == Some(PERSON_TABLE_NAME) {
-            let email_column_name = person_email_column_name(col.name, false);
-            let email_flag = to_cli_flag(&email_column_name);
-            if is_field_flag_allowed(&email_flag[2..]) {
-                seen.insert(email_flag.clone());
-                Some(PersonField {
-                    column_name: col.name,
+        let column_type = attribute.field.column_type();
+        let is_list = kind == FieldFlagKind::IdSet;
+        let person = (attribute.related_table == Some(PERSON_TABLE_NAME)
+            && (is_list || kind == FieldFlagKind::String))
+            .then(|| {
+                let email_column_name = person_email_column_name(name, is_list);
+                let email_flag = to_cli_flag(&email_column_name);
+                is_field_flag_allowed(&email_flag[2..]).then(|| PersonField {
+                    column_name: name,
                     flag: flag.clone(),
                     email_column_name,
                     email_flag,
-                    is_list: false,
-                    invites_by_email: INVITED_BY_EMAIL.contains(&(pg.table_name, col.name)),
+                    is_list,
+                    invites_by_email: INVITED_BY_EMAIL.contains(&(pg.table_name, name)),
                 })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
+            })
+            .flatten();
+        if let Some(person) = &person {
+            seen.insert(person.email_flag.clone());
+        }
+        let field = attribute.field;
         flags.push(CliFieldFlagDescriptor {
-            column_name: col.name,
+            column_name: name,
+            value_name: flag_value_name(kind, column_type, attribute.related_table.is_some()),
             flag,
-            value_name,
             kind,
-            column_type: col_type,
-            in_create,
-            in_update,
-            related_resource,
+            column_type,
+            is_required: attribute.is_required,
+            in_create: attribute.in_create,
+            in_update: attribute.in_update,
+            // `describeField`: the model's words, or its title.
+            description: one_line(
+                field
+                    .description()
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or(field.title()),
+            ),
+            related_resource: attribute.related_table.and_then(related_cli_resource_name),
+            is_secret: attribute.is_secret,
             person,
         });
     }
-
-    // Many-to-many relations (EntityArray: --labels <ids>, --owner-users <ids>, etc.).
-    for rel in pg
-        .relations()
-        .iter()
-        .filter(|rel| rel.relation_type == "many-to-many")
-    {
-        if rel.read_only
-            || rel.server_owned == Some("always")
-            || SERVER_SET_COLUMNS.contains(&rel.property_name)
-            || is_decided_by_someone_else(pg.table_name, rel.property_name)
-        {
-            continue;
-        }
-        let flag = to_cli_flag(rel.property_name);
-        if !is_field_flag_allowed(&flag[2..]) || !seen.insert(flag.clone()) {
-            continue;
-        }
-        let related_resource = related_cli_resource_name(rel.target_table);
-        let person = if rel.target_table == PERSON_TABLE_NAME {
-            let email_column_name = person_email_column_name(rel.property_name, true);
-            let email_flag = to_cli_flag(&email_column_name);
-            if is_field_flag_allowed(&email_flag[2..]) {
-                seen.insert(email_flag.clone());
-                Some(PersonField {
-                    column_name: rel.property_name,
-                    flag: flag.clone(),
-                    email_column_name,
-                    email_flag,
-                    is_list: true,
-                    invites_by_email: false,
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        flags.push(CliFieldFlagDescriptor {
-            column_name: rel.property_name,
-            flag,
-            value_name: "<ids>",
-            kind: FieldFlagKind::IdSet,
-            column_type: "Entity Array",
-            in_create: true,
-            in_update: can_update,
-            related_resource,
-            person,
-        });
-    }
-
     flags
+}
+
+/// A flag's help: what the field is for, then what the flag takes, and whether a create must
+/// give it (`getCliFieldFlagHelp` in `CliCommands.ts`).
+pub fn field_flag_help(flag: &CliFieldFlagDescriptor, op: FieldFlagOperation) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if op == FieldFlagOperation::Create && flag.is_required {
+        parts.push(match &flag.person {
+            Some(person) => format!("Required, or {}.", person.email_flag),
+            None => "Required.".to_string(),
+        });
+    }
+    if !flag.description.is_empty() {
+        parts.push(with_full_stop(&flag.description));
+    }
+    match (flag.kind, &flag.related_resource) {
+        (FieldFlagKind::IdSet, Some(related)) => parts.push(format!(
+            "IDs separated by commas, from `oneuptime {related} list`."
+        )),
+        (FieldFlagKind::IdSet, None) => parts.push("IDs separated by commas.".to_string()),
+        (FieldFlagKind::StringSet, _) => {
+            parts.push("Values separated by commas, or a JSON array.".to_string())
+        }
+        (FieldFlagKind::Json | FieldFlagKind::MonitorSteps, _) => parts.push("JSON.".to_string()),
+        (FieldFlagKind::DateTime, _) => {
+            parts.push("A date and time, such as 2026-11-01T10:00:00Z.".to_string())
+        }
+        (_, Some(related)) => parts.push(format!("An ID from `oneuptime {related} list`.")),
+        (_, None) => {}
+    }
+    if flag.is_secret {
+        parts.push("Secret: OneUptime never shows it again.".to_string());
+    }
+    parts.join(" ")
+}
+
+/// The text, ending in a full stop unless it ends in one, `!`, `?` or `)` (`withFullStop`).
+fn with_full_stop(text: &str) -> String {
+    if text.ends_with(['.', '!', '?', ')']) {
+        text.to_string()
+    } else {
+        format!("{text}.")
+    }
+}
+
+/// What a person's email companion says it is (`describePersonEmail` in `PeopleByEmail.ts`):
+/// `id_name` is the flag it sits beside.
+pub fn describe_person_email(id_name: &str, is_list: bool, invites_by_email: bool) -> String {
+    if is_list {
+        return format!("The email addresses of the people in `{id_name}`, instead of their IDs: each one of someone in this project, or invited to it. Give one of the two.");
+    }
+    if invites_by_email {
+        return format!("The email address of the person in `{id_name}`, instead of their ID. Someone who is not in the project yet is invited to it, as the dashboard's Invite does: OneUptime emails them, and they join when they accept. Give one of the two.");
+    }
+    format!("The email address of the person in `{id_name}`, instead of their ID: someone in this project, or invited to it. Give one of the two.")
 }
 
 /// The columns of a resource that name people (derived from [`cli_field_flags`]).
@@ -1909,11 +2416,12 @@ pub fn parse_dynamic_field_flags(
     parse_dynamic_field_flags_for(resource, FieldFlagOperation::Create, parsed)
 }
 
-/// Commander option specifications for `create` or `update` field flags (`addFieldFlags`).
+/// The options a create's or an update's field flags add, with their help (`addFieldFlags`):
+/// each field's flag, then its person's email companion.
 pub fn field_flag_options_for(
     resource: &ResourceDescriptor,
     op: FieldFlagOperation,
-) -> Vec<String> {
+) -> Vec<OptionSpec> {
     let mut options = Vec::new();
     for desc in cli_field_flags(resource) {
         let allowed = match op {
@@ -1923,21 +2431,28 @@ pub fn field_flag_options_for(
         if !allowed {
             continue;
         }
-        options.push(format!("{} {}", desc.flag, desc.value_name));
-        if let Some(person) = desc.person {
+        options.push(
+            OptionSpec::new(&format!("{} {}", desc.flag, desc.value_name))
+                .describe(&field_flag_help(&desc, op)),
+        );
+        if let Some(person) = &desc.person {
             let value_name = if person.is_list {
                 "<emails>"
             } else {
                 "<email>"
             };
-            options.push(format!("{} {value_name}", person.email_flag));
+            options.push(
+                OptionSpec::new(&format!("{} {value_name}", person.email_flag)).describe(
+                    &describe_person_email(&desc.flag, person.is_list, person.invites_by_email),
+                ),
+            );
         }
     }
     options
 }
 
-/// Commander option specifications for `create` field flags.
-pub fn field_flag_options(resource: &ResourceDescriptor) -> Vec<String> {
+/// The options a create's field flags add.
+pub fn field_flag_options(resource: &ResourceDescriptor) -> Vec<OptionSpec> {
     field_flag_options_for(resource, FieldFlagOperation::Create)
 }
 
@@ -2543,9 +3058,9 @@ mod tests {
         op: FieldFlagOperation,
         words: &[&str],
     ) -> Result<ParsedFieldFlags, Box<dyn std::error::Error>> {
-        let spec = field_flag_options_for(resource, op).iter().fold(
+        let spec = field_flag_options_for(resource, op).into_iter().fold(
             CommandSpec::new(&[], &["--data <json>", "--file <path>"]),
-            |spec, flags| spec.with(OptionSpec::new(flags)),
+            CommandSpec::with,
         );
         let words: Vec<String> = words.iter().map(|word| word.to_string()).collect();
         match read_command(&[], &words, &spec, &[]) {
@@ -2559,6 +3074,11 @@ mod tests {
         words: &[&str],
     ) -> Result<ParsedFieldFlags, Box<dyn std::error::Error>> {
         read_field_flags_for(resource, FieldFlagOperation::Create, words)
+    }
+
+    /// The flags of field flag options as written: `--title <text>`.
+    fn flag_texts(options: Vec<OptionSpec>) -> Vec<String> {
+        options.into_iter().map(|option| option.flags).collect()
     }
 
     /// `fixtures/node_field_flag_options.json`: field flags of the Node CLI's create
@@ -2577,7 +3097,7 @@ mod tests {
                 catalog
                     .iter()
                     .find(|resource| resource.pg_table.map(|pg| pg.table_name) == Some(table))
-                    .map(field_flag_options)
+                    .map(|resource| flag_texts(field_flag_options(resource)))
                     .unwrap_or_default()
                     .contains(flags)
             })
@@ -2587,7 +3107,7 @@ mod tests {
         // Every column and many-to-many relation flag is named as Node names its value.
         let named: BTreeSet<String> = catalog
             .iter()
-            .flat_map(field_flag_options)
+            .flat_map(|resource| flag_texts(field_flag_options(resource)))
             .filter_map(|flags| Some(flags.split_once(' ')?.1.to_string()))
             .collect();
         for required in [
@@ -2613,18 +3133,23 @@ mod tests {
         }
         // Many-to-many flags (--labels <ids>, --owner-users <ids>) are present.
         let incident = resource("incident")?;
-        assert!(field_flag_options(&incident).contains(&"--labels <ids>".to_string()));
+        assert!(flag_texts(field_flag_options(&incident)).contains(&"--labels <ids>".to_string()));
         let owner_rule = resource("incident-owner-rule")?;
-        assert!(field_flag_options(&owner_rule).contains(&"--owner-users <ids>".to_string()));
-        assert!(
-            field_flag_options(&owner_rule).contains(&"--owner-user-emails <emails>".to_string())
-        );
+        let owner_rule_flags = flag_texts(field_flag_options(&owner_rule));
+        assert!(owner_rule_flags.contains(&"--owner-users <ids>".to_string()));
+        assert!(owner_rule_flags.contains(&"--owner-user-emails <emails>".to_string()));
 
         // Separate create vs update flag sets: `team-member create` accepts `--user-id` &
         // `--user-email`, while `team-member update` rejects both.
         let team_member = resource("team-member")?;
-        let create_opts = field_flag_options_for(&team_member, FieldFlagOperation::Create);
-        let update_opts = field_flag_options_for(&team_member, FieldFlagOperation::Update);
+        let create_opts = flag_texts(field_flag_options_for(
+            &team_member,
+            FieldFlagOperation::Create,
+        ));
+        let update_opts = flag_texts(field_flag_options_for(
+            &team_member,
+            FieldFlagOperation::Update,
+        ));
         assert!(create_opts.contains(&"--user-id <id>".to_string()));
         assert!(create_opts.contains(&"--user-email <email>".to_string()));
         assert!(!update_opts.contains(&"--user-id <id>".to_string()));

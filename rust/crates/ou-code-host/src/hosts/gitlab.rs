@@ -1,0 +1,588 @@
+//! GitLab.com or a self-managed GitLab, read with an access token through its v4 API
+//! (Node's `GitLabApi`): who the token is, the projects it can push to, a project, a merge
+//! request opened or found open, its state and pipeline, and a project access token
+//! OneUptime made revoked.
+
+use std::sync::Arc;
+
+use serde_json::{json, Map, Value};
+
+use super::address::encode_path;
+use super::api::{BackOff, CodeHostApiClient, CodeHostQuery};
+use super::http::{
+    CodeHostHttpError, CodeHostHttpErrorKind, CodeHostHttpMethod, CodeHostTransport,
+};
+use super::types::{
+    is_commit_sha, positive_integer, read_id, read_moment, read_string, CodeHostAccount,
+    CodeHostOpenedPullRequest, CodeHostPullRequestStatus, CodeHostRepository,
+    CodeHostRepositoryPage,
+};
+use crate::ci_status::{CodeHostCiSummary, FixPullRequestCiCheckRunCounts};
+use crate::pull_request_state::PullRequestState;
+
+/// What a GitLab token needs, said when GitLab refuses it a request
+/// (`GITLAB_TOKEN_SCOPE_HINT`).
+pub const GITLAB_TOKEN_SCOPE_HINT: &str = "The token needs the api and write_repository scopes, and at least the Developer role in the project.";
+
+/// GitLab's largest page (`GITLAB_PAGE_SIZE`).
+pub const GITLAB_PAGE_SIZE: i64 = 100;
+
+/// The least role a token's account needs to push a branch: Developer.
+const DEVELOPER_ACCESS_LEVEL: i64 = 30;
+
+/// A pipeline in one of these has not finished.
+const PENDING_PIPELINE_STATUSES: [&str; 7] = [
+    "created",
+    "waiting_for_resource",
+    "preparing",
+    "pending",
+    "running",
+    "scheduled",
+    "manual",
+];
+
+/// A pipeline that ended in one of these did not pass.
+const FAILED_PIPELINE_STATUSES: [&str; 2] = ["failed", "canceled"];
+
+/// GitLab's API, as one token reads it.
+#[derive(Debug, Clone)]
+pub struct GitLabApi {
+    client: CodeHostApiClient,
+    host_url: String,
+}
+
+impl GitLabApi {
+    /// The API of the GitLab at `host_url`, read with `token` through `transport`.
+    pub fn new(host_url: &str, token: &str, transport: Arc<dyn CodeHostTransport>) -> Self {
+        Self {
+            client: CodeHostApiClient::new(
+                "GitLab",
+                format!("{host_url}/api/v4"),
+                vec![("PRIVATE-TOKEN".to_string(), token.to_string())],
+                vec![token.to_string()],
+                transport,
+            )
+            .with_scope_hint(GITLAB_TOKEN_SCOPE_HINT),
+            host_url: host_url.to_string(),
+        }
+    }
+
+    /// The API, waiting between retries as `back_off` says.
+    pub fn with_back_off(mut self, back_off: BackOff) -> Self {
+        self.client = self.client.with_back_off(back_off);
+        self
+    }
+
+    /// The client every request goes through.
+    pub fn client(&self) -> &CodeHostApiClient {
+        &self.client
+    }
+
+    /// Who the token acts as - and that GitLab takes it at all (`getAccount`).
+    pub async fn get_account(&self) -> Result<CodeHostAccount, CodeHostHttpError> {
+        let answer = self.client.get_json("/user", Vec::new()).await?;
+        let user = as_object(answer.json.as_ref(), "/user")?;
+        let login = read_string(user.get("username"));
+        if login.is_empty() {
+            return Err(bad_answer("who the access token is"));
+        }
+        let name = Some(read_string(user.get("name")))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| login.clone());
+        Ok(CodeHostAccount {
+            id: read_id(user.get("id")),
+            login,
+            name,
+        })
+    }
+
+    /// The projects the token's account can push to (Developer or more), most recently
+    /// active first - or those whose names or groups hold `search` (`listRepositories`).
+    pub async fn list_repositories(
+        &self,
+        search: &str,
+        page: i64,
+    ) -> Result<CodeHostRepositoryPage, CodeHostHttpError> {
+        let page = page.max(1);
+        let mut query: CodeHostQuery = vec![
+            ("membership", Some(true.into())),
+            ("min_access_level", Some(DEVELOPER_ACCESS_LEVEL.into())),
+            ("archived", Some(false.into())),
+            ("order_by", Some("last_activity_at".into())),
+            ("sort", Some("desc".into())),
+            ("per_page", Some(GITLAB_PAGE_SIZE.into())),
+            ("page", Some(page.into())),
+        ];
+        if !search.is_empty() {
+            query.push(("search", Some(search.into())));
+            query.push(("search_namespaces", Some(true.into())));
+        }
+        let answer = self.client.get_json("/projects", query).await?;
+        let entries = match &answer.json {
+            Some(Value::Array(entries)) => entries.as_slice(),
+            _ => &[],
+        };
+        let repositories = entries
+            .iter()
+            .filter_map(|entry| self.read_repository(entry))
+            .collect();
+        let next_page = answer
+            .headers
+            .get("x-next-page")
+            .map(|next| crate::js::trim(next).to_string());
+        let has_more = match next_page.as_deref() {
+            Some(next) if !next.is_empty() => {
+                next.parse::<f64>().is_ok_and(|next| next > page as f64)
+            }
+            Some(_) => false,
+            None => entries.len() as i64 == GITLAB_PAGE_SIZE,
+        };
+        Ok(CodeHostRepositoryPage {
+            repositories,
+            has_more,
+        })
+    }
+
+    /// A project, by its id or its path `group/subgroup/project` (`getRepository`).
+    pub async fn get_repository(
+        &self,
+        project: &str,
+    ) -> Result<CodeHostRepository, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(&project_path(project), Vec::new())
+            .await?;
+        answer
+            .json
+            .as_ref()
+            .and_then(|json| self.read_repository(json))
+            .ok_or_else(|| bad_answer("the project"))
+    }
+
+    /// Opens a merge request of `source_branch` into `target_branch`
+    /// (`createMergeRequest`).
+    pub async fn create_merge_request(
+        &self,
+        project: &str,
+        source_branch: &str,
+        target_branch: &str,
+        title: &str,
+        description: &str,
+    ) -> Result<CodeHostOpenedPullRequest, CodeHostHttpError> {
+        let answer = self
+            .client
+            .post_json(
+                &format!("{}/merge_requests", project_path(project)),
+                &json!({
+                    "source_branch": source_branch,
+                    "target_branch": target_branch,
+                    "title": title,
+                    "description": description,
+                    "remove_source_branch": false,
+                }),
+            )
+            .await?;
+        let merge_request = as_object(answer.json.as_ref(), "the merge request it opened")?;
+        let number = positive_integer(merge_request.get("iid"))
+            .ok_or_else(|| bad_answer("the merge request it opened"))?;
+        let state = match read_string(merge_request.get("state")).as_str() {
+            "merged" => PullRequestState::Merged,
+            "closed" => PullRequestState::Closed,
+            _ => PullRequestState::Open,
+        };
+        Ok(CodeHostOpenedPullRequest {
+            id: positive_integer(merge_request.get("id")).unwrap_or(number),
+            number,
+            html_url: read_string(merge_request.get("web_url")),
+            state,
+        })
+    }
+
+    /// The open merge request of `source_branch` into `target_branch` in the project
+    /// itself - never a fork's - if there is one (`findOpenMergeRequest`).
+    pub async fn find_open_merge_request(
+        &self,
+        project: &str,
+        source_branch: &str,
+        target_branch: &str,
+    ) -> Result<Option<CodeHostOpenedPullRequest>, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/merge_requests", project_path(project)),
+                vec![
+                    ("state", Some("opened".into())),
+                    ("source_branch", Some(source_branch.into())),
+                    ("target_branch", Some(target_branch.into())),
+                    ("per_page", Some(20i64.into())),
+                ],
+            )
+            .await?;
+        let entries = match &answer.json {
+            Some(Value::Array(entries)) => entries.as_slice(),
+            _ => &[],
+        };
+        for raw in entries {
+            let Some(merge_request) = raw.as_object() else {
+                continue;
+            };
+            let Some(number) = positive_integer(merge_request.get("iid")) else {
+                continue;
+            };
+            let state = read_string(merge_request.get("state"));
+            let source_project = read_id(merge_request.get("source_project_id"));
+            let target_project = read_id(merge_request.get("target_project_id"));
+            let is_open = state == "opened" || state == "locked";
+            let is_from_fork = source_project.is_empty()
+                || target_project.is_empty()
+                || source_project != target_project;
+            if !is_open
+                || is_from_fork
+                || read_string(merge_request.get("source_branch")) != source_branch
+                || read_string(merge_request.get("target_branch")) != target_branch
+            {
+                continue;
+            }
+            return Ok(Some(CodeHostOpenedPullRequest {
+                id: positive_integer(merge_request.get("id")).unwrap_or(number),
+                number,
+                html_url: read_string(merge_request.get("web_url")),
+                state: PullRequestState::Open,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// A merge request's state, with the commit it landed as once merged - its merge
+    /// commit, its squash commit, or for a fast-forward merge its head - and its head
+    /// pipeline (`getMergeRequestState`).
+    pub async fn get_merge_request_state(
+        &self,
+        project: &str,
+        iid: i64,
+    ) -> Result<CodeHostPullRequestStatus, CodeHostHttpError> {
+        let answer = self
+            .client
+            .get_json(
+                &format!("{}/merge_requests/{iid}", project_path(project)),
+                Vec::new(),
+            )
+            .await?;
+        let merge_request = as_object(answer.json.as_ref(), "the merge request")?;
+        let ci = summarize_pipeline(merge_request.get("head_pipeline"));
+        let state = read_string(merge_request.get("state"));
+        if state == "merged" {
+            let merge_commit_sha = ["merge_commit_sha", "squash_commit_sha", "sha"]
+                .into_iter()
+                .map(|key| read_string(merge_request.get(key)))
+                .find(|sha| is_commit_sha(sha));
+            return Ok(CodeHostPullRequestStatus {
+                state: PullRequestState::Merged,
+                merge_commit_sha,
+                merged_at: read_moment(merge_request.get("merged_at")),
+                ci: Some(ci),
+            });
+        }
+        Ok(CodeHostPullRequestStatus {
+            state: if state == "opened" || state == "locked" {
+                PullRequestState::Open
+            } else {
+                PullRequestState::Closed
+            },
+            merge_commit_sha: None,
+            merged_at: None,
+            ci: Some(ci),
+        })
+    }
+
+    /// Revokes a project access token OneUptime made: `true` once GitLab revoked it,
+    /// `false` when GitLab has no such token any more (`revokeProjectAccessToken`).
+    pub async fn revoke_project_access_token(
+        &self,
+        project: &str,
+        token_id: &str,
+    ) -> Result<bool, CodeHostHttpError> {
+        let Some(token_id) = positive_integer(Some(&Value::String(token_id.to_string()))) else {
+            return Ok(false);
+        };
+        let revoked = self
+            .client
+            .request(
+                CodeHostHttpMethod::Delete,
+                &format!("{}/access_tokens/{token_id}", project_path(project)),
+                Vec::new(),
+                None,
+                false,
+            )
+            .await;
+        match revoked {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind == CodeHostHttpErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A project as the API lists it, or `None` for an entry that is not one
+    /// (`readRepository`).
+    pub fn read_repository(&self, raw: &Value) -> Option<CodeHostRepository> {
+        let project = raw.as_object()?;
+        let namespace = project.get("namespace").and_then(Value::as_object);
+        let path_with_namespace = read_string(project.get("path_with_namespace"));
+        let last_slash = path_with_namespace.rfind('/');
+        let name = Some(read_string(project.get("path")))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| match last_slash {
+                Some(slash) => path_with_namespace[slash + 1..].to_string(),
+                None => path_with_namespace.clone(),
+            });
+        let owner_path = Some(read_string(namespace.and_then(|n| n.get("full_path"))))
+            .filter(|owner| !owner.is_empty())
+            .unwrap_or_else(|| match last_slash {
+                Some(slash) if slash > 0 => path_with_namespace[..slash].to_string(),
+                _ => String::new(),
+            });
+        if name.is_empty() || owner_path.is_empty() {
+            return None;
+        }
+        let web_url = Some(read_string(project.get("web_url")))
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "{}/{}",
+                    self.host_url,
+                    encode_path(&format!("{owner_path}/{name}"))
+                )
+            });
+        let clone_url = Some(read_string(project.get("http_url_to_repo")))
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| format!("{web_url}.git"));
+        // A Developer or more pushes to an unprotected branch; a project whose own
+        // permissions name no role is taken as one it may push to, and a push it may not
+        // make fails on the Runner, saying so.
+        let access_level = read_access_level(project.get("permissions"));
+        let full_name = if path_with_namespace.is_empty() {
+            format!("{owner_path}/{name}")
+        } else {
+            path_with_namespace.clone()
+        };
+        Some(CodeHostRepository {
+            id: read_id(project.get("id")),
+            description: Some(read_string(project.get("description")))
+                .filter(|description| !description.is_empty()),
+            default_branch: Some(read_string(project.get("default_branch")))
+                .filter(|branch| !branch.is_empty())
+                .unwrap_or_else(|| "main".to_string()),
+            is_private: read_string(project.get("visibility")) != "public",
+            can_push: project.get("archived") != Some(&Value::Bool(true))
+                && !(0..DEVELOPER_ACCESS_LEVEL).contains(&access_level),
+            name,
+            owner_path,
+            full_name,
+            web_url,
+            clone_url,
+        })
+    }
+}
+
+/// The token's role in a project, from its permissions: the higher of its own and its
+/// group's - or -1 when they name neither (`readAccessLevel`).
+pub fn read_access_level(raw: Option<&Value>) -> i64 {
+    let Some(permissions) = raw.and_then(Value::as_object) else {
+        return -1;
+    };
+    ["project_access", "group_access"]
+        .into_iter()
+        .filter_map(|key| permissions.get(key).and_then(Value::as_object))
+        .filter_map(|access| super::types::js_number(access.get("access_level")))
+        .filter(|level| level.is_finite())
+        .fold(-1, |level, value| level.max(value as i64))
+}
+
+/// A merge request's head pipeline, rolled up the way GitHub's check runs are: none (or
+/// one that was skipped) is NoCiConfigured, still going Pending, failed or canceled Red,
+/// passed Green (`summarizePipeline`).
+pub fn summarize_pipeline(raw: Option<&Value>) -> CodeHostCiSummary {
+    let status = raw
+        .and_then(Value::as_object)
+        .map(|pipeline| read_string(pipeline.get("status")).to_lowercase())
+        .unwrap_or_default();
+    let counts = if status.is_empty() || status == "skipped" {
+        FixPullRequestCiCheckRunCounts::default()
+    } else if PENDING_PIPELINE_STATUSES.contains(&status.as_str()) {
+        FixPullRequestCiCheckRunCounts {
+            total: 1,
+            completed: 0,
+            failed: 0,
+            pending: 1,
+        }
+    } else {
+        FixPullRequestCiCheckRunCounts {
+            total: 1,
+            completed: 1,
+            failed: u32::from(FAILED_PIPELINE_STATUSES.contains(&status.as_str())),
+            pending: 0,
+        }
+    };
+    CodeHostCiSummary::of(counts)
+}
+
+/// A project's API path, by id or by its URL-encoded path (`projectPath`).
+pub fn project_path(project: &str) -> String {
+    format!("/projects/{}", crate::js::encode_uri_component(project))
+}
+
+fn as_object<'a>(
+    raw: Option<&'a Value>,
+    what: &str,
+) -> Result<&'a Map<String, Value>, CodeHostHttpError> {
+    raw.and_then(Value::as_object)
+        .ok_or_else(|| bad_answer(what))
+}
+
+fn bad_answer(what: &str) -> CodeHostHttpError {
+    CodeHostHttpError::new(
+        CodeHostHttpErrorKind::BadResponse,
+        format!("The server did not say {what} as GitLab's API does. Check the server's address."),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ci_status::FixPullRequestCiStatus;
+
+    fn api() -> GitLabApi {
+        #[derive(Debug)]
+        struct Nowhere;
+        #[async_trait::async_trait]
+        impl CodeHostTransport for Nowhere {
+            async fn send(
+                &self,
+                _request: super::super::http::CodeHostHttpRequest,
+            ) -> Result<super::super::http::CodeHostHttpResponse, CodeHostHttpError> {
+                Err(CodeHostHttpError::new(
+                    CodeHostHttpErrorKind::NotAllowed,
+                    "no",
+                ))
+            }
+        }
+        GitLabApi::new("https://gitlab.example.com", "glpat-x", Arc::new(Nowhere))
+    }
+
+    #[test]
+    fn a_project_is_read_as_gitlab_lists_it() {
+        let read = api().read_repository(&json!({
+            "id": 7,
+            "path": "api",
+            "path_with_namespace": "acme/backend/api",
+            "namespace": {"full_path": "acme/backend"},
+            "web_url": "https://gitlab.example.com/acme/backend/api",
+            "http_url_to_repo": "https://gitlab.example.com/acme/backend/api.git",
+            "visibility": "internal",
+            "default_branch": "develop",
+            "description": "The API",
+            "permissions": {"project_access": {"access_level": 30}, "group_access": null},
+        }));
+        assert_eq!(
+            read,
+            Some(CodeHostRepository {
+                id: "7".to_string(),
+                name: "api".to_string(),
+                owner_path: "acme/backend".to_string(),
+                full_name: "acme/backend/api".to_string(),
+                description: Some("The API".to_string()),
+                default_branch: "develop".to_string(),
+                web_url: "https://gitlab.example.com/acme/backend/api".to_string(),
+                clone_url: "https://gitlab.example.com/acme/backend/api.git".to_string(),
+                is_private: true,
+                can_push: true,
+            })
+        );
+        // What it leaves out is made from what it says.
+        let sparse = api().read_repository(&json!({
+            "id": "8",
+            "path_with_namespace": "acme/web app",
+            "visibility": "public",
+            "permissions": {"project_access": {"access_level": 20}},
+        }));
+        assert_eq!(
+            sparse.map(|r| (
+                r.name,
+                r.owner_path,
+                r.web_url,
+                r.clone_url,
+                r.default_branch,
+                r.is_private,
+                r.can_push
+            )),
+            Some((
+                "web app".to_string(),
+                "acme".to_string(),
+                "https://gitlab.example.com/acme/web%20app".to_string(),
+                "https://gitlab.example.com/acme/web%20app.git".to_string(),
+                "main".to_string(),
+                false,
+                false
+            ))
+        );
+        // An archived project is not pushed to; a role named nowhere is taken as one.
+        let archived = api().read_repository(
+            &json!({"path": "a", "namespace": {"full_path": "b"}, "archived": true}),
+        );
+        assert_eq!(archived.map(|r| r.can_push), Some(false));
+        let unnamed_role =
+            api().read_repository(&json!({"path": "a", "namespace": {"full_path": "b"}}));
+        assert_eq!(unnamed_role.map(|r| r.can_push), Some(true));
+        assert_eq!(api().read_repository(&json!({"path": "a"})), None);
+        assert_eq!(api().read_repository(&json!([])), None);
+    }
+
+    #[test]
+    fn a_pipeline_rolls_up_as_githubs_check_runs_do() {
+        let conclusion = |raw: Value| summarize_pipeline(Some(&raw)).conclusion;
+        assert_eq!(
+            conclusion(json!(null)),
+            FixPullRequestCiStatus::NoCiConfigured
+        );
+        assert_eq!(
+            conclusion(json!({"status": "skipped"})),
+            FixPullRequestCiStatus::NoCiConfigured
+        );
+        assert_eq!(
+            conclusion(json!({"status": "RUNNING"})),
+            FixPullRequestCiStatus::Pending
+        );
+        assert_eq!(
+            conclusion(json!({"status": "manual"})),
+            FixPullRequestCiStatus::Pending
+        );
+        assert_eq!(
+            conclusion(json!({"status": "canceled"})),
+            FixPullRequestCiStatus::Red
+        );
+        assert_eq!(
+            conclusion(json!({"status": "success"})),
+            FixPullRequestCiStatus::Green
+        );
+    }
+
+    #[test]
+    fn roles_and_paths_are_read_as_gitlab_writes_them() {
+        assert_eq!(
+            read_access_level(Some(
+                &json!({"project_access": {"access_level": 30}, "group_access": {"access_level": 40}})
+            )),
+            40
+        );
+        assert_eq!(
+            read_access_level(Some(&json!({"project_access": null}))),
+            -1
+        );
+        assert_eq!(read_access_level(None), -1);
+        assert_eq!(
+            project_path("acme/backend/api"),
+            "/projects/acme%2Fbackend%2Fapi"
+        );
+        assert_eq!(project_path("42"), "/projects/42");
+    }
+}

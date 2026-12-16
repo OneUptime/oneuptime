@@ -3,9 +3,12 @@
 //! security and data routes and the rest, on PostgreSQL (`PgPlatformStore`),
 //! telling callers apart with the shared resolver.
 //!
-//! The forms', calendar feeds' and public dashboards' rate limits are counted
-//! in Valkey in HA mode (under Node's Redis keys) or in-process via
-//! [`ou_cache::LocalCacheBackend`] in single-node mode. Only its routes under
+//! The forms', calendar feeds' and public dashboards' rate limits are counted,
+//! and the connect flows' single-use OAuth states kept, in Valkey in HA mode
+//! (under Node's Redis keys) or in-process via [`ou_cache::LocalCacheBackend`]
+//! in single-node mode, and what the workspace routes keep in Node's
+//! `GlobalCache` is kept there too. A subscriber's write tells what the app's
+//! other writes tell ([`crate::database::AppDatabase::emitters`]). Only its routes under
 //! `/api` are mounted ([`build_api_router`]): the server answers its status
 //! checks itself, and the frontends answer the status pages' and public
 //! dashboards' feeds (`/rss`, `/maintenance.ics`, `/llms.txt` and theirs under
@@ -14,23 +17,32 @@
 use std::sync::Arc;
 
 use axum::Router;
+use ou_ai::ProjectLlm;
 use ou_base_api::AuthResolver;
-use ou_cache::{CacheBackend, DistributedLock};
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock};
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{PlatformConfig, PlatformDomainState, ServerSettings};
 use ou_domain_platform::{build_api_router, PlatformAuth};
 use ou_frontend_host::spa::issues_free_custom_domain_certificates;
 use ou_security::CacheRateLimitStore;
 
-use crate::features::Context;
+use crate::features::{Context, WiredParts};
+use crate::import_query::LiveImportQueryConverter;
 use crate::keys;
 
 /// The routes on `context`'s PostgreSQL, telling callers apart with `auth`,
-/// with their rate limits counted in `cache` (Valkey in HA mode,
-/// [`ou_cache::LocalCacheBackend`] in single-node mode).
-pub fn router<C>(context: &Context<'_>, auth: Arc<dyn AuthResolver>, cache: Arc<C>) -> Router
+/// with their rate limits counted and their connect flows' OAuth states kept
+/// in `cache` (Valkey in HA mode, [`ou_cache::LocalCacheBackend`] in
+/// single-node mode), imported queries converted through `project_llm`, and
+/// what the state was built with ([`PlatformDomainState::wiring`]).
+pub fn router<C>(
+    context: &Context<'_>,
+    auth: Arc<dyn AuthResolver>,
+    cache: Arc<C>,
+    project_llm: Option<Arc<dyn ProjectLlm>>,
+) -> (Router, WiredParts)
 where
-    C: CacheBackend + DistributedLock + 'static,
+    C: CacheBackend + AtomicCacheBackend + DistributedLock + 'static,
 {
     let env = context.env;
     let mut warnings = Vec::new();
@@ -49,14 +61,29 @@ where
         tracing::warn!(key = %warning.key, "{}", warning.message);
     }
     let store = PgPlatformStore::new(context.datastores.postgres.clone(), &config);
+    let workspace_cache: Arc<dyn CacheBackend> = cache.clone();
     // Records a route saves as its caller go through the tables' own checks
     // and hooks, as the CRUD routes' do.
     let state = PlatformDomainState::for_server(
         config,
         Arc::new(store),
-        Arc::new(CacheRateLimitStore::new(cache)),
+        Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
+        cache,
+        context.database.emitters(),
         env,
     )
+    .with_workspace_cache(workspace_cache)
     .with_hooked_service(context.database.service());
-    build_api_router(Arc::new(state), PlatformAuth::new(auth))
+    // OneUptime AI converts an imported dashboard's query through the project's model.
+    let state = match project_llm {
+        Some(llm) => {
+            state.with_import_query_converter(Arc::new(LiveImportQueryConverter::new(llm)))
+        }
+        None => state,
+    };
+    let wiring = state.wiring();
+    (
+        build_api_router(Arc::new(state), PlatformAuth::new(auth)),
+        wiring,
+    )
 }

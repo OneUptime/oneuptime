@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use axum::routing::get;
 use axum::Router;
+use ou_admin::admin_log_level::DynamicLogLevelController;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::edition::{decide, Edition};
@@ -270,6 +271,7 @@ struct Parts {
     database: AppDatabase,
     edition: Edition,
     auth: Arc<PgAuthResolver>,
+    log_levels: Arc<DynamicLogLevelController>,
 }
 
 fn parts(role: AppRole, module: Option<Arc<dyn EnterpriseModule>>) -> TestResult<Parts> {
@@ -293,6 +295,7 @@ fn parts(role: AppRole, module: Option<Arc<dyn EnterpriseModule>>) -> TestResult
         database,
         edition,
         auth,
+        log_levels: Arc::new(DynamicLogLevelController::default()),
     })
 }
 
@@ -314,6 +317,8 @@ impl Parts {
             otlp: None,
             mcp_broadcaster: None,
             email_event_secrets: Default::default(),
+            log_levels: &self.log_levels,
+            migrations: None,
         }
     }
 
@@ -504,6 +509,7 @@ async fn init_is_isolated_as_nodes_loader_isolates_it() -> TestResult {
         edition: decide(&parts.env, None)?,
         gate: StartupGate::new("OneUptime", "the routes"),
         started: Started::default(),
+        migrations: None,
     };
     let before = EnterpriseContext::of_composition(&composition, &key);
     assert_eq!(before.config.role, AppRole::All);
@@ -680,6 +686,7 @@ async fn the_composed_server_runs_the_modules_init_and_serves_its_routers() -> T
         datastore_wait: Duration::from_secs(5),
         health_interval: Duration::from_millis(50),
         enterprise: Some(Arc::clone(&module) as Arc<dyn EnterpriseModule>),
+        migrations: None,
     };
     let server = ou_app::compose(inputs).await?;
     let mounts = server

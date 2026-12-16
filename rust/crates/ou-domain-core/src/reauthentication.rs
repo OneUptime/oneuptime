@@ -486,6 +486,26 @@ pub(crate) async fn assert_session_confirmed(
     assert_confirmed(state, props, ReauthenticationPurpose::AdminChange).await
 }
 
+/// [`assert_session_confirmed`] for a master admin's request a route
+/// outside this crate serves: OneUptime Health's fixes (`ou-admin`, Node's
+/// `AdminHealthActions` calling `MasterAdminAuthorization.
+/// assertSessionConfirmed`). `user_id` and `session_id` are the session's
+/// own, as its access token names them; a request with no session is
+/// refused with what to do.
+pub async fn assert_admin_session_confirmed(
+    state: &CoreDomainState,
+    user_id: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<(), DomainError> {
+    let props = InteractionProps {
+        is_master_admin: true,
+        user_id: user_id.map(str::to_string),
+        session_id: session_id.map(str::to_string),
+        ..InteractionProps::default()
+    };
+    assert_session_confirmed(state, &props).await
+}
+
 /// Live session metadata read from Postgres (`UserSession`) for Sign In Again
 /// reauthentication (`getSignInConfirmedUntil` / `getSignInAgain`).
 struct LiveSessionRow {

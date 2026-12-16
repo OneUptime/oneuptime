@@ -1,0 +1,244 @@
+//! The alerts cloud budgets and commitments raise and resolve, as Node's evaluators raise
+//! them: through the alerts' own service - so the alert's owners are added, its on-call
+//! policies are paged and its feed is written by the alert's hooks - and resolved by a state
+//! timeline entry of the project's resolved state.
+
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow};
+use ou_model_hooks::state_order;
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+/// What `AlertStateTimeline`'s create refuses when the alert is in that state already.
+const SAME_STATE: &str = "Alert state cannot be same as previous state.";
+
+/// A project's alert states, as Node's `ResolvedStateUtil` reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlertStates {
+    /// The states an alert is still open in (`getUnresolvedAlertStateIds`).
+    pub unresolved: Vec<Uuid>,
+    /// The state an alert is resolved by (`getResolvedAlertState`).
+    pub resolved: Option<Uuid>,
+}
+
+/// The project's alert states, the archived ones too.
+pub async fn alert_states(pool: &PgPool, project_id: Uuid) -> Result<AlertStates, DbError> {
+    let Some(definition) = state_order::state_list_of_table("AlertState") else {
+        return Err(DbError::Database(
+            "No state list definition for AlertState".to_string(),
+        ));
+    };
+    let rows = sqlx::query(
+        r#"SELECT "_id"::text AS "_id", "name", "order"::float8 AS "order",
+                  "isCreatedState", "isAcknowledgedState", "isResolvedState",
+                  to_char("createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt"
+           FROM "AlertState" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| DbError::Database(err.to_string()))?;
+    let mut list = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let read = |column: &str| -> Result<Value, sqlx::Error> {
+            Ok(match column {
+                "order" => json!(row.try_get::<Option<f64>, _>(column)?),
+                "isCreatedState" | "isAcknowledgedState" | "isResolvedState" => {
+                    json!(row.try_get::<Option<bool>, _>(column)?.unwrap_or(false))
+                }
+                _ => json!(row.try_get::<Option<String>, _>(column)?),
+            })
+        };
+        let mut record = Map::new();
+        for column in [
+            "_id",
+            "name",
+            "order",
+            "isCreatedState",
+            "isAcknowledgedState",
+            "isResolvedState",
+            "createdAt",
+        ] {
+            record.insert(
+                column.to_string(),
+                read(column).map_err(|err| DbError::Database(err.to_string()))?,
+            );
+        }
+        list.push(state_order::to_state_list_row(definition, &record));
+    }
+    let unresolved = state_order::sort_rows(&list)
+        .into_iter()
+        .filter(|row| {
+            !row.id.is_empty()
+                && !row.has("isResolvedState")
+                && state_order::reached_built_in(definition, &list, row) != Some("isResolvedState")
+        })
+        .filter_map(|row| Uuid::parse_str(&row.id).ok())
+        .collect();
+    let resolved = state_order::built_in_row(&list, "isResolvedState")
+        .and_then(|row| Uuid::parse_str(&row.id).ok());
+    Ok(AlertStates {
+        unresolved,
+        resolved,
+    })
+}
+
+/// The alert of `fingerprint` still open in the project, when there is one.
+pub async fn open_alert(
+    pool: &PgPool,
+    project_id: Uuid,
+    fingerprint: &str,
+) -> Result<Option<Uuid>, DbError> {
+    let states = alert_states(pool, project_id).await?;
+    sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Alert"
+           WHERE "projectId" = $1 AND "seriesFingerprint" = $2
+             AND "currentAlertStateId" = ANY($3) AND "deletedAt" IS NULL
+           ORDER BY "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(fingerprint)
+    .bind(&states.unresolved)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| DbError::Database(err.to_string()))
+}
+
+/// `getSeverityId`: the severity asked for, or the project's last one in order.
+pub async fn severity_id(
+    pool: &PgPool,
+    project_id: Uuid,
+    asked: Option<Uuid>,
+) -> Result<Option<Uuid>, DbError> {
+    if let Some(severity) = asked {
+        return Ok(Some(severity));
+    }
+    sqlx::query_scalar(
+        r#"SELECT "_id" FROM "AlertSeverity"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL
+           ORDER BY "order" DESC NULLS LAST, "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| DbError::Database(err.to_string()))
+}
+
+/// An alert to raise.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NewAlert {
+    /// Its project.
+    pub project_id: Uuid,
+    /// Its title.
+    pub title: String,
+    /// Its description.
+    pub description: String,
+    /// What caused it.
+    pub root_cause: Option<String>,
+    /// Its severity.
+    pub severity_id: Uuid,
+    /// What it is known by, so it is raised once.
+    pub fingerprint: String,
+    /// The on-call policies it pages.
+    pub on_call_policy_ids: Vec<Uuid>,
+    /// The people who own it.
+    pub owner_user_ids: Vec<Uuid>,
+    /// The teams who own it.
+    pub owner_teams_ids: Vec<Uuid>,
+}
+
+/// The alert, created as OneUptime creates it (`AlertService.create` as root), its owners
+/// passed to its hooks (`miscDataProps`); its id.
+pub async fn create_alert(deps: &ExecutorDeps, alert: &NewAlert) -> Result<Option<Uuid>, DbError> {
+    let mut data: PgRow = Map::new();
+    data.insert("projectId".to_string(), json!(alert.project_id.to_string()));
+    data.insert("title".to_string(), json!(alert.title));
+    data.insert("description".to_string(), json!(alert.description));
+    if let Some(root_cause) = &alert.root_cause {
+        data.insert("rootCause".to_string(), json!(root_cause));
+    }
+    data.insert(
+        "alertSeverityId".to_string(),
+        json!(alert.severity_id.to_string()),
+    );
+    data.insert("seriesFingerprint".to_string(), json!(alert.fingerprint));
+    data.insert("isCreatedAutomatically".to_string(), json!(true));
+    if !alert.on_call_policy_ids.is_empty() {
+        data.insert(
+            "onCallDutyPolicies".to_string(),
+            Value::Array(
+                alert
+                    .on_call_policy_ids
+                    .iter()
+                    .map(|id| json!({"_id": id.to_string()}))
+                    .collect(),
+            ),
+        );
+    }
+    let mut create = CreateBy::new(data, InteractionProps::root());
+    if !alert.owner_user_ids.is_empty() || !alert.owner_teams_ids.is_empty() {
+        let ids = |ids: &[Uuid]| Value::Array(ids.iter().map(|id| json!(id.to_string())).collect());
+        create
+            .misc_data_props
+            .insert("ownerUsers".to_string(), ids(&alert.owner_user_ids));
+        create
+            .misc_data_props
+            .insert("ownerTeams".to_string(), ids(&alert.owner_teams_ids));
+    }
+    let table = find_table("Alert").ok_or_else(|| DbError::NotFound("Alert".to_string()))?;
+    let created = deps.service.create_with(table, create).await?;
+    Ok(created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok()))
+}
+
+/// The alert resolved, with `root_cause`. An alert resolved already is left; a failure is
+/// logged, as Node logs it, and named by `noun` ("cloud budget").
+pub async fn resolve_alert(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    alert_id: Uuid,
+    root_cause: &str,
+    noun: &str,
+) {
+    if let Err(err) = try_resolve_alert(deps, project_id, alert_id, root_cause).await {
+        tracing::error!(
+            alert_id = %alert_id,
+            "A {noun} alert {alert_id} could not be resolved: {err}"
+        );
+    }
+}
+
+async fn try_resolve_alert(
+    deps: &ExecutorDeps,
+    project_id: Uuid,
+    alert_id: Uuid,
+    root_cause: &str,
+) -> Result<(), DbError> {
+    let Some(resolved) = alert_states(&deps.pool, project_id).await?.resolved else {
+        return Err(DbError::BadData(
+            "No resolved state found for the project".to_string(),
+        ));
+    };
+    let table = find_table("AlertStateTimeline")
+        .ok_or_else(|| DbError::NotFound("AlertStateTimeline".to_string()))?;
+    let mut data: PgRow = Map::new();
+    data.insert("alertId".to_string(), json!(alert_id.to_string()));
+    data.insert("projectId".to_string(), json!(project_id.to_string()));
+    data.insert("alertStateId".to_string(), json!(resolved.to_string()));
+    data.insert("rootCause".to_string(), json!(root_cause));
+    match deps
+        .service
+        .create_with(table, CreateBy::new(data, InteractionProps::root()))
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(DbError::BadData(message)) if message == SAME_STATE => Ok(()),
+        Err(err) => Err(err),
+    }
+}

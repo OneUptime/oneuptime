@@ -1,0 +1,1510 @@
+//! `Cloud:EvaluateCloudBudgets`, as Node's `CloudBudgetEvaluator.evaluateAll` runs it: first
+//! the notices a stopped run left to be told, then each enabled budget - the least recently
+//! checked first - compared with what its own scope cost over its own period, on its own
+//! basis and in its own currency.
+//!
+//! A budget of every account, or of one, for a month and with no rule of its own of an
+//! unusual day is checked from its accounts' summaries; any other from the costs in
+//! ClickHouse. Each threshold passed raises an alert once a window (one below 100% tells the
+//! budget's people instead, when it has any who may read it), and so does the window being on
+//! course to be passed and each new unusual day. The budget's people own its alerts and its
+//! on-call policies are paged. A new window resolves the last one's alerts.
+//!
+//! A budget whose costs cannot be read is not written: what it spent stays as the last check
+//! left it, and the run fails, naming it. A budget the Rust server cannot count yet - one of a
+//! cost group (#14581) - is not written either, and is named in the run's summary; it never
+//! fails the run, nor stops the other budgets being checked.
+
+use super::alerts::{create_alert, open_alert, resolve_alert, severity_id, NewAlert};
+use super::budget::{
+    check_window, find_unusual_days, is_notice_only, project_window, read_fiscal_year_start_month,
+    read_unusual_day_rule, BudgetPeriod, BudgetScope, CheckWindow, PlanSplit, UnusualDayRule,
+    WindowSpend,
+};
+use super::costs::{
+    add_days, find_anomalies, forecast_months_ahead, group_by_day, project_month_cost,
+    start_of_month, started_anomalies, AnomalyGroup, CostBasis, DailyServiceTotals, DailyTotals,
+    ANOMALY_BASELINE_DAYS, ANOMALY_DAYS_JUDGED, CLOUD_COST_HISTORY_DAYS, DEFAULT_COST_BASIS,
+};
+use super::decide::{
+    decide, describe, fingerprint, oldest_anomaly_day, AlertKind, AlertState, AlertWords,
+    AnomalyDay, DecideInput, DescribeInput, DescribedWindow, Spend, ALERT_SERVICES,
+    SCOPE_ANOMALY_ROW,
+};
+use super::notices::{
+    budget_link, find_left_part_way, give_up, plan, take_up, tell, threshold_of_occurrence,
+    who_can_read, Delivery, NoticeFacts,
+};
+use super::rotation::{order_for_rotation, read_cursor, RotationRun};
+use super::rules::{
+    apps_need_platform_rows, load_facts, read_apps, read_rules, rule_fields, rule_ids,
+    to_app_facts, Facts, Field,
+};
+use super::spend_reader::{history_window, CostReadError, ScopeRead};
+use super::summaries::{anomaly_days, compute_spend, AccountSummary, CostSummary};
+use super::words::{from_day, to_day, to_month};
+use super::ISSUE;
+use async_trait::async_trait;
+use chrono::{DateTime, NaiveDate, Utc};
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::DbError;
+use ou_model_hooks::budgets::read_cloud_budget_thresholds;
+use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::ExecutorDeps;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// The job's name in the catalog.
+pub const EVALUATE_BUDGETS_JOB: &str = "Cloud:EvaluateCloudBudgets";
+
+/// At most this many budgets are read a run (`LIMIT_MAX`).
+const BUDGETS_PER_RUN: i64 = 10_000;
+
+/// At most this many accounts of a project are read (`LIMIT_PER_PROJECT`).
+const ACCOUNTS_PER_PROJECT: i64 = 10_000;
+
+/// The issue a budget of a cost group is tracked by, until the allocation is ported.
+pub const COST_GROUP_ISSUE: &str = "#14581";
+
+/// What the scope as a whole is called in an unusual day's words.
+const WHOLE_NAME: &str = "the budget's costs as a whole";
+
+/// What every account of the project is called.
+const EVERY_ACCOUNT: &str = "every cloud account of the project";
+
+/// A budget, as the evaluator reads it (`CloudBudgetEvaluator.BUDGET_SELECT`).
+#[derive(Debug, Clone, Default)]
+pub struct Budget {
+    /// Its id.
+    pub id: Uuid,
+    /// Its project.
+    pub project_id: Uuid,
+    /// Its name.
+    pub name: Option<String>,
+    /// Whether it is checked.
+    pub is_enabled: bool,
+    /// What it counts.
+    pub scope: Option<String>,
+    /// Its account.
+    pub cloud_account_id: Option<Uuid>,
+    /// Its cost group.
+    pub cloud_cost_group_id: Option<Uuid>,
+    /// Its filter's rules.
+    pub filter_rules: Option<Value>,
+    /// What it may cost: a month's, or its period's.
+    pub monthly_amount: Option<f64>,
+    /// Its currency.
+    pub currency: Option<String>,
+    /// The basis it counts costs on.
+    pub cost_basis: Option<String>,
+    /// Its period.
+    pub period: Option<String>,
+    /// The month its fiscal year starts in.
+    pub fiscal_year_start_month: Option<i64>,
+    /// How a yearly budget is split into months.
+    pub plan_split: Option<String>,
+    /// Its own split.
+    pub monthly_plan: Option<Value>,
+    /// Its thresholds: "80,100".
+    pub alert_thresholds: Option<String>,
+    /// Whether it alerts when on course to be passed.
+    pub alert_on_projection: Option<bool>,
+    /// Whether it alerts on an unusual day.
+    pub alert_on_anomaly: Option<bool>,
+    /// Its own rule of an unusual day.
+    pub unusual_day_threshold: Option<f64>,
+    /// How that rule is measured.
+    pub unusual_day_threshold_unit: Option<String>,
+    /// Its alerts' severity.
+    pub alert_severity_id: Option<Uuid>,
+    /// What it remembers of its window's alerts.
+    pub alert_state: Option<Value>,
+    /// Whether its cost group's team is told.
+    pub notify_cost_group_team: Option<bool>,
+    /// This month so far, as last checked.
+    pub spent_this_month: Option<f64>,
+    /// This month on course, as last checked.
+    pub projected_this_month: Option<f64>,
+    /// The period so far, as last checked.
+    pub spent_this_period: Option<f64>,
+    /// The period on course, as last checked.
+    pub projected_this_period: Option<f64>,
+    /// The on-call policies its alerts page.
+    pub on_call_policy_ids: Vec<Uuid>,
+    /// The people it tells.
+    pub notify_user_ids: Vec<Uuid>,
+    /// The teams it tells.
+    pub notify_team_ids: Vec<Uuid>,
+}
+
+const BUDGET_SELECT: &str = r#"
+    SELECT b."_id", b."projectId", b."name", b."isEnabled", b."scope", b."cloudAccountId",
+           b."cloudCostGroupId", b."filterRules", b."monthlyAmount"::float8 AS "monthlyAmount",
+           b."currency", b."costBasis", b."period", b."fiscalYearStartMonth"::int8 AS "fiscalYearStartMonth",
+           b."planSplit", b."monthlyPlan", b."alertThresholds", b."alertOnProjection", b."alertOnAnomaly",
+           b."unusualDayThreshold"::float8 AS "unusualDayThreshold", b."unusualDayThresholdUnit",
+           b."alertSeverityId", b."alertState", b."notifyCostGroupTeam",
+           b."spentThisMonth"::float8 AS "spentThisMonth",
+           b."projectedThisMonth"::float8 AS "projectedThisMonth",
+           b."spentThisPeriod"::float8 AS "spentThisPeriod",
+           b."projectedThisPeriod"::float8 AS "projectedThisPeriod",
+           ARRAY(SELECT j."onCallDutyPolicyId" FROM "CloudBudgetOnCallDutyPolicy" j
+                   JOIN "OnCallDutyPolicy" p ON p."_id" = j."onCallDutyPolicyId" AND p."deletedAt" IS NULL
+                  WHERE j."cloudBudgetId" = b."_id" ORDER BY j."onCallDutyPolicyId") AS "onCallDutyPolicyIds",
+           ARRAY(SELECT j."userId" FROM "CloudBudgetNotifyUser" j
+                   JOIN "User" u ON u."_id" = j."userId" AND u."deletedAt" IS NULL
+                  WHERE j."cloudBudgetId" = b."_id" ORDER BY j."userId") AS "notifyUserIds",
+           ARRAY(SELECT j."teamId" FROM "CloudBudgetNotifyTeam" j
+                   JOIN "Team" t ON t."_id" = j."teamId" AND t."deletedAt" IS NULL
+                  WHERE j."cloudBudgetId" = b."_id" ORDER BY j."teamId") AS "notifyTeamIds"
+      FROM "CloudBudget" b"#;
+
+impl Budget {
+    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            name: row.try_get("name")?,
+            is_enabled: row
+                .try_get::<Option<bool>, _>("isEnabled")?
+                .unwrap_or(false),
+            scope: row.try_get("scope")?,
+            cloud_account_id: row.try_get("cloudAccountId")?,
+            cloud_cost_group_id: row.try_get("cloudCostGroupId")?,
+            filter_rules: row.try_get("filterRules")?,
+            monthly_amount: row.try_get("monthlyAmount")?,
+            currency: row.try_get("currency")?,
+            cost_basis: row.try_get("costBasis")?,
+            period: row.try_get("period")?,
+            fiscal_year_start_month: row.try_get("fiscalYearStartMonth")?,
+            plan_split: row.try_get("planSplit")?,
+            monthly_plan: row.try_get("monthlyPlan")?,
+            alert_thresholds: row.try_get("alertThresholds")?,
+            alert_on_projection: row.try_get("alertOnProjection")?,
+            alert_on_anomaly: row.try_get("alertOnAnomaly")?,
+            unusual_day_threshold: row.try_get("unusualDayThreshold")?,
+            unusual_day_threshold_unit: row.try_get("unusualDayThresholdUnit")?,
+            alert_severity_id: row.try_get("alertSeverityId")?,
+            alert_state: row.try_get("alertState")?,
+            notify_cost_group_team: row.try_get("notifyCostGroupTeam")?,
+            spent_this_month: row.try_get("spentThisMonth")?,
+            projected_this_month: row.try_get("projectedThisMonth")?,
+            spent_this_period: row.try_get("spentThisPeriod")?,
+            projected_this_period: row.try_get("projectedThisPeriod")?,
+            on_call_policy_ids: row.try_get("onCallDutyPolicyIds")?,
+            notify_user_ids: row.try_get("notifyUserIds")?,
+            notify_team_ids: row.try_get("notifyTeamIds")?,
+        })
+    }
+
+    /// The budget's name, as an alert names it.
+    fn display_name(&self) -> &str {
+        self.name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Cloud budget")
+    }
+
+    /// Its currency, upper case (`(budget.currency || "USD").toUpperCase()`).
+    fn currency(&self) -> String {
+        self.currency
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .unwrap_or("USD")
+            .to_uppercase()
+    }
+
+    /// `Number(budget.monthlyAmount) || 0`.
+    fn amount(&self) -> f64 {
+        self.monthly_amount.filter(|a| a.is_finite()).unwrap_or(0.0)
+    }
+
+    fn scope(&self) -> BudgetScope {
+        BudgetScope::read(self.scope.as_deref(), self.cloud_account_id.is_some())
+    }
+
+    fn unusual_day_rule(&self) -> Option<UnusualDayRule> {
+        read_unusual_day_rule(
+            self.unusual_day_threshold,
+            self.unusual_day_threshold_unit.as_deref(),
+        )
+    }
+
+    /// `isSummaryBudget`: every account, or one, for a month, with no rule of its own of an
+    /// unusual day - checked from the accounts' summaries.
+    pub fn is_summary_budget(&self) -> bool {
+        matches!(
+            self.scope(),
+            BudgetScope::AllAccounts | BudgetScope::Account
+        ) && BudgetPeriod::read(self.period.as_deref()) == BudgetPeriod::Month
+            && self.unusual_day_rule().is_none()
+    }
+
+    fn check_window(&self, today: NaiveDate) -> CheckWindow {
+        check_window(
+            BudgetPeriod::read(self.period.as_deref()),
+            read_fiscal_year_start_month(self.fiscal_year_start_month),
+            self.amount(),
+            PlanSplit::read(self.plan_split.as_deref()),
+            self.monthly_plan.as_ref(),
+            today,
+        )
+    }
+}
+
+/// Why a budget was not checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BudgetFailure {
+    /// Its costs could not be read: nothing was written.
+    CostRead(String),
+    /// The Rust server cannot count its costs yet: nothing was written.
+    NotPorted(String),
+    /// The database could not be read or written.
+    Database(String),
+}
+
+impl std::fmt::Display for BudgetFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CostRead(message) | Self::NotPorted(message) | Self::Database(message) => {
+                f.write_str(message)
+            }
+        }
+    }
+}
+
+impl From<CostReadError> for BudgetFailure {
+    fn from(err: CostReadError) -> Self {
+        Self::CostRead(err.0)
+    }
+}
+
+impl From<sqlx::Error> for BudgetFailure {
+    fn from(err: sqlx::Error) -> Self {
+        Self::Database(format!("The database could not be read or written: {err}"))
+    }
+}
+
+impl From<DbError> for BudgetFailure {
+    fn from(err: DbError) -> Self {
+        Self::Database(format!("The database could not be read or written: {err}"))
+    }
+}
+
+/// What a check found (`CloudBudgetCheck`).
+#[derive(Debug, Clone)]
+pub struct Check {
+    /// The window checked.
+    pub window: CheckWindow,
+    /// What was spent.
+    pub spend: Spend,
+    /// This month so far.
+    pub month_spent: f64,
+    /// This month on course.
+    pub month_projected: f64,
+    /// The period so far.
+    pub period_spent: f64,
+    /// The period on course.
+    pub period_projected: f64,
+    /// The unusual days found.
+    pub anomaly_days: Vec<AnomalyDay>,
+    /// What the budget counts, in words.
+    pub scope: String,
+    /// The window, in words, of a budget checked from costs.
+    pub described_window: Option<DescribedWindow>,
+    /// How its costs were read, of a budget checked from costs.
+    pub read: Option<ScopeRead>,
+    /// Its cost group's team.
+    pub cost_group_team_id: Option<Uuid>,
+    /// The basis its costs are on.
+    pub basis: CostBasis,
+}
+
+/// What a budget's costs over its window came to (`CloudBudgetFiguresRead`).
+#[derive(Debug, Clone, Default)]
+pub struct Figures {
+    /// Its period's.
+    pub period: WindowSpend,
+    /// The window checked: its period's, or this month's of a yearly plan.
+    pub window: WindowSpend,
+    /// Whether any cost of the window was read.
+    pub has_data: bool,
+}
+
+/// `CloudBudgetFigures.getDaysWindow`: the days read by the day - this month's, and at least
+/// the eight before today for the pace.
+fn days_window(today: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let month_start = start_of_month(today);
+    let week_back = add_days(today, -8);
+    (week_back.min(month_start), today)
+}
+
+/// `CloudBudgetFigures.read`: the period's costs so far and on course - the months after this
+/// one as forecast from the months before it - and the window's.
+pub async fn read_figures(
+    client: &ClickHouseClient,
+    read: &ScopeRead,
+    window: &CheckWindow,
+    today: NaiveDate,
+) -> Result<Figures, CostReadError> {
+    let this_month = to_month(today);
+    let period_months = &window.period.window.months;
+    let has_earlier_months = period_months.iter().any(|month| *month < this_month);
+    let wants_forecast = period_months.iter().any(|month| *month > this_month);
+    let (days_start, days_last) = days_window(today);
+    let last_month_end = add_days(start_of_month(today), -1);
+    let daily_totals: DailyTotals = read.read_days(client, days_start, days_last).await?;
+    let months_start = if wants_forecast {
+        let history_start = history_window(today, CLOUD_COST_HISTORY_DAYS).map(|(start, _)| start);
+        let period_start = window.period.window.start;
+        Some(match history_start {
+            Some(start) if start <= period_start => start,
+            _ => period_start,
+        })
+    } else if has_earlier_months {
+        Some(window.period.window.start)
+    } else {
+        None
+    };
+    let past_months: BTreeMap<String, f64> = match months_start {
+        Some(start) if start <= last_month_end => {
+            read.read_months(client, start, last_month_end).await?
+        }
+        _ => BTreeMap::new(),
+    };
+    let month = project_month_cost(&daily_totals, today);
+    let later_months = wants_forecast
+        .then(|| forecast_months_ahead(&past_months, &this_month, month.daily_pace.unwrap_or(0.0)));
+    let period = project_window(
+        &window.period.window,
+        today,
+        &past_months,
+        &daily_totals,
+        later_months.as_ref(),
+    );
+    let window_spend = if window.is_plan_month {
+        project_window(&window.window, today, &past_months, &daily_totals, None)
+    } else {
+        period.clone()
+    };
+    let has_data = !daily_totals.is_empty()
+        || past_months
+            .keys()
+            .any(|month| window.window.months.contains(month));
+    Ok(Figures {
+        period,
+        window: window_spend,
+        has_data,
+    })
+}
+
+/// `getScopeAnomalyDays`: the unusual days of the budget's own costs of the last week that
+/// started then - by its own rule, or as an account's are found.
+pub fn scope_anomaly_days(
+    totals: &DailyServiceTotals,
+    rule: Option<&UnusualDayRule>,
+    scope: &str,
+    today: NaiveDate,
+) -> Vec<AnomalyDay> {
+    let latest_day = totals
+        .iter()
+        .filter(|(_, services)| services.values().sum::<f64>() != 0.0)
+        .map(|(day, _)| day.clone())
+        .max();
+    let anomalies = match rule {
+        Some(rule) => find_unusual_days(totals, latest_day.as_deref(), rule),
+        None => find_anomalies(totals, latest_day.as_deref()),
+    };
+    let oldest = oldest_anomaly_day(today);
+    let grouped = group_by_day(&anomalies);
+    let started: Vec<AnomalyGroup> = if rule.is_some() {
+        grouped
+            .iter()
+            .filter(|group| {
+                let day_before = from_day(&group.day).map(|day| to_day(add_days(day, -1)));
+                !grouped
+                    .iter()
+                    .any(|other| Some(&other.day) == day_before.as_ref())
+            })
+            .cloned()
+            .collect()
+    } else {
+        started_anomalies(&grouped)
+    };
+    started
+        .into_iter()
+        .filter(|group| group.day.as_str() >= oldest.as_str())
+        .map(|group| AnomalyDay {
+            account_row_id: SCOPE_ANOMALY_ROW.to_string(),
+            account_scope: scope.to_string(),
+            day: group.day,
+            anomalies: group.anomalies,
+        })
+        .collect()
+}
+
+/// `getCloudProviderLabel`.
+fn provider_label(provider: &str) -> String {
+    match provider {
+        "aws" => "AWS".to_string(),
+        "gcp" => "Google Cloud".to_string(),
+        "azure" => "Azure".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// `getAccountScope`: "the web account (AWS 123456789012)".
+pub fn account_scope(
+    name: Option<&str>,
+    provider: Option<&str>,
+    account_id: Option<&str>,
+) -> String {
+    let account_id = account_id.unwrap_or_default();
+    let shown = name.filter(|n| !n.is_empty()).unwrap_or(account_id);
+    format!(
+        "the {shown} account ({} {account_id})",
+        provider_label(provider.unwrap_or_default())
+    )
+}
+
+/// What a budget's scope is called, and its cost group's team (`getScopeWords`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ScopeWords {
+    words: String,
+    cost_group_team_id: Option<Uuid>,
+}
+
+/// The people of a budget (`getPeople`).
+#[derive(Debug, Clone, Default)]
+struct People {
+    readers: Vec<Uuid>,
+    owner_user_ids: Vec<Uuid>,
+    owner_team_ids: Vec<Uuid>,
+}
+
+/// One run of the evaluator (`EvaluationRun`): what it read once for every budget.
+#[derive(Debug)]
+pub struct Evaluator<'a> {
+    deps: &'a ExecutorDeps,
+    project_names: HashMap<Uuid, String>,
+    project_bases: HashMap<Uuid, CostBasis>,
+}
+
+impl<'a> Evaluator<'a> {
+    /// A run reading and writing through `deps`.
+    pub fn new(deps: &'a ExecutorDeps) -> Self {
+        Self {
+            deps,
+            project_names: HashMap::new(),
+            project_bases: HashMap::new(),
+        }
+    }
+
+    fn pool(&self) -> &PgPool {
+        &self.deps.pool
+    }
+
+    fn clickhouse(&self) -> Result<&ClickHouseClient, BudgetFailure> {
+        self.deps.clickhouse.as_ref().ok_or_else(|| {
+            BudgetFailure::CostRead(
+                "The budget's costs could not be read: the server has no ClickHouse.".to_string(),
+            )
+        })
+    }
+
+    /// The enabled budgets, the newest first, as Node's `findBy` reads them; the run visits
+    /// them in its own order ([`super::rotation`]).
+    pub async fn enabled_budgets(&self) -> Result<Vec<Budget>, sqlx::Error> {
+        let sql = format!(
+            r#"{BUDGET_SELECT}
+               WHERE b."deletedAt" IS NULL AND b."isEnabled" = TRUE
+               ORDER BY b."createdAt" DESC, b."_id" ASC
+               LIMIT $1"#
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(BUDGETS_PER_RUN)
+            .fetch_all(self.pool())
+            .await?;
+        rows.iter().map(Budget::from_row).collect()
+    }
+
+    /// One budget, unless it is gone.
+    pub async fn budget(&self, budget_id: Uuid) -> Result<Option<Budget>, sqlx::Error> {
+        let sql = format!(r#"{BUDGET_SELECT} WHERE b."_id" = $1 AND b."deletedAt" IS NULL"#);
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(budget_id)
+            .fetch_optional(self.pool())
+            .await?;
+        row.as_ref().map(Budget::from_row).transpose()
+    }
+
+    /// `getBudgetBasis`: the budget's own basis, or its project's.
+    async fn basis_of(&mut self, budget: &Budget) -> Result<CostBasis, sqlx::Error> {
+        if let Some(basis) = CostBasis::read(budget.cost_basis.as_deref()) {
+            return Ok(basis);
+        }
+        if let Some(basis) = self.project_bases.get(&budget.project_id) {
+            return Ok(*basis);
+        }
+        let stored: Option<String> = sqlx::query_scalar(
+            r#"SELECT "costBasis" FROM "CloudCostSetting"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC LIMIT 1"#,
+        )
+        .bind(budget.project_id)
+        .fetch_optional(self.pool())
+        .await?
+        .flatten();
+        let basis = CostBasis::read(stored.as_deref()).unwrap_or(DEFAULT_COST_BASIS);
+        self.project_bases.insert(budget.project_id, basis);
+        Ok(basis)
+    }
+
+    async fn project_name(&mut self, project_id: Uuid) -> Result<String, sqlx::Error> {
+        if let Some(name) = self.project_names.get(&project_id) {
+            return Ok(name.clone());
+        }
+        let name: Option<String> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(self.pool())
+        .await?
+        .flatten();
+        let name = name.unwrap_or_default();
+        self.project_names.insert(project_id, name.clone());
+        Ok(name)
+    }
+
+    /// `checkFromSummaries`.
+    async fn check_from_summaries(
+        &self,
+        budget: &Budget,
+        today: NaiveDate,
+        basis: CostBasis,
+    ) -> Result<Check, BudgetFailure> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "name", "provider", "accountId", "costSummary" FROM "CloudAccount"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+                 AND ($2::uuid IS NULL OR "_id" = $2)
+               ORDER BY "createdAt" DESC, "_id" ASC
+               LIMIT $3"#,
+        )
+        .bind(budget.project_id)
+        .bind(budget.cloud_account_id)
+        .bind(ACCOUNTS_PER_PROJECT)
+        .fetch_all(self.pool())
+        .await?;
+        let mut accounts = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: Uuid = row.try_get("_id")?;
+            let name: Option<String> = row.try_get("name")?;
+            let provider: Option<String> = row.try_get("provider")?;
+            let account_id: Option<String> = row.try_get("accountId")?;
+            let summary: Option<Value> = row.try_get("costSummary")?;
+            accounts.push(AccountSummary {
+                id: id.to_string(),
+                scope: account_scope(name.as_deref(), provider.as_deref(), account_id.as_deref()),
+                summary: CostSummary::read(summary.as_ref()).map(|s| s.in_basis(basis)),
+            });
+        }
+        let currency = budget.currency();
+        let summaries: Vec<Option<CostSummary>> = accounts
+            .iter()
+            .map(|account| account.summary.clone())
+            .collect();
+        let spend = compute_spend(&currency, &summaries, today);
+        let scope = match (budget.cloud_account_id, accounts.first()) {
+            (Some(_), Some(first)) => first.scope.clone(),
+            _ => EVERY_ACCOUNT.to_string(),
+        };
+        Ok(Check {
+            window: check_window(
+                BudgetPeriod::Month,
+                1,
+                budget.amount(),
+                PlanSplit::read(None),
+                None,
+                today,
+            ),
+            month_spent: spend.spent,
+            month_projected: spend.projected,
+            period_spent: spend.spent,
+            period_projected: spend.projected,
+            anomaly_days: anomaly_days(&currency, &accounts, today),
+            spend,
+            scope,
+            described_window: None,
+            read: None,
+            cost_group_team_id: None,
+            basis,
+        })
+    }
+
+    /// `getScopeWords`: what the budget's scope is called; `None` when its account or cost
+    /// group is gone.
+    async fn scope_words(
+        &self,
+        budget: &Budget,
+        scope: BudgetScope,
+    ) -> Result<Option<ScopeWords>, sqlx::Error> {
+        match scope {
+            BudgetScope::AllAccounts => Ok(Some(ScopeWords {
+                words: EVERY_ACCOUNT.to_string(),
+                cost_group_team_id: None,
+            })),
+            BudgetScope::Filter => Ok(Some(ScopeWords {
+                words: "the costs its filter counts".to_string(),
+                cost_group_team_id: None,
+            })),
+            BudgetScope::Account => {
+                let Some(account_id) = budget.cloud_account_id else {
+                    return Ok(None);
+                };
+                let row = sqlx::query(
+                    r#"SELECT "name", "provider", "accountId" FROM "CloudAccount"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(account_id)
+                .bind(budget.project_id)
+                .fetch_optional(self.pool())
+                .await?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let name: Option<String> = row.try_get("name")?;
+                let provider: Option<String> = row.try_get("provider")?;
+                let provider_account: Option<String> = row.try_get("accountId")?;
+                Ok(Some(ScopeWords {
+                    words: account_scope(
+                        name.as_deref(),
+                        provider.as_deref(),
+                        provider_account.as_deref(),
+                    ),
+                    cost_group_team_id: None,
+                }))
+            }
+            BudgetScope::CostGroup => {
+                let Some(group_id) = budget.cloud_cost_group_id else {
+                    return Ok(None);
+                };
+                let row = sqlx::query(
+                    r#"SELECT "name", "teamId" FROM "CloudCostGroup"
+                       WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+                )
+                .bind(group_id)
+                .bind(budget.project_id)
+                .fetch_optional(self.pool())
+                .await?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let name: Option<String> = row.try_get("name")?;
+                Ok(Some(ScopeWords {
+                    words: format!(
+                        "the {} cost group",
+                        name.as_deref()
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or("cost group")
+                    ),
+                    cost_group_team_id: row.try_get("teamId")?,
+                }))
+            }
+        }
+    }
+
+    /// `checkFromCosts`: the budget's own scope, period and basis, read from ClickHouse;
+    /// `None` when its account or cost group is gone, so it is not checked.
+    async fn check_from_costs(
+        &self,
+        budget: &Budget,
+        today: NaiveDate,
+        basis: CostBasis,
+    ) -> Result<Option<Check>, BudgetFailure> {
+        let scope = budget.scope();
+        let Some(scope_words) = self.scope_words(budget, scope).await? else {
+            tracing::debug!(
+                budget_id = %budget.id,
+                "Cloud budget {}: its {} is gone, so it is not checked.",
+                budget.id,
+                if scope == BudgetScope::CostGroup { "cost group" } else { "account" }
+            );
+            return Ok(None);
+        };
+        if scope == BudgetScope::CostGroup {
+            return Err(BudgetFailure::NotPorted(format!(
+                "A budget of a cost group is not counted by this OneUptime server yet: the cost groups' allocation (shared costs and their splits) is not ported ({COST_GROUP_ISSUE})."
+            )));
+        }
+        // Node reads rules it cannot read as none (`readFilterRules`).
+        let rules = if scope == BudgetScope::Filter {
+            read_rules(budget.filter_rules.as_ref()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let client = self.clickhouse()?;
+        let currency = budget.currency();
+        let window = budget.check_window(today);
+        let facts = if scope == BudgetScope::Filter && !rules.is_empty() {
+            load_facts(self.pool(), budget.project_id, &rules).await?
+        } else {
+            Facts::default()
+        };
+        let mut read = ScopeRead {
+            project_id: budget.project_id,
+            scope,
+            cloud_account_id: budget.cloud_account_id,
+            rules,
+            facts,
+            currency: currency.clone(),
+            basis,
+        };
+        if rule_fields(&read.rules).contains(&Field::App) {
+            read.facts.apps = self.app_facts(client, &read, &window, today).await?;
+        }
+        let figures = read_figures(client, &read, &window, today).await?;
+        let rule = budget.unusual_day_rule();
+        let anomaly_days = if budget.alert_on_anomaly == Some(false) {
+            Vec::new()
+        } else {
+            let totals = read
+                .read_days_by_service(
+                    client,
+                    add_days(today, -(ANOMALY_DAYS_JUDGED + ANOMALY_BASELINE_DAYS)),
+                    today,
+                )
+                .await?;
+            scope_anomaly_days(&totals, rule.as_ref(), &scope_words.words, today)
+        };
+        let this_month = to_month(today);
+        let described_window = DescribedWindow {
+            noun: window.noun(),
+            is_plan_month: window.is_plan_month,
+            last_day: window.window.last_day,
+            has_later_months: window.window.months.iter().any(|month| *month > this_month),
+            year_amount: window.is_plan_month.then(|| budget.amount()),
+            unusual_day_rule: rule,
+            whole_name: Some(WHOLE_NAME),
+        };
+        Ok(Some(Check {
+            spend: Spend {
+                spent: figures.window.spent,
+                projected: figures.window.projected,
+                accounts_counted: u32::from(figures.has_data),
+                accounts_in_other_currencies: 0,
+                top_services: Vec::new(),
+            },
+            month_spent: figures.window.month_spent,
+            month_projected: figures.window.month_projected,
+            period_spent: figures.period.spent,
+            period_projected: figures.period.projected,
+            anomaly_days,
+            scope: scope_words.words,
+            described_window: Some(described_window),
+            read: Some(read),
+            cost_group_team_id: scope_words.cost_group_team_id,
+            basis,
+            window,
+        }))
+    }
+
+    /// `CloudCostAllocationFacts.readApps`: the apps the budget's rules name, each with the
+    /// resources its platform bills it under. Node reads the platforms' billed resources over
+    /// each read's own days; they are read here once, over every day this check reads - an
+    /// app's resource billed outside one read's days adds nothing to that read, so the sums are
+    /// the same.
+    async fn app_facts(
+        &self,
+        client: &ClickHouseClient,
+        read: &ScopeRead,
+        window: &CheckWindow,
+        today: NaiveDate,
+    ) -> Result<Vec<super::rules::AppFact>, BudgetFailure> {
+        let apps = read_apps(
+            self.pool(),
+            read.project_id,
+            &rule_ids(&read.rules, Field::App),
+        )
+        .await?;
+        let rows = if apps_need_platform_rows(&apps, &read.facts.environments) {
+            let mut start = window
+                .period
+                .window
+                .start
+                .min(window.window.start)
+                .min(add_days(
+                    today,
+                    -(ANOMALY_DAYS_JUDGED + ANOMALY_BASELINE_DAYS),
+                ))
+                .min(days_window(today).0);
+            if let Some((history_start, _)) = history_window(today, CLOUD_COST_HISTORY_DAYS) {
+                start = start.min(history_start);
+            }
+            read.read_platform_rows(client, start, today).await?
+        } else {
+            Vec::new()
+        };
+        Ok(to_app_facts(&apps, &read.facts.environments, &rows))
+    }
+
+    /// `getPeople`: the people the budget names, the accepted members of the teams it names
+    /// (its cost group's team too, unless it says not to), and of those, who may read it.
+    async fn people(
+        &self,
+        budget: &Budget,
+        cost_group_team_id: Option<Uuid>,
+    ) -> Result<People, sqlx::Error> {
+        let owner_user_ids = budget.notify_user_ids.clone();
+        let mut owner_team_ids = budget.notify_team_ids.clone();
+        if let Some(team) = cost_group_team_id {
+            if budget.notify_cost_group_team != Some(false) && !owner_team_ids.contains(&team) {
+                owner_team_ids.push(team);
+            }
+        }
+        if owner_user_ids.is_empty() && owner_team_ids.is_empty() {
+            return Ok(People {
+                readers: Vec::new(),
+                owner_user_ids,
+                owner_team_ids,
+            });
+        }
+        let people = super::notices::people(
+            self.pool(),
+            budget.project_id,
+            &owner_user_ids,
+            &owner_team_ids,
+        )
+        .await?;
+        Ok(People {
+            readers: who_can_read(self.pool(), budget.project_id, &people).await,
+            owner_user_ids,
+            owner_team_ids,
+        })
+    }
+
+    /// `raise`: the alert, unless one of its window and kind is open; `None` when it was not
+    /// raised.
+    #[allow(clippy::too_many_arguments)]
+    async fn raise(
+        &self,
+        budget: &Budget,
+        check: &Check,
+        amount: f64,
+        currency: &str,
+        alert: &AlertKind,
+        window_key: &str,
+        today: NaiveDate,
+        people: &People,
+    ) -> Result<Option<Uuid>, BudgetFailure> {
+        let project_id = budget.project_id;
+        let fingerprint = fingerprint(&budget.id.to_string(), window_key, alert);
+        if open_alert(self.pool(), project_id, &fingerprint)
+            .await?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let Some(severity_id) =
+            severity_id(self.pool(), project_id, budget.alert_severity_id).await?
+        else {
+            tracing::error!(
+                budget_id = %budget.id,
+                "Cloud budget {}: the project has no alert severity, so its alert could not be raised.",
+                budget.id
+            );
+            return Ok(None);
+        };
+        let words = self.describe(budget, check, amount, currency, alert, today);
+        Ok(create_alert(
+            self.deps,
+            &NewAlert {
+                project_id,
+                title: words.title,
+                description: words.description,
+                root_cause: words.root_cause,
+                severity_id,
+                fingerprint,
+                on_call_policy_ids: budget.on_call_policy_ids.clone(),
+                owner_user_ids: people.owner_user_ids.clone(),
+                owner_teams_ids: people.owner_team_ids.clone(),
+            },
+        )
+        .await?)
+    }
+
+    fn describe(
+        &self,
+        budget: &Budget,
+        check: &Check,
+        amount: f64,
+        currency: &str,
+        alert: &AlertKind,
+        today: NaiveDate,
+    ) -> AlertWords {
+        describe(&DescribeInput {
+            budget_name: budget.display_name(),
+            scope: &check.scope,
+            amount,
+            currency,
+            spend: &check.spend,
+            alert,
+            basis: Some(check.basis),
+            today,
+            window: check.described_window.as_ref(),
+        })
+    }
+
+    /// `resolveAlert`: an alert of a window that is over, resolved; a failure is logged, as
+    /// Node logs it.
+    async fn resolve_alert(&self, project_id: Uuid, alert_id: &str, previous_window_key: &str) {
+        let Ok(alert_id) = Uuid::parse_str(alert_id) else {
+            return;
+        };
+        let root_cause = if previous_window_key.ends_with("/3") {
+            "Resolved by OneUptime: the quarter this cloud budget alert was raised in is over."
+        } else if previous_window_key.ends_with("/12") {
+            "Resolved by OneUptime: the year this cloud budget alert was raised in is over."
+        } else {
+            "Resolved by OneUptime: the month this cloud budget alert was raised in is over."
+        };
+        resolve_alert(self.deps, project_id, alert_id, root_cause, "cloud budget").await;
+    }
+
+    /// `toNoticeFacts`.
+    #[allow(clippy::too_many_arguments)]
+    async fn notice_facts(
+        &mut self,
+        budget: &Budget,
+        check: &Check,
+        amount: f64,
+        currency: &str,
+        threshold: f64,
+        today: NaiveDate,
+    ) -> Result<NoticeFacts, sqlx::Error> {
+        let words = self.describe(
+            budget,
+            check,
+            amount,
+            currency,
+            &AlertKind::Threshold(threshold),
+            today,
+        );
+        Ok(NoticeFacts {
+            budget_id: budget.id,
+            project_id: budget.project_id,
+            budget_name: budget.display_name().to_string(),
+            project_name: self.project_name(budget.project_id).await?,
+            threshold: ou_model_hooks::js::to_string(&ou_model_hooks::js::number_value(threshold)),
+            title: words.title,
+            description: words.description,
+            root_cause: words.root_cause,
+            budget_link: budget_link(&self.deps.public_base_url(), budget.project_id, budget.id),
+        })
+    }
+
+    /// `readNoticeFacts`: what a notice a stopped run left says, from what the budget's last
+    /// check wrote; `None` when the budget is gone or turned off.
+    async fn read_notice_facts(
+        &mut self,
+        budget_id: Uuid,
+        threshold: f64,
+    ) -> Result<Option<NoticeFacts>, BudgetFailure> {
+        let Some(budget) = self.budget(budget_id).await? else {
+            return Ok(None);
+        };
+        if !budget.is_enabled {
+            return Ok(None);
+        }
+        let today = Utc::now().date_naive();
+        let window = budget.check_window(today);
+        let scope = budget.scope();
+        let scope_words = self.scope_words(&budget, scope).await?;
+        let is_month = window.is_plan_month || window.window.months.len() == 1;
+        let this_month = to_month(today);
+        let basis = self.basis_of(&budget).await?;
+        let number = |value: Option<f64>| value.filter(|v| v.is_finite()).unwrap_or(0.0);
+        let check = Check {
+            spend: Spend {
+                spent: number(if is_month {
+                    budget.spent_this_month
+                } else {
+                    budget.spent_this_period
+                }),
+                projected: number(if is_month {
+                    budget.projected_this_month
+                } else {
+                    budget.projected_this_period
+                }),
+                accounts_counted: 1,
+                accounts_in_other_currencies: 0,
+                top_services: Vec::new(),
+            },
+            month_spent: number(budget.spent_this_month),
+            month_projected: number(budget.projected_this_month),
+            period_spent: number(budget.spent_this_period),
+            period_projected: number(budget.projected_this_period),
+            anomaly_days: Vec::new(),
+            scope: scope_words
+                .map(|words| words.words)
+                .unwrap_or_else(|| "the costs it counts".to_string()),
+            described_window: Some(DescribedWindow {
+                noun: window.noun(),
+                is_plan_month: window.is_plan_month,
+                last_day: window.window.last_day,
+                has_later_months: window.window.months.iter().any(|month| *month > this_month),
+                year_amount: window.is_plan_month.then(|| budget.amount()),
+                unusual_day_rule: None,
+                whole_name: None,
+            }),
+            read: None,
+            cost_group_team_id: None,
+            basis,
+            window: window.clone(),
+        };
+        let currency = budget.currency();
+        Ok(Some(
+            self.notice_facts(&budget, &check, window.amount, &currency, threshold, today)
+                .await?,
+        ))
+    }
+
+    /// `CloudBudgetNotices.resume`: the notices a stopped run left to be told, told. Never
+    /// fails: what goes wrong is logged, and a later run tries again.
+    pub async fn resume_notices(&mut self) -> u64 {
+        let now = Utc::now();
+        let left = match find_left_part_way(self.pool(), now).await {
+            Ok(left) => left,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "Could not read the owners a stopped run of CloudBudgetThresholdPassed left to be told"
+                );
+                return 0;
+            }
+        };
+        let mut told = 0;
+        for notice in left {
+            match self.resume_one(&notice, now).await {
+                Ok(count) => told += count,
+                Err(err) => {
+                    tracing::error!(
+                        budget_id = %notice.budget_id,
+                        error = %err,
+                        "Telling the owners a stopped run left to be told of CloudBudgetThresholdPassed {} failed. A later run tries again.",
+                        notice.budget_id
+                    );
+                }
+            }
+        }
+        told
+    }
+
+    async fn resume_one(
+        &mut self,
+        notice: &super::notices::LeftPartWay,
+        now: DateTime<Utc>,
+    ) -> Result<u64, BudgetFailure> {
+        let delivery: Delivery = take_up(self.pool(), notice, now).await?;
+        if delivery.to_tell.is_empty() {
+            return Ok(0);
+        }
+        let threshold = threshold_of_occurrence(notice.occurrence);
+        match self.read_notice_facts(notice.budget_id, threshold).await? {
+            Some(facts) => Ok(tell(self.deps, &delivery, &facts).await),
+            None => {
+                give_up(
+                    self.pool(),
+                    &delivery,
+                    "the budget is gone, or turned off",
+                    now,
+                )
+                .await?;
+                Ok(0)
+            }
+        }
+    }
+
+    /// `evaluate`: one budget checked - `false` when it was not, its account or cost group
+    /// being gone.
+    pub async fn evaluate(&mut self, budget: &Budget) -> Result<bool, BudgetFailure> {
+        let now = Utc::now();
+        let today = now.date_naive();
+        let basis = self.basis_of(budget).await?;
+        let check = if budget.is_summary_budget() {
+            Some(self.check_from_summaries(budget, today, basis).await?)
+        } else {
+            self.check_from_costs(budget, today, basis).await?
+        };
+        let Some(mut check) = check else {
+            return Ok(false);
+        };
+        let currency = budget.currency();
+        let amount = check.window.amount;
+        let thresholds: Vec<f64> = read_cloud_budget_thresholds(&json!(budget
+            .alert_thresholds
+            .clone()
+            .unwrap_or_default()))
+        .into_iter()
+        .map(|threshold| threshold as f64)
+        .collect();
+        let previous = AlertState::read(budget.alert_state.as_ref());
+        let mut decision = decide(&DecideInput {
+            amount,
+            thresholds: &thresholds,
+            alert_on_projection: budget.alert_on_projection != Some(false),
+            alert_on_anomaly: budget.alert_on_anomaly != Some(false),
+            anomaly_days: &check.anomaly_days,
+            spend: &check.spend,
+            state: previous.as_ref(),
+            today,
+            window_key: &check.window.window.key,
+        });
+        let previous_key = previous
+            .as_ref()
+            .map(|state| state.month.clone())
+            .unwrap_or_default();
+        for alert_id in &decision.resolve_alert_ids {
+            self.resolve_alert(budget.project_id, alert_id, &previous_key)
+                .await;
+        }
+        let mut notices: Vec<(Delivery, NoticeFacts)> = Vec::new();
+        if !decision.raise.is_empty() && budget.is_enabled {
+            let people = self.people(budget, check.cost_group_team_id).await?;
+            let raises_more_than_days = decision
+                .raise
+                .iter()
+                .any(|alert| !matches!(alert, AlertKind::Anomaly(_)));
+            if raises_more_than_days {
+                if let Some(read) = &check.read {
+                    check.spend.top_services = read
+                        .read_top_services(
+                            self.clickhouse()?,
+                            check.window.window.start,
+                            today,
+                            ALERT_SERVICES,
+                        )
+                        .await?;
+                }
+            }
+            for alert in decision.raise.clone() {
+                if let AlertKind::Threshold(threshold) = alert {
+                    if is_notice_only(threshold, !people.readers.is_empty()) {
+                        let delivery = plan(
+                            self.pool(),
+                            budget.project_id,
+                            budget.id,
+                            &decision.state.month,
+                            threshold,
+                            &people.readers,
+                            now,
+                        )
+                        .await;
+                        let facts = self
+                            .notice_facts(budget, &check, amount, &currency, threshold, today)
+                            .await?;
+                        notices.push((delivery, facts));
+                        continue;
+                    }
+                }
+                if let Some(alert_id) = self
+                    .raise(
+                        budget,
+                        &check,
+                        amount,
+                        &currency,
+                        &alert,
+                        &decision.state.month,
+                        today,
+                        &people,
+                    )
+                    .await?
+                {
+                    decision.state.alert_ids.push(alert_id.to_string());
+                }
+            }
+        }
+        sqlx::query(
+            r#"UPDATE "CloudBudget"
+               SET "spentThisMonth" = $2::float8::numeric,
+                   "projectedThisMonth" = $3::float8::numeric,
+                   "spentThisPeriod" = $4::float8::numeric,
+                   "projectedThisPeriod" = $5::float8::numeric,
+                   "lastCheckedAt" = $6,
+                   "alertState" = $7,
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(budget.id)
+        .bind(check.month_spent)
+        .bind(check.month_projected)
+        .bind(check.period_spent)
+        .bind(check.period_projected)
+        .bind(now)
+        .bind(decision.state.to_json())
+        .execute(self.pool())
+        .await?;
+        for (delivery, facts) in &notices {
+            tell(self.deps, delivery, facts).await;
+        }
+        Ok(true)
+    }
+}
+
+/// What a run did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunReport {
+    /// The budgets checked and written.
+    pub checked: u64,
+    /// The budgets not checked: their account or cost group is gone.
+    pub not_checked: u64,
+    /// The budgets the run had no time left for.
+    pub left_for_later: u64,
+    /// The budgets this server cannot count yet, each with why; none of them was written, and
+    /// none fails the run.
+    pub not_supported: Vec<(Uuid, String)>,
+    /// The budgets that could not be checked, each with why; none of them was written.
+    pub failed: Vec<(Uuid, BudgetFailure)>,
+}
+
+/// `evaluateAll`: the notices a stopped run left, then each enabled budget, from just after
+/// the one the last run started last, until `deadline` passes (`JobRotation`).
+pub async fn evaluate_all(
+    deps: &ExecutorDeps,
+    ctx: &WorkerJobContext,
+) -> Result<RunReport, sqlx::Error> {
+    let mut evaluator = Evaluator::new(deps);
+    evaluator.resume_notices().await;
+    let budgets = evaluator.enabled_budgets().await?;
+    let cursor = if budgets.is_empty() {
+        None
+    } else {
+        read_cursor(deps.cache.as_ref(), EVALUATE_BUDGETS_JOB).await
+    };
+    let budgets = order_for_rotation(
+        budgets,
+        |budget| Some(budget.id.to_string()),
+        cursor.as_deref(),
+    );
+    let mut rotation = RotationRun::new(deps.cache.as_ref(), EVALUATE_BUDGETS_JOB);
+    let mut report = RunReport::default();
+    for (index, (key, budget)) in budgets.iter().enumerate() {
+        if !rotation.begin(key, &ctx.deadline).await {
+            report.left_for_later = (budgets.len() - index) as u64;
+            break;
+        }
+        match evaluator.evaluate(budget).await {
+            Ok(true) => report.checked += 1,
+            Ok(false) => report.not_checked += 1,
+            Err(BudgetFailure::NotPorted(reason)) => {
+                tracing::warn!(
+                    budget_id = %budget.id,
+                    "Cloud budget {} was not checked: {reason}",
+                    budget.id
+                );
+                report.not_supported.push((budget.id, reason));
+            }
+            Err(failure) => {
+                tracing::error!(
+                    budget_id = %budget.id,
+                    "Cloud budget {} could not be checked: {failure}",
+                    budget.id
+                );
+                report.failed.push((budget.id, failure));
+            }
+        }
+    }
+    rotation.finish(budgets.len());
+    Ok(report)
+}
+
+/// The run's outcome: failed, naming each budget that could not be checked.
+pub fn run_result(report: &RunReport) -> Result<JobExecutionResult, HandlerError> {
+    let mut summary = format!(
+        "Checked {} cloud budget(s); {} not checked as their account or cost group is gone; {} left for the next run.",
+        report.checked, report.not_checked, report.left_for_later
+    );
+    if !report.not_supported.is_empty() {
+        let unsupported: Vec<String> = report
+            .not_supported
+            .iter()
+            .map(|(id, reason)| format!("{id}: {reason}"))
+            .collect();
+        summary.push_str(&format!(
+            " {} not checked, as this server cannot count them yet: {}",
+            report.not_supported.len(),
+            unsupported.join(" ")
+        ));
+    }
+    if report.failed.is_empty() {
+        return Ok(JobExecutionResult {
+            records_processed: report.checked,
+            summary,
+        });
+    }
+    let failures: Vec<String> = report
+        .failed
+        .iter()
+        .map(|(id, failure)| format!("{id}: {failure}"))
+        .collect();
+    Err(HandlerError::Failed(format!(
+        "{} cloud budget(s) could not be checked, and were left as their last check left them ({ISSUE}). {summary} {}",
+        report.failed.len(),
+        failures.join(" ")
+    )))
+}
+
+#[derive(Debug)]
+struct EvaluateBudgetsExecutor {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for EvaluateBudgetsExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let report = evaluate_all(&self.deps, ctx).await.map_err(|err| {
+            HandlerError::Failed(format!("The cloud budgets could not be read: {err}"))
+        })?;
+        run_result(&report)
+    }
+}
+
+/// Puts `Cloud:EvaluateCloudBudgets` on the worker's executors.
+pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
+    registry.register_job(
+        EVALUATE_BUDGETS_JOB,
+        Arc::new(EvaluateBudgetsExecutor { deps: deps.clone() }),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud_budgets::costs::CostAnomaly;
+    use std::collections::BTreeMap;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn day(text: &str) -> Result<NaiveDate, Box<dyn std::error::Error>> {
+        from_day(text).ok_or_else(|| format!("not a day: {text}").into())
+    }
+
+    #[test]
+    fn an_account_reads_as_node_names_it() {
+        assert_eq!(
+            account_scope(Some("web"), Some("aws"), Some("123456789012")),
+            "the web account (AWS 123456789012)"
+        );
+        assert_eq!(
+            account_scope(Some(""), Some("gcp"), Some("my-project")),
+            "the my-project account (Google Cloud my-project)"
+        );
+        assert_eq!(
+            account_scope(Some("x"), Some("oracle"), Some("1")),
+            "the x account (oracle 1)"
+        );
+    }
+
+    #[test]
+    fn a_summary_budget_is_of_accounts_for_a_month_without_its_own_rule() {
+        let mut budget = Budget {
+            scope: Some("allAccounts".to_string()),
+            period: Some("month".to_string()),
+            ..Budget::default()
+        };
+        assert!(budget.is_summary_budget());
+        budget.unusual_day_threshold = Some(50.0);
+        assert!(!budget.is_summary_budget());
+        budget.unusual_day_threshold = None;
+        budget.period = Some("quarter".to_string());
+        assert!(!budget.is_summary_budget());
+        budget.period = Some("month".to_string());
+        budget.scope = Some("filter".to_string());
+        assert!(!budget.is_summary_budget());
+    }
+
+    #[test]
+    fn the_days_read_hold_the_week_before_today() -> TestResult {
+        assert_eq!(
+            days_window(day("2026-11-03")?),
+            (day("2026-10-26")?, day("2026-11-03")?)
+        );
+        assert_eq!(
+            days_window(day("2026-11-20")?),
+            (day("2026-11-01")?, day("2026-11-20")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scopes_own_rule_starts_an_unusual_day_once() -> TestResult {
+        let mut totals: DailyServiceTotals = BTreeMap::new();
+        let today = day("2026-11-20")?;
+        for back in 1..=27 {
+            let date = to_day(add_days(today, -back));
+            let amount = if back <= 2 { 500.0 } else { 100.0 };
+            totals.insert(date, BTreeMap::from([("Amazon EC2".to_string(), amount)]));
+        }
+        let rule = read_unusual_day_rule(Some(100.0), Some("amount")).ok_or("rule")?;
+        let days = scope_anomaly_days(&totals, Some(&rule), "the costs its filter counts", today);
+        assert_eq!(days.len(), 1);
+        assert_eq!(days.first().map(|d| d.day.as_str()), Some("2026-11-18"));
+        assert_eq!(
+            days.first().map(|d| d.account_row_id.as_str()),
+            Some(SCOPE_ANOMALY_ROW)
+        );
+        let first: Option<&CostAnomaly> = days.first().and_then(|d| d.anomalies.first());
+        assert_eq!(first.map(|a| a.service.as_str()), Some(""));
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_that_could_not_check_a_budget_fails_naming_it() -> TestResult {
+        let report = RunReport {
+            checked: 2,
+            not_checked: 0,
+            left_for_later: 0,
+            not_supported: Vec::new(),
+            failed: vec![(
+                Uuid::nil(),
+                BudgetFailure::CostRead(
+                    "The budget's costs could not be read from ClickHouse: down".to_string(),
+                ),
+            )],
+        };
+        let Err(HandlerError::Failed(message)) = run_result(&report) else {
+            return Err("a run that could not check a budget succeeded".into());
+        };
+        assert!(message.contains("#14468"));
+        assert!(message.contains("00000000-0000-0000-0000-000000000000: The budget's costs could not be read from ClickHouse: down"));
+        assert!(run_result(&RunReport::default()).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn a_budget_this_server_cannot_count_never_fails_the_run() -> TestResult {
+        let report = RunReport {
+            checked: 3,
+            not_supported: vec![(
+                Uuid::nil(),
+                "A budget of a cost group is not counted by this OneUptime server yet (#14581)."
+                    .to_string(),
+            )],
+            ..RunReport::default()
+        };
+        let result = run_result(&report).map_err(|err| format!("the run failed: {err:?}"))?;
+        assert_eq!(result.records_processed, 3);
+        assert!(result.summary.contains(
+            "1 not checked, as this server cannot count them yet: 00000000-0000-0000-0000-000000000000: A budget of a cost group"
+        ));
+        Ok(())
+    }
+}

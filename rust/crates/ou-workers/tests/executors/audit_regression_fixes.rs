@@ -3392,12 +3392,12 @@ async fn all_inventory_domains_honor_connected_anchors_special_rules_and_receivi
 }
 
 // ============================================================================
-// 10. #14407 & #14409 — Never swallow ClickHouse failures in GDPR erasure or
-//     CloudBudget evaluation; scope MoveOffRetiredCloudMetrics to Metrics
+// 10. #14407 & #14409 — Never swallow ClickHouse failures in GDPR erasure;
+//     scope MoveOffRetiredCloudMetrics to Metrics
 // ============================================================================
 
 #[tokio::test]
-async fn clickhouse_failure_never_marks_gdpr_erasure_completed_or_zeroes_cloud_budgets_and_metrics_migration_is_scoped(
+async fn clickhouse_failure_never_marks_gdpr_erasure_completed_and_metrics_migration_is_scoped(
 ) -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -3444,34 +3444,9 @@ async fn clickhouse_failure_never_marks_gdpr_erasure_completed_or_zeroes_cloud_b
         .try_get::<Option<chrono::DateTime<Utc>>, _>("completedAt")?
         .is_none());
 
-    // 2. Cloud:EvaluateCloudBudgets MUST NOT overwrite spentThisMonth with 0 on ClickHouse error!
-    let budget_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "CloudBudget"
-           (version, "projectId", name, "monthlyAmount", "spentThisMonth", "isEnabled")
-           VALUES (1, $1, 'Prod Spend', 1000, 420.50, TRUE) RETURNING _id"#,
-    )
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
-    let budget_res = run_job(
-        &failing_ch_deps,
-        "Cloud:EvaluateCloudBudgets",
-        JobDeadline::none(),
-    )
-    .await;
-    assert!(
-        budget_res.is_err(),
-        "Cloud:EvaluateCloudBudgets must surface ClickHouse failure"
-    );
-    let preserved_spend: f64 =
-        sqlx::query_scalar(r#"SELECT "spentThisMonth"::float8 FROM "CloudBudget" WHERE _id = $1"#)
-            .bind(budget_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(
-        (preserved_spend - 420.50).abs() < 0.01,
-        "ClickHouse failure must not overwrite spentThisMonth with 0, got {preserved_spend}"
-    );
+    // 2. Cloud:EvaluateCloudBudgets runs in ou-domain-core now; its failed ClickHouse
+    //    read failing the run and writing nothing is held in
+    //    `ou-domain-core/tests/cloud_budgets_pg_ch.rs` (#14468).
 
     // 3. Cloud:MoveOffRetiredCloudMetrics migrates Metrics monitors only and leaves others alone.
     let mon_status_id: Uuid = sqlx::query_scalar(

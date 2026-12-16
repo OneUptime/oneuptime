@@ -1095,17 +1095,107 @@ fn find_tag_ends(html: &str, from: usize) -> Vec<Option<usize>> {
 /// `html` with each tag and comment replaced by what `replace` makes of it, and each
 /// `<` that opens nothing that ends dropped (`replaceHtmlMarkup`, read neither with
 /// `lessThanAsText` nor `rawTextElements`).
-pub fn replace_html_markup(html: &str, mut replace: impl FnMut(&str) -> String) -> String {
+pub fn replace_html_markup(html: &str, replace: impl FnMut(&str) -> String) -> String {
+    replace_html_markup_as(html, replace, HtmlMarkupReading::default())
+}
+
+/// How [`replace_html_markup_as`] reads a text (`HtmlMarkupReading`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HtmlMarkupReading {
+    /// A `<` that starts nothing - one not followed by a letter, `/`, `!` or `?`, as
+    /// "x < 3600" or "<= 5" - is text, as a browser reads it, and stays.
+    pub less_than_as_text: bool,
+    /// A script, style, iframe, noembed or noframes element goes whole, what it holds
+    /// included; the text of a title, textarea or xmp element is read as text.
+    pub raw_text_elements: bool,
+}
+
+/// The elements whose content is no markup (`NAMED_ELEMENTS`): the hidden ones first,
+/// which go whole.
+const NAMED_ELEMENTS: [(&str, bool); 8] = [
+    ("script", true),
+    ("style", true),
+    ("iframe", true),
+    ("noembed", true),
+    ("noframes", true),
+    ("title", false),
+    ("textarea", false),
+    ("xmp", false),
+];
+
+/// Whether the byte after a `<` starts markup (`startsMarkup`): a letter, `/`, `!` or
+/// `?`.
+fn starts_markup(byte: Option<u8>) -> bool {
+    byte.is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'))
+}
+
+/// Whether a byte ends a tag's name (`TAG_NAME_END`).
+fn ends_tag_name(byte: Option<u8>) -> bool {
+    matches!(
+        byte,
+        Some(b'\t' | b'\n' | 0x0c | b'\r' | b' ' | b'/' | b'>')
+    )
+}
+
+/// Which of [`NAMED_ELEMENTS`] the tag opened at `open` is (`namedElementOf`).
+fn named_element_of(html: &str, open: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    NAMED_ELEMENTS.iter().position(|(name, _)| {
+        let named = name
+            .bytes()
+            .enumerate()
+            .all(|(at, c)| bytes.get(open + 1 + at).map(|b| b | 0x20) == Some(c));
+        named && ends_tag_name(bytes.get(open + 1 + name.len()).copied())
+    })
+}
+
+/// Where the first end tag of `name` at or after `from` starts, in any case
+/// (`endTagOf`).
+fn end_tag_of(html: &str, name: &str, from: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut at = from;
+    while let Some(found) = html.get(at..).and_then(|rest| rest.find("</")) {
+        let start = at + found;
+        let named = name
+            .bytes()
+            .enumerate()
+            .all(|(offset, c)| bytes.get(start + 2 + offset).map(|b| b | 0x20) == Some(c));
+        if named && ends_tag_name(bytes.get(start + 2 + name.len()).copied()) {
+            return Some(start);
+        }
+        at = start + 2;
+    }
+    None
+}
+
+/// `html` with each tag and comment replaced by what `replace` makes of it, and each
+/// `<` that opens nothing that ends dropped, read as `reading` says
+/// (`replaceHtmlMarkup`).
+pub fn replace_html_markup_as(
+    html: &str,
+    mut replace: impl FnMut(&str) -> String,
+    reading: HtmlMarkupReading,
+) -> String {
+    walk_html_markup(html, &mut replace, reading)
+}
+
+fn walk_html_markup(
+    html: &str,
+    replace: &mut dyn FnMut(&str) -> String,
+    reading: HtmlMarkupReading,
+) -> String {
     let Some(first_open) = html.find('<') else {
         return html.to_string();
     };
     let last_greater_than = html.rfind('>');
-    if last_greater_than.is_none_or(|last| last < first_open) {
+    if !reading.less_than_as_text && last_greater_than.is_none_or(|last| last < first_open) {
         return html.replace('<', "");
     }
-    let last_greater_than = last_greater_than.unwrap_or(0);
+    let bytes = html.as_bytes();
     let mut tag_ends: Option<(Vec<Option<usize>>, usize)> = None;
     let mut comment_close: Option<Option<usize>> = None;
+    let mut less_than_run_end: Option<usize> = None;
+    let mut no_end_tag = [false; NAMED_ELEMENTS.len()];
     let mut text = html.get(..first_open).unwrap_or_default().to_string();
     let mut index = first_open;
     while index < html.len() {
@@ -1118,7 +1208,29 @@ pub fn replace_html_markup(html: &str, mut replace: impl FnMut(&str) -> String) 
             return text;
         };
         text.push_str(html.get(index..open).unwrap_or_default());
-        let end = if open > last_greater_than {
+        if reading.less_than_as_text {
+            let run_end = match less_than_run_end {
+                Some(run_end) if open < run_end => run_end,
+                _ => {
+                    let mut run_end = open + 1;
+                    while bytes.get(run_end) == Some(&b'<') {
+                        run_end += 1;
+                    }
+                    less_than_run_end = Some(run_end);
+                    run_end
+                }
+            };
+            if !starts_markup(bytes.get(run_end).copied()) {
+                text.push_str(html.get(open..run_end).unwrap_or_default());
+                index = run_end;
+                continue;
+            }
+            if open + 1 < run_end {
+                index = run_end - 1;
+                continue;
+            }
+        }
+        let mut end = if last_greater_than.is_none_or(|last| open > last) {
             None
         } else if html
             .get(open..)
@@ -1147,6 +1259,49 @@ pub fn replace_html_markup(html: &str, mut replace: impl FnMut(&str) -> String) 
             }
             end
         };
+        let element = match end {
+            Some(_) if reading.raw_text_elements => named_element_of(html, open),
+            _ => None,
+        };
+        if let (Some(element), Some(tag_end)) = (element, end) {
+            let (name, hidden) = NAMED_ELEMENTS[element];
+            let end_tag_at = match no_end_tag[element] {
+                true => None,
+                false => end_tag_of(html, name, tag_end),
+            };
+            let element_end = match end_tag_at {
+                Some(at) if hidden => html
+                    .get(at + 2 + name.len()..)
+                    .and_then(|rest| rest.find('>'))
+                    .map(|found| at + 2 + name.len() + found),
+                _ => None,
+            };
+            match (end_tag_at, element_end) {
+                // A hidden element goes whole, what it holds included.
+                (Some(_), Some(element_end)) => end = Some(element_end + 1),
+                // Another's text is read as text, its markup taken out.
+                (Some(end_tag_at), None) if !hidden => {
+                    let mut text_end = end_tag_at;
+                    while text_end > tag_end && bytes.get(text_end - 1) == Some(&b'<') {
+                        text_end -= 1;
+                    }
+                    text.push_str(&replace(html.get(open..tag_end).unwrap_or_default()));
+                    let inner = HtmlMarkupReading {
+                        less_than_as_text: reading.less_than_as_text,
+                        raw_text_elements: false,
+                    };
+                    text.push_str(&walk_html_markup(
+                        html.get(tag_end..text_end).unwrap_or_default(),
+                        replace,
+                        inner,
+                    ));
+                    index = end_tag_at;
+                    continue;
+                }
+                // No end tag: none is looked for again, and the tag alone is markup.
+                _ => no_end_tag[element] = true,
+            }
+        }
         match end {
             Some(end) => {
                 text.push_str(&replace(html.get(open..end).unwrap_or_default()));
