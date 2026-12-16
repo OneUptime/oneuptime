@@ -85,7 +85,6 @@ Cada registro envía a su contacto un mensaje en el acto, un correo de confirmac
 | Qué se limita | Límite |
 | --- | --- |
 | Registros desde una red | 60 en 15 minutos |
-| Registros y enlaces de gestión por SMS desde una red, en conjunto | 10 en 15 minutos |
 | Enlaces de gestión pedidos desde una red | 30 en 15 minutos |
 | Registros de una dirección de correo electrónico, un número de teléfono, un canal de Slack o de Microsoft Teams, o un webhook, en todas las páginas de estado en conjunto | 10 en una hora |
 | Enlaces de gestión para una dirección de correo electrónico o un número de teléfono en todas las páginas de estado en conjunto, o para un nombre de espacio de trabajo de Slack o de Microsoft Teams en una página de estado | 5 en una hora |
@@ -98,7 +97,7 @@ Cada límite por red también cuenta juntas las direcciones de un mismo IPv6 /64
 
 **Lo que envía tu equipo también cuenta.** Nada limita lo rápido que tu equipo añade suscriptores, en el panel, en masa, a través de la API o con un workflow. Pero el mensaje que recibe un suscriptor añadido, el correo que le pide confirmar o el mensaje que dice que está suscrito, cuenta para los 10 registros por hora de ese contacto, y por encima de ellos esa adición se rechaza con `429`. Un suscriptor añadido sin mensaje nunca se cuenta: **Suscribirlos ahora** para una dirección de correo electrónico, o **Enviar un mensaje de bienvenida** desactivado para los demás canales. Si no se puede contactar con el limitador de frecuencia, las adiciones de tu equipo siguen sin contarse.
 
-Pedir un enlace para restablecer la contraseña en la página de inicio de sesión de la página de estado se limita igual, y se cuenta tanto si la dirección es de un usuario privado de la página como si no: 5 correos de restablecimiento a una dirección en una hora, en todas las páginas de estado en conjunto, y 30 desde una red en 15 minutos. Una invitación, a una página de estado privada o a un proyecto, se cuenta por dirección en el proyecto que la envía: 10 desde un proyecto a una dirección en una hora, ambos tipos en conjunto, y 50 a una dirección desde todos los proyectos en conjunto. Pedir un enlace de inicio de sesión en la página de inicio de sesión también se limita, y se cuenta tanto si la dirección es de un usuario privado de la página como si no: 10 correos a una dirección en una hora, en todas las páginas de estado en conjunto, y 30 desde una red en 15 minutos.
+Pedir un enlace para restablecer la contraseña en la página de inicio de sesión de la página de estado se limita igual, y se cuenta tanto si la dirección es de un usuario privado de la página como si no: 5 correos de restablecimiento a una dirección en una hora, en todas las páginas de estado en conjunto, y 30 desde una red en 15 minutos. Pedir un enlace de inicio de sesión en la página de inicio de sesión también se limita, y se cuenta tanto si la dirección es de un usuario privado de la página como si no: 10 correos a una dirección en una hora, en todas las páginas de estado en conjunto, y 30 desde una red en 15 minutos.
 
 En una instalación autoalojada, estas variables de entorno de la app de OneUptime cambian los límites:
 
@@ -107,7 +106,6 @@ En una instalación autoalojada, estas variables de entorno de la app de OneUpti
 | `PUBLIC_MESSAGE_RATE_LIMIT_WINDOW_SECONDS` | `900` | La ventana de los límites por red, en segundos. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_PER_CONTACT_WINDOW_SECONDS` | `3600` | La ventana de los límites por contacto, en segundos. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_IP` | `60` | Registros desde una dirección por ventana. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_TEXT_MESSAGES_PER_IP` | `10` | Registros y enlaces de gestión por SMS desde una dirección por ventana, en conjunto. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_IP` | `30` | Enlaces de gestión pedidos desde una dirección por ventana. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_SIGN_UPS_PER_CONTACT` | `10` | Registros de un contacto por ventana. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MANAGE_LINKS_PER_CONTACT` | `5` | Enlaces de gestión para un contacto por ventana. |
@@ -115,8 +113,6 @@ En una instalación autoalojada, estas variables de entorno de la app de OneUpti
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_PASSWORD_RESETS_PER_CONTACT` | `5` | Correos de restablecimiento de contraseña de usuarios privados a una dirección por ventana. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_IP` | `30` | Enlaces de inicio de sesión de usuarios privados pedidos desde una dirección por ventana. |
 | `PUBLIC_MESSAGE_RATE_LIMIT_STATUS_PAGE_MAGIC_LINKS_PER_CONTACT` | `10` | Correos con enlace de inicio de sesión de usuarios privados a una dirección por ventana. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT_IN_PROJECT` | `10` | Invitaciones desde un proyecto a una dirección por ventana, a sus páginas de estado privadas y equipos en conjunto. |
-| `PUBLIC_MESSAGE_RATE_LIMIT_INVITATIONS_PER_CONTACT` | `50` | Invitaciones a una dirección por ventana, desde todos los proyectos en conjunto. |
 
 En Docker Compose, defínelos en `config.env` y vuelve a ejecutar `npm start`. Los valores del chart de Helm no los transmiten: añádelos tú mismo al entorno del contenedor `app`, con `app.extraEnv`, o el `extraEnv` de todo el chart. `TRUSTED_PROXY_HOPS` decide qué dirección cuentan los límites por red.
 

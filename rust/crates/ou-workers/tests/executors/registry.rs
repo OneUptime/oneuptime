@@ -16,9 +16,13 @@ use ou_workers::executors::on_call::REPLACED_BY_DOMAIN_INCIDENTS;
 use ou_workers::not_ported::{is_not_run, not_ported_job, Gap};
 use ou_workers::owner_dispatch::OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME;
 use ou_workers::{register_executors, WorkerConfig, WorkerRuntime};
+use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::TcpListener;
 
 /// `register_executors` keeps the dedicated per-job overrides and registers
 /// domain executors covering every core job (`DomainExecutorRegistry::all_ported`);
@@ -134,16 +138,79 @@ async fn all_ported_covers_every_core_job_and_runs_all_but_those_not_ported() ->
     Ok(())
 }
 
-/// Every `run_on_startup` core job completes cleanly and rapidly (<500ms) on
-/// an empty baseline PostgreSQL database with ZERO outbound internet calls,
-/// and all 351 core jobs execute against the live baseline schema without
-/// SQL errors or `NoRustExecutor` fallbacks, but those not run that refuse,
-/// naming their issue. The update check, which asks GitHub on startup as
-/// Node's did, is switched off here (`DISABLE_UPDATE_CHECK`); `update_check.rs`
-/// runs it against a stand-in.
+/// How long a `run_on_startup` job may take on an empty database: what a
+/// loaded machine needs for a few queries, and short of nextest's limit, so
+/// that a job that never ends is named.
+const STARTUP_JOB_LIMIT: Duration = Duration::from_secs(30);
+
+/// The internet as the jobs of this process reach it: an HTTP proxy that
+/// every client is sent to (reqwest reads `HTTPS_PROXY`, `HTTP_PROXY` and
+/// `ALL_PROXY` whenever a client is built), which notes the first line of
+/// each request (`CONNECT api.github.com:443 HTTP/1.1`) and closes it.
+#[derive(Debug)]
+struct Internet {
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Internet {
+    /// Each test runs in a process of its own, so the environment set here
+    /// is this test's alone.
+    async fn stand_in() -> Result<Self, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let proxy = format!("http://{}", listener.local_addr()?);
+        for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+            std::env::set_var(name, &proxy);
+        }
+        // What stays on this machine is no internet call.
+        std::env::set_var("NO_PROXY", "localhost,127.0.0.1,::1");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&asked);
+        tokio::spawn(async move {
+            while let Ok((mut connection, _)) = listener.accept().await {
+                let noted = Arc::clone(&noted);
+                // Noted before it is closed, so before its client hears.
+                tokio::spawn(async move {
+                    let mut head = vec![0_u8; 1024];
+                    let read = connection.read(&mut head).await.unwrap_or_default();
+                    let request = String::from_utf8_lossy(&head[..read]);
+                    noted
+                        .lock()
+                        .push(request.lines().next().unwrap_or_default().to_string());
+                });
+            }
+        });
+        Ok(Self { asked })
+    }
+
+    /// What was asked of it, in order.
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().clone()
+    }
+}
+
+/// Every `run_on_startup` core job completes cleanly on an empty baseline
+/// PostgreSQL database, within [`STARTUP_JOB_LIMIT`], with ZERO outbound
+/// internet calls (every client of this process is sent to a stand-in for
+/// the internet, which notes what each asks), and all 351 core jobs execute
+/// against the live baseline schema without SQL errors or `NoRustExecutor`
+/// fallbacks, but those not run that refuse, naming their issue. The update
+/// check, which asks GitHub on startup as Node's did, is switched off here
+/// (`DISABLE_UPDATE_CHECK`); `update_check.rs` runs it against a stand-in.
 #[tokio::test]
 async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres() -> TestResult {
+    // Before anything here makes a client.
+    let internet = Internet::stand_in().await?;
     ou_testkit::trace_everything();
+    // A client made as the jobs make theirs asks the stand-in, not the internet.
+    let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+        .timeout(STARTUP_JOB_LIMIT)
+        .build()?;
+    assert!(client.get("https://api.github.com/").send().await.is_err());
+    let asked = internet.asked();
+    assert!(
+        asked.len() == 1 && asked[0].starts_with("CONNECT api.github.com:443 "),
+        "{asked:?}"
+    );
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (deps, _cache) = deps(&pool, Vec::new());
     let deps = deps.with_env(ou_config::EnvSource::from_pairs([(
@@ -173,9 +240,21 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
             }
         );
         let ctx = WorkerJobContext::new(spec.name, spec.queue, json!({}), JobDeadline::none());
-        let start = Instant::now();
-        let res = registry.resolve(spec).execute(spec, &ctx).await;
-        let elapsed = start.elapsed();
+        let asked_before = internet.asked().len();
+        let executor = registry.resolve(spec);
+        let run = executor.execute(spec, &ctx);
+        let res = if is_startup {
+            tokio::time::timeout(STARTUP_JOB_LIMIT, run)
+                .await
+                .map_err(|_| {
+                    format!(
+                        "run_on_startup job {} did not finish within {STARTUP_JOB_LIMIT:?}",
+                        spec.name
+                    )
+                })?
+        } else {
+            run.await
+        };
 
         // A job the not-ported register says is not run is neither scheduled nor taken; one
         // whose stand-in would write what is not true refuses instead, naming its issue.
@@ -200,11 +279,12 @@ async fn all_351_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
         );
         if is_startup {
             startup_count += 1;
+            let mut asked = internet.asked();
+            let asked = asked.split_off(asked_before.min(asked.len()));
             assert!(
-                elapsed < Duration::from_millis(500),
-                "run_on_startup job {} took {:?} (>500ms)",
-                spec.name,
-                elapsed
+                asked.is_empty(),
+                "run_on_startup job {} called out to the internet: {asked:?}",
+                spec.name
             );
         }
         executed += 1;
