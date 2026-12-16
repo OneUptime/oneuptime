@@ -738,7 +738,8 @@ pub fn os_release_name(content: &str) -> Option<String> {
     value("PRETTY_NAME").or_else(|| value("NAME"))
 }
 
-/// This system's name, from the first os-release file there is.
+/// This system's name, from the first os-release file there is, or Android,
+/// which has none (Termux) and sets `ANDROID_ROOT` for every program.
 pub fn system_name(env: &EnvSource) -> Option<String> {
     let files: Vec<PathBuf> = match env.get_non_empty("ONEUPTIME_AGENT_OS_RELEASE") {
         Some(file) => vec![PathBuf::from(file)],
@@ -748,6 +749,10 @@ pub fn system_name(env: &EnvSource) -> Option<String> {
         .iter()
         .find_map(|file| fs::read_to_string(file).ok())
         .and_then(|content| os_release_name(&content))
+        .or_else(|| {
+            env.get_non_empty("ANDROID_ROOT")
+                .map(|_| "Android".to_string())
+        })
 }
 
 /// What the agent says on a system it cannot run as a service on: why,
@@ -2743,6 +2748,13 @@ fi\n",
         assert_eq!(
             unix_service_controller(&env, "linux").check_supported(),
             Err("This system does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
+        );
+        // Termux: Android has no os-release file, and sets ANDROID_ROOT.
+        let mut termux = env.clone();
+        termux.set("ANDROID_ROOT", "/system");
+        assert_eq!(
+            unix_service_controller(&termux, "linux").check_supported(),
+            Err("This system (Android) does not run systemd, and on Linux the OneUptime infrastructure agent runs only as a systemd service. The agent runs on Linux with systemd, macOS and Windows: see https://oneuptime.com/docs/monitor/server-monitor#supported-systems".to_string())
         );
         Ok(())
     }
