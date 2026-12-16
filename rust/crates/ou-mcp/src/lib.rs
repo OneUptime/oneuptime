@@ -19,6 +19,7 @@ pub mod authorization;
 pub mod catalog;
 pub mod closed_loop_events;
 mod consent;
+pub mod docs_tools;
 pub mod event_broadcaster;
 pub mod oauth;
 pub mod pg_store;
@@ -67,6 +68,10 @@ pub use closed_loop_events::{
     MIN_MCP_WEBHOOK_SECRET_LENGTH,
 };
 pub use consent::{InMemoryProjectDirectory, ProjectDirectory};
+pub use docs_tools::{
+    is_docs_tool, McpDocsHit, McpDocsPage, McpDocsReader, McpDocsSection, READ_DOCS_TOOL_NAME,
+    SEARCH_DOCS_TOOL_NAME,
+};
 pub use event_broadcaster::{
     default_webhook_ssrf_policy, is_retryable_agent_webhook_status, sign_agent_webhook_payload,
     validate_webhook_url, verify_agent_webhook_signature, webhook_dedupe_cache_key,

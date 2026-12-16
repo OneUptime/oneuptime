@@ -711,7 +711,6 @@ Självhostade installationer kan justera upptäckten med de här miljövariabler
 
 | Variabel | Standard | Vad den styr |
 | --- | --- | --- |
-| `DATABASE_SERVER_MIN_CALLS` | `10` | Frågor som en slutpunkt behöver inom det 15-minutersfönster som varje 10-minuterskörning tittar på innan spår skapar en databas för den (anslutningsspan som `pg.connect` räknas inte) |
 | `DATABASE_SERVER_AUTO_CREATE_BUDGET` | `500` | Aktiva, icke-arkiverade upptäckta databaser som ett projekt kan ha innan spår, Kubernetes, Docker, Podman och collectorer slutar skapa nya. Bara databaser som skapats för hand är undantagna; `0` stänger av automatiskt skapande |
 | `DATABASE_SERVER_AUTO_ARCHIVE_DAYS` | `7` | Dagar utan observation innan en orörd upptäckt databas arkiveras (minst 1) |
 | `DATABASE_SERVER_COLLECTOR_STALE_MINUTES` | `15` | Minuter av tystnad från collectorn innan Engine metrics visar Frånkopplad (minst 10): minst så länge efter de senaste data, och upp till ungefär 12 minuter till (se [Livscykel](#livscykel-arkivering-och-lagring)) |
