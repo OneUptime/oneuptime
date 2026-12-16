@@ -269,21 +269,24 @@ pub fn connection_secrets(connection_string: &str) -> Vec<String> {
     };
     let normalized = {
         let lower = connection_string.to_ascii_lowercase();
-        ["jdbc:mssql://", "jdbc:sqlserver://", "mssql://", "sqlserver://"]
-            .iter()
-            .find(|scheme| lower.starts_with(*scheme))
-            .map_or_else(
-                || connection_string.to_string(),
-                |scheme| format!("mssql://{}", &connection_string[scheme.len()..]),
-            )
+        [
+            "jdbc:mssql://",
+            "jdbc:sqlserver://",
+            "mssql://",
+            "sqlserver://",
+        ]
+        .iter()
+        .find(|scheme| lower.starts_with(*scheme))
+        .map_or_else(
+            || connection_string.to_string(),
+            |scheme| format!("mssql://{}", &connection_string[scheme.len()..]),
+        )
     };
     match url::Url::parse(&normalized) {
         Ok(parsed) => {
             if let Some(password) = parsed.password().filter(|p| !p.is_empty()) {
                 add(password.to_string());
-                add(
-                    percent_decode(password).unwrap_or_else(|| password.to_string()),
-                );
+                add(percent_decode(password).unwrap_or_else(|| password.to_string()));
                 add(format!("{}:{password}", parsed.username()));
             }
         }
@@ -369,15 +372,15 @@ fn read_target_name(value: Option<&str>) -> Option<String> {
     let name = ou_database_agent::js::js_trim(value?);
     (!name.is_empty()
         && ou_database_agent::js::utf16_len(name) <= MAX_TARGET_NAME_LENGTH
-        && !name
-            .chars()
-            .any(|c| ou_database_agent::js::is_js_white_space(c) || matches!(c, '/' | '?' | '#' | '@')))
+        && !name.chars().any(|c| {
+            ou_database_agent::js::is_js_white_space(c) || matches!(c, '/' | '?' | '#' | '@')
+        }))
     .then(|| name.to_string())
 }
 
 fn read_target_port(value: Option<&str>) -> Option<u16> {
     let number = ou_database_agent::js::js_string_to_number(value?);
-    (number.fract() == 0.0 && number > 0.0 && number < 65536.0).then(|| number as u16)
+    (number.fract() == 0.0 && number > 0.0 && number < 65536.0).then_some(number as u16)
 }
 
 fn is_url(value: &str) -> bool {
@@ -490,11 +493,14 @@ fn libpq_pairs(value: &str) -> std::collections::HashMap<String, String> {
 }
 
 /// How the session of a store's connection string is opened.
-async fn open_session(engine: &str, connection_string: &str) -> Result<ReadOnlySession, SessionError> {
+async fn open_session(
+    engine: &str,
+    connection_string: &str,
+) -> Result<ReadOnlySession, SessionError> {
     match engine {
         "postgresql" => {
-            let options = PgConnectOptions::from_str(connection_string.trim())
-                .map_err(SessionError::from)?;
+            let options =
+                PgConnectOptions::from_str(connection_string.trim()).map_err(SessionError::from)?;
             ReadOnlySession::open_postgres(options).await
         }
         "mysql" => {
@@ -523,8 +529,13 @@ async fn read_catalog(
 ) -> Result<CatalogRead, SessionError> {
     match session.engine() {
         ou_database_agent::work::DatabaseAgentEngine::Postgresql => {
-            read_postgres_catalog(session, options.max_tables, options.max_columns, READ_REPLICA_WARNING)
-                .await
+            read_postgres_catalog(
+                session,
+                options.max_tables,
+                options.max_columns,
+                READ_REPLICA_WARNING,
+            )
+            .await
         }
         ou_database_agent::work::DatabaseAgentEngine::Mysql => {
             read_mysql_catalog(session, options.max_tables, options.max_columns).await
@@ -758,7 +769,10 @@ mod tests {
     #[test]
     fn the_target_names_the_database_never_a_login() {
         assert_eq!(
-            read_connection_target("postgresql", "postgres://u:p@db.example.com:6432/shop?sslmode=require"),
+            read_connection_target(
+                "postgresql",
+                "postgres://u:p@db.example.com:6432/shop?sslmode=require"
+            ),
             Some(TableHealthTarget {
                 database_name: Some("shop".to_string()),
                 host: Some("db.example.com".to_string()),
@@ -766,7 +780,10 @@ mod tests {
             })
         );
         assert_eq!(
-            read_connection_target("postgresql", "host=db.local port=5433 dbname='my db' user=x"),
+            read_connection_target(
+                "postgresql",
+                "host=db.local port=5433 dbname='my db' user=x"
+            ),
             Some(TableHealthTarget {
                 database_name: None,
                 host: Some("db.local".to_string()),

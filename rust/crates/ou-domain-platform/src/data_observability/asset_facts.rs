@@ -100,7 +100,10 @@ pub fn read_data_asset_columns(value: Option<&Value>) -> Vec<DataAssetColumn> {
         let Some(record) = item.as_object() else {
             continue;
         };
-        let Some(name) = record.get("name").and_then(Value::as_str).filter(|n| !n.is_empty())
+        let Some(name) = record
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty())
         else {
             continue;
         };
@@ -117,7 +120,8 @@ pub fn read_data_asset_columns(value: Option<&Value>) -> Vec<DataAssetColumn> {
         seen.insert(cut_name.clone());
         columns.push(DataAssetColumn {
             name: cut_name,
-            data_type: utf16_prefix(&normalize_type(&data_type), MAX_COLUMN_TYPE_LENGTH).to_string(),
+            data_type: utf16_prefix(&normalize_type(&data_type), MAX_COLUMN_TYPE_LENGTH)
+                .to_string(),
             is_nullable: record.get("isNullable") != Some(&Value::Bool(false)),
             position: if position.is_finite() && position > 0.0 {
                 position.floor() as u64
@@ -169,7 +173,8 @@ pub fn diff_data_asset_columns(
         let renamed = candidates[0];
         renamed_from.insert(gone.name.as_str());
         renamed_to.insert(renamed.name.as_str());
-        let mut change = ColumnChange::new(ColumnChangeKind::Renamed, &renamed.name, renamed.position);
+        let mut change =
+            ColumnChange::new(ColumnChangeKind::Renamed, &renamed.name, renamed.position);
         change.previous_name = Some(gone.name.clone());
         change.data_type = Some(renamed.data_type.clone());
         changes.push(change);
@@ -287,8 +292,7 @@ pub fn track_data_asset_reads(
     } else if let Some(count) = read_count {
         let is_first_count = previous.read_count.is_none();
         let was_reset = previous.read_count.is_some_and(|known| count < known);
-        if !is_first_count && !was_reset && previous.read_count.is_some_and(|known| count > known)
-        {
+        if !is_first_count && !was_reset && previous.read_count.is_some_and(|known| count > known) {
             // Read between the two collections; within the hour of the last read kept, the
             // counter waits with it.
             let (read, kept) = with_read(state, collected_at);
@@ -512,8 +516,10 @@ mod tests {
             column("created_at", "timestamp", true, 4),
         ];
         let changes = diff_data_asset_columns(&before, &after);
-        let kinds: Vec<(ColumnChangeKind, &str)> =
-            changes.iter().map(|c| (c.kind, c.column.as_str())).collect();
+        let kinds: Vec<(ColumnChangeKind, &str)> = changes
+            .iter()
+            .map(|c| (c.kind, c.column.as_str()))
+            .collect();
         assert_eq!(
             kinds,
             vec![
@@ -523,7 +529,13 @@ mod tests {
                 (ColumnChangeKind::Added, "created_at"),
             ]
         );
-        assert_eq!(changes.iter().filter(|c| is_breaking_column_change(c)).count(), 2);
+        assert_eq!(
+            changes
+                .iter()
+                .filter(|c| is_breaking_column_change(c))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -553,10 +565,18 @@ mod tests {
         let later_at = at("2026-01-01T02:00:00Z")?;
         let (state, changed) = track_data_asset_reads(Some(state), Some(3), None, None, later_at);
         assert!(changed);
-        assert_eq!((state.read_count, state.last_read_at), (Some(3), Some(later_at)));
+        assert_eq!(
+            (state.read_count, state.last_read_at),
+            (Some(3), Some(later_at))
+        );
         // Within the hour of the last read kept: the counter waits.
-        let (waited, changed) =
-            track_data_asset_reads(Some(state), Some(5), None, None, at("2026-01-01T02:30:00Z")?);
+        let (waited, changed) = track_data_asset_reads(
+            Some(state),
+            Some(5),
+            None,
+            None,
+            at("2026-01-01T02:30:00Z")?,
+        );
         assert!(!changed);
         assert_eq!(waited.read_count, Some(3));
         Ok(())
@@ -576,7 +596,12 @@ mod tests {
         );
         assert_eq!(data_asset_late_at("View", Some(changed), Some(60)), None);
         assert_eq!(
-            data_asset_freshness("Table", Some(changed), Some(3600), changed + Duration::hours(3)),
+            data_asset_freshness(
+                "Table",
+                Some(changed),
+                Some(3600),
+                changed + Duration::hours(3)
+            ),
             (Freshness::Late, 3600)
         );
         assert_eq!(apply_row_count_tolerance(4.0, Some(5)), 0.0);

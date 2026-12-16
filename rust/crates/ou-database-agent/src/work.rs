@@ -676,7 +676,9 @@ mod tests {
             "samplePercent": 25,
         }));
         assert_eq!(
-            check.as_ref().map(|c| (c.schema_name.as_str(), c.sample_percent)),
+            check
+                .as_ref()
+                .map(|c| (c.schema_name.as_str(), c.sample_percent)),
             Some(("public", Some(25.0)))
         );
         // A dbt test is dbt's to run.

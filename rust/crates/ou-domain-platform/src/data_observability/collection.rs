@@ -112,7 +112,10 @@ pub async fn claim_due_stores(
     if limit <= 0 {
         return Ok(Vec::new());
     }
-    let kinds: Vec<String> = DATA_OBSERVABILITY_KINDS.iter().map(|k| k.to_string()).collect();
+    let kinds: Vec<String> = DATA_OBSERVABILITY_KINDS
+        .iter()
+        .map(|k| k.to_string())
+        .collect();
     let buckets: Vec<String> = OBJECT_STORE_KINDS.iter().map(|k| k.to_string()).collect();
     let rows = sqlx::query(CLAIM_DUE_WORKER_STORES_STATEMENT)
         .bind(now)
@@ -149,7 +152,10 @@ pub fn collect_store_job(store: &DueStoreCollection) -> EnqueueJob {
         }),
     );
     job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
-    job.idempotency_key = Some(format!("data-observability-collect-{}", store.data_store_id));
+    job.idempotency_key = Some(format!(
+        "data-observability-collect-{}",
+        store.data_store_id
+    ));
     job
 }
 
@@ -237,7 +243,10 @@ impl DatabaseHostGuard for EgressDatabaseHostGuard {
         let block = self.block_private_addresses;
         if let Some(ip) = ip_literal(bare) {
             return check_address(ip, block).map(|blocked| {
-                format!("{DATABASE_LABEL} host {bare} is not allowed: {}.", blocked.reason)
+                format!(
+                    "{DATABASE_LABEL} host {bare} is not allowed: {}.",
+                    blocked.reason
+                )
             });
         }
         // What a host resolved to is said only where private networks are not kept off.
@@ -285,7 +294,10 @@ const SOCKET_PATH_REFUSAL: &str = "A database reached through a local socket can
 
 /// `getDatabaseConnectionHosts`: every host a connection string can reach, as its driver reads
 /// it - query-string overrides and host lists included.
-pub fn database_connection_hosts(engine: &str, connection_string: &str) -> Result<Vec<String>, String> {
+pub fn database_connection_hosts(
+    engine: &str,
+    connection_string: &str,
+) -> Result<Vec<String>, String> {
     let value = connection_string.trim();
     match engine {
         "postgresql" | "redshift" => {
@@ -328,7 +340,9 @@ pub fn database_connection_hosts(engine: &str, connection_string: &str) -> Resul
                 .query_pairs()
                 .find(|(key, _)| key == "host")
                 .map(|(_, host)| host.into_owned())
-                .unwrap_or_else(|| url.host_str().unwrap_or_default().to_string())])
+                .unwrap_or_else(|| {
+                    url.host_str().unwrap_or_default().to_string()
+                })])
         }
         _ => Ok(Vec::new()),
     }
@@ -438,7 +452,9 @@ pub async fn collect_store(
         } else {
             NO_CONNECTION_STRING.to_string()
         };
-        record_failure(ctx.pool, data_store_id, &error).await.map_err(read)?;
+        record_failure(ctx.pool, data_store_id, &error)
+            .await
+            .map_err(read)?;
         return Ok(None);
     };
     if !is_collected_here(engine) {
@@ -478,8 +494,7 @@ pub async fn collect_store(
         ),
         ..TableHealthCollectOptions::new()
     };
-    let collected = match database_connection_refusal(ctx.guard, engine, &connection_string).await
-    {
+    let collected = match database_connection_refusal(ctx.guard, engine, &connection_string).await {
         Some(refusal) => Err(refusal),
         None => collect_table_health(engine, &connection_string, &options).await,
     };
@@ -530,12 +545,18 @@ mod tests {
             Ok(vec!["db.example.com".to_string()])
         );
         assert_eq!(
-            database_connection_hosts("postgresql", "postgres://u:p@good.example.com/db?host=evil.internal"),
+            database_connection_hosts(
+                "postgresql",
+                "postgres://u:p@good.example.com/db?host=evil.internal"
+            ),
             Ok(vec!["evil.internal".to_string()])
         );
         assert_eq!(
             database_connection_hosts("postgresql", "host=a.example.com,b.example.com dbname=x"),
-            Ok(vec!["a.example.com".to_string(), "b.example.com".to_string()])
+            Ok(vec![
+                "a.example.com".to_string(),
+                "b.example.com".to_string()
+            ])
         );
         assert_eq!(
             database_connection_hosts("postgresql", "postgres:///db?host=/var/run/postgresql"),
@@ -557,7 +578,8 @@ mod tests {
             block_private_addresses: false,
         };
         assert_eq!(
-            database_connection_refusal(&guard, "postgresql", "postgres://u:p@127.0.0.1:5432/db").await,
+            database_connection_refusal(&guard, "postgresql", "postgres://u:p@127.0.0.1:5432/db")
+                .await,
             Some("Database host 127.0.0.1 is not allowed: loopback address.".to_string())
         );
         assert_eq!(

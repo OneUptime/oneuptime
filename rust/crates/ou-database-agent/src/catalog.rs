@@ -6,6 +6,8 @@
 //! Only a database that cannot be reached, or a catalog that cannot be listed, fails the read:
 //! a statistic the login may not read is left out with a warning.
 
+use crate::js::utf16_prefix;
+use crate::rows::Cell;
 use crate::rows::{
     read_column_row, read_count, read_mysql_counter_rows, read_mysql_table_rows,
     read_postgres_table_rows, read_view_lineage, ColumnRow, Counters, RawTable,
@@ -17,9 +19,9 @@ use crate::statements::{
     MYSQL_MAX_CONNECTIONS_SQL, MYSQL_THREADS_RUNNING_SQL, MYSQL_UPTIME_SQL, POSTGRES_BUSY_SQL,
     POSTGRES_RECOVERY_SQL, POSTGRES_STATS_RESET_SQL,
 };
-use crate::work::{DatabaseAgentEngine, DatabaseAgentLineageEdge, DATABASE_AGENT_MAX_LINEAGE_EDGES};
-use crate::js::utf16_prefix;
-use crate::rows::Cell;
+use crate::work::{
+    DatabaseAgentEngine, DatabaseAgentLineageEdge, DATABASE_AGENT_MAX_LINEAGE_EDGES,
+};
 use std::collections::HashMap;
 
 /// A catalog read, before its tables and columns are put together.
@@ -113,7 +115,9 @@ pub async fn read_mysql_catalog(
         counters = read_mysql_counter_rows(&session.rows(&mysql_counters_sql(), &[]).await?);
         // performance_schema counts since the server started.
         let uptime = session.rows(MYSQL_UPTIME_SQL, &[]).await?;
-        seconds_since_stats_reset = uptime.first().and_then(|row| read_count(row.get("seconds")));
+        seconds_since_stats_reset = uptime
+            .first()
+            .and_then(|row| read_count(row.get("seconds")));
         Ok::<_, SessionError>(())
     }
     .await;
@@ -209,12 +213,12 @@ pub async fn is_busy(session: &mut ReadOnlySession) -> bool {
             let Ok(limit) = session.rows(MYSQL_MAX_CONNECTIONS_SQL, &[]).await else {
                 return false;
             };
-            let active = running.first().map_or(&Cell::Null, |row| {
-                match row.get("Value") {
+            let active = running
+                .first()
+                .map_or(&Cell::Null, |row| match row.get("Value") {
                     Cell::Null => row.get("value"),
                     cell => cell,
-                }
-            });
+                });
             limit
                 .first()
                 .is_some_and(|row| is_busy_at_share(active, row.get("max_connections")))
@@ -231,7 +235,10 @@ mod tests {
         assert!(is_busy_at_share(&Cell::Int(50), &Cell::Int(100)));
         assert!(!is_busy_at_share(&Cell::Int(49), &Cell::Int(100)));
         assert!(!is_busy_at_share(&Cell::Int(5), &Cell::Int(0)));
-        assert!(is_busy_at_share(&Cell::Text("8".to_string()), &Cell::Decimal("10".to_string())));
+        assert!(is_busy_at_share(
+            &Cell::Text("8".to_string()),
+            &Cell::Decimal("10".to_string())
+        ));
         assert!(!is_busy_at_share(&Cell::Null, &Cell::Int(10)));
     }
 }

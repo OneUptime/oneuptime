@@ -177,7 +177,10 @@ pub struct ClickHouseMetricRowsWriter {
 impl ClickHouseMetricRowsWriter {
     /// Rows to `clickhouse`, metric names to `catalog`.
     pub fn new(clickhouse: ClickHouseClient, catalog: Option<MetricCatalog>) -> Self {
-        Self { clickhouse, catalog }
+        Self {
+            clickhouse,
+            catalog,
+        }
     }
 }
 

@@ -144,14 +144,18 @@ pub async fn record_check_results(
             name: row.try_get("name").map_err(|e| e.to_string())?,
             check_type: row.try_get("checkType").map_err(|e| e.to_string())?,
             data_asset_id: row.try_get("dataAssetId").map_err(|e| e.to_string())?,
-            interval_in_minutes: row.try_get("intervalInMinutes").map_err(|e| e.to_string())?,
+            interval_in_minutes: row
+                .try_get("intervalInMinutes")
+                .map_err(|e| e.to_string())?,
             data_reconciliation_id: row
                 .try_get("dataReconciliationId")
                 .map_err(|e| e.to_string())?,
         });
     }
-    let check_by_id: HashMap<String, &KnownCheck> =
-        checks.iter().map(|check| (check.id.to_string(), check)).collect();
+    let check_by_id: HashMap<String, &KnownCheck> = checks
+        .iter()
+        .map(|check| (check.id.to_string(), check))
+        .collect();
     let mut asset_ids: Vec<Uuid> = checks.iter().map(|check| check.data_asset_id).collect();
     asset_ids.sort_unstable();
     asset_ids.dedup();
@@ -173,7 +177,10 @@ pub async fn record_check_results(
         let name: Option<String> = row.try_get("name").map_err(|e| e.to_string())?;
         asset_keys.insert(
             id,
-            data_table_key(schema.as_deref().unwrap_or_default(), name.as_deref().unwrap_or_default()),
+            data_table_key(
+                schema.as_deref().unwrap_or_default(),
+                name.as_deref().unwrap_or_default(),
+            ),
         );
     }
     let retention_days = MonitorMetricRetention::shared()
@@ -193,11 +200,17 @@ pub async fn record_check_results(
                 attributes.insert(attribute::DATA_STORE_ID.to_string(), store.id.to_string());
                 attributes.insert(attribute::DATA_STORE_NAME.to_string(), store.name.clone());
                 attributes.insert(attribute::DATA_STORE_KIND.to_string(), store.kind.clone());
-                attributes.insert(attribute::TABLE_ID.to_string(), check.data_asset_id.to_string());
+                attributes.insert(
+                    attribute::TABLE_ID.to_string(),
+                    check.data_asset_id.to_string(),
+                );
                 attributes.insert(attribute::TABLE_KEY.to_string(), table_key.clone());
                 attributes.insert(check_attribute::CHECK_ID.to_string(), check.id.to_string());
                 attributes.insert(check_attribute::CHECK_NAME.to_string(), check.name.clone());
-                attributes.insert(check_attribute::CHECK_TYPE.to_string(), check.check_type.clone());
+                attributes.insert(
+                    check_attribute::CHECK_TYPE.to_string(),
+                    check.check_type.clone(),
+                );
                 if let Some(segment) = &value.segment {
                     attributes.insert(check_attribute::SEGMENT.to_string(), segment.clone());
                 }
@@ -221,10 +234,11 @@ pub async fn record_check_results(
         // A project that keeps no failing rows keeps none of an earlier run either; one that
         // keeps them keeps what a run brings, and none is brought here.
         let failing_rows: Option<Option<Value>> = if settings.keep_failing_rows {
-            result
-                .failing_rows
-                .as_ref()
-                .map(|rows| Some(Value::Array(rows.iter().cloned().map(Value::Object).collect())))
+            result.failing_rows.as_ref().map(|rows| {
+                Some(Value::Array(
+                    rows.iter().cloned().map(Value::Object).collect(),
+                ))
+            })
         } else {
             Some(None)
         };
@@ -237,8 +251,7 @@ pub async fn record_check_results(
                    "lastSegmentCount" = $6,
                    "failingRowsSample" = CASE WHEN $7 THEN $8 ELSE "failingRowsSample" END,
                    "nextRunAt" = $9,
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
+                   "updatedAt" = NOW()
                WHERE "_id" = $1"#,
         )
         .bind(check.id)
@@ -249,7 +262,12 @@ pub async fn record_check_results(
             RUN_STATUS_RAN
         })
         .bind(last_run_message(result))
-        .bind(result.values.first().and_then(|v| decimal_column_text(v.value)))
+        .bind(
+            result
+                .values
+                .first()
+                .and_then(|v| decimal_column_text(v.value)),
+        )
         .bind(i32::try_from(result.values.len()).unwrap_or(i32::MAX))
         .bind(failing_rows.is_some())
         .bind(failing_rows.flatten())
@@ -316,7 +334,10 @@ mod tests {
             last_run_message(&result).as_deref(),
             Some("The check read no value: the table, or the rows it reads, are empty.")
         );
-        result.values = vec![CheckValue { segment: None, value: 1.0 }];
+        result.values = vec![CheckValue {
+            segment: None,
+            value: 1.0,
+        }];
         assert_eq!(last_run_message(&result), None);
     }
 }

@@ -15,7 +15,9 @@ use crate::work::DatabaseAgentEngine;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgValueFormat};
-use sqlx::{AssertSqlSafe, Column, ConnectOptions, Connection, Executor, Row as _, TypeInfo, ValueRef};
+use sqlx::{
+    AssertSqlSafe, Column, ConnectOptions, Connection, Executor, Row as _, TypeInfo, ValueRef,
+};
 use std::time::Duration;
 
 /// How long a connection may take to open.
@@ -148,7 +150,9 @@ impl ReadOnlySession {
             // MySQL 8 serves cached row counts and UPDATE_TIME for up to a day otherwise;
             // MySQL 5.7 and MariaDB read them live already.
             let _ = connection
-                .execute(sqlx::raw_sql("SET SESSION information_schema_stats_expiry = 0"))
+                .execute(sqlx::raw_sql(
+                    "SET SESSION information_schema_stats_expiry = 0",
+                ))
                 .await;
             Ok::<(), sqlx::Error>(())
         };
@@ -171,8 +175,7 @@ impl ReadOnlySession {
     pub async fn rows(&mut self, sql: &str, params: &[Param]) -> Result<Vec<Row>, SessionError> {
         let Some(connected) = self.connection.as_mut() else {
             return Err(SessionError(
-                "The connection was closed after a statement ran past its time limit."
-                    .to_string(),
+                "The connection was closed after a statement ran past its time limit.".to_string(),
             ));
         };
         // The database stops a statement at its limit; the client waits a little longer.
@@ -300,9 +303,7 @@ fn postgres_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
     let text = || raw.as_str().ok().map(str::to_string);
     let bytes = || raw.as_bytes().ok();
     match type_name {
-        "BOOL" => row
-            .try_get::<bool, _>(index)
-            .map_or(Cell::Null, Cell::Bool),
+        "BOOL" => row.try_get::<bool, _>(index).map_or(Cell::Null, Cell::Bool),
         "INT2" => row
             .try_get::<i16, _>(index)
             .map_or(Cell::Null, |v| Cell::Int(i64::from(v))),
@@ -320,8 +321,12 @@ fn postgres_cell(row: &PgRow, index: usize, type_name: &str) -> Cell {
             .try_get::<f32, _>(index)
             .map_or(Cell::Null, |v| Cell::Float(f64::from(v))),
         "FLOAT8" => row.try_get::<f64, _>(index).map_or(Cell::Null, Cell::Float),
-        "NUMERIC" => if is_text { text() } else { bytes().and_then(pg_numeric_text) }
-            .map_or(Cell::Null, Cell::Decimal),
+        "NUMERIC" => if is_text {
+            text()
+        } else {
+            bytes().and_then(pg_numeric_text)
+        }
+        .map_or(Cell::Null, Cell::Decimal),
         "TIMESTAMPTZ" => row
             .try_get::<DateTime<Utc>, _>(index)
             .map_or(Cell::Null, Cell::Time),
@@ -464,6 +469,9 @@ mod tests {
         // 0.25: one digit (2500) at weight -1, scale 2.
         let quarter = [0, 1, 0xff, 0xff, 0, 0, 0, 2, 0x09, 0xc4];
         assert_eq!(pg_numeric_text(&quarter).as_deref(), Some("0.25"));
-        assert_eq!(pg_numeric_text(&[0, 0, 0, 0, 0xc0, 0, 0, 0]).as_deref(), Some("NaN"));
+        assert_eq!(
+            pg_numeric_text(&[0, 0, 0, 0, 0xc0, 0, 0, 0]).as_deref(),
+            Some("NaN")
+        );
     }
 }

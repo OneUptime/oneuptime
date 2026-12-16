@@ -15,10 +15,10 @@
 //! of the server's builder as exactly the statements built here.
 
 use crate::check_types::{
-    is_column_check_type, is_query_check_type, is_sampleable_check_type, CUSTOM_SQL,
+    is_column_check_type, is_query_check_type, is_sampleable_check_type, AVERAGE, CUSTOM_SQL,
     DISTINCT_COUNT, DUPLICATE_PERCENT, FAILING_ROWS, FORMAT_MISMATCH_PERCENT, INVALID_PERCENT,
     MAXIMUM, MAX_ACCEPTED_VALUES, MAX_SEGMENTS_PER_CHECK, MINIMUM, NULL_PERCENT, ORPHAN_COUNT,
-    ROW_COUNT, SUM, AVERAGE,
+    ROW_COUNT, SUM,
 };
 use crate::js::{js_trim, utf16_len, utf16_prefix};
 use crate::work::{
@@ -168,7 +168,8 @@ pub const POSTGRES_BUSY_SQL: &str = "SELECT COUNT(*) FILTER (WHERE state = 'acti
        FROM pg_catalog.pg_stat_activity";
 
 /// MySQL's system schemas.
-pub const MYSQL_SCHEMA_FILTER: &str = "NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')";
+pub const MYSQL_SCHEMA_FILTER: &str =
+    "NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')";
 
 /// Every table and view of the session's database (or every database), at most `?`.
 pub fn mysql_tables_sql() -> String {
@@ -252,7 +253,9 @@ pub fn quote_identifier(
     engine: DatabaseAgentEngine,
     name: &str,
 ) -> Result<String, DatabaseAgentRefusal> {
-    if name.is_empty() || utf16_len(name) > DATABASE_AGENT_MAX_IDENTIFIER_LENGTH || name.contains('\0')
+    if name.is_empty()
+        || utf16_len(name) > DATABASE_AGENT_MAX_IDENTIFIER_LENGTH
+        || name.contains('\0')
     {
         return refuse(format!(
             "\"{}\" is not a name a check can read.",
@@ -445,8 +448,14 @@ fn orphans_of(
 ) -> Result<(String, String), DatabaseAgentRefusal> {
     let column = quote_identifier(engine, require_column(check)?)?;
     let (Some(reference_table), Some(reference_column)) = (
-        check.reference_table_name.as_deref().filter(|t| !t.is_empty()),
-        check.reference_column_name.as_deref().filter(|c| !c.is_empty()),
+        check
+            .reference_table_name
+            .as_deref()
+            .filter(|t| !t.is_empty()),
+        check
+            .reference_column_name
+            .as_deref()
+            .filter(|c| !c.is_empty()),
     ) else {
         return refuse("An Orphan Count check needs the table and column it refers to.");
     };
@@ -469,7 +478,9 @@ fn with_segments(
     where_clause: Option<&str>,
     segment: &str,
 ) -> String {
-    let where_text = where_clause.map(|w| format!(" WHERE {w}")).unwrap_or_default();
+    let where_text = where_clause
+        .map(|w| format!(" WHERE {w}"))
+        .unwrap_or_default();
     format!(
         "SELECT {} AS segment, {value} AS value FROM {from}{where_text} GROUP BY {segment} ORDER BY COUNT(*) DESC LIMIT {MAX_SEGMENTS_PER_CHECK}",
         as_text(engine, segment)
@@ -694,11 +705,12 @@ pub fn build_check_statement(
     if check.check_type == CUSTOM_SQL {
         let sql = check_custom_sql(check.custom_sql.as_deref().unwrap_or_default())?;
         return Ok(DatabaseAgentStatement {
-            sql: format!(
-                "SELECT * FROM ({sql}) AS oneuptime_check LIMIT {MAX_SEGMENTS_PER_CHECK}"
-            ),
+            sql: format!("SELECT * FROM ({sql}) AS oneuptime_check LIMIT {MAX_SEGMENTS_PER_CHECK}"),
             params,
-            is_segmented: check.segment_column.as_deref().is_some_and(|s| !s.is_empty()),
+            is_segmented: check
+                .segment_column
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
         });
     }
     if check.check_type == ORPHAN_COUNT {
@@ -833,8 +845,14 @@ pub fn check_refusal(
     }
     if check.check_type == ORPHAN_COUNT {
         let (Some(reference_table), Some(reference_column)) = (
-            check.reference_table_name.as_deref().filter(|t| !t.is_empty()),
-            check.reference_column_name.as_deref().filter(|c| !c.is_empty()),
+            check
+                .reference_table_name
+                .as_deref()
+                .filter(|t| !t.is_empty()),
+            check
+                .reference_column_name
+                .as_deref()
+                .filter(|c| !c.is_empty()),
         ) else {
             return Some(
                 "An Orphan Count check needs the table and column it refers to.".to_string(),
@@ -974,7 +992,9 @@ mod tests {
             assert!(check_custom_sql(refused).is_err(), "{refused}");
         }
         assert_eq!(
-            check_custom_sql("select * into x from y").err().map(|r| r.0),
+            check_custom_sql("select * into x from y")
+                .err()
+                .map(|r| r.0),
             Some(WRITE_REFUSAL.to_string())
         );
         assert_eq!(

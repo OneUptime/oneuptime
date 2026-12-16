@@ -155,7 +155,12 @@ pub fn read_check_rows(check_type: &str, is_segmented: bool, rows: &[Row]) -> Ve
         return rows
             .first()
             .and_then(|row| row.values().find_map(read_number))
-            .map(|value| vec![CheckValue { segment: None, value }])
+            .map(|value| {
+                vec![CheckValue {
+                    segment: None,
+                    value,
+                }]
+            })
             .unwrap_or_default();
     }
     if is_segmented {
@@ -173,7 +178,12 @@ pub fn read_check_rows(check_type: &str, is_segmented: bool, rows: &[Row]) -> Ve
     // A percentage of no rows is NULL: nothing to report, not 0.
     rows.first()
         .and_then(|row| read_number(row.get("value")))
-        .map(|value| vec![CheckValue { segment: None, value }])
+        .map(|value| {
+            vec![CheckValue {
+                segment: None,
+                value,
+            }]
+        })
         .unwrap_or_default()
 }
 
@@ -182,9 +192,7 @@ pub fn read_check_rows(check_type: &str, is_segmented: bool, rows: &[Row]) -> Ve
 pub fn read_freshness_age(cell: &Cell, now: DateTime<Utc>) -> Option<u64> {
     let time_ms = match cell {
         Cell::Time(at) => at.timestamp_millis(),
-        Cell::Text(text) | Cell::Decimal(text) if !js_trim(text).is_empty() => {
-            js_date_parse(text)?
-        }
+        Cell::Text(text) | Cell::Decimal(text) if !js_trim(text).is_empty() => js_date_parse(text)?,
         _ => return None,
     };
     let seconds = (now.timestamp_millis() - time_ms).div_euclid(1000);
@@ -270,13 +278,18 @@ pub struct ColumnRow {
 
 /// `readDatabaseAgentColumnRow`: none when it names no table or column.
 pub fn read_column_row(row: &Row) -> Option<ColumnRow> {
-    let schema = read_text(row.get("table_schema"), DATABASE_AGENT_MAX_IDENTIFIER_LENGTH);
+    let schema = read_text(
+        row.get("table_schema"),
+        DATABASE_AGENT_MAX_IDENTIFIER_LENGTH,
+    );
     let table = read_text(row.get("table_name"), DATABASE_AGENT_MAX_IDENTIFIER_LENGTH);
     let name = read_text(row.get("column_name"), MAX_COLUMN_NAME_LENGTH);
     if table.is_empty() || name.is_empty() {
         return None;
     }
-    let position = read_count(row.get("ordinal_position")).filter(|p| *p > 0).unwrap_or(1);
+    let position = read_count(row.get("ordinal_position"))
+        .filter(|p| *p > 0)
+        .unwrap_or(1);
     Some(ColumnRow {
         schema,
         table,
@@ -304,7 +317,10 @@ pub fn read_postgres_table_rows(rows: &[Row], is_replica: bool) -> Vec<RawTable>
                 return None;
             }
             Some(DatabaseAgentTable {
-                schema: read_text(row.get("table_schema"), DATABASE_AGENT_MAX_IDENTIFIER_LENGTH),
+                schema: read_text(
+                    row.get("table_schema"),
+                    DATABASE_AGENT_MAX_IDENTIFIER_LENGTH,
+                ),
                 name,
                 kind: kind.to_string(),
                 estimated_rows: read_count(row.get("estimated_rows")),
@@ -360,7 +376,10 @@ pub fn read_mysql_table_rows(rows: &[Row], counters: &HashMap<String, Counters>)
     rows.iter()
         .filter_map(|row| {
             let kind = read_mysql_table_kind(row.get("table_type"))?;
-            let schema = read_text(row.get("table_schema"), DATABASE_AGENT_MAX_IDENTIFIER_LENGTH);
+            let schema = read_text(
+                row.get("table_schema"),
+                DATABASE_AGENT_MAX_IDENTIFIER_LENGTH,
+            );
             let name = read_text(row.get("table_name"), DATABASE_AGENT_MAX_IDENTIFIER_LENGTH);
             if name.is_empty() {
                 return None;
@@ -554,30 +573,56 @@ mod tests {
         let value = [row(&[("value", Cell::Decimal("12.50".to_string()))])];
         assert_eq!(
             read_check_rows("Null Percent", false, &value),
-            vec![CheckValue { segment: None, value: 12.5 }]
+            vec![CheckValue {
+                segment: None,
+                value: 12.5
+            }]
         );
-        assert!(read_check_rows("Null Percent", false, &[row(&[("value", Cell::Null)])]).is_empty());
+        assert!(
+            read_check_rows("Null Percent", false, &[row(&[("value", Cell::Null)])]).is_empty()
+        );
         let segmented = [
             row(&[("segment", Cell::Null), ("value", Cell::Int(3))]),
-            row(&[("segment", Cell::Text(" eu ".to_string())), ("value", Cell::Float(1.5))]),
-            row(&[("segment", Cell::Text("us".to_string())), ("value", Cell::Text("x".to_string()))]),
+            row(&[
+                ("segment", Cell::Text(" eu ".to_string())),
+                ("value", Cell::Float(1.5)),
+            ]),
+            row(&[
+                ("segment", Cell::Text("us".to_string())),
+                ("value", Cell::Text("x".to_string())),
+            ]),
         ];
         assert_eq!(
             read_check_rows("Row Count", true, &segmented),
             vec![
-                CheckValue { segment: Some(EMPTY_SEGMENT.to_string()), value: 3.0 },
-                CheckValue { segment: Some("eu".to_string()), value: 1.5 },
+                CheckValue {
+                    segment: Some(EMPTY_SEGMENT.to_string()),
+                    value: 3.0
+                },
+                CheckValue {
+                    segment: Some("eu".to_string()),
+                    value: 1.5
+                },
             ]
         );
         // Custom SQL: the first number of its first row, whatever the column is called.
-        let custom = [row(&[("name", Cell::Text("a".to_string())), ("n", Cell::Int(7))])];
+        let custom = [row(&[
+            ("name", Cell::Text("a".to_string())),
+            ("n", Cell::Int(7)),
+        ])];
         assert_eq!(
             read_check_rows("Custom SQL", false, &custom),
-            vec![CheckValue { segment: None, value: 7.0 }]
+            vec![CheckValue {
+                segment: None,
+                value: 7.0
+            }]
         );
         assert_eq!(
             read_check_rows("Custom SQL", true, &custom),
-            vec![CheckValue { segment: Some("a".to_string()), value: 7.0 }]
+            vec![CheckValue {
+                segment: Some("a".to_string()),
+                value: 7.0
+            }]
         );
     }
 
@@ -590,7 +635,10 @@ mod tests {
             read_freshness_age(&Cell::Text("2026-01-01 00:00:30".to_string()), now),
             Some(30)
         );
-        assert_eq!(read_freshness_age(&Cell::Time(now + chrono::Duration::hours(1)), now), Some(0));
+        assert_eq!(
+            read_freshness_age(&Cell::Time(now + chrono::Duration::hours(1)), now),
+            Some(0)
+        );
         assert_eq!(read_freshness_age(&Cell::Int(5), now), None);
         Ok(())
     }
@@ -621,8 +669,16 @@ mod tests {
             },
         };
         let assembled = assemble_tables(
-            vec![table("public", "a"), table("public", "b"), table("audit", "c")],
-            vec![column("a", "y", 2), column("a", "x", 1), column("b", "z", 1)],
+            vec![
+                table("public", "a"),
+                table("public", "b"),
+                table("audit", "c"),
+            ],
+            vec![
+                column("a", "y", 2),
+                column("a", "x", 1),
+                column("b", "z", 1),
+            ],
             10,
             3,
             &["AUDIT".to_string()],
