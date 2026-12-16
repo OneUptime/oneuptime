@@ -1,0 +1,759 @@
+//! `OnCallDutySchedule:RefreshHandoffTime` as the server runs it, on a schedule, policies and
+//! people seeded the way the product writes them: each hand-off tells whoever is no longer
+//! on call, on call now and next, once for each policy that pages the schedule, through each
+//! person's own notification settings (the email they get, the text sent to Twilio), and
+//! keeps each rule's time logs - and an unchanged roster tells nobody.
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use chrono::{DateTime, Duration as ChronoDuration, DurationRound, Utc};
+use http_body_util::BodyExt;
+use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::LocalCacheBackend;
+use ou_config::EnvSource;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::node_dates::{dates_in_timezones, prefers_twelve_hour};
+use ou_domain_incidents::pg::PgOnCallStore;
+use ou_domain_incidents::policy_runs::schedule_handoff::{
+    HandoffDeps, EVENT_NEXT_ON_CALL_ROSTER, EVENT_NO_LONGER_ON_CALL_ROSTER, EVENT_ON_CALL_ROSTER,
+};
+use ou_domain_incidents::policy_runs::schedule_roster::run_refresh_handoff_time;
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, SendGridConfig, ServerEmailEnvironmentReading,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
+use ou_workers::cron::WorkerJobContext;
+use ou_workers::execution::JobDeadline;
+use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
+use parking_lot::Mutex;
+use serde_json::json;
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+const JOB: &str = "OnCallDutySchedule:RefreshHandoffTime";
+
+/// The emails the hand-offs sent, as the mail server would have received them.
+#[derive(Debug, Default)]
+struct Mailbox {
+    sent: Mutex<Vec<EmailMessage>>,
+}
+
+impl Mailbox {
+    /// What was sent since the last look, as (to, subject, body), sorted.
+    fn take(&self) -> Vec<(String, String, String)> {
+        let mut sent: Vec<(String, String, String)> = std::mem::take(&mut *self.sent.lock())
+            .into_iter()
+            .map(|email| (email.to, email.subject, email.html))
+            .collect();
+        sent.sort();
+        sent
+    }
+}
+
+#[derive(Debug)]
+struct ToMailbox(Arc<Mailbox>);
+
+#[async_trait]
+impl MailTransport for ToMailbox {
+    fn provider_name(&self) -> &'static str {
+        "Mailbox"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        self.0.sent.lock().push(message.clone());
+        Ok(Some(format!("msg-{}", Uuid::new_v4().simple())))
+    }
+}
+
+#[async_trait]
+impl MailTransports for ToMailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<Duration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(ToMailbox(Arc::clone(&self.0))))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(ToMailbox(Arc::clone(&self.0)))
+    }
+}
+
+/// A Twilio that takes every text it is sent: what it was sent, as (to, body).
+async fn start_twilio() -> TestResult<(String, Arc<Mutex<Vec<(String, String)>>>)> {
+    let texts: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&texts);
+    let app = Router::new().fallback(move |request: Request<Body>| {
+        let kept = Arc::clone(&kept);
+        async move {
+            let path = request.uri().path().to_owned();
+            let bytes = request
+                .into_body()
+                .collect()
+                .await
+                .map(|body| body.to_bytes().to_vec())
+                .unwrap_or_default();
+            if path.ends_with("/Messages.json") {
+                let form: Vec<(String, String)> =
+                    url::form_urlencoded::parse(&bytes).into_owned().collect();
+                let field = |name: &str| {
+                    form.iter()
+                        .find(|(key, _)| key == name)
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or_default()
+                };
+                kept.lock().push((field("To"), field("Body")));
+            }
+            (
+                StatusCode::CREATED,
+                format!(r#"{{"sid":"SM{}"}}"#, Uuid::new_v4().simple()),
+            )
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{address}"), texts))
+}
+
+fn env() -> EnvSource {
+    EnvSource::from_pairs([
+        ("HTTP_PROTOCOL", "https"),
+        ("HOST", "app.example.com"),
+        ("GLOBAL_TWILIO_ACCOUNT_SID", "AChandoff"),
+        ("GLOBAL_TWILIO_AUTH_TOKEN", "handoff-token"),
+        ("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", "+15550009999"),
+    ])
+}
+
+fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>) -> ExecutorDeps {
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let mail = Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(&service))),
+        Arc::new(ToMailbox(Arc::clone(mailbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://app.example.com/admin".to_owned(),
+    ));
+    ExecutorDeps::new(
+        pool.clone(),
+        service,
+        Arc::new(LocalCacheBackend::new(1_000)),
+    )
+    .with_env(Arc::new(env()))
+    .with_mail_service(mail)
+}
+
+/// Runs the job as the server's registry resolves it.
+async fn run_from_the_registry(deps: &ExecutorDeps) -> TestResult<u64> {
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut registry, deps);
+    ou_domain_incidents::register_executors(&mut registry, deps);
+    let spec = find_job_spec(JOB, false).ok_or("the job is in the catalog")?;
+    assert!(registry.runs(spec), "{JOB} runs on the server");
+    let ctx = WorkerJobContext::new(JOB, spec.queue, json!({}), JobDeadline::none());
+    Ok(registry
+        .resolve(spec)
+        .execute(spec, &ctx)
+        .await?
+        .records_processed)
+}
+
+/// Runs the job's work at `now`, texting through `twilio`.
+async fn run_at(deps: &ExecutorDeps, twilio: &str, now: DateTime<Utc>) -> TestResult<u64> {
+    let store = PgOnCallStore::new(deps.pool.clone(), String::new(), None);
+    let notifications = UserNotificationService::new(
+        ChannelDispatcher::from_executor_deps(deps).with_twilio_base_url(twilio),
+    );
+    let public_base_url = deps.public_base_url();
+    let handoff = HandoffDeps {
+        pool: &deps.pool,
+        oncall_store: &store,
+        notifications: &notifications,
+        public_base_url: &public_base_url,
+        locks: &Semaphore::in_process(),
+    };
+    Ok(run_refresh_handoff_time(&handoff, now, &|| false).await?)
+}
+
+async fn exec(pool: &PgPool, sql: &'static str, ids: &[Uuid]) -> TestResult {
+    let mut query = sqlx::query(sql);
+    for id in ids {
+        query = query.bind(*id);
+    }
+    query.execute(pool).await?;
+    Ok(())
+}
+
+/// A person of the project: their account, email, phone and the notification settings of
+/// the three hand-off events, as (email, text) each.
+async fn person(
+    pool: &PgPool,
+    project: Uuid,
+    team: Uuid,
+    (name, email, phone): (&str, &str, &str),
+    accepted_invitation: bool,
+    settings: [(&str, bool, bool); 3],
+) -> TestResult<Uuid> {
+    let user = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified", "timezone",
+                              "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, 'Europe/Berlin', NOW(), NOW(), 1)"#,
+    )
+    .bind(user)
+    .bind(email)
+    .bind(name)
+    .bind(format!("{}-{}", name.to_lowercase(), user.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "projectId", "teamId", "userId", "hasAcceptedInvitation",
+                                    "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, $5, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team)
+    .bind(user)
+    .bind(accepted_invitation)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email", "isVerified",
+                                   "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, '000000', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(user)
+    .bind(email)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSMS" ("_id", "projectId", "userId", "phone", "isVerified",
+                                 "verificationCode", "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, '000000', NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(user)
+    .bind(phone)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationEmailRollupSetting" ("_id", "projectId", "userId", "isEnabled",
+                                                            "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, FALSE, NOW(), NOW(), 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    for (event_type, by_email, by_text) in settings {
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationSetting" ("_id", "projectId", "userId", "eventType",
+                                                     "alertByEmail", "alertBySMS",
+                                                     "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(user)
+        .bind(event_type)
+        .bind(by_email)
+        .bind(by_text)
+        .execute(pool)
+        .await?;
+    }
+    Ok(user)
+}
+
+/// A rule of `policy`, `order`th.
+async fn rule(
+    pool: &PgPool,
+    project: Uuid,
+    policy: Uuid,
+    name: &str,
+    order: i32,
+) -> TestResult<Uuid> {
+    let rule = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "projectId", "onCallDutyPolicyId",
+                   "name", "order", "escalateAfterInMinutes", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, 10, 1, NOW(), NOW())"#,
+    )
+    .bind(rule)
+    .bind(project)
+    .bind(policy)
+    .bind(name)
+    .bind(order)
+    .execute(pool)
+    .await?;
+    Ok(rule)
+}
+
+/// `rule` of `policy` pages `schedule`: whoever is on call, or the next in its rotation.
+async fn pages_schedule(
+    pool: &PgPool,
+    project: Uuid,
+    policy: Uuid,
+    rule: Uuid,
+    schedule: Uuid,
+    next_in_rotation: bool,
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleSchedule" ("_id", "projectId",
+                   "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId",
+                   "onCallDutyPolicyScheduleId", "pageNextInRotation", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(policy)
+    .bind(rule)
+    .bind(schedule)
+    .bind(next_in_rotation)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The time logs of `user`: (policy, rule, open) each, sorted.
+async fn time_logs(pool: &PgPool, user: Uuid) -> TestResult<Vec<(Uuid, Uuid, bool)>> {
+    let mut logs: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "endsAt" IS NULL
+           FROM "OnCallDutyPolicyTimeLog" WHERE "userId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await?;
+    logs.sort();
+    Ok(logs)
+}
+
+fn sorted<T: Ord>(mut items: Vec<T>) -> Vec<T> {
+    items.sort();
+    items
+}
+
+/// What [`seed`] made.
+struct Seeded {
+    project: Uuid,
+    schedule: Uuid,
+    started: DateTime<Utc>,
+    ana: Uuid,
+    bob: Uuid,
+    ivy: Uuid,
+    payments: Uuid,
+    search: Uuid,
+    escalate: Uuid,
+    first_line: Uuid,
+    search_line: Uuid,
+}
+
+/// The product as it stores itself: a project that can send email and texts, three people
+/// of a daily rotation that started two hours ago (Ana on call, Bob next, Ivy invited but
+/// not joined), and two policies that page the schedule.
+async fn seed(pool: &PgPool) -> TestResult<Seeded> {
+    exec(pool, r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version") VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#, &[Uuid::nil()]).await?;
+    exec(pool, r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local', "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime' WHERE "_id" = $1"#, &[Uuid::nil()]).await?;
+
+    let (project, team, schedule) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    exec(pool, r#"INSERT INTO "Project" ("_id", "name", "slug", "enableSmsNotifications", "createdAt", "updatedAt", "version") VALUES ($1, 'Acme', 'acme-' || $1::text, TRUE, NOW(), NOW(), 1)"#, &[project]).await?;
+    exec(pool, r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Responders', 'responders-' || $1::text, NOW(), NOW(), 1)"#, &[team, project]).await?;
+
+    // Ana hears of each hand-off by email. Bob hears he is on call by text only, and that he
+    // is next by email. Ivy was invited and has not joined: nothing pages her, so nothing
+    // tells her either, whatever her settings say.
+    let every_event = |by_email: bool, by_text: bool| {
+        [
+            (EVENT_ON_CALL_ROSTER, by_email, by_text),
+            (EVENT_NEXT_ON_CALL_ROSTER, by_email, by_text),
+            (EVENT_NO_LONGER_ON_CALL_ROSTER, by_email, by_text),
+        ]
+    };
+    let ana = person(
+        pool,
+        project,
+        team,
+        ("Ana", "ana@acme.test", "+15550100001"),
+        true,
+        every_event(true, false),
+    )
+    .await?;
+    let bob = person(
+        pool,
+        project,
+        team,
+        ("Bob", "bob@acme.test", "+15550100002"),
+        true,
+        [
+            (EVENT_ON_CALL_ROSTER, false, true),
+            (EVENT_NEXT_ON_CALL_ROSTER, true, false),
+            (EVENT_NO_LONGER_ON_CALL_ROSTER, true, false),
+        ],
+    )
+    .await?;
+    let ivy = person(
+        pool,
+        project,
+        team,
+        ("Ivy", "ivy@acme.test", "+15550100003"),
+        false,
+        every_event(true, true),
+    )
+    .await?;
+
+    // Schedule Primary: one layer, a daily rotation of Ana, Bob and Ivy that started two
+    // hours ago - Ana is on call, Bob is next.
+    let started =
+        (Utc::now() - ChronoDuration::hours(2)).duration_trunc(ChronoDuration::minutes(1))?;
+    exec(pool, r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone", "version", "createdByActorType", "createdAt", "updatedAt") VALUES ($1, $2, 'Primary', 'primary-' || $1::text, 'UTC', 1, 'User', NOW(), NOW())"#, &[schedule, project]).await?;
+    let layer = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "projectId", "onCallDutyPolicyScheduleId",
+               "name", "order", "startsAt", "handOffTime", "rotation", "version",
+               "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, 'Layer 1', 1, $4, $4, $5, 1, 'User', NOW(), NOW())"#,
+    )
+    .bind(layer)
+    .bind(project)
+    .bind(schedule)
+    .bind(started)
+    .bind(json!({"_type": "Recurring", "value": {"intervalType": "Day", "intervalCount": {"_type": "PositiveNumber", "value": 1}}}))
+    .execute(pool)
+    .await?;
+    for (order, user) in [(1, ana), (2, bob), (3, ivy)] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "projectId", "onCallDutyPolicyScheduleId",
+                   "onCallDutyPolicyScheduleLayerId", "userId", "order", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(schedule)
+        .bind(layer)
+        .bind(user)
+        .bind(order)
+        .execute(pool)
+        .await?;
+    }
+
+    // Payments pages whoever is on call from two of its rules, and the next in the rotation
+    // from a third. Search pages whoever is on call, and names Ana on another rule.
+    let (payments, search) = (Uuid::new_v4(), Uuid::new_v4());
+    for (policy, name) in [(payments, "Payments"), (search, "Search")] {
+        sqlx::query(
+            r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, 1, NOW(), NOW())"#,
+        )
+        .bind(policy)
+        .bind(project)
+        .bind(name)
+        .bind(format!("{}-{}", name.to_lowercase(), policy.simple()))
+        .execute(pool)
+        .await?;
+    }
+    let escalate = rule(pool, project, payments, "Escalate", 2).await?;
+    let first_line = rule(pool, project, payments, "First line", 1).await?;
+    let backup = rule(pool, project, payments, "Backup", 3).await?;
+    pages_schedule(pool, project, payments, escalate, schedule, false).await?;
+    pages_schedule(pool, project, payments, first_line, schedule, false).await?;
+    pages_schedule(pool, project, payments, backup, schedule, true).await?;
+    let search_line = rule(pool, project, search, "Search line", 1).await?;
+    let search_named = rule(pool, project, search, "Search named", 2).await?;
+    pages_schedule(pool, project, search, search_line, schedule, false).await?;
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("_id", "projectId", "onCallDutyPolicyId",
+               "onCallDutyPolicyEscalationRuleId", "userId", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, 1, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(search)
+    .bind(search_named)
+    .bind(ana)
+    .execute(pool)
+    .await?;
+
+    Ok(Seeded {
+        project,
+        schedule,
+        started,
+        ana,
+        bob,
+        ivy,
+        payments,
+        search,
+        escalate,
+        first_line,
+        search_line,
+    })
+}
+
+#[tokio::test]
+async fn a_hand_off_tells_each_person_once_per_policy_through_their_settings_and_keeps_each_rules_time_logs(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    let Seeded {
+        project,
+        schedule,
+        started,
+        ana,
+        bob,
+        ivy,
+        payments,
+        search,
+        escalate,
+        first_line,
+        search_line,
+    } = seed(pool).await?;
+
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox);
+    let (twilio, texts) = start_twilio().await?;
+    let link = |policy: Uuid| {
+        format!("https://app.example.com/dashboard/{project}/on-call-duty/policies/{policy}")
+    };
+
+    // 1. The schedule's first roster: Ana is told she is on call and Bob that he is next,
+    //    once for each policy, by email - Payments' naming both its rules that page her.
+    run_from_the_registry(&deps).await?;
+    let sent = mailbox.take();
+    let subjects: Vec<(String, String)> = sent
+        .iter()
+        .map(|(to, subject, _)| (to.clone(), subject.clone()))
+        .collect();
+    assert_eq!(
+        subjects,
+        vec![
+            (
+                "ana@acme.test".to_string(),
+                "You are now on-call for Payments".to_string()
+            ),
+            (
+                "ana@acme.test".to_string(),
+                "You are now on-call for Search".to_string()
+            ),
+            (
+                "bob@acme.test".to_string(),
+                "You are next on-call for Payments".to_string()
+            ),
+            (
+                "bob@acme.test".to_string(),
+                "You are next on-call for Search".to_string()
+            ),
+        ]
+    );
+    let now_on_call = &sent[0].2;
+    for said in [
+        "First line and Escalate",
+        "1 and 2",
+        "You are now on-call for the policy Payments because your on-call roster on schedule Primary",
+        link(payments).as_str(),
+    ] {
+        assert!(now_on_call.contains(said), "{said:?} in {now_on_call}");
+    }
+    // In her zone, on her clock.
+    let starts =
+        dates_in_timezones(started, &["Europe/Berlin"], prefers_twelve_hour(None)).join("<br/>");
+    assert!(now_on_call.contains(&starts), "{starts:?} in {now_on_call}");
+    let next_on_call = &sent[2].2;
+    // Get Cover opens User Overrides filled with Bob's shift - its link as the email holds
+    // it, escaped as the template escapes every link.
+    let iso = |at: DateTime<Utc>| {
+        at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            .replace(':', "%3A")
+    };
+    let cover = format!(
+        "https://app.example.com/dashboard/{project}/on-call-duty/user-overrides?coverStartsAt&#x3D;{}&amp;coverEndsAt&#x3D;{}",
+        iso(started + ChronoDuration::days(1)),
+        iso(started + ChronoDuration::days(2)),
+    );
+    assert!(next_on_call.contains("Get Cover"), "{next_on_call}");
+    assert!(next_on_call.contains(&cover), "{cover:?} in {next_on_call}");
+    assert!(texts.lock().is_empty(), "nobody chose texts for these");
+    // Ana is on call for each rule of each policy that pages her through the schedule: never
+    // for the rule that pages the next in the rotation.
+    assert_eq!(
+        time_logs(pool, ana).await?,
+        sorted(vec![
+            (payments, escalate, true),
+            (payments, first_line, true),
+            (search, search_line, true),
+        ])
+    );
+    assert!(time_logs(pool, bob).await?.is_empty());
+
+    // 2. The same roster a minute later is nobody's news.
+    run_at(&deps, &twilio, Utc::now() + ChronoDuration::minutes(1)).await?;
+    assert!(mailbox.take().is_empty());
+    assert!(texts.lock().is_empty());
+
+    // 3. The hand-off a day on: Bob is on call, Ivy next.
+    let handoff = started + ChronoDuration::days(1);
+    run_at(&deps, &twilio, handoff + ChronoDuration::minutes(1)).await?;
+    // Ana hears her shift ended for Payments - not for Search, which still pages her by
+    // name. Bob is told by text, as his settings ask, once for each policy. Ivy is told
+    // nothing: she has not joined.
+    let sent = mailbox.take();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (to, subject, body) = &sent[0];
+    assert_eq!(to, "ana@acme.test");
+    assert_eq!(subject, "You are no longer on-call for Payments");
+    assert!(
+        body.contains("Your on-call roster on schedule Primary just ended."),
+        "{body}"
+    );
+    let ended =
+        dates_in_timezones(handoff, &["Europe/Berlin"], prefers_twelve_hour(None)).join("<br/>");
+    assert!(body.contains(&ended), "{ended:?} in {body}");
+    assert_eq!(
+        sorted(texts.lock().clone()),
+        vec![
+            (
+                "+15550100002".to_string(),
+                "You are now on-call for Payments because you are now on the roster for schedule Primary.".to_string()
+            ),
+            (
+                "+15550100002".to_string(),
+                "You are now on-call for Search because you are now on the roster for schedule Primary.".to_string()
+            ),
+        ]
+        .into_iter()
+        .map(|(to, body)| (to, ou_notifications::telephony_config::build_notification_sms(&body)))
+        .collect::<Vec<_>>()
+    );
+    // Ana's time logs ended, Bob's started; Ivy is logged nowhere.
+    assert_eq!(
+        time_logs(pool, ana).await?,
+        sorted(vec![
+            (payments, escalate, false),
+            (payments, first_line, false),
+            (search, search_line, false),
+        ])
+    );
+    assert_eq!(
+        time_logs(pool, bob).await?,
+        sorted(vec![
+            (payments, escalate, true),
+            (payments, first_line, true),
+            (search, search_line, true),
+        ])
+    );
+    assert!(time_logs(pool, ivy).await?.is_empty());
+    let (current, next): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "currentUserIdOnRoster", "nextUserIdOnRoster" FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+    )
+    .bind(schedule)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!((current, next), (Some(bob), Some(ivy)));
+    Ok(())
+}
+
+/// A change to a schedule's layers made through the API is told once it has been quiet
+/// (`rosterRefreshDueAt`): not while it waits, and then once - its people told as a
+/// hand-off tells them - after which it is let go.
+#[tokio::test]
+async fn a_layer_change_made_through_the_api_is_told_once_it_is_quiet_then_let_go() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    let seeded = seed(pool).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(pool, &mailbox);
+    let hold = |at: DateTime<Utc>| async move {
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicySchedule" SET "rosterRefreshDueAt" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(seeded.schedule)
+        .bind(at)
+        .execute(pool)
+        .await
+    };
+    let waiting = || async {
+        sqlx::query_as::<_, (bool, Option<Uuid>)>(
+            r#"SELECT "rosterRefreshDueAt" IS NOT NULL, "currentUserIdOnRoster" FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#,
+        )
+        .bind(seeded.schedule)
+        .fetch_one(pool)
+        .await
+    };
+
+    // Still quiet: nothing is told yet.
+    hold(Utc::now() + ChronoDuration::seconds(30)).await?;
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut registry, &deps);
+    ou_domain_incidents::register_executors(&mut registry, &deps);
+    let job = "OnCallDutySchedule:TellLayerChanges";
+    let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
+    assert!(registry.runs(spec), "{job} runs on the server");
+    let run = || async {
+        let ctx = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
+        registry.resolve(spec).execute(spec, &ctx).await
+    };
+    assert_eq!(run().await?.records_processed, 0);
+    assert!(mailbox.take().is_empty());
+    assert_eq!(waiting().await?, (true, None));
+
+    // Quiet for long enough: Ana is told she is on call and Bob that he is next, once for
+    // each policy, and the change is let go.
+    hold(Utc::now() - ChronoDuration::seconds(1)).await?;
+    assert_eq!(run().await?.records_processed, 1);
+    let subjects: Vec<(String, String)> = mailbox
+        .take()
+        .into_iter()
+        .map(|(to, subject, _)| (to, subject))
+        .collect();
+    assert_eq!(
+        subjects,
+        vec![
+            (
+                "ana@acme.test".to_string(),
+                "You are now on-call for Payments".to_string()
+            ),
+            (
+                "ana@acme.test".to_string(),
+                "You are now on-call for Search".to_string()
+            ),
+            (
+                "bob@acme.test".to_string(),
+                "You are next on-call for Payments".to_string()
+            ),
+            (
+                "bob@acme.test".to_string(),
+                "You are next on-call for Search".to_string()
+            ),
+        ]
+    );
+    assert_eq!(waiting().await?, (false, Some(seeded.ana)));
+    assert_eq!(run().await?.records_processed, 0);
+    assert!(mailbox.take().is_empty());
+    Ok(())
+}

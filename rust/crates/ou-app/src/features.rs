@@ -79,6 +79,7 @@ use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{
     BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
 };
+use ou_notifications::telegram_updates::DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES;
 use ou_notifications::voice_sms::{CallAndSmsGatewayClient, TwilioClient};
 use ou_notifications::whatsapp_store::PgWhatsAppStatusStore;
 use ou_runbook::{
@@ -1444,6 +1445,13 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
         email_event_secrets: context.email_event_secrets.clone(),
         alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),
+        verification_code_expiry_minutes: env.parse_int(
+            "NOTIFICATION_VERIFICATION_CODE_EXPIRY_MINUTES",
+            DEFAULT_VERIFICATION_CODE_EXPIRY_MINUTES,
+            Some(1),
+            None,
+            &mut Vec::new(),
+        ),
         ..NotificationRouterState::default()
     }
     .with_pg_stores(
