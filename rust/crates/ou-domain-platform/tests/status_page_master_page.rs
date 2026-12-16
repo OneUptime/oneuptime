@@ -515,14 +515,14 @@ async fn returns_ordered_links_sso_count_and_reachable_forms_flag() -> TwinResul
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Docs".to_string(),
-            link: "https://docs.example.com".to_string(),
+            link: Some("https://docs.example.com".to_string()),
             order: Some(2),
             ..Default::default()
         },
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Home".to_string(),
-            link: "https://example.com".to_string(),
+            link: Some("https://example.com".to_string()),
             order: Some(1),
             ..Default::default()
         },
@@ -531,14 +531,14 @@ async fn returns_ordered_links_sso_count_and_reachable_forms_flag() -> TwinResul
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Terms".to_string(),
-            link: "https://example.com/terms".to_string(),
+            link: Some("https://example.com/terms".to_string()),
             order: Some(2),
             ..Default::default()
         },
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Privacy".to_string(),
-            link: "https://example.com/privacy".to_string(),
+            link: Some("https://example.com/privacy".to_string()),
             order: Some(1),
             ..Default::default()
         },
@@ -643,7 +643,7 @@ async fn returns_visible_navigation_views_without_changing_external_links() -> T
         StatusPageMasterPageLink {
             id: Uuid::new_v4().to_string(),
             title: "Docs".to_string(),
-            link: "https://docs.example.com".to_string(),
+            link: Some("https://docs.example.com".to_string()),
             order: Some(2),
             ..Default::default()
         },

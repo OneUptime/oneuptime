@@ -461,11 +461,7 @@ impl TwinStore {
             .bind(project)
             .bind(id)
             .bind(&link.title)
-            .bind(if link.link.is_empty() {
-                None
-            } else {
-                Some(&link.link)
-            })
+            .bind(&link.link)
             .bind(link.order.unwrap_or(0))
             .bind(&link.navigation_path)
             .bind(link.is_hidden)
