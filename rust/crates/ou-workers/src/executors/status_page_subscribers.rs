@@ -55,6 +55,8 @@ use ou_i18n::ServerTranslator;
 use ou_markdown::email::render_email_markdown;
 use ou_markdown::escape::safe_html_escape;
 use ou_markdown::fit::convert_markdown_tables_for_slack;
+use ou_notifications::email_log::EmailAbout;
+use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::slack::{is_valid_slack_incoming_webhook_url, SlackClient};
@@ -1971,6 +1973,30 @@ async fn load_eligible_status_pages(
     visibility_col: &str,
     exclude_only_scoped: bool,
 ) -> Result<Vec<LoadedStatusPage>, sqlx::Error> {
+    let scoped_pred = if exclude_only_scoped {
+        r#"AND COALESCE("onlyShowScopedIncidents", FALSE) = FALSE"#
+    } else {
+        ""
+    };
+    let eligibility = format!(
+        r#"AND COALESCE("sendSubscriberNotifications", TRUE) = TRUE
+             AND COALESCE("{visibility_col}", TRUE) = TRUE
+             {scoped_pred}"#
+    );
+    load_status_pages(pool, base_url, project_id, candidate_ids, &eligibility).await
+}
+
+/// The pages among `candidate_ids` that send anything at all (Node's
+/// `getStatusPagesToSendNotification`): `project_id`'s, of a project that is not blocked, neither
+/// archived nor deleted - those of them that also meet `eligibility`, a condition on the page's
+/// own columns.
+async fn load_status_pages(
+    pool: &PgPool,
+    base_url: &str,
+    project_id: Uuid,
+    candidate_ids: &[Uuid],
+    eligibility: &str,
+) -> Result<Vec<LoadedStatusPage>, sqlx::Error> {
     if candidate_ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -1987,11 +2013,6 @@ async fn load_eligible_status_pages(
         return Ok(Vec::new());
     }
 
-    let scoped_pred = if exclude_only_scoped {
-        r#"AND COALESCE("onlyShowScopedIncidents", FALSE) = FALSE"#
-    } else {
-        ""
-    };
     let sql = format!(
         r#"SELECT "_id", "projectId", "name", "pageTitle",
                   COALESCE("isPublicStatusPage", TRUE) AS "isPublicStatusPage",
@@ -2011,9 +2032,7 @@ async fn load_eligible_status_pages(
              AND "projectId" = $2
              AND "deletedAt" IS NULL
              AND COALESCE("isArchived", FALSE) = FALSE
-             AND COALESCE("sendSubscriberNotifications", TRUE) = TRUE
-             AND COALESCE("{visibility_col}", TRUE) = TRUE
-             {scoped_pred}
+             {eligibility}
            ORDER BY "name" ASC, "_id" ASC"#
     );
 
@@ -4487,28 +4506,8 @@ pub async fn send_status_page_reports(
                             });
                         vars.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
 
-                        let envelope = if let Some(ref tpl) = custom_tpl {
-                            EmailEnvelope {
-                                subject: tpl
-                                    .email_subject
-                                    .clone()
-                                    .unwrap_or_else(|| default_subject.clone()),
-                                is_subject_literal: tpl.email_subject.is_none(),
-                                template_type: None,
-                                vars,
-                                body: Some(tpl.template_body.clone()),
-                                language: None,
-                            }
-                        } else {
-                            EmailEnvelope {
-                                subject: default_subject,
-                                is_subject_literal: true,
-                                template_type: Some("StatusPageSubscriberReport.hbs".to_string()),
-                                vars,
-                                body: None,
-                                language: (lang != "en").then_some(lang),
-                            }
-                        };
+                        let envelope =
+                            report_email_envelope(custom_tpl.as_ref(), vars, default_subject, lang);
                         let about = NotificationAbout {
                             project_id: Some(project_id),
                             status_page_id: Some(page_id),
@@ -4530,6 +4529,188 @@ pub async fn send_status_page_reports(
     }
 
     Ok(processed)
+}
+
+/// A report's email (Node's `sendEmailReport`'s `sendEmail`): the page's custom report template
+/// when it has one - with its own subject, a Handlebars template like its body, else OneUptime's
+/// - or the built-in report, its words in `language`.
+fn report_email_envelope(
+    custom_tpl: Option<&CustomTemplateRow>,
+    vars: Map<String, Value>,
+    default_subject: String,
+    language: String,
+) -> EmailEnvelope {
+    match custom_tpl {
+        Some(tpl) => EmailEnvelope {
+            subject: tpl.email_subject.clone().unwrap_or(default_subject),
+            is_subject_literal: tpl.email_subject.is_none(),
+            template_type: None,
+            vars,
+            body: Some(tpl.template_body.clone()),
+            language: None,
+        },
+        None => EmailEnvelope {
+            subject: default_subject,
+            is_subject_literal: true,
+            template_type: Some("StatusPageSubscriberReport.hbs".to_string()),
+            vars,
+            body: None,
+            language: (language != "en").then_some(language),
+        },
+    }
+}
+
+/// What a page of a blocked project is refused a report with
+/// (`STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE`).
+pub const STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE: &str = "This project has been blocked, so its status pages send nothing to their subscribers. Please contact your administrator.";
+
+/// What an archived page is refused a report with (`STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE`).
+pub const STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE: &str =
+    "This status page is archived, so it sends nothing to its subscribers. Unarchive it first.";
+
+/// What a page that is no more is refused a report with (`STATUS_PAGE_GONE_MESSAGE`).
+pub const STATUS_PAGE_GONE_MESSAGE: &str =
+    "This status page no longer exists. It may have been deleted.";
+
+/// Why a status page's test report goes to no one: the page sends nothing at all, so Node's
+/// `getStatusPagesToSendNotification` leaves it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestReportRefusal {
+    /// The page's project is blocked.
+    ProjectBlocked,
+    /// The page is archived.
+    Archived,
+    /// The page is deleted, or was never there.
+    Gone,
+}
+
+impl TestReportRefusal {
+    /// What the sender is told (`StatusPageService.sendEmailReport`).
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::ProjectBlocked => STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
+            Self::Archived => STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE,
+            Self::Gone => STATUS_PAGE_GONE_MESSAGE,
+        }
+    }
+}
+
+/// A status page's test report: the one email Node's `StatusPageService.sendEmailReport` sends
+/// when it is given an address, and how it is sent.
+#[derive(Debug)]
+pub struct TestStatusPageReport {
+    /// The report, to the address asked for.
+    pub email: OutgoingEmail,
+    /// About the page, through its own SMTP server when it has one.
+    pub options: EmailSendOptions,
+}
+
+/// The test report of `page_id`, a page of `project_id`, to `to_email`
+/// (`StatusPageService.sendEmailReport({ email })`): the report its subscribers get next - the
+/// period its report settings give, measured up to `now` - as one without a language of their
+/// own reads it, in the page's default language, with no unsubscribe link. It is built whether
+/// or not the page sends its subscribers anything or has its reports switched on; a page that
+/// sends nothing at all is refused, saying why. The page's custom report template is used, as for
+/// its subscribers, only through the page's own SMTP server.
+pub async fn build_test_status_page_report(
+    pool: &PgPool,
+    mail: &MailService,
+    base_url: &str,
+    project_id: Uuid,
+    page_id: Uuid,
+    to_email: &str,
+    now: DateTime<Utc>,
+) -> Result<Result<TestStatusPageReport, TestReportRefusal>, sqlx::Error> {
+    let pages = load_status_pages(pool, base_url, project_id, &[page_id], "").await?;
+    let Some(page) = pages.first() else {
+        return Ok(Err(test_report_refusal(pool, page_id).await?));
+    };
+    let Some(settings) = sqlx::query(
+        r#"SELECT "reportRecurringInterval", "reportDataInDays", "reportPeriodType",
+                  "reportTimezone"
+           FROM "StatusPage"
+           WHERE "_id" = $1"#,
+    )
+    .bind(page_id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(Err(TestReportRefusal::Gone));
+    };
+    let interval: Option<Value> = settings.try_get("reportRecurringInterval").ok().flatten();
+    let data_in_days: Option<i32> = settings.try_get("reportDataInDays").ok().flatten();
+    let period_type: Option<String> = settings.try_get("reportPeriodType").ok().flatten();
+    let tz_name: Option<String> = settings.try_get("reportTimezone").ok().flatten();
+    let period = resolve_status_page_report_period(
+        period_type.as_deref(),
+        interval.as_ref(),
+        data_in_days,
+        tz_name.as_deref(),
+        now,
+    );
+    let report_data = build_status_page_report_data(pool, page, &period).await?;
+
+    let custom_smtp_server = match page.smtp_config_id {
+        Some(smtp_id) => mail
+            .project_smtp_config_server(&smtp_id.to_string())
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    let custom_tpl = if custom_smtp_server.is_some() {
+        load_custom_template(pool, project_id, page_id, "Subscriber Report", "Email").await
+    } else {
+        None
+    };
+
+    let language = page.default_language.clone();
+    let translator = ServerTranslator::for_reader(Some(&language));
+    let mut vars = report_data.to_template_vars(page, &period, &translator);
+    vars.insert("unsubscribeUrl".to_string(), json!(""));
+    let subject = translator.translate_template(
+        "[Report] {{statusPageName}}",
+        &[("statusPageName", &page.name)],
+    );
+    let envelope = report_email_envelope(custom_tpl.as_ref(), vars, subject, language);
+    Ok(Ok(TestStatusPageReport {
+        email: OutgoingEmail {
+            to_email: to_email.to_string(),
+            envelope,
+            ..OutgoingEmail::default()
+        },
+        options: EmailSendOptions {
+            email_server: custom_smtp_server,
+            project_id: Some(project_id.to_string()),
+            about: EmailAbout {
+                status_page_id: Some(page_id.to_string()),
+                ..EmailAbout::default()
+            },
+            ..EmailSendOptions::default()
+        },
+    }))
+}
+
+/// Why `page_id` sends nothing, as Node says it: its project's block first, which unarchiving
+/// would not lift, then its archiving; else it is gone.
+async fn test_report_refusal(
+    pool: &PgPool,
+    page_id: Uuid,
+) -> Result<TestReportRefusal, sqlx::Error> {
+    let row: Option<(bool, bool)> = sqlx::query_as(
+        r#"SELECT COALESCE(p."isBlocked", FALSE), COALESCE(sp."isArchived", FALSE)
+           FROM "StatusPage" sp
+           LEFT JOIN "Project" p ON p."_id" = sp."projectId" AND p."deletedAt" IS NULL
+           WHERE sp."_id" = $1 AND sp."deletedAt" IS NULL"#,
+    )
+    .bind(page_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match row {
+        Some((true, _)) => TestReportRefusal::ProjectBlocked,
+        Some((false, true)) => TestReportRefusal::Archived,
+        _ => TestReportRefusal::Gone,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -5232,6 +5413,8 @@ fn build_status_page_report_template_vars(
     let mut vars = Map::new();
     vars.insert("statusPageName".to_string(), json!(page.name));
     vars.insert("statusPageUrl".to_string(), json!(page.url));
+    // Node's report gives the page's address as its details too, for a custom template to link.
+    vars.insert("detailsUrl".to_string(), json!(page.url));
     vars.insert("logoUrl".to_string(), json!(page.logo_url));
     vars.insert(
         "isPublicStatusPage".to_string(),
