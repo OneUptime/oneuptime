@@ -493,21 +493,36 @@ describe("the Rust server contract the Traces chart depends on (ou-analytics-api
     "utf8",
   );
 
-  test("trace histogram groups by statusCode and error summary counts statusCode = 2", () => {
+  const MAPPER: string =
+    RUST_TELEMETRY_API.split("fn map_trace_status_series(")[1]?.split(
+      "\n}\n",
+    )[0] || "";
+
+  test("trace histogram groups by statusCode, and every row goes through the status mapper, a missing status counting as unset", () => {
     const tracesHistogramBlock: string =
       RUST_TELEMETRY_API.split("async fn traces_histogram(")[1]?.split(
         "async fn traces_health(",
       )[0] || "";
 
-    expect(tracesHistogramBlock).toContain("statusCode AS series");
-    expect(tracesHistogramBlock).toContain("GROUP BY bucket, series");
-    expect(tracesHistogramBlock).toContain("map_trace_status_series");
-    expect(RUST_TELEMETRY_API).toContain(
-      "countIf(statusCode = 2) AS errorSpans",
+    // Each time bucket's count per status (5e47edf99da named it time).
+    expect(tracesHistogramBlock).toContain("AS time, statusCode AS series");
+    expect(tracesHistogramBlock).toContain("GROUP BY time, series");
+    expect(tracesHistogramBlock).toMatch(
+      /\.get\("series"\)\s*\.map\(map_trace_status_series\)\s*\.unwrap_or\("unset"\);/,
     );
   });
 
-  test("the chart's series keys are error, ok, and unset", () => {
+  test("1 is bucketed as ok, 2 as error, anything else as unset", () => {
+    expect(MAPPER).toMatch(
+      /Some\(1\) => "ok",\s*Some\(2\) => "error",\s*_ => "unset",/,
+    );
+  });
+
+  test("the chart's series keys are exactly the server's bucket names", () => {
+    const serverBuckets: Array<string> = captureAll(
+      MAPPER,
+      /=> "(\w+)"/g,
+    ).sort();
     const viewerKeys: Array<string> = captureAll(
       blockAt(
         TRACES_VIEWER.source,
@@ -516,7 +531,8 @@ describe("the Rust server contract the Traces chart depends on (ou-analytics-api
       /\]: "(\w+)"/g,
     ).sort();
 
-    expect(viewerKeys).toEqual(["error", "ok", "unset"]);
+    expect(serverBuckets).toEqual(["error", "ok", "unset"]);
+    expect(viewerKeys).toEqual(serverBuckets);
   });
 });
 
