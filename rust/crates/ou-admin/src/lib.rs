@@ -18,7 +18,8 @@
 //!   workers, probes, and process system metrics (`App/API/AdminHealth.ts`);
 //! - `GET`/`POST /api/admin/log-level` and `POST /api/admin/log-level/end`:
 //!   master-admin dynamic tracing log level inspection & temporary raises
-//!   (`App/API/AdminLogLevel.ts`);
+//!   (`App/API/AdminLogLevel.ts`), each recorded in Instance Logs
+//!   ([`raised_log_level_audit`]);
 //! - `GET /api/admin/configuration`: master-admin redacted server
 //!   configuration inspection (`App/API/AdminConfiguration.ts`);
 //! - `GET`/`POST /api/admin/self-monitoring`: master-admin self-monitoring
@@ -42,9 +43,11 @@ pub mod health_findings;
 pub mod health_history;
 pub mod ingress_certificates;
 pub mod instance_changes;
+pub mod instance_health_log;
 pub mod master_admin_auth;
 pub mod migration_status;
 pub mod probe_scheduling;
+pub mod raised_log_level_audit;
 pub mod runtime_config;
 pub mod status_health;
 pub mod text;

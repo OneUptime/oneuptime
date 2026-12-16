@@ -2722,6 +2722,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_properties",
  "minijinja",
  "moka",
  "ou-admin",
