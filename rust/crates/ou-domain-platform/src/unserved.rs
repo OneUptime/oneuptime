@@ -762,7 +762,7 @@ impl Unserved {
     }
 
     /// The first of Node's refusals the caller or server product switch meets.
-    async fn refuse_caller_with_state(
+    pub(crate) async fn refuse_caller_with_state(
         &self,
         state: &PlatformDomainState,
         headers: &RequestHeaders,

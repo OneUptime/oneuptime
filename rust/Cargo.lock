@@ -2380,10 +2380,13 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-domain-platform",
  "ou-http-kit",
  "ou-ingest",
+ "ou-model-hooks",
  "ou-ops",
  "ou-schema-ir",
+ "ou-security",
  "ou-telemetry",
  "ou-testkit",
  "reqwest",
@@ -2687,6 +2690,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "yaml-rust2",
 ]
 
 [[package]]
