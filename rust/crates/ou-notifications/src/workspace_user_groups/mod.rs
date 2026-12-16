@@ -39,8 +39,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use engine::{
-    request_sync_for_schedules, TeamsAppCredentials, WorkspaceUserGroupSync,
-    WORKSPACE_USER_GROUP_SYNC_BATCH_SIZE,
+    groups_following_schedules, request_sync_for_groups, request_sync_for_schedules,
+    TeamsAppCredentials, WorkspaceUserGroupSync, WORKSPACE_USER_GROUP_SYNC_BATCH_SIZE,
 };
 pub use manager::{ManagerError, WorkspaceUserGroupManager};
 

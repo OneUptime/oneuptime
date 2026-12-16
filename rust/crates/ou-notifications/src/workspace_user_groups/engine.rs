@@ -222,6 +222,55 @@ pub async fn request_sync_for_schedules(pool: &PgPool, schedule_ids: &[Uuid]) ->
     }
 }
 
+/// The groups that follow any of `schedule_ids`, read as OneUptime
+/// (`WorkspaceUserGroupService.findIdsFollowingSchedules`).
+pub async fn groups_following_schedules(pool: &PgPool, schedule_ids: &[Uuid]) -> Vec<Uuid> {
+    if schedule_ids.is_empty() {
+        return Vec::new();
+    }
+    sqlx::query_scalar(
+        r#"SELECT DISTINCT j."workspaceUserGroupId"
+           FROM "WorkspaceUserGroupOnCallDutyPolicySchedule" AS j
+           JOIN "WorkspaceUserGroup" AS g ON g."_id" = j."workspaceUserGroupId"
+           WHERE j."onCallDutyPolicyScheduleId" = ANY($1) AND g."deletedAt" IS NULL"#,
+    )
+    .bind(schedule_ids)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|err| {
+        tracing::error!(
+            error = %err,
+            "Could not find the on-call user groups of deleted schedules (they are looked at again by the worker job)."
+        );
+        Vec::new()
+    })
+}
+
+/// These groups are due now (`WorkspaceUserGroupSync.requestSync`): the
+/// worker job looks at them at its next minute. Never fails.
+pub async fn request_sync_for_groups(pool: &PgPool, group_ids: &[Uuid]) -> u64 {
+    if group_ids.is_empty() {
+        return 0;
+    }
+    match sqlx::query(
+        r#"UPDATE "WorkspaceUserGroup"
+           SET "nextSyncAt" = NOW()
+           WHERE "_id" = ANY($1)
+             AND "deletedAt" IS NULL
+             AND ("nextSyncAt" IS NULL OR "nextSyncAt" > NOW())"#,
+    )
+    .bind(group_ids)
+    .execute(pool)
+    .await
+    {
+        Ok(done) => done.rows_affected(),
+        Err(err) => {
+            tracing::error!(error = %err, "Could not ask for on-call user groups to be looked at.");
+            0
+        }
+    }
+}
+
 /// Keeps on-call user groups in step (`WorkspaceUserGroupSync`).
 #[derive(Clone)]
 pub struct WorkspaceUserGroupSync {

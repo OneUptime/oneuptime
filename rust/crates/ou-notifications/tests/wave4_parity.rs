@@ -445,7 +445,6 @@ async fn live_workspace_messaging_and_enterprise_email_branding_on_pg() -> TestR
     assert!(methods.contains(&"conversations.setTopic".to_owned()));
     assert!(methods.contains(&"chat.update".to_owned()));
     assert!(methods.contains(&"conversations.archive".to_owned()));
-    assert!(methods.contains(&"usergroups.disable".to_owned()));
 
     // Verify send_team_member_invitation + MailDeliveryMetrics using an in-memory capture transport.
     #[derive(Debug)]

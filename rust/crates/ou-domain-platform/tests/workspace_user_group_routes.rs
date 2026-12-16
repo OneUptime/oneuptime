@@ -42,6 +42,9 @@ const AUTHENTICATION_REQUIRED: &str =
 /// `CommonAPI.assertAuthenticatedProjectPrincipal` of someone not of the project.
 const NOT_AUTHORIZED_FOR_PROJECT: &str = "You are not authorized to access this project's data.";
 
+/// `DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`.
+const READ_ONLY_CREDENTIAL: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
 const SECRET: &str = "user-group-routes-secret";
 
 /// A Slack workspace with one user group, `S0PAY`, and Ana in it.
@@ -292,6 +295,21 @@ async fn each_route_refuses_whoever_node_refused() -> TestResult {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 USER_GROUP_PERMISSION_MESSAGE
             ),
+            "{uri}"
+        );
+    }
+    // A read-only API key may read a schedule's groups, but not change them.
+    let read_only = common::project_api_key_headers(&fixture.project, true);
+    let read = send(&router, Method::GET, &schedule_path, &read_only, None).await?;
+    assert_eq!(
+        (read.status, read.json()?),
+        (StatusCode::OK, json!({ "userGroups": [] }))
+    );
+    for (method, uri) in routes.iter().skip(1) {
+        let refused = send_json(&router, method.clone(), uri, &read_only, &json!({})).await?;
+        assert_eq!(
+            (refused.status, refused.json()?),
+            thrown(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY_CREDENTIAL),
             "{uri}"
         );
     }
