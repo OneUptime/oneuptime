@@ -13,6 +13,8 @@ pub mod cluster_compliance;
 pub mod cluster_compliance_summary;
 pub mod finding;
 pub mod framework;
+#[cfg(test)]
+pub mod kube_bench_fixtures;
 pub mod node_benchmark_catalog;
 pub mod node_benchmark_scoring;
 pub mod nsa_cisa_hardening;
