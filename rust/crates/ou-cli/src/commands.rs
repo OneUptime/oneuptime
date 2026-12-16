@@ -557,8 +557,8 @@ pub enum CloudCostSubcommand {
         /// Custom end date.
         #[arg(long = "end-date")]
         end_date: Option<String>,
-        /// Filter to cloud account IDs.
-        #[arg(long = "account")]
+        /// Only these cloud accounts' costs, as `--account a b` or `--account a --account b`.
+        #[arg(long = "account", num_args = 1..)]
         accounts: Vec<String>,
         /// Currency code.
         #[arg(long)]
@@ -584,8 +584,8 @@ pub enum CloudCostSubcommand {
         /// Custom end date.
         #[arg(long = "end-date")]
         end_date: Option<String>,
-        /// Filter to cloud account IDs.
-        #[arg(long = "account")]
+        /// Only these cloud accounts' costs, as `--account a b` or `--account a --account b`.
+        #[arg(long = "account", num_args = 1..)]
         accounts: Vec<String>,
         /// Write CSV output to file instead of stdout.
         #[arg(long)]
@@ -2812,25 +2812,34 @@ async fn cmd_cloud_cost(
             no_compare,
             csv,
         } => {
-            if start_date.is_some() != end_date.is_some() {
-                return Err(CliError::new(
-                    "Both --start-date and --end-date must be provided together.",
-                ));
+            // `toBreakdownBody`: what was given, and nothing else.
+            let mut body = Map::new();
+            body.insert(
+                "by".to_string(),
+                json!(non_empty(Some(by)).unwrap_or_else(|| "service".to_string())),
+            );
+            body.insert("compareWithPrevious".to_string(), json!(!no_compare));
+            if let Some(tag_key) = non_empty(tag_key) {
+                body.insert("tagKey".to_string(), json!(tag_key));
             }
-            let body = json!({
-                "by": by,
-                "tagKey": tag_key,
-                "viewId": view,
-                "period": period,
-                "startDate": start_date,
-                "endDate": end_date,
-                "accountIds": accounts,
-                "currency": currency,
-                "basis": basis,
-                "compare": !no_compare,
-            });
+            if let Some(view) = non_empty(view) {
+                body.insert("cloudCostViewId".to_string(), json!(view));
+            }
+            insert_cloud_cost_window(&mut body, period, start_date, end_date, "this-month")?;
+            if !accounts.is_empty() {
+                body.insert("cloudAccountIds".to_string(), json!(accounts));
+            }
+            if let Some(currency) = non_empty(currency) {
+                body.insert("currency".to_string(), json!(currency));
+            }
+            if let Some(basis) = non_empty(basis) {
+                body.insert("basis".to_string(), json!(basis));
+            }
+            if csv {
+                body.insert("format".to_string(), json!("csv"));
+            }
             let resp = client
-                .post_api("/api/cloud-cost/breakdown", body, csv)
+                .post_api("/api/cloud-cost/breakdown", Value::Object(body), csv)
                 .await?;
             if csv {
                 return Ok((
@@ -2841,14 +2850,14 @@ async fn cmd_cloud_cost(
             if display.is_json_requested() {
                 return Ok((format_json(&resp.body), CliExitCode::Success));
             }
-            let rows: Vec<Value> = resp
-                .body
-                .get("shares")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let rows = cloud_cost_breakdown_rows(&resp.body);
+            let total_line = cloud_cost_total_line(&resp.body);
             Ok((
-                format_value(&Value::Array(rows), display),
+                format!(
+                    "{}\n{}",
+                    format_value(&Value::Array(rows), display),
+                    crate::color::success(&total_line, display.use_color)
+                ),
                 CliExitCode::Success,
             ))
         }
@@ -2859,22 +2868,14 @@ async fn cmd_cloud_cost(
             accounts,
             file,
         } => {
-            if start_date.is_some() != end_date.is_some() {
-                return Err(CliError::new(
-                    "Both --start-date and --end-date must be provided together.",
-                ));
+            // `toExportBody`.
+            let mut body = Map::new();
+            insert_cloud_cost_window(&mut body, period, start_date, end_date, "last-month")?;
+            if !accounts.is_empty() {
+                body.insert("cloudAccountIds".to_string(), json!(accounts));
             }
             let resp = client
-                .post_api(
-                    "/api/cloud-cost/export",
-                    json!({
-                        "period": period,
-                        "startDate": start_date,
-                        "endDate": end_date,
-                        "accountIds": accounts,
-                    }),
-                    true,
-                )
+                .post_api("/api/cloud-cost/export", Value::Object(body), true)
                 .await?;
             let csv_text = resp.body.as_str().unwrap_or_default();
             if let Some(path) = file {
@@ -2892,10 +2893,9 @@ async fn cmd_cloud_cost(
                     ));
                 }
                 return Ok((
-                    format!(
-                        "Exported FOCUS 1.2 CSV ({} bytes) to {}.",
-                        csv_text.len(),
-                        path.display()
+                    crate::color::success(
+                        &format!("Wrote the FOCUS 1.2 file to {}.", path.display()),
+                        display.use_color,
                     ),
                     CliExitCode::Success,
                 ));
@@ -2903,6 +2903,159 @@ async fn cmd_cloud_cost(
             Ok((csv_text.to_string(), CliExitCode::Success))
         }
     }
+}
+
+/// `text`, unless it is missing or empty (what `options.x` is falsy for).
+fn non_empty(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.is_empty())
+}
+
+/// The days a cloud-cost request reads: both dates, else the period (`period`, else
+/// `default_period`), as `toBreakdownBody` and `toExportBody` put them.
+fn insert_cloud_cost_window(
+    body: &mut Map<String, Value>,
+    period: String,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    default_period: &str,
+) -> Result<(), CliError> {
+    match (non_empty(start_date), non_empty(end_date)) {
+        (Some(start), Some(end)) => {
+            body.insert("startDate".to_string(), json!(start));
+            body.insert("endDate".to_string(), json!(end));
+        }
+        (None, None) => {
+            let period = non_empty(Some(period)).unwrap_or_else(|| default_period.to_string());
+            body.insert("period".to_string(), json!(period));
+        }
+        _ => {
+            return Err(CliError::new(
+                "Give both --start-date and --end-date, such as --start-date 2026-11-01 --end-date 2026-11-30.",
+            ))
+        }
+    }
+    Ok(())
+}
+
+/// `Math.round(value * 100) / 100`, as a JSON number JavaScript would write.
+fn cents(value: f64) -> Value {
+    let rounded = (value * 100.0 + 0.5).floor() / 100.0;
+    if rounded.fract() == 0.0 && rounded.abs() < 9.0e15 {
+        json!(rounded as i64)
+    } else {
+        json!(rounded)
+    }
+}
+
+/// `toChangePercent`: a change in percent, or "" with nothing to compare with.
+fn change_percent(amount: f64, previous: f64) -> String {
+    if !previous.is_finite() || previous.abs() < 0.005 {
+        return String::new();
+    }
+    format!("{:.1}%", (amount - previous) / previous.abs() * 100.0)
+}
+
+/// `toBreakdownRows`: each share and the rest, with the period before and the change between
+/// them when the answer has it. An answer that lists `items` (each a `key` with its billed
+/// cost) gives a row for each.
+fn cloud_cost_breakdown_rows(answer: &Value) -> Vec<Value> {
+    let has_previous = answer.get("previousTotal").is_some_and(Value::is_number);
+    let mut rows = Vec::new();
+    let has_shares = ["shares", "rest"]
+        .iter()
+        .any(|list| answer.get(*list).is_some_and(Value::is_array));
+    if !has_shares {
+        for item in answer
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let key = item.get("key").map(js_string).unwrap_or_default();
+            rows.push(json!({
+                "name": key,
+                "key": key,
+                "amount": cents(js_number_or_zero(item.get("billedCost"))),
+            }));
+        }
+        return rows;
+    }
+    for list in ["shares", "rest"] {
+        for item in answer
+            .get(list)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            // `Number(x) || 0`.
+            let number = |key: &str| {
+                let n = js_number_or_zero(item.get(key));
+                if n.is_nan() {
+                    0.0
+                } else {
+                    n
+                }
+            };
+            let (amount, previous) = (number("amount"), number("previousAmount"));
+            let text_of = |value: Option<&Value>| match value {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(js_string(value)),
+            };
+            let mut row = Map::new();
+            row.insert(
+                "name".to_string(),
+                json!(text_of(item.get("name")).unwrap_or_default()),
+            );
+            row.insert(
+                "key".to_string(),
+                json!(text_of(item.get("key"))
+                    .or_else(|| text_of(item.get("kind")))
+                    .unwrap_or_default()),
+            );
+            row.insert("amount".to_string(), cents(amount));
+            if has_previous {
+                row.insert("previousAmount".to_string(), cents(previous));
+                row.insert(
+                    "change".to_string(),
+                    json!(change_percent(amount, previous)),
+                );
+            }
+            rows.push(Value::Object(row));
+        }
+    }
+    rows
+}
+
+/// The line after a breakdown's table: its days, its basis and its total, and the period
+/// before's. An answer with `totalBilledCost` in place of `total` is billed costs.
+fn cloud_cost_total_line(answer: &Value) -> String {
+    let text = |key: &str| {
+        answer
+            .get(key)
+            .filter(|value| js_truthy(value))
+            .map(js_string)
+            .unwrap_or_default()
+    };
+    let (total, basis) = match answer.get("total").filter(|total| !total.is_null()) {
+        Some(total) => (js_string(total), text("basis")),
+        None => match answer
+            .get("totalBilledCost")
+            .filter(|total| !total.is_null())
+        {
+            Some(total) => (js_string(total), "billed".to_string()),
+            None => (String::new(), text("basis")),
+        },
+    };
+    let before = match answer.get("previousTotal") {
+        Some(previous) if previous.is_number() => format!(" (before: {})", js_string(previous)),
+        _ => String::new(),
+    };
+    format!(
+        "{} to {}, {basis}: {total} {}{before}",
+        text("start"),
+        text("lastDay"),
+        text("currency")
+    )
 }
 
 /// Runs a resource's command, with what commander read for it.
@@ -4442,7 +4595,10 @@ mod tests {
             &rt,
         )
         .await;
-        assert!(cce.stdout.contains("Exported FOCUS 1.2 CSV"));
+        assert_eq!(
+            cce.stdout,
+            format!("Wrote the FOCUS 1.2 file to {}.", csv_out.display())
+        );
         assert!(fs::read_to_string(&csv_out)?.contains("42.5,EC2"));
 
         // Context delete + TTY delete cancel path
@@ -6988,6 +7144,125 @@ mod tests {
                 Some("ingest-key-1".to_string())
             ]
         );
+        Ok(())
+    }
+
+    /// REGRESSION (#14472, finding 6): the breakdown sent `startDate` and `endDate` as null,
+    /// `accountIds`, `viewId` and `compare` the server does not read, and no `format`; and it
+    /// printed only `shares`, never the rest or the total.
+    #[tokio::test]
+    async fn cloud_cost_breakdown_sends_what_was_given_and_prints_each_share_and_the_total(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, fake) = spawn_fake(vec![(
+            Method::POST,
+            "/api/cloud-cost/breakdown",
+            vec![
+                Reply::ok(json!({
+                    "start": "2026-12-01",
+                    "lastDay": "2026-12-16",
+                    "basis": "billed",
+                    "currency": "USD",
+                    "total": 120.5,
+                    "previousTotal": 100,
+                    "shares": [{ "name": "EC2", "key": "AmazonEC2", "amount": 100.456, "previousAmount": 80 }],
+                    "rest": [{ "name": "Everything else", "kind": "rest", "amount": 20.044, "previousAmount": 20 }],
+                })),
+                Reply::ok(json!({
+                    "start": "2026-11-01",
+                    "lastDay": "2026-11-30",
+                    "totalBilledCost": 7,
+                    "items": [{ "key": "S3", "billedCost": 7, "effectiveCost": 6 }],
+                })),
+            ],
+        )])
+        .await?;
+        let dir = tempdir()?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+
+        let shares = run_cli(&args(&["oneuptime", "cloud-cost", "breakdown"]), &rt).await;
+        assert_eq!(shares.exit_code, CliExitCode::Success, "{}", shares.stderr);
+        let (table, total) = shares
+            .stdout
+            .rsplit_once('\n')
+            .ok_or("a table and a total")?;
+        assert_eq!(
+            serde_json::from_str::<Value>(table)?,
+            json!([
+                { "name": "EC2", "key": "AmazonEC2", "amount": 100.46, "previousAmount": 80, "change": "25.6%" },
+                { "name": "Everything else", "key": "rest", "amount": 20.04, "previousAmount": 20, "change": "0.2%" },
+            ])
+        );
+        assert_eq!(
+            total,
+            "2026-12-01 to 2026-12-16, billed: 120.5 USD (before: 100)"
+        );
+
+        let items = run_cli(
+            &args(&[
+                "oneuptime",
+                "cloud-cost",
+                "breakdown",
+                "--by",
+                "account",
+                "--start-date",
+                "2026-11-01",
+                "--end-date",
+                "2026-11-30",
+                "--account",
+                "a1",
+                "a2",
+                "--currency",
+                "EUR",
+                "--basis",
+                "net",
+                "--no-compare",
+                "--view",
+                "v1",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(items.exit_code, CliExitCode::Success, "{}", items.stderr);
+        assert!(
+            items
+                .stdout
+                .ends_with("\n2026-11-01 to 2026-11-30, billed: 7 "),
+            "{}",
+            items.stdout
+        );
+
+        assert_eq!(
+            fake.bodies(Method::POST, "/api/cloud-cost/breakdown").await,
+            [
+                json!({ "by": "service", "compareWithPrevious": true, "period": "this-month" }),
+                json!({
+                    "by": "account",
+                    "compareWithPrevious": false,
+                    "cloudCostViewId": "v1",
+                    "startDate": "2026-11-01",
+                    "endDate": "2026-11-30",
+                    "cloudAccountIds": ["a1", "a2"],
+                    "currency": "EUR",
+                    "basis": "net",
+                }),
+            ]
+        );
+
+        let one_date = run_cli(
+            &args(&[
+                "oneuptime",
+                "cloud-cost",
+                "export",
+                "--start-date",
+                "2026-11-01",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(one_date.exit_code, CliExitCode::GeneralError);
+        assert!(one_date.stderr.starts_with(
+            "Error: Give both --start-date and --end-date, such as --start-date 2026-11-01 --end-date 2026-11-30."
+        ));
         Ok(())
     }
 
