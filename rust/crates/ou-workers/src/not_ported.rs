@@ -123,11 +123,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Polled GitLab, Forgejo and Gitea for pull requests and queued production reviews; nothing here asks a code host.",
     ),
     not_run(
-        "AIAgent:ReportGitHubRunOutcomes",
-        14464,
-        "Posted finished GitHub-task run outcomes back to GitHub; nothing here sends them.",
-    ),
-    not_run(
         "AIAgent:ReviewPullRequestsInProduction",
         14464,
         "Ran the due AI reviews of pull requests against production and posted them; nothing here runs them.",
@@ -225,7 +220,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "AlertOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the alert's channels; the email names only the alert's monitor among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the alert's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "AlertOwner:SendsNotePostedEmail",
@@ -645,7 +640,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "IncidentOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons, the email and the card name only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the incident's channels as each rule asks; the card in the channels has no Join call, Add Note or View Incident buttons and names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "IncidentOwner:SendsNotePostedEmail",
@@ -833,11 +828,6 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
         "Rolled up due and never-rolled-up sites: status, timeline and site alerts; the job here failed whenever a site was due.",
     ),
     not_run(
-        "OnCallDutyPolicy:AddCustomChannelToEveryonesRules",
-        14512,
-        "Added six default notification rules per member for a new custom channel; the job here wrote one rule of a type nothing reads.",
-    ),
-    not_run(
         "OnCallDutyPolicy:BackfillNotificationRulesForNewSeverities",
         14513,
         "Gave responders rules for severities created in the last hour; the job here copied rules onto every severity a person had none for, re-adding rules people removed.",
@@ -995,7 +985,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "ScheduledMaintenanceOwner:SendUnresolvedReminderNotification",
         14513,
-        "Reminds the owners and the event's channels; the email names only the monitors among the resources affected, and moving a reminder on starts none of the workflows that watch it.",
+        "Reminds the owners and the event's channels; moving a reminder on starts none of the workflows that watch it.",
     ),
     partial(
         "ScheduledMaintenanceOwner:SendsNotePostedEmail",
@@ -1115,7 +1105,7 @@ pub const NOT_PORTED_JOBS: &[NotPortedJob] = &[
     partial(
         "SecurityEvents:ScanLogsForSecurityEvents",
         14511,
-        "Takes at most 200 log rows by keyword and then moves its cursor to now, skipping the rest; Node parsed the security formats with a cursor.",
+        "Reads SSH, sudo, Kubernetes audit, CloudTrail, CEF, LEEF, Palo Alto, FortiGate, Cisco ASA and web attack lines with Node's cursor, but not Windows, Google Cloud, Azure or OpenStack lines, and does not follow a line into its traced request, name what a scrub rule hid, stamp threat intel, store once what another way reads, or screen the real-time rules.",
     ),
     not_run(
         "SecurityEvents:ScanTelemetryForSecurityEvents",

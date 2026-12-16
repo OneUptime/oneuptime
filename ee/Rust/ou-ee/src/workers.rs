@@ -7,7 +7,8 @@
 //! (#14512).
 
 use crate::billing::{BillingProvider, BillingService};
-use crate::license::LicenseProvider;
+use crate::custom_channel_rules::add_custom_channels_to_everyones_rules;
+use crate::license::{EnterpriseFeature, LicenseProvider};
 use crate::marketplace::{
     run_self_hosted_usage_job, SelfHostedMarketplaceConfig, SelfHostedUsageTransport,
 };
@@ -22,7 +23,7 @@ use crate::pg_marketplace::PgMarketplaceStore;
 use crate::server::is_billing_enabled;
 use crate::session_length::SessionLengthProvider;
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_auth::session_length::SessionLengthSource;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
@@ -188,6 +189,13 @@ impl EnterpriseJobExecutor {
     /// Creates a new Enterprise job executor backed by `ctx`.
     pub fn new(ctx: Arc<EnterpriseJobContext>) -> Self {
         Self { ctx }
+    }
+
+    /// Whether an Enterprise feature is active here (Node's `EnterpriseEdition.isFeatureActive`):
+    /// always on OneUptime Cloud (billing enabled), and otherwise while the license includes it.
+    async fn feature_is_active(&self, feature: EnterpriseFeature, now: DateTime<Utc>) -> bool {
+        crate::server::is_billing_enabled(&self.ctx.env)
+            || self.ctx.license.is_feature_active(feature, now).await
     }
 }
 
@@ -416,15 +424,34 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
                 )
             }
             "OnCallDutyPolicy:AddCustomChannelToEveryonesRules" => {
-                let count = self
-                    .ctx
-                    .governance_store
-                    .add_custom_channels_to_everyones_rules(now)
+                // Nothing is added while the feature is not active (Node's
+                // CustomChannelEdition.isActive); the first run once it is catches up.
+                if !self
+                    .feature_is_active(EnterpriseFeature::CustomNotificationChannels, now)
+                    .await
+                {
+                    return Ok(JobExecutionResult {
+                        records_processed: 0,
+                        summary: "custom channels are not active under this license: no channel was added to anyone's rules".to_string(),
+                    });
+                }
+                let run = add_custom_channels_to_everyones_rules(&self.ctx.pool, now)
                     .await
                     .map_err(job_err)?;
+                let left = if run.failed > 0 {
+                    format!(
+                        "; {} channel(s) failed and are tried again by the next run",
+                        run.failed
+                    )
+                } else {
+                    String::new()
+                };
                 (
-                    count,
-                    format!("added {count} custom notification channel(s) to rules"),
+                    run.finished,
+                    format!(
+                        "added {} custom channel(s) to everyone's on-call rules{left}",
+                        run.finished
+                    ),
                 )
             }
             "PaymentProvider:CheckSubscriptionStatus" => {

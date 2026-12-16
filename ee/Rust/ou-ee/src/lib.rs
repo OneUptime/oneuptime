@@ -24,6 +24,7 @@ pub mod backup_engine;
 pub mod billing;
 pub mod billing_hooks;
 pub mod caller;
+pub mod custom_channel_rules;
 pub mod governance;
 pub mod help_and_support;
 pub mod instance_health;
