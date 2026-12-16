@@ -107,6 +107,7 @@ pub struct AdminState {
     host_checks: Arc<RwLock<HashMap<String, Value>>>,
     last_backup_run: Arc<RwLock<Option<Value>>>,
     last_network_check: Arc<RwLock<Option<Value>>>,
+    app_version: Arc<str>,
 }
 
 impl fmt::Debug for AdminState {
@@ -210,7 +211,26 @@ impl AdminState {
             host_checks: Arc::new(RwLock::new(HashMap::new())),
             last_backup_run: Arc::new(RwLock::new(None)),
             last_network_check: Arc::new(RwLock::new(None)),
+            app_version: Arc::from(ou_config::BUILD_VERSION),
         }
+    }
+
+    /// The release this server runs (`APP_VERSION`, else the crates' own):
+    /// what OneUptime Health, the versions, processes and fleet pages and the
+    /// support bundle say it is, and the version its database should be
+    /// migrated to (#14399).
+    pub fn with_app_version(mut self, version: impl Into<String>) -> Self {
+        let version = version.into();
+        let version = version.trim();
+        if !version.is_empty() {
+            self.app_version = Arc::from(version);
+        }
+        self
+    }
+
+    /// The release this server runs, as [`Self::with_app_version`] set it.
+    pub fn app_version(&self) -> &str {
+        &self.app_version
     }
 
     /// Attaches an [`AuthResolver`] used to enforce master-admin authentication
